@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BellRing, CheckCircle2, Loader2, Send, ShieldAlert, Webhook } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -19,7 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Textarea } from "../ui/textarea";
 import { soclensApi } from "../../ipc/client";
 import { notificationsApi } from "../../ipc/notificationsApi";
@@ -119,6 +119,7 @@ export function SendNotificationModal({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   const slackCaps = useMemo(
     () => resolveSlackRuntimeCapabilities(settings, configuredSecrets, targets),
@@ -126,7 +127,10 @@ export function SendNotificationModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open || !justOpened) return;
+    let cancelled = false;
     setPlatform(resolvedInitialPlatform);
     setTitle(seed.title);
     setSeverity(seed.severity || "high");
@@ -152,6 +156,7 @@ export function SendNotificationModal({
       notificationsApi.listXMattersRecipients(),
     ])
       .then(([ntRes, whRes, xmRes]) => {
+        if (cancelled) return;
         if (ntRes.status === "fulfilled") {
           const list = ntRes.value.targets ?? [];
           setTargets(list);
@@ -167,7 +172,12 @@ export function SendNotificationModal({
           if (recs[0] && !xmTarget) setXmTarget(recs[0].target_name);
         }
       })
-      .finally(() => setLoadingTargets(false));
+      .finally(() => {
+        if (!cancelled) setLoadingTargets(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, resolvedInitialPlatform, seed.eventKey, seed.title, seed.severity, seed.summary]);
 
   const filteredTargets = useMemo(() => {
@@ -315,12 +325,12 @@ export function SendNotificationModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl" data-testid="send-notification-modal">
+      <DialogContent className="flex max-h-[90vh] max-w-2xl flex-col overflow-hidden" data-testid="send-notification-modal">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Send className="h-4 w-4 text-accent-bright" aria-hidden="true" />
             <span>Send Outbound Notification</span>
-            <Badge variant="meta" className="font-mono text-[10px]">
+            <Badge variant="meta" className="font-mono text-[0.625rem]">
               One-Way · Redacted
             </Badge>
           </DialogTitle>
@@ -340,7 +350,12 @@ export function SendNotificationModal({
           </div>
         )}
 
-        {visiblePlatforms.length > 0 && (
+        {visiblePlatforms.length === 0 ? (
+          <div role="status" className="rounded-md border border-border bg-deep p-3 text-xs text-muted-foreground">
+            No outbound notification integrations are currently enabled. Configure Teams, Slack,
+            xMatters, or Webhook targets in Settings.
+          </div>
+        ) : (
           <Tabs
             value={platform}
             onValueChange={(v) => {
@@ -348,9 +363,10 @@ export function SendNotificationModal({
               setError(null);
               setResultMsg(null);
             }}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
             <TabsList
-              className="grid w-full"
+              className="grid w-full shrink-0"
               style={{ gridTemplateColumns: `repeat(${visiblePlatforms.length}, minmax(0, 1fr))` }}
             >
               {visiblePlatforms.map((tab) => (
@@ -359,144 +375,144 @@ export function SendNotificationModal({
                 </TabsTrigger>
               ))}
             </TabsList>
-          </Tabs>
-        )}
 
-        <div className="space-y-3 py-1">
-          {platform === "slack" && (
-            <SlackNotificationPane
-              targets={filteredTargets as NotificationTargetSummary[]}
-              loadingTargets={loadingTargets}
-              selectedTargetId={selectedTargetId}
-              onSelectTargetId={setSelectedTargetId}
-              hasWebhook={slackCaps.hasWebhook}
-              hasBot={slackCaps.hasBot}
-              defaultMode={slackCaps.mode}
-              dispatchMode={slackDispatchMode}
-              onChangeDispatchMode={setSlackDispatchMode}
-              channelId={slackChannelId}
-              onChangeChannelId={setSlackChannelId}
-              warRoomSlug={warRoomSlug}
-              onChangeWarRoomSlug={setWarRoomSlug}
-              warRoomTopic={warRoomTopic}
-              onChangeWarRoomTopic={setWarRoomTopic}
-              inviteUsersInput={inviteUsersInput}
-              onChangeInviteUsersInput={setInviteUsersInput}
-              confirmWarRoom={confirmWarRoom}
-              onChangeConfirmWarRoom={setConfirmWarRoom}
-            />
-          )}
+            <TabsContent value={platform} className="mt-2 min-h-0 flex-1 space-y-3 overflow-y-auto py-1 pr-1">
+              {platform === "slack" && (
+                <SlackNotificationPane
+                  targets={filteredTargets as NotificationTargetSummary[]}
+                  loadingTargets={loadingTargets}
+                  selectedTargetId={selectedTargetId}
+                  onSelectTargetId={setSelectedTargetId}
+                  hasWebhook={slackCaps.hasWebhook}
+                  hasBot={slackCaps.hasBot}
+                  defaultMode={slackCaps.mode}
+                  dispatchMode={slackDispatchMode}
+                  onChangeDispatchMode={setSlackDispatchMode}
+                  channelId={slackChannelId}
+                  onChangeChannelId={setSlackChannelId}
+                  warRoomSlug={warRoomSlug}
+                  onChangeWarRoomSlug={setWarRoomSlug}
+                  warRoomTopic={warRoomTopic}
+                  onChangeWarRoomTopic={setWarRoomTopic}
+                  inviteUsersInput={inviteUsersInput}
+                  onChangeInviteUsersInput={setInviteUsersInput}
+                  confirmWarRoom={confirmWarRoom}
+                  onChangeConfirmWarRoom={setConfirmWarRoom}
+                />
+              )}
 
-          {(platform === "teams" || platform === "webhook") && (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-muted-foreground">Target Profile</span>
-                <Select
-                  value={selectedTargetId || "__default__"}
-                  onValueChange={(v) => setSelectedTargetId(v === "__default__" ? "" : v)}
-                >
-                  <SelectTrigger aria-label="Notification Target">
-                    <SelectValue placeholder={loadingTargets ? "Loading..." : "Default target"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {filteredTargets.length === 0 ? (
-                      <SelectItem value="__default__">Primary / Default Target</SelectItem>
-                    ) : (
-                      filteredTargets.map((t) => (
-                        <SelectItem key={`${t.id}-${t.name}`} value={t.id}>
-                          {t.name || t.id}
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
-              </label>
+              {(platform === "teams" || platform === "webhook") && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="space-y-1 text-xs">
+                    <span className="block font-medium text-muted-foreground">Target Profile</span>
+                    <Select
+                      value={selectedTargetId || "__default__"}
+                      onValueChange={(v) => setSelectedTargetId(v === "__default__" ? "" : v)}
+                    >
+                      <SelectTrigger aria-label="Notification Target">
+                        <SelectValue placeholder={loadingTargets ? "Loading..." : "Default target"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {filteredTargets.length === 0 ? (
+                          <SelectItem value="__default__">Primary / Default Target</SelectItem>
+                        ) : (
+                          filteredTargets.map((t) => (
+                            <SelectItem key={`${t.id}-${t.name}`} value={t.id}>
+                              {t.name || t.id}
+                            </SelectItem>
+                          ))
+                        )}
+                      </SelectContent>
+                    </Select>
+                  </div>
 
-              {platform === "webhook" && (
-                <div className="flex items-end pb-1.5 text-[11px] text-muted-foreground">
-                  <Webhook className="mr-1.5 h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
-                  <span>SSRF-guarded · HMAC-SHA256 supported</span>
+                  {platform === "webhook" && (
+                    <div className="flex items-end pb-1.5 text-[0.6875rem] text-muted-foreground">
+                      <Webhook className="mr-1.5 h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
+                      <span>SSRF-guarded · HMAC-SHA256 supported</span>
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
-          )}
 
-          {platform === "xmatters" && (
-            <XMattersNotificationPane
-              xmTarget={xmTarget}
-              onChangeXmTarget={setXmTarget}
-              xmRecipients={xmRecipients}
-              createIncident={xmCreateIncident}
-              onChangeCreateIncident={setXmCreateIncident}
-            />
-          )}
+              {platform === "xmatters" && (
+                <XMattersNotificationPane
+                  xmTarget={xmTarget}
+                  onChangeXmTarget={setXmTarget}
+                  xmRecipients={xmRecipients}
+                  createIncident={xmCreateIncident}
+                  onChangeCreateIncident={setXmCreateIncident}
+                />
+              )}
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <label className="space-y-1 text-xs sm:col-span-2">
-              <span className="font-medium text-muted-foreground">Notification Title</span>
-              <Input value={title} onChange={(e) => setTitle(e.target.value)} />
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Severity</span>
-              <Select value={severity} onValueChange={setSeverity}>
-                <SelectTrigger aria-label="Notification Severity">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="critical">Critical</SelectItem>
-                  <SelectItem value="high">High</SelectItem>
-                  <SelectItem value="medium">Medium</SelectItem>
-                  <SelectItem value="low">Low</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-          </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label className="space-y-1 text-xs sm:col-span-2">
+                  <span className="font-medium text-muted-foreground">Notification Title</span>
+                  <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+                </label>
+                <div className="space-y-1 text-xs">
+                  <span className="block font-medium text-muted-foreground">Severity</span>
+                  <Select value={severity} onValueChange={setSeverity}>
+                    <SelectTrigger aria-label="Notification Severity">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="critical">Critical</SelectItem>
+                      <SelectItem value="high">High</SelectItem>
+                      <SelectItem value="medium">Medium</SelectItem>
+                      <SelectItem value="low">Low</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
 
-          <label className="block space-y-1 text-xs">
-            <span className="font-medium text-muted-foreground">Summary (Redacted on Egress)</span>
-            <Textarea
-              rows={4}
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-              placeholder="Concise triage or threat hunt summary..."
-            />
-          </label>
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">Summary (Redacted on Egress)</span>
+                <Textarea
+                  rows={4}
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  placeholder="Concise triage or threat hunt summary..."
+                />
+              </label>
 
-          <label className="block space-y-1 text-xs">
-            <span className="font-medium text-muted-foreground">
-              Entities / IOCs (comma-separated)
-            </span>
-            <Input
-              value={entitiesRaw}
-              onChange={(e) => setEntitiesRaw(e.target.value)}
-              placeholder="192.0.2.55, win-wks-042.contoso.example"
-            />
-          </label>
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">
+                  Entities / IOCs (comma-separated)
+                </span>
+                <Input
+                  value={entitiesRaw}
+                  onChange={(e) => setEntitiesRaw(e.target.value)}
+                  placeholder="192.0.2.55, win-wks-042.contoso.example"
+                />
+              </label>
 
-          <label className="flex items-start gap-2 rounded-md border border-border/60 bg-surface p-2.5 text-xs">
-            <Checkbox
-              checked={confirmed}
-              onChange={(e) => setConfirmed(e.target.checked)}
-              data-testid="confirm-send-notification"
-            />
-            <span>
-              I have reviewed the recipient, severity, and summary, and confirm sending this one-way
-              outbound notification.
-            </span>
-          </label>
+              <label className="flex items-start gap-2 rounded-md border border-border/60 bg-surface p-2.5 text-xs">
+                <Checkbox
+                  checked={confirmed}
+                  onChange={(e) => setConfirmed(e.target.checked)}
+                  data-testid="confirm-send-notification"
+                />
+                <span>
+                  I have reviewed the recipient, severity, and summary, and confirm sending this one-way
+                  outbound notification.
+                </span>
+              </label>
 
-          {error && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {error}
-            </div>
-          )}
-          {resultMsg && (
-            <div className="flex items-center gap-2 rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok-bright">
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{resultMsg}</span>
-            </div>
-          )}
-        </div>
+              {error && (
+                <div role="alert" className="rounded-md border border-destructive/40 bg-destructive-bg/30 px-3 py-2 text-xs text-destructive-bright">
+                  {error}
+                </div>
+              )}
+              {resultMsg && (
+                <div role="status" className="flex items-center gap-2 rounded-md border border-ok/40 bg-ok-bg/30 px-3 py-2 text-xs text-ok-bright">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{resultMsg}</span>
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
+        )}
 
         <DialogFooter>
           <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
@@ -506,6 +522,7 @@ export function SendNotificationModal({
             type="button"
             size="sm"
             disabled={
+              visiblePlatforms.length === 0 ||
               !confirmed ||
               sending ||
               !title.trim() ||

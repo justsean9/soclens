@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
@@ -90,13 +90,18 @@ export function PamHydrationModal({
     initialProv === "akeyless" ? DEFAULT_AKEYLESS_SECRET_PATH : DEFAULT_VAULT_SECRET_PATH,
   );
   const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const prevOpenRef = useRef(open);
+  const urlId = useId();
+  const tokenId = useId();
+  const pathId = useId();
 
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = open;
     if (!open) {
       setAuthToken("");
+      setLocalError(null);
       return;
     }
     if (wasOpen) return;
@@ -134,12 +139,16 @@ export function PamHydrationModal({
     }
   }
 
-  async function handleHydrate() {
+  async function handleHydrate(e?: React.FormEvent) {
+    e?.preventDefault();
     if (!baseUrl.trim() || !secretPath.trim()) {
-      onError("PAM Base URL and Secret Path are required.");
+      const msg = "PAM Base URL and Secret Path are required.";
+      setLocalError(msg);
+      onError(msg);
       return;
     }
     setBusy(true);
+    setLocalError(null);
     try {
       const count = await soclensApi.hydratePamSecrets(
         provider,
@@ -152,7 +161,9 @@ export function PamHydrationModal({
       onHydrated(count);
       onClose();
     } catch (err) {
-      onError(`PAM hydration failed: ${String(err)}`);
+      const msg = `PAM hydration failed: ${String(err)}`;
+      setLocalError(msg);
+      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -170,11 +181,17 @@ export function PamHydrationModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 text-xs">
+        <form onSubmit={(e) => void handleHydrate(e)} className="space-y-3 text-xs">
+          {localError && (
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg/30 px-2.5 py-1.5 text-xs text-destructive-bright">
+              {localError}
+            </div>
+          )}
+
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">PAM / Vault Provider</label>
+            <span className="block text-xs font-semibold text-bright">PAM / Vault Provider</span>
             <Select value={provider} onValueChange={handleProviderChange}>
-              <SelectTrigger>
+              <SelectTrigger aria-label="PAM / Vault Provider">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -188,8 +205,9 @@ export function PamHydrationModal({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">Gateway / Server Base URL</label>
+            <label htmlFor={urlId} className="block text-xs font-semibold text-bright">Gateway / Server Base URL</label>
             <Input
+              id={urlId}
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder={isAkeyless ? "api.akeyless.io" : "vault.example.com:8200"}
@@ -198,9 +216,11 @@ export function PamHydrationModal({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">Auth / Bearer Token</label>
+            <label htmlFor={tokenId} className="block text-xs font-semibold text-bright">Auth / Bearer Token</label>
             <Input
+              id={tokenId}
               type="password"
+              autoComplete="off"
               value={authToken}
               onChange={(e) => setAuthToken(e.target.value)}
               placeholder={
@@ -213,8 +233,9 @@ export function PamHydrationModal({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">Secret Path / Item ID</label>
+            <label htmlFor={pathId} className="block text-xs font-semibold text-bright">Secret Path / Item ID</label>
             <Input
+              id={pathId}
               value={secretPath}
               onChange={(e) => setSecretPath(e.target.value)}
               placeholder={isAkeyless ? DEFAULT_AKEYLESS_SECRET_PATH : DEFAULT_VAULT_SECRET_PATH}
@@ -222,20 +243,20 @@ export function PamHydrationModal({
             />
           </div>
 
-          <div className="rounded border border-border/60 bg-deep/50 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          <div className="rounded border border-border/60 bg-deep/50 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
             TLS certificate verification is always enforced. For internal or self-signed PKI, configure{" "}
             <span className="font-mono text-bright">ca_bundle</span> in Network settings.
           </div>
-        </div>
 
-        <DialogFooter>
-          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="button" variant="default" size="sm" disabled={busy} onClick={() => void handleHydrate()}>
-            {busy ? "Hydrating..." : "Hydrate into Memory"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="default" size="sm" disabled={busy}>
+              {busy ? "Hydrating..." : "Hydrate into Memory"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

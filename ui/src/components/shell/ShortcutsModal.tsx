@@ -72,12 +72,12 @@ export function ShortcutsModal({ open, onClose }: Props) {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {GROUPS.map((g) => (
             <div key={g.title} className="space-y-2 rounded-md border border-border bg-deep p-3">
-              <div className="text-xs font-semibold text-bright">{g.title}</div>
+              <h3 className="text-xs font-semibold text-bright">{g.title}</h3>
               <div className="space-y-1.5">
                 {g.items.map(([label, key]) => (
                   <div key={label} className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-muted-foreground">{label}</span>
-                    <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10.5px] text-bright">
+                    <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.65625rem] text-bright">
                       {key}
                     </kbd>
                   </div>

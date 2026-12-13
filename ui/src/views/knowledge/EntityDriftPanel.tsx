@@ -69,7 +69,7 @@ export const EntityDriftPanel: React.FC<EntityDriftPanelProps> = ({
           <span>Entity Exposure &amp; Drift Suggestions ({suggestions.length})</span>
         </div>
         {!compact && (
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-[0.6875rem] text-muted-foreground">
             Semi-auto detection: review and explicitly map or teach.
           </span>
         )}
@@ -88,14 +88,14 @@ export const EntityDriftPanel: React.FC<EntityDriftPanelProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge
                       variant={sug.severity === "high" || sug.severity === "critical" ? "destructive" : "secondary"}
-                      className="text-[10px]"
+                      className="text-[0.625rem]"
                     >
                       {sug.severity}
                     </Badge>
-                    <Badge variant="outline" className="text-[10px]">
+                    <Badge variant="outline" className="text-[0.625rem]">
                       {KIND_LABELS[sug.kind] ?? sug.kind}
                     </Badge>
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Badge variant="secondary" className="text-[0.625rem]">
                       {sug.tenant_id}
                     </Badge>
                   </div>
@@ -103,9 +103,9 @@ export const EntityDriftPanel: React.FC<EntityDriftPanelProps> = ({
                 </div>
               </div>
 
-              <p className="text-[11px] text-muted-foreground leading-relaxed">{sug.reason}</p>
+              <p className="text-[0.6875rem] text-muted-foreground leading-relaxed">{sug.reason}</p>
 
-              <div className="grid grid-cols-2 gap-2 rounded bg-muted/40 p-2 text-[11px]">
+              <div className="grid grid-cols-2 gap-2 rounded bg-muted/40 p-2 text-[0.6875rem]">
                 <div>
                   <span className="text-muted-foreground block">Expected</span>
                   <code className="text-foreground break-all">
@@ -124,7 +124,7 @@ export const EntityDriftPanel: React.FC<EntityDriftPanelProps> = ({
                 <Button
                   size="sm"
                   variant="default"
-                  className="h-7 text-[11px]"
+                  className="h-7 text-[0.6875rem]"
                   disabled={isBusy}
                   onClick={() => void handleAction(sug, "map_static")}
                 >
@@ -133,7 +133,7 @@ export const EntityDriftPanel: React.FC<EntityDriftPanelProps> = ({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="h-7 text-[11px]"
+                  className="h-7 text-[0.6875rem]"
                   disabled={isBusy}
                   onClick={() => void handleAction(sug, "teach_lesson")}
                 >
@@ -142,7 +142,7 @@ export const EntityDriftPanel: React.FC<EntityDriftPanelProps> = ({
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-7 text-[11px] text-muted-foreground"
+                  className="h-7 text-[0.6875rem] text-muted-foreground"
                   disabled={isBusy}
                   onClick={() => void handleAction(sug, "dismiss")}
                 >

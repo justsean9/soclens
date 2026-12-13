@@ -47,6 +47,7 @@ export function KillSwitchConfirmDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldAlert
+              aria-hidden="true"
               className={
                 releasing ? "h-4 w-4 text-accent-bright" : "h-4 w-4 text-destructive-bright"
               }
@@ -67,6 +68,7 @@ export function KillSwitchConfirmDialog({
             type="button"
             variant="ghost"
             size="sm"
+            autoFocus
             disabled={submitting}
             onClick={onClose}
           >

@@ -147,6 +147,8 @@ export function QueueTable({
     scrollElementRef: scrollBind.ref,
   });
   const [dragOverCol, setDragOverCol] = useState<QueueColKey | null>(null);
+  const [assigningBulk, setAssigningBulk] = useState(false);
+  const [bulkAssignError, setBulkAssignError] = useState<string | null>(null);
 
   const allVisibleChecked = items.length > 0 && items.every((item) => checkedIds.has(item.id));
   const compactSplit = paneWidth > 0 && paneWidth < 1080;
@@ -182,7 +184,7 @@ export function QueueTable({
       case "notes":
         return {
           label: ultraTight ? "AI" : "AI VERDICT & DRAFT",
-          className: cn(ultraTight ? "w-[82px] px-1.5 whitespace-nowrap" : compactSplit ? "w-[44%] px-1.5" : "min-w-[250px] px-2"),
+          className: cn(ultraTight ? "w-[82px] px-1.5 whitespace-nowrap" : compactSplit ? "w-[32%] px-1.5" : "min-w-[250px] px-2"),
         };
       case "assignee":
         return { label: "OWNER", className: "w-24 whitespace-nowrap px-2" };
@@ -210,7 +212,7 @@ export function QueueTable({
       case "source":
         return (
           <TableCell key="source" className={cellPad}>
-            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[10px]" title={prov.display_name}>
+            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.625rem]" title={prov.display_name}>
               {prov.short_badge}
             </Badge>
           </TableCell>
@@ -226,7 +228,7 @@ export function QueueTable({
               {sla && sla.status !== "closed" && (
                 <Badge
                   variant={sla.status === "breached" ? "destructive" : sla.status === "at_risk" ? "warn" : "meta"}
-                  className="shrink-0 whitespace-nowrap font-mono text-[9.5px] leading-tight"
+                  className="shrink-0 whitespace-nowrap font-mono text-[0.59375rem] leading-tight"
                   title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
                 >
                   {sla.label}
@@ -240,7 +242,7 @@ export function QueueTable({
         return (
           <TableCell key="tenant" className={cellPad}>
             <div className="truncate font-semibold text-bright">{item.tenant_id || "—"}</div>
-            <div className="truncate font-mono text-[10px] text-dim">{item.external_id}</div>
+            <div className="truncate font-mono text-[0.625rem] text-dim">{item.external_id}</div>
           </TableCell>
         );
       case "rule":
@@ -256,7 +258,7 @@ export function QueueTable({
               {item.title}
             </div>
             {density === "spacious" && draftPreview && (
-              <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{draftPreview}</div>
+              <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{draftPreview}</div>
             )}
           </TableCell>
         );
@@ -269,19 +271,19 @@ export function QueueTable({
                 <Badge
                   variant="cyan"
                   data-testid={`row-triaging-${item.id}`}
-                  className="mt-0.5 shrink-0 animate-pulse whitespace-nowrap font-mono text-[9.5px]"
+                  className="mt-0.5 shrink-0 animate-pulse whitespace-nowrap font-mono text-[0.59375rem]"
                 >
                   <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />
                   Triaging...
                 </Badge>
               ) : (
-                <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[9.5px]">{vp.label}</Badge>
+                <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">{vp.label}</Badge>
               )}
               {!ultraTight && draftPreview && (
                 <span
                   title={draftPreview}
                   className={cn(
-                    "min-w-0 text-[11px] leading-snug text-muted-foreground",
+                    "min-w-0 text-[0.6875rem] leading-snug text-muted-foreground",
                     allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate",
                   )}
                 >
@@ -294,13 +296,13 @@ export function QueueTable({
       }
       case "assignee":
         return (
-          <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[11px]")}>
+          <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[0.6875rem]")}>
             {item.assignee ? (
               <span className="truncate font-medium text-foreground">{item.assignee}</span>
             ) : (
               <span
                 data-testid="unassigned-pill"
-                className="inline-flex items-center rounded-full border border-dashed border-border-strong/70 bg-deep/70 px-2 py-0.5 text-[10px] italic text-dim"
+                className="inline-flex items-center rounded-full border border-dashed border-border-strong/70 bg-deep/70 px-2 py-0.5 text-[0.625rem] italic text-dim"
               >
                 unassigned
               </span>
@@ -309,15 +311,15 @@ export function QueueTable({
         );
       case "time":
         return (
-          <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[11px] text-dim")} title={item.occurred_at}>
+          <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[0.6875rem] text-dim")} title={item.occurred_at}>
             {formatAgeCompact(item.occurred_at)}
           </TableCell>
         );
       case "id":
-        return <TableCell key="id" className={cn(rowPadding, "font-mono text-[11px]")}>{item.external_id}</TableCell>;
+        return <TableCell key="id" className={cn(rowPadding, "font-mono text-[0.6875rem]")}>{item.external_id}</TableCell>;
       case "status":
         return (
-          <TableCell key="status" className={cn(rowPadding, "max-w-[180px] truncate text-[11px]")} title={resolveStatusDisplayLabel(item, prov)}>
+          <TableCell key="status" className={cn(rowPadding, "max-w-[180px] truncate text-[0.6875rem]")} title={resolveStatusDisplayLabel(item, prov)}>
             {resolveStatusDisplayLabel(item, prov)}
           </TableCell>
         );
@@ -326,14 +328,14 @@ export function QueueTable({
           <TableCell key="entities" className={rowPadding}>
             <div className="flex flex-wrap gap-1">
               {item.entities.slice(0, 2).map((e) => (
-                <Badge key={e} variant="meta" className="font-mono text-[9.5px]">{e}</Badge>
+                <Badge key={e} variant="meta" className="font-mono text-[0.59375rem]">{e}</Badge>
               ))}
             </div>
           </TableCell>
         );
       case "verdict":
         return (
-          <TableCell key="verdict" className={cn(rowPadding, "max-w-[200px] truncate text-[11px]")} title={resolveDispositionDisplayLabel(item, prov)}>
+          <TableCell key="verdict" className={cn(rowPadding, "max-w-[200px] truncate text-[0.6875rem]")} title={resolveDispositionDisplayLabel(item, prov)}>
             {resolveDispositionDisplayLabel(item, prov)}
           </TableCell>
         );
@@ -341,12 +343,22 @@ export function QueueTable({
   }
 
   return (
-    <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} data-testid="queue-table" className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
+    <div
+      ref={scrollBind.ref}
+      onScroll={scrollBind.onScroll}
+      data-testid="queue-table"
+      tabIndex={0}
+      aria-label="Alert queue table"
+      className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
       <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
         <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
-        <TableHeader>
+        <caption className="sr-only">
+          Security Alert Queue ({items.length} of {totalItemCount} alerts)
+        </caption>
+        <TableHeader className="sticky top-0 z-10 bg-table-head">
           <TableRow>
-            <TableHead className="w-8 px-2">
+            <TableHead scope="col" className="w-8 px-2">
               <Checkbox
                 aria-label="Select all visible alerts"
                 checked={allVisibleChecked}
@@ -358,13 +370,21 @@ export function QueueTable({
               const meta = headerMeta(colKey);
               const sortTarget = SORTABLE_COL[colKey];
               const isDropTarget = dragOverCol === colKey && dragCol !== colKey;
+              const ariaSort = sortTarget
+                ? sortKey === sortTarget
+                  ? sortDir === "asc"
+                    ? "ascending"
+                    : "descending"
+                  : "none"
+                : undefined;
               return (
                 <TableHead
                   key={colKey}
+                  scope="col"
+                  aria-sort={ariaSort}
                   data-col-key={colKey}
                   draggable={Boolean(onReorderColumn)}
                   title={onReorderColumn ? "Drag to reorder column" : undefined}
-                  onClick={sortTarget ? () => onSort(sortTarget) : undefined}
                   onDragStart={(e) => {
                     if (!onReorderColumn) return;
                     setDragCol(colKey);
@@ -398,10 +418,21 @@ export function QueueTable({
                     isDropTarget && "border-l-2 border-l-cyan-bright bg-accent-active/40",
                   )}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
-                    <span>{meta.label}</span>
-                  </span>
+                  {sortTarget ? (
+                    <button
+                      type="button"
+                      onClick={() => onSort(sortTarget)}
+                      className="inline-flex w-full items-center gap-1 text-left hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
+                    >
+                      {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
+                      <span>{meta.label}</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1">
+                      {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
+                      <span>{meta.label}</span>
+                    </span>
+                  )}
                 </TableHead>
               );
             })}
@@ -449,10 +480,21 @@ export function QueueTable({
                   <TableRow
                     key={item.id}
                     ref={measureElement(vi.index)}
+                    tabIndex={0}
                     data-testid={`queue-row-${item.id}`}
                     data-state={active ? "selected" : undefined}
-                    className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
+                    className={cn(
+                      "cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                      active && "bg-accent-active hover:bg-accent-active",
+                    )}
                     onClick={() => onSelectAlert(item)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectAlert(item);
+                      }
+                    }}
                   >
                     <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
                       <Checkbox
@@ -480,20 +522,38 @@ export function QueueTable({
       </div>
 
       {checkedAlerts.length >= 2 && (
-        <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">
-          <Badge variant="default" className="font-mono text-[10.5px]">{checkedAlerts.length} selected</Badge>
+        <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit flex-wrap items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">
+          <Badge variant="default" className="font-mono text-[0.65625rem]">{checkedAlerts.length} selected</Badge>
           <Button type="button" size="xs" variant="cyan" onClick={onCorrelateSelected}>
             <GitMerge className="h-3 w-3" />AI Correlate in Copilot
           </Button>
           <Button type="button" size="xs" variant="ok" onClick={onOpenBulkCloseout}>
             <Sparkles className="h-3 w-3" />Bulk Approve AI Closeouts
           </Button>
-          <Button type="button" size="xs" variant="secondary" onClick={() => void onBulkAssignToSelf()}>
-            <UserCheck className="h-3 w-3" />Assign to Me
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            disabled={assigningBulk}
+            onClick={() => {
+              setAssigningBulk(true);
+              setBulkAssignError(null);
+              void onBulkAssignToSelf()
+                .catch((err) => setBulkAssignError(err instanceof Error ? err.message : String(err)))
+                .finally(() => setAssigningBulk(false));
+            }}
+          >
+            {assigningBulk ? <Loader2 className="h-3 w-3 animate-spin" /> : <UserCheck className="h-3 w-3" />}
+            {assigningBulk ? "Assigning..." : "Assign to Me"}
           </Button>
           <Button type="button" size="xs" variant="ghost" onClick={onClearChecked}>
             <X className="h-3 w-3" />Clear
           </Button>
+          {bulkAssignError && (
+            <span role="alert" className="text-[0.65625rem] text-destructive-bright">
+              {bulkAssignError}
+            </span>
+          )}
         </div>
       )}
     </div>

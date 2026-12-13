@@ -172,13 +172,13 @@ export function DatabaseSettingsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <strong className="text-xs text-bright">Database Engine &amp; PostgreSQL DSN</strong>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[0.6875rem] text-muted-foreground">
             Switch between local-first SQLite and shared Team PostgreSQL (LISTEN/NOTIFY real-time sync).
           </div>
         </div>
         <div className="flex items-center gap-1.5">
           {isDirty && (
-            <Badge variant="warn" className="text-[10px]">
+            <Badge variant="warn" className="text-[0.625rem]">
               Unsaved changes
             </Badge>
           )}
@@ -197,10 +197,10 @@ export function DatabaseSettingsSection({
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <div className="space-y-1">
-          <label className="text-[11.5px] font-semibold text-bright">
+          <label className="text-[0.71875rem] font-semibold text-bright">
             Database Backend{" "}
             {showTechnicalKeys && (
-              <span className="font-mono text-[10.5px] text-dim">(db_backend)</span>
+              <span className="font-mono text-[0.65625rem] text-dim">(db_backend)</span>
             )}
           </label>
           <Select
@@ -220,17 +220,17 @@ export function DatabaseSettingsSection({
               <SelectItem value="postgres">postgres (Shared Team PostgreSQL)</SelectItem>
             </SelectContent>
           </Select>
-          <div className="text-[10.5px] text-dim">
+          <div className="text-[0.65625rem] text-dim">
             Local SQLite runs zero-config; PostgreSQL enables real-time multi-analyst sync.
           </div>
         </div>
 
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               PostgreSQL DSN{" "}
               {showTechnicalKeys && (
-                <span className="font-mono text-[10.5px] text-dim">(db_dsn)</span>
+                <span className="font-mono text-[0.65625rem] text-dim">(db_dsn)</span>
               )}
             </label>
             <div className="flex items-center gap-1">
@@ -284,7 +284,7 @@ export function DatabaseSettingsSection({
                 : "postgres://soclens:secret@db.example.com:5432/soclens"
             }
           />
-          <div className="text-[10.5px] text-dim">
+          <div className="text-[0.65625rem] text-dim">
             Connection URI when db_backend=postgres (encrypted at rest). Remote hosts enforce TLS (verify-full default, or append ?sslmode=require / ?sslrootcert=...).
           </div>
         </div>

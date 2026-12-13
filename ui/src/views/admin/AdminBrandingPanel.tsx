@@ -142,7 +142,7 @@ export function AdminBrandingPanel({
           </p>
         </div>
         {isDirty && (
-          <Badge variant="warn" className="text-[10px]">
+          <Badge variant="warn" className="text-[0.625rem]">
             Unsaved changes
           </Badge>
         )}

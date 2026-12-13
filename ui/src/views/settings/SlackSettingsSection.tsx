@@ -94,12 +94,12 @@ export function SlackSettingsSection({
               <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
               <span>{item.label}</span>
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               TLS Verification: Always Enforced.
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="ok" className="text-[10px]">Always Enforced</Badge>
+            <Badge variant="ok" className="text-[0.625rem]">Always Enforced</Badge>
             {onNavigateNetworkPki && (
               <Button type="button" variant="ghost" size="xs" onClick={onNavigateNetworkPki}>
                 Custom CA Bundle →
@@ -117,15 +117,15 @@ export function SlackSettingsSection({
             {isReadOnly && <Lock className="h-3 w-3 text-warn-bright" aria-hidden="true" />}
             <span>{item.label}</span>
             {showTechnicalKeys && (
-              <span className="font-mono text-[10.5px] font-normal text-dim">({item.key})</span>
+              <span className="font-mono text-[0.65625rem] font-normal text-dim">({item.key})</span>
             )}
           </label>
           <div className="flex items-center gap-1.5">
-            {isCleared && <Badge variant="destructive" className="text-[10px]">Will clear</Badge>}
-            <Badge variant={meta.variant} className="text-[10px]">{meta.label}</Badge>
+            {isCleared && <Badge variant="destructive" className="text-[0.625rem]">Will clear</Badge>}
+            <Badge variant={meta.variant} className="text-[0.625rem]">{meta.label}</Badge>
           </div>
         </div>
-        {item.description && <p className="text-[11px] text-muted-foreground">{item.description}</p>}
+        {item.description && <p className="text-[0.6875rem] text-muted-foreground">{item.description}</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Input
             type={item.secret && !showSecrets ? "password" : "text"}
@@ -157,15 +157,15 @@ export function SlackSettingsSection({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-3">
         <div>
           <strong className="text-sm text-bright">Slack Delivery Mode</strong>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             Use Incoming Webhooks by default (zero bot setup), or enable Bot API for channel picking, war rooms, and AI tools.
           </p>
         </div>
         <div className="flex items-center gap-1.5">
-          <Badge variant={webhookConfigured ? "ok" : "secondary"} className="text-[10px]">
+          <Badge variant={webhookConfigured ? "ok" : "secondary"} className="text-[0.625rem]">
             {webhookConfigured ? "Webhook Configured" : "No Webhook"}
           </Badge>
-          <Badge variant={botConfigured ? "cyan" : "secondary"} className="text-[10px]">
+          <Badge variant={botConfigured ? "cyan" : "secondary"} className="text-[0.625rem]">
             {botConfigured ? "Bot API Configured" : "No Bot Token"}
           </Badge>
         </div>
@@ -177,7 +177,7 @@ export function SlackSettingsSection({
             <div
               key={card.id}
               className={cn(
-                "flex items-center justify-between gap-2 rounded-md px-3 py-1.5 text-[11px]",
+                "flex items-center justify-between gap-2 rounded-md px-3 py-1.5 text-[0.6875rem]",
                 card.ok ? "border border-ok/35 bg-ok-bg text-ok-bright" : "bg-surface text-muted-foreground",
               )}
             >
@@ -207,11 +207,11 @@ export function SlackSettingsSection({
               <Webhook className="h-3.5 w-3.5 text-ok-bright" />
               Incoming Webhook (Default)
             </span>
-            <Badge variant={activeMode === "incoming_webhook" ? "ok" : "secondary"} className="text-[9.5px]">
+            <Badge variant={activeMode === "incoming_webhook" ? "ok" : "secondary"} className="text-[0.59375rem]">
               Recommended
             </Badge>
           </div>
-          <span className="text-[11px] opacity-85">
+          <span className="text-[0.6875rem] opacity-85">
             One-way Block Kit alerts to a channel webhook URL. No Slack App or Bot Token required.
           </span>
         </button>
@@ -234,11 +234,11 @@ export function SlackSettingsSection({
               <Bot className="h-3.5 w-3.5 text-cyan-bright" />
               Slack Bot API (Alternative)
             </span>
-            <Badge variant={activeMode === "bot_api" ? "cyan" : "secondary"} className="text-[9.5px]">
+            <Badge variant={activeMode === "bot_api" ? "cyan" : "secondary"} className="text-[0.59375rem]">
               Full API
             </Badge>
           </div>
-          <span className="text-[11px] opacity-85">
+          <span className="text-[0.6875rem] opacity-85">
             Enables channel picker, private incident war rooms, and read-only Slack AI tools.
           </span>
         </button>
@@ -260,7 +260,7 @@ export function SlackSettingsSection({
               : "Optional Fallback: Incoming Webhook"}
           </span>
           {(activeMode === "incoming_webhook" ? botConfigured : webhookConfigured) && (
-            <Badge variant="ok" className="text-[9.5px]">Configured</Badge>
+            <Badge variant="ok" className="text-[0.59375rem]">Configured</Badge>
           )}
         </button>
         {altExpanded && (

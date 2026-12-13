@@ -241,7 +241,7 @@ export function IntegrationsHub({
               aria-selected={statusFilter === id}
               onClick={() => setStatusFilter(id)}
               className={cn(
-                "rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                "rounded-md border px-2.5 py-1 text-[0.6875rem] font-medium transition-colors",
                 statusFilter === id
                   ? "border-accent-brand/80 bg-accent-active text-bright"
                   : "border-border/60 bg-surface text-muted-foreground hover:bg-hover hover:text-bright",
@@ -259,7 +259,7 @@ export function IntegrationsHub({
           type="button"
           onClick={() => setDomainFilter("all")}
           className={cn(
-            "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+            "rounded-full border px-2.5 py-0.5 text-[0.6875rem] transition-colors",
             domainFilter === "all"
               ? "border-accent-brand bg-accent-active font-semibold text-bright"
               : "border-border/60 bg-deep text-muted-foreground hover:text-bright",
@@ -273,7 +273,7 @@ export function IntegrationsHub({
             type="button"
             onClick={() => setDomainFilter(dom.id)}
             className={cn(
-              "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+              "rounded-full border px-2.5 py-0.5 text-[0.6875rem] transition-colors",
               domainFilter === dom.id
                 ? "border-accent-brand bg-accent-active font-semibold text-bright"
                 : "border-border/60 bg-deep text-muted-foreground hover:text-bright",
@@ -307,17 +307,17 @@ export function IntegrationsHub({
                       {item.descriptor.label}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1">
-                      <Badge variant="secondary" className="text-[9.5px]">
+                      <Badge variant="secondary" className="text-[0.59375rem]">
                         {domainLabel(item.descriptor.domain)}
                       </Badge>
-                      <Badge variant={item.enabled ? "cyan" : "secondary"} className="font-mono text-[9.5px]">
+                      <Badge variant={item.enabled ? "cyan" : "secondary"} className="font-mono text-[0.59375rem]">
                         {item.toolCount > 0 ? `${item.toolCount} AI tools` : "Sync / Notify"}
                       </Badge>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span
-                      className="inline-flex items-center gap-1 text-[10.5px] font-medium text-muted-foreground"
+                      className="inline-flex items-center gap-1 text-[0.65625rem] font-medium text-muted-foreground"
                       title={item.healthDetail || item.statusLabel}
                     >
                       <span
@@ -337,13 +337,13 @@ export function IntegrationsHub({
                   </div>
                 </div>
 
-                <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                <p className="line-clamp-2 text-[0.6875rem] leading-relaxed text-muted-foreground">
                   {item.descriptor.description}
                 </p>
               </div>
 
               <div className="flex items-center justify-between border-t border-border/35 pt-2.5">
-                <span className="font-mono text-[10px] text-dim">
+                <span className="font-mono text-[0.625rem] text-dim">
                   {!item.enabled
                     ? "Settings hidden"
                     : item.configuredCount > 0

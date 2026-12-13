@@ -54,7 +54,7 @@ export function IntegrationIdentityMappingsCard({
           <h4 className="text-xs font-semibold text-bright">
             Integration Identity &amp; Assignee Mappings
           </h4>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             Per-platform analyst usernames/emails used by Assign to Me and outbound note attribution.
           </p>
         </div>
@@ -82,7 +82,7 @@ export function IntegrationIdentityMappingsCard({
       </div>
 
       {visibleMappings.length === 0 ? (
-        <div className="rounded border border-border/50 bg-deep/50 px-3 py-2 text-[11px] text-dim">
+        <div className="rounded border border-border/50 bg-deep/50 px-3 py-2 text-[0.6875rem] text-dim">
           No integrations match "{searchQuery.trim()}".
         </div>
       ) : (
@@ -100,13 +100,13 @@ export function IntegrationIdentityMappingsCard({
                 <div className="flex flex-wrap items-center gap-1">
                   <Badge
                     variant={m.assignMode === "upstream" ? "cyan" : "meta"}
-                    className="px-1.5 py-0 text-[9px]"
+                    className="px-1.5 py-0 text-[0.5625rem]"
                   >
                     {m.assignMode === "upstream" ? "Upstream Assign" : "Local Assign"}
                   </Badge>
                   <Badge
                     variant={m.notesMode === "upstream" ? "ok" : "meta"}
-                    className="px-1.5 py-0 text-[9px]"
+                    className="px-1.5 py-0 text-[0.5625rem]"
                   >
                     {m.notesMode === "upstream" ? "Upstream Notes" : "Local Notes"}
                   </Badge>
@@ -122,7 +122,7 @@ export function IntegrationIdentityMappingsCard({
                     onStatus={onStatus}
                   />
                   {esUserLocked && (
-                    <p className="text-[11px] text-dim">Managed by Org Admin.</p>
+                    <p className="text-[0.6875rem] text-dim">Managed by Org Admin.</p>
                   )}
                 </>
               ) : (
@@ -134,7 +134,7 @@ export function IntegrationIdentityMappingsCard({
                   aria-label={`${m.label} Assignee Override`}
                 />
               )}
-              <div className="flex items-center justify-between text-[10px] text-dim">
+              <div className="flex items-center justify-between text-[0.625rem] text-dim">
                 <span>{domainLabel(m.domain)}</span>
                 <span className="font-mono">{m.settingKey}</span>
               </div>

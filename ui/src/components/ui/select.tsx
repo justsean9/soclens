@@ -12,7 +12,7 @@ export function SelectTrigger({
   children,
   ref,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Trigger>) {
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Trigger>) {
   return (
     <SelectPrimitive.Trigger
       ref={ref}
@@ -24,7 +24,7 @@ export function SelectTrigger({
     >
       <span className="truncate">{children}</span>
       <SelectPrimitive.Icon asChild>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -35,7 +35,7 @@ export function SelectScrollUpButton({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.ScrollUpButton>) {
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.ScrollUpButton>) {
   return (
     <SelectPrimitive.ScrollUpButton
       ref={ref}
@@ -45,7 +45,7 @@ export function SelectScrollUpButton({
       )}
       {...props}
     >
-      <ChevronUp className="h-3.5 w-3.5" />
+      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
     </SelectPrimitive.ScrollUpButton>
   );
 }
@@ -55,7 +55,7 @@ export function SelectScrollDownButton({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.ScrollDownButton>) {
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.ScrollDownButton>) {
   return (
     <SelectPrimitive.ScrollDownButton
       ref={ref}
@@ -65,7 +65,7 @@ export function SelectScrollDownButton({
       )}
       {...props}
     >
-      <ChevronDown className="h-3.5 w-3.5" />
+      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
     </SelectPrimitive.ScrollDownButton>
   );
 }
@@ -77,7 +77,7 @@ export function SelectContent({
   position = "popper",
   ref,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Content>) {
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -85,7 +85,7 @@ export function SelectContent({
         className={cn(
           "sl-popover sl-select-content relative z-50 max-h-[min(18rem,var(--radix-select-content-available-height))] min-w-[8rem] overflow-hidden rounded-md border border-border-strong bg-popover text-popover-foreground shadow-2xl",
           position === "popper" &&
-            "min-w-[var(--radix-select-trigger-width)] translate-y-1",
+            "min-w-[var(--radix-select-trigger-width)] data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className,
         )}
         position={position}
@@ -105,7 +105,7 @@ export function SelectItem({
   children,
   ref,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Item>) {
+}: React.ComponentPropsWithRef<typeof SelectPrimitive.Item>) {
   return (
     <SelectPrimitive.Item
       ref={ref}
@@ -117,7 +117,7 @@ export function SelectItem({
     >
       <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
         <SelectPrimitive.ItemIndicator>
-          <Check className="h-3.5 w-3.5 text-accent-bright" />
+          <Check className="h-3.5 w-3.5 text-accent-bright" aria-hidden="true" />
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>

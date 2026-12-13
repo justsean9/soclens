@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
+import { copyTextSafely } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
 
 type VerdictTone = "danger" | "warn" | "ok" | "info";
@@ -76,10 +77,12 @@ function CopyableCodeChip({ value, inTable }: { value: string; inTable: boolean 
 
   function handleCopy(e: React.MouseEvent<HTMLButtonElement>) {
     e.stopPropagation();
-    void navigator.clipboard?.writeText(value);
-    setCopied(true);
-    if (timerRef.current !== null) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1200);
+    void copyTextSafely(value).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1200);
+    });
   }
 
   return (
@@ -99,14 +102,14 @@ function CopyableCodeChip({ value, inTable }: { value: string; inTable: boolean 
         title={copied ? "Copied" : `Copy ${value}`}
         onClick={handleCopy}
         className={cn(
-          "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-dim transition-opacity hover:text-bright focus:opacity-100",
+          "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-dim transition-opacity hover:text-bright focus:opacity-100 focus-visible:opacity-100",
           copied ? "opacity-100" : "opacity-0 group-hover/chip:opacity-100",
         )}
       >
         {copied ? (
-          <Check className="h-2.5 w-2.5 text-ok-bright" />
+          <Check className="h-2.5 w-2.5 text-ok-bright" aria-hidden="true" />
         ) : (
-          <Copy className="h-2.5 w-2.5" />
+          <Copy className="h-2.5 w-2.5" aria-hidden="true" />
         )}
       </button>
     </span>
@@ -132,7 +135,7 @@ function renderInlineSegments(
       return (
         <code
           key={idx}
-          className="rounded border border-border/60 bg-deep/80 px-1.5 py-0.5 font-mono text-[0.88em] text-cyan-bright"
+          className="break-all rounded border border-border/60 bg-deep/80 px-1.5 py-0.5 font-mono text-[0.88em] text-cyan-bright"
         >
           {value}
         </code>
@@ -187,26 +190,28 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   }, []);
 
   function handleCopy() {
-    void navigator.clipboard?.writeText(code);
-    setCopied(true);
-    if (timerRef.current !== null) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1200);
+    void copyTextSafely(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1200);
+    });
   }
 
   return (
     <div className="my-2.5 max-w-full overflow-hidden rounded-lg border border-border bg-deep">
-      <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1 text-[10.5px]">
+      <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1 text-[0.65625rem]">
         <span className="font-mono uppercase tracking-wide text-dim">{lang || "code"}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
+          className="inline-flex min-h-[24px] items-center gap-1 rounded px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
         >
-          {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check className="h-3 w-3 text-ok-bright" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="max-w-full overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed text-foreground">
+      <pre tabIndex={0} className="max-w-full overflow-x-auto p-3 font-mono text-[0.71875rem] leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <code>{code}</code>
       </pre>
     </div>
@@ -214,9 +219,27 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 function splitTableRow(line: string): string[] {
-  const trimmed = line.trim();
-  const stripped = trimmed.replace(/^\|/, "").replace(/\|$/, "");
-  return stripped.split("|").map((cell) => cell.trim());
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells: string[] = [];
+  let cur = "";
+  let inCode = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "\\" && trimmed[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") inCode = !inCode;
+    if (ch === "|" && !inCode) {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
 function isTableSeparator(line: string): boolean {
@@ -234,7 +257,7 @@ function renderTableCell(rawCell: string, headerText?: string): React.ReactNode 
       <span
         data-verdict-tone={verdict.tone}
         className={cn(
-          "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+          "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.6875rem] font-semibold",
           style.pill,
         )}
       >
@@ -276,13 +299,16 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
       elements.push(
         <div
           key={`${keyPrefix}-tbl-${i}`}
-          className="my-2.5 max-w-full overflow-x-auto rounded-lg border border-border/80 bg-deep/50"
+          tabIndex={0}
+          role="region"
+          aria-label="Markdown table"
+          className="my-2.5 max-w-full overflow-x-auto rounded-lg border border-border/80 bg-deep/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="border-b border-border bg-bar/75 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <thead className="border-b border-border bg-bar/75 text-[0.65625rem] font-semibold uppercase tracking-wide text-muted-foreground">
               <tr>
                 {headers.map((h, hi) => (
-                  <th key={hi} className="whitespace-nowrap px-3 py-2">
+                  <th key={hi} scope="col" className="whitespace-nowrap px-3 py-2">
                     {renderInlineSegments(h)}
                   </th>
                 ))}
@@ -292,7 +318,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
               {rows.map((row, ri) => (
                 <tr key={ri} className="transition-colors hover:bg-accent/20">
                   {headers.map((header, ci) => (
-                    <td key={ci} className="px-3 py-2 align-middle text-foreground">
+                    <td key={ci} className="break-words px-3 py-2 align-middle text-foreground">
                       {renderTableCell(row[ci] ?? "", header)}
                     </td>
                   ))}
@@ -315,7 +341,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
     // Headings
     if (trimmed.startsWith("### ")) {
       elements.push(
-        <h4 key={`${keyPrefix}-h3-${i}`} className="pt-1.5 text-[12.5px] font-bold text-bright">
+        <h4 key={`${keyPrefix}-h3-${i}`} className="pt-1.5 text-[0.78125rem] font-bold text-bright">
           {renderInlineSegments(trimmed.slice(4))}
         </h4>,
       );
@@ -324,7 +350,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
     }
     if (trimmed.startsWith("## ")) {
       elements.push(
-        <h3 key={`${keyPrefix}-h2-${i}`} className="pt-2 text-[13.5px] font-bold text-bright">
+        <h3 key={`${keyPrefix}-h2-${i}`} className="pt-2 text-[0.84375rem] font-bold text-bright">
           {renderInlineSegments(trimmed.slice(3))}
         </h3>,
       );
@@ -333,7 +359,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
     }
     if (trimmed.startsWith("# ")) {
       elements.push(
-        <h2 key={`${keyPrefix}-h1-${i}`} className="pt-2 text-[15px] font-bold text-bright">
+        <h2 key={`${keyPrefix}-h1-${i}`} className="pt-2 text-[0.9375rem] font-bold text-bright">
           {renderInlineSegments(trimmed.slice(2))}
         </h2>,
       );
@@ -416,7 +442,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
   }
 
   return (
-    <div key={keyPrefix} className="space-y-1.5 text-[13px] leading-relaxed text-foreground">
+    <div key={keyPrefix} className="space-y-1.5 text-[0.8125rem] leading-relaxed text-foreground">
       {elements}
     </div>
   );
@@ -424,7 +450,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
 
 export const ChatMarkdown = memo(function ChatMarkdown({ content }: { content: string }) {
   const nodes: React.ReactNode[] = [];
-  const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  const fenceRegex = /```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let blockIdx = 0;

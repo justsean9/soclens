@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, MessageSquarePlus, Send, Sparkles, Ticket } from "lucide-react";
 import { SendNotificationModal } from "../../components/dispatch/SendNotificationModal";
 import { Badge } from "../../components/ui/badge";
@@ -44,6 +44,10 @@ export function QueueActionDock({
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [lastOutcome, setLastOutcome] = useState("");
 
+  useEffect(() => {
+    setLastOutcome("");
+  }, [alert.id]);
+
   const enabledSet = useMemo(
     () => resolveEnabledIntegrationSet(enabledIntegrations, settings),
     [enabledIntegrations, settings],
@@ -65,7 +69,7 @@ export function QueueActionDock({
   return (
     <div
       data-testid="sticky-closeout-footer"
-      className="shrink-0 border-t border-border-strong bg-card/98 px-3.5 py-2 shadow-[0_-6px_20px_rgba(0,0,0,0.16)] backdrop-blur-sm"
+      className="shrink-0 border-t border-border-strong bg-card/95 px-3.5 py-2 shadow-[0_-6px_20px_rgba(0,0,0,0.16)] backdrop-blur-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -124,7 +128,7 @@ export function QueueActionDock({
               >
                 <Ticket className="h-3.5 w-3.5 text-ok-bright" />
                 <span>Escalate &amp; Close</span>
-                <Badge variant="meta" className="ml-0.5 px-1 py-0 font-mono text-[9px]">
+                <Badge variant="meta" className="ml-0.5 px-1 py-0 font-mono text-[0.5625rem]">
                   {ticketingLabel}
                 </Badge>
               </Button>
@@ -148,21 +152,21 @@ export function QueueActionDock({
       </div>
 
       {(isClosed || lastOutcome) && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.65625rem]">
           {isClosed && (
             <>
-              <Badge variant="ok" className="text-[10px]" data-testid="closed-status-badge">
+              <Badge variant="ok" className="text-[0.625rem]" data-testid="closed-status-badge">
                 {statusDisplayLabel}
               </Badge>
               {alert.disposition && (
-                <Badge variant="secondary" className="text-[10px]" data-testid="closed-disposition-badge">
+                <Badge variant="secondary" className="text-[0.625rem]" data-testid="closed-disposition-badge">
                   {dispositionDisplayLabel}
                 </Badge>
               )}
             </>
           )}
           {lastOutcome && (
-            <Badge variant="ok" className="max-w-full truncate text-[10px]">
+            <Badge variant="ok" className="max-w-full truncate text-[0.625rem]">
               {lastOutcome}
             </Badge>
           )}

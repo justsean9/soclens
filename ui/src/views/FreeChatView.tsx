@@ -119,6 +119,9 @@ export function FreeChatView({
   const [activePersona, setActivePersona] = useState<Persona | null>(
     () => (savedChatRef.current.activePersonaId ? personas.find((p) => p.id === savedChatRef.current.activePersonaId) ?? null : null),
   );
+  const personaRestoredRef = useRef(Boolean(savedChatRef.current.activePersonaId && personas.some((p) => p.id === savedChatRef.current.activePersonaId)));
+  const tileModel = model === AUTO_SENTINEL ? "" : model;
+  const tileEffort = reasoningEffort === AUTO_SENTINEL ? "" : reasoningEffort;
   const activeThread = channels.find((c) => c.id === activeThreadId) ?? channels[0];
   const activeChannelKey = activeThread ? paneKey("channel", activeThread.id, "default") : "";
   const [draft, setDraft] = useState(() => getChatDraft(activeChannelKey));
@@ -245,9 +248,11 @@ export function FreeChatView({
     }
   }, [settings.llm_provider]);
   useEffect(() => {
+    if (personaRestoredRef.current) return;
     if (!activePersona && savedChatRef.current.activePersonaId && personas.length > 0) {
       const found = personas.find((p) => p.id === savedChatRef.current.activePersonaId);
       if (found) setActivePersona(found);
+      personaRestoredRef.current = true;
     }
   }, [personas, activePersona]);
   useEffect(() => { setDraft(getChatDraft(activeChannelKey)); }, [activeChannelKey]);
@@ -277,7 +282,8 @@ export function FreeChatView({
     undefined;
 
   function buildSendOptions(cfg: ChatToolConfig = activeToolConfig): ChatSendOptions {
-    const resolvedModel = model === AUTO_SENTINEL || !model ? undefined : model;
+    const resolvedModel =
+      !model || model === AUTO_SENTINEL || model === "default" ? undefined : model;
     return {
       providerOverride: provider || undefined,
       modelOverride: resolvedModel,
@@ -357,9 +363,10 @@ export function FreeChatView({
   const composerFooterLeft = (
     <div className="flex items-center gap-1.5">
       <ChatModelPopover
+        align="left"
         provider={provider}
-        model={model === AUTO_SENTINEL ? "" : model}
-        reasoningEffort={reasoningEffort === AUTO_SENTINEL ? "auto" : reasoningEffort}
+        model={tileModel}
+        reasoningEffort={tileEffort || "auto"}
         catalog={modelsCatalog}
         loading={probingModels}
         onProviderChange={(nextProv) => { setProvider(nextProv); setModel(AUTO_SENTINEL); }}
@@ -521,6 +528,8 @@ export function FreeChatView({
                   stepsExpanded={stepsExpanded}
                   killSwitchEngaged={killSwitchEngaged}
                   defaultProvider={provider}
+                  defaultModel={tileModel}
+                  defaultReasoningEffort={tileEffort}
                   personas={personas}
                   chatSkills={chatSkills}
                   activeRuns={activeRuns}
@@ -596,6 +605,8 @@ export function FreeChatView({
               stepsExpanded={stepsExpanded}
               killSwitchEngaged={killSwitchEngaged}
               defaultProvider={provider}
+              defaultModel={tileModel}
+              defaultReasoningEffort={tileEffort}
               personas={personas}
               chatSkills={chatSkills}
               activeRuns={activeRuns}

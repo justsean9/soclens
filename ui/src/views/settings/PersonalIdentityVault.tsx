@@ -256,7 +256,7 @@ export function ProfileIdentityPanel({
           </p>
         </div>
         {isDirty && (
-          <Badge variant="warn" className="text-[10px]">
+          <Badge variant="warn" className="text-[0.625rem]">
             Unsaved changes
           </Badge>
         )}
@@ -281,7 +281,7 @@ export function ProfileIdentityPanel({
             }}
             placeholder="Blank = OS / DB auto-detect"
           />
-          <p className="text-[11px] text-dim">Used for audit trails and queue assignment.</p>
+          <p className="text-[0.6875rem] text-dim">Used for audit trails and queue assignment.</p>
         </div>
 
         <div className="space-y-1">
@@ -308,7 +308,7 @@ export function ProfileIdentityPanel({
             }}
             placeholder="analyst@example.com"
           />
-          <p className="text-[11px] text-dim">
+          <p className="text-[0.6875rem] text-dim">
             Used to auto-match your account in DFIR-IRIS &amp; OpenCTI when no override is set.
           </p>
         </div>
@@ -454,6 +454,7 @@ export function PersonalVaultPanel({
       setS1Token("");
       setSplunkToken("");
       setRfToken("");
+      setVaultPassphrase("");
       if (onBootstrapUpdated) onBootstrapUpdated(next);
       else await onSettingsUpdated();
       const okMsg = "Personal credentials encrypted and stored in local vault.";
@@ -509,7 +510,7 @@ export function PersonalVaultPanel({
                 <div className="flex items-center justify-between gap-1">
                   <label className="text-xs font-semibold text-bright">{label}</label>
                   {spec && (
-                    <Badge variant={describeSettingSource(spec).variant} className="text-[9.5px]">
+                    <Badge variant={describeSettingSource(spec).variant} className="text-[0.59375rem]">
                       {describeSettingSource(spec).label}
                     </Badge>
                   )}
@@ -536,6 +537,7 @@ export function PersonalVaultPanel({
             </label>
             <Input
               type={showSecrets ? "text" : "password"}
+              autoComplete="new-password"
               value={vaultPassphrase}
               onChange={(e) => {
                 setVaultPassphrase(e.target.value);
@@ -556,7 +558,7 @@ export function PersonalVaultPanel({
             <strong className="text-xs text-bright">
               Hydrated User Credentials ({userCredentials.length})
             </strong>
-            <Badge variant="cyan" className="text-[10px]">
+            <Badge variant="cyan" className="text-[0.625rem]">
               Session Ready
             </Badge>
           </div>
@@ -564,11 +566,11 @@ export function PersonalVaultPanel({
             {userCredentials.map((cred) => (
               <div
                 key={`${cred.service}-${cred.instance_id}-${cred.username}`}
-                className="rounded-md bg-surface p-2.5 text-[11px]"
+                className="rounded-md bg-surface p-2.5 text-[0.6875rem]"
               >
                 <div className="flex items-center justify-between gap-1">
                   <strong className="font-mono text-bright">{cred.service}</strong>
-                  <Badge variant={cred.has_secret ? "ok" : "secondary"} className="text-[9.5px]">
+                  <Badge variant={cred.has_secret ? "ok" : "secondary"} className="text-[0.59375rem]">
                     {cred.has_secret ? "Stored" : "No Secret"}
                   </Badge>
                 </div>

@@ -93,13 +93,13 @@ export function MitreAttackHeatmapPanel({
             <span className="text-xs font-semibold text-bright">
               MITRE ATT&amp;CK® Enterprise Coverage &amp; Activity Heatmap
             </span>
-            <Badge variant="cyan" className="text-[10px]">
+            <Badge variant="cyan" className="text-[0.625rem]">
               Observed: {heatmap.observedCount}
             </Badge>
-            <Badge variant="ok" className="text-[10px]">
+            <Badge variant="ok" className="text-[0.625rem]">
               Sigma Covered: {heatmap.sigmaCoveredCount}
             </Badge>
-            <Badge variant={heatmap.activeGapCount > 0 ? "destructive" : "meta"} className="text-[10px]">
+            <Badge variant={heatmap.activeGapCount > 0 ? "destructive" : "meta"} className="text-[0.625rem]">
               Active Gaps: {heatmap.activeGapCount}
             </Badge>
           </div>
@@ -131,7 +131,7 @@ export function MitreAttackHeatmapPanel({
             <div key={col.id} className="min-w-0 space-y-1.5">
               <div
                 title={col.name}
-                className="truncate rounded bg-bar px-1.5 py-1 text-center text-[10px] font-bold uppercase tracking-tight text-bright"
+                className="truncate rounded bg-bar px-1.5 py-1 text-center text-[0.625rem] font-bold uppercase tracking-tight text-bright"
               >
                 {col.name}
               </div>
@@ -156,14 +156,14 @@ export function MitreAttackHeatmapPanel({
                           isSelected ? "ring-2 ring-accent-brand" : ""
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1 font-mono text-[9.5px]">
+                        <div className="flex items-center justify-between gap-1 font-mono text-[0.59375rem]">
                           <span>{t.id}</span>
                           <span>
                             {cell.alertHits.length > 0 ? `${cell.alertHits.length}A` : ""}
                             {cell.sigmaRules.length > 0 ? ` ${cell.sigmaRules.length}S` : ""}
                           </span>
                         </div>
-                        <div className="truncate text-[10px]">{t.name}</div>
+                        <div className="truncate text-[0.625rem]">{t.name}</div>
                       </button>
                     );
                   })}
@@ -177,17 +177,17 @@ export function MitreAttackHeatmapPanel({
         <Card className="space-y-2 p-3.5" data-testid="mitre-technique-inspector">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Badge variant="cyan" className="font-mono text-[10px]">
+              <Badge variant="cyan" className="font-mono text-[0.625rem]">
                 {selectedCell.technique.id}
               </Badge>
               <strong className="text-xs text-bright">{selectedCell.technique.name}</strong>
               {selectedCell.isGap ? (
-                <Badge variant="destructive" className="text-[10px]">
+                <Badge variant="destructive" className="text-[0.625rem]">
                   <AlertTriangle className="mr-1 h-3 w-3" />
                   Active Detection Gap (No Sigma Rule)
                 </Badge>
               ) : selectedCell.sigmaRules.length > 0 ? (
-                <Badge variant="ok" className="text-[10px]">
+                <Badge variant="ok" className="text-[0.625rem]">
                   <ShieldCheck className="mr-1 h-3 w-3" />
                   Covered by {selectedCell.sigmaRules.length} Sigma Rule(s)
                 </Badge>
@@ -216,14 +216,14 @@ export function MitreAttackHeatmapPanel({
                 Matching Queue Alerts ({selectedCell.alertHits.length})
               </div>
               {selectedCell.alertHits.length === 0 ? (
-                <div className="text-[11px] text-dim">No active alerts observed.</div>
+                <div className="text-[0.6875rem] text-dim">No active alerts observed.</div>
               ) : (
                 selectedCell.alertHits.slice(0, 6).map((a) => (
                   <button
                     key={a.id}
                     type="button"
                     onClick={() => onOpenAlert?.(a.id)}
-                    className="block w-full truncate rounded border border-border/40 bg-deep px-2 py-1 text-left text-[11px] hover:bg-hover"
+                    className="block w-full truncate rounded border border-border/40 bg-deep px-2 py-1 text-left text-[0.6875rem] hover:bg-hover"
                   >
                     [{a.severity}] {a.title}
                   </button>
@@ -235,12 +235,12 @@ export function MitreAttackHeatmapPanel({
                 Matching Sigma Rules ({selectedCell.sigmaRules.length})
               </div>
               {selectedCell.sigmaRules.length === 0 ? (
-                <div className="text-[11px] text-dim">No local Sigma rules mapped.</div>
+                <div className="text-[0.6875rem] text-dim">No local Sigma rules mapped.</div>
               ) : (
                 selectedCell.sigmaRules.slice(0, 6).map((r) => (
                   <div
                     key={r.id}
-                    className="truncate rounded border border-border/40 bg-deep px-2 py-1 text-[11px]"
+                    className="truncate rounded border border-border/40 bg-deep px-2 py-1 text-[0.6875rem]"
                   >
                     {r.title}
                   </div>

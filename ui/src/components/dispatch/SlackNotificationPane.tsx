@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bot, Hash, Lock, RefreshCw, Webhook } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -62,19 +62,28 @@ export function SlackNotificationPane({
 }: SlackNotificationPaneProps) {
   const [channels, setChannels] = useState<SlackChannelInfo[]>([]);
   const [loadingChannels, setLoadingChannels] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function fetchChannels() {
     if (!hasBot) return;
     setLoadingChannels(true);
     try {
       const res = await soclensApi.listSlackChannels();
+      if (!mountedRef.current) return;
       const list = Array.isArray(res?.channels) ? res.channels : [];
       setChannels(list);
       if (list.length > 0 && !channelId) onChangeChannelId(list[0].id);
     } catch {
       /* handled by parent */
     } finally {
-      setLoadingChannels(false);
+      if (mountedRef.current) setLoadingChannels(false);
     }
   }
 
@@ -91,19 +100,19 @@ export function SlackNotificationPane({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {hasWebhook && (
-            <Badge variant={dispatchMode === "webhook" ? "ok" : "secondary"} className="text-[10px]">
+            <Badge variant={dispatchMode === "webhook" ? "ok" : "secondary"} className="text-[0.625rem]">
               <Webhook className="mr-1 h-3 w-3" />
               Incoming Webhook {defaultMode === "incoming_webhook" ? "(Default)" : ""}
             </Badge>
           )}
           {hasBot && (
-            <Badge variant={dispatchMode !== "webhook" ? "cyan" : "secondary"} className="text-[10px]">
+            <Badge variant={dispatchMode !== "webhook" ? "cyan" : "secondary"} className="text-[0.625rem]">
               <Bot className="mr-1 h-3 w-3" />
               Slack Bot API {defaultMode === "bot_api" ? "(Default)" : "(Alt)"}
             </Badge>
           )}
           {!hasWebhook && !hasBot && (
-            <Badge variant="meta" className="text-[10px]">
+            <Badge variant="meta" className="text-[0.625rem]">
               Webhook / Bot (Configure in Settings)
             </Badge>
           )}
@@ -115,6 +124,7 @@ export function SlackNotificationPane({
               <Button
                 type="button"
                 size="xs"
+                aria-pressed={dispatchMode === "webhook"}
                 variant={dispatchMode === "webhook" ? "default" : "outline"}
                 onClick={() => onChangeDispatchMode("webhook")}
               >
@@ -127,6 +137,7 @@ export function SlackNotificationPane({
                 <Button
                   type="button"
                   size="xs"
+                  aria-pressed={dispatchMode === "bot_post"}
                   variant={dispatchMode === "bot_post" ? "default" : "outline"}
                   onClick={() => onChangeDispatchMode("bot_post")}
                 >
@@ -136,6 +147,7 @@ export function SlackNotificationPane({
                 <Button
                   type="button"
                   size="xs"
+                  aria-pressed={dispatchMode === "bot_war_room"}
                   variant={dispatchMode === "bot_war_room" ? "default" : "outline"}
                   onClick={() => onChangeDispatchMode("bot_war_room")}
                 >
@@ -149,8 +161,8 @@ export function SlackNotificationPane({
       </div>
 
       {dispatchMode === "webhook" && (
-        <label className="block space-y-1 text-xs">
-          <span className="font-medium text-muted-foreground">Webhook Target Profile</span>
+        <div className="space-y-1 text-xs">
+          <span className="block font-medium text-muted-foreground">Webhook Target Profile</span>
           <Select
             value={selectedTargetId || "__default__"}
             onValueChange={(v) => onSelectTargetId(v === "__default__" ? "" : v)}
@@ -170,7 +182,7 @@ export function SlackNotificationPane({
               )}
             </SelectContent>
           </Select>
-        </label>
+        </div>
       )}
 
       {dispatchMode === "bot_post" && hasBot && (
@@ -201,6 +213,7 @@ export function SlackNotificationPane({
             type="button"
             size="sm"
             variant="outline"
+            aria-label="Refresh Slack channels"
             disabled={loadingChannels}
             onClick={() => void fetchChannels()}
             title="Refresh Slack channels"
@@ -242,7 +255,7 @@ export function SlackNotificationPane({
               onChange={(e) => onChangeWarRoomTopic(e.target.value)}
             />
           </label>
-          <label className="flex cursor-pointer items-start gap-2 rounded border border-warn/50 bg-warn-bg/30 p-2 text-[11px] text-warn-bright">
+          <label className="flex cursor-pointer items-start gap-2 rounded border border-warn/50 bg-warn-bg/30 p-2 text-[0.6875rem] text-warn-bright">
             <Checkbox
               checked={confirmWarRoom}
               onChange={(e) => onChangeConfirmWarRoom(e.target.checked)}

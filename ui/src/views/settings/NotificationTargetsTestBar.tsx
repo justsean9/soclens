@@ -81,13 +81,13 @@ export function NotificationTargetsTestBar({ platform }: NotificationTargetsTest
                         : "Incoming Webhook"
                     : t.delivery_mode;
                 return (
-                  <Badge key={`${t.id}-${t.name}`} variant={t.configured ? "ok" : "meta"} className="text-[10px]">
+                  <Badge key={`${t.id}-${t.name}`} variant={t.configured ? "ok" : "meta"} className="text-[0.625rem]">
                     {t.name || t.id} ({modeLabel})
                   </Badge>
                 );
               })
             : xmRecipients.slice(0, 4).map((r) => (
-                <Badge key={r.id} variant="cyan" className="text-[10px]">
+                <Badge key={r.id} variant="cyan" className="text-[0.625rem]">
                   {r.target_name}
                 </Badge>
               ))}

@@ -48,7 +48,7 @@
   border: 1px solid #404040;
 }
 
-[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]),
+[data-theme="retro-win98"] button:not(.sl-nav-tab):not([role="switch"]):not([role="menuitem"]),
 [data-theme="retro-win98"] .sl-card,
 [data-theme="retro-win98"] .theme-preview-frame {
   border-top: 2px solid #ffffff;
@@ -75,13 +75,96 @@
   color: #ffffff;
 }
 
-[data-theme="retro-win98"] .sl-btn-danger {
+[data-theme="retro-win98"] .sl-btn-danger,
+[data-theme="retro-win98"] .sl-topbar .sl-btn-danger {
   background: #a80000;
   color: #ffffff;
   border-top: 2px solid #ffffff;
   border-left: 2px solid #ffffff;
   border-right: 2px solid #404040;
   border-bottom: 2px solid #404040;
+}
+
+[data-theme="retro-win98"] .sl-badge-meta {
+  background: #e4e2dc;
+  color: #222222;
+  border-color: #808080;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-badge-meta {
+  background: #d4d0c8;
+  color: #000000;
+  border: 1px solid #404040;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] .sl-topbar .sl-kill-switch-badge {
+  background: #a80000;
+  color: #ffffff;
+  border: 1px solid #404040;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"] {
+  background: transparent;
+  color: #000000;
+  border: 0;
+  border-radius: 0;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover {
+  background: #000080;
+  color: #ffffff;
+}
+
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover svg,
+[data-theme="retro-win98"] [role="menu"] button[role="menuitem"]:hover kbd {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.7);
+  background: transparent;
+}
+
+[data-theme="retro-win98"] .sl-statusbar {
+  background: #d4d0c8;
+  color: #111111;
+  border-top: 1px solid #808080;
+  box-shadow: inset 0 1px 0 #ffffff;
+  padding: 0 6px;
+  gap: 4px;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .sl-status-pane,
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane {
+  background: #d4d0c8;
+  border-top: 1px solid #808080;
+  border-left: 1px solid #808080;
+  border-right: 1px solid #ffffff;
+  border-bottom: 1px solid #ffffff;
+  border-radius: 0;
+  padding: 0 6px;
+  height: 20px;
+  line-height: 18px;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-warn-bright {
+  color: #7c3f00;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-ok-bright {
+  color: #005c1f;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane.text-cyan-bright {
+  color: #003d3d;
+}
+
+[data-theme="retro-win98"] .sl-statusbar button.sl-status-pane:hover {
+  background: #e4e1da;
+}
+
+[data-theme="retro-win98"] .sl-statusbar .sl-status-divider {
+  display: none;
 }
 
 [data-theme="retro-win98"] input:not([type="checkbox"]),
@@ -323,6 +406,20 @@
 }
 
 /* Modern Light-Mode Contrast, Checkbox & Surface Elevation */
+[data-theme-mode="light"] {
+  --json-key: #0550ae;
+  --json-string: #116329;
+  --json-number: #953800;
+  --json-boolean: #6639ba;
+  --json-null: #57606a;
+  --json-punct: #6e7781;
+}
+
+[data-theme-mode="light"]:not([data-theme="retro-win98"]) .sl-statusbar {
+  background: var(--bg-header);
+  border-top-color: var(--border);
+}
+
 [data-theme-mode="light"] input:not([type="checkbox"]),
 [data-theme-mode="light"] textarea,
 [data-theme-mode="light"] select,
@@ -396,19 +493,21 @@
   border-color: var(--border-strong) !important;
 }
 
-[data-theme-effect="crt"] body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 9999;
-  background: repeating-linear-gradient(
-    0deg,
-    rgba(0, 0, 0, 0.08) 0px,
-    rgba(0, 0, 0, 0.08) 1px,
-    transparent 1px,
-    transparent 3px
-  );
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  [data-theme-effect="crt"] body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9999;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.08) 0px,
+      rgba(0, 0, 0, 0.08) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+  }
 }
 
 .sl-card {

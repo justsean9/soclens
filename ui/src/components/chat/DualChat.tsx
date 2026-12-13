@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { DEFAULT_CHAT_SKILLS, detectActiveTrigger } from "../../lib/chatSkills";
+import { copyTextSafely } from "../../lib/clipboard";
+import { isImeComposing } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useVirtualList } from "../ui/VirtualList";
@@ -66,24 +68,28 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
     <Card className="mt-2.5 border-border-strong bg-bar/80 p-2.5">
       <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-[11.5px] text-cyan-bright">
+          <strong className="text-[0.71875rem] text-cyan-bright">
             Sigma Conversion • {card.title} ({card.pipeline})
           </strong>
           <div className="flex items-center gap-1.5">
             <TabsList className="h-7 p-0.5">
               {(["spl", "cim", "stanza", "s1ql"] as const).map((k) => (
-                <TabsTrigger key={k} value={k} className="px-2 py-0.5 text-[10.5px] uppercase">
+                <TabsTrigger key={k} value={k} className="px-2 py-0.5 text-[0.65625rem] uppercase">
                   {k === "stanza" ? "STANZA" : k}
                 </TabsTrigger>
               ))}
             </TabsList>
             <Button
+              type="button"
               variant="cyan"
               size="xs"
               onClick={() => {
-                void navigator.clipboard?.writeText(map[tab]);
-                setCopied(true);
-                scheduleTimeout(() => setCopied(false), 1200);
+                void copyTextSafely(map[tab]).then((ok) => {
+                  if (ok) {
+                    setCopied(true);
+                    scheduleTimeout(() => setCopied(false), 1200);
+                  }
+                });
               }}
             >
               {copied ? "Copied" : "Copy"}
@@ -92,7 +98,7 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
         </div>
         {(["spl", "cim", "stanza", "s1ql"] as const).map((key) => (
           <TabsContent key={key} value={key} className="mt-2">
-            <pre className="overflow-x-auto rounded border border-border bg-deep p-2 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto rounded border border-border bg-deep p-2 font-mono text-[0.6875rem] text-foreground">
               {map[key]}
             </pre>
           </TabsContent>
@@ -113,6 +119,15 @@ function UnifiedTraceAccordion({
   defaultOpen: boolean;
   isStreaming?: boolean;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const userToggledRef = useRef(false);
+
+  useEffect(() => {
+    if (!userToggledRef.current) {
+      setOpen(defaultOpen);
+    }
+  }, [defaultOpen]);
+
   if (thinking.length === 0 && tools.length === 0) return null;
 
   const parts: string[] = [];
@@ -121,12 +136,19 @@ function UnifiedTraceAccordion({
 
   return (
     <details
-      open={defaultOpen}
-      className="group/trace mb-2 rounded-lg border border-border/70 bg-deep/75 px-2.5 py-1.5 text-[11px]"
+      open={open}
+      onToggle={(e) => {
+        const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+        if (nextOpen !== open) {
+          userToggledRef.current = true;
+          setOpen(nextOpen);
+        }
+      }}
+      className="group/trace mb-2 rounded-lg border border-border/70 bg-deep/75 px-2.5 py-1.5 text-[0.6875rem]"
     >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground hover:text-bright">
-        <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/trace:rotate-90" />
-        <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" />
+        <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/trace:rotate-90" aria-hidden="true" />
+        <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" aria-hidden="true" />
         <span>{parts.join(" · ")}</span>
       </summary>
       <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
@@ -143,7 +165,7 @@ function UnifiedTraceAccordion({
               <Badge
                 key={i}
                 variant={tc.status === "error" || tc.status === "blocked" ? "destructive" : "secondary"}
-                className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                className="max-w-full whitespace-normal break-all font-mono text-[0.625rem]"
               >
                 {tc.tool_name}: {tc.summary} ({tc.duration_ms}ms)
               </Badge>
@@ -470,7 +492,7 @@ export function ChatTimeline({
                 key={`${st.analyst}-${st.sub_id}`}
                 className="min-w-0 max-w-full rounded-r-lg border-l-2 border-cyan/60 pl-3.5"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate font-semibold text-cyan-bright">
                       Live Stream ({st.analyst})
@@ -479,12 +501,13 @@ export function ChatTimeline({
                   </div>
                   {runId && onStopRun && (
                     <Button
+                      type="button"
                       variant="destructive"
                       size="xs"
                       className="sl-btn-danger min-h-[24px] shrink-0"
-                      onClick={() => void onStopRun(runId)}
+                      onClick={() => void Promise.resolve(onStopRun(runId)).catch(() => {})}
                     >
-                      <Square className="h-2.5 w-2.5 fill-current" />
+                      <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                       Stop
                     </Button>
                   )}
@@ -505,7 +528,7 @@ export function ChatTimeline({
           })}
 
           {typers.length > 0 && (
-            <div className="text-[11px] italic text-muted-foreground">
+            <div className="text-[0.6875rem] italic text-muted-foreground">
               {typers.map((t) => t.analyst).join(", ")} typing...
             </div>
           )}
@@ -513,12 +536,12 @@ export function ChatTimeline({
           {inlineError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/25 p-3 text-xs text-rose-200"
+              className="flex items-start gap-2 rounded-xl border border-destructive/45 bg-destructive-bg p-3 text-xs text-destructive-bright"
             >
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive-bright" aria-hidden="true" />
               <div className="min-w-0 flex-1 break-words">
-                <div className="font-semibold text-rose-300">Chat Request Failed</div>
-                <div className="mt-0.5 text-[11px]">{inlineError}</div>
+                <div className="font-semibold text-destructive-bright">Chat Request Failed</div>
+                <div className="mt-0.5 text-[0.6875rem]">{inlineError}</div>
               </div>
             </div>
           )}
@@ -535,7 +558,7 @@ export function ChatTimeline({
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-strong bg-card/95 px-3 py-1 text-[11px] font-medium text-bright shadow-lg backdrop-blur hover:border-accent-brand"
+          className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-strong bg-card/95 px-3 py-1 text-[0.6875rem] font-medium text-bright shadow-lg backdrop-blur hover:border-accent-brand"
         >
           <ArrowDown className="h-3 w-3 text-accent-bright" />
           Jump to latest
@@ -733,19 +756,19 @@ export function ChatComposer({
           onClose={() => setMenuDismissed(true)}
         />
 
-        <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80">
+        <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80 focus-within:ring-2 focus-within:ring-ring/40">
           {activePersona && (
-            <div className="flex items-center gap-1.5 border-b border-border/60 px-3 py-1.5 text-[11px]">
+            <div className="flex items-center gap-1.5 border-b border-border/60 px-3 py-1.5 text-[0.6875rem]">
               <span className="text-dim">Persona:</span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent-brand/40 bg-accent-active/50 px-2 py-0.5 font-mono text-[10.5px] text-accent-bright">
+              <span className="inline-flex items-center gap-1 rounded-full border border-accent-brand/40 bg-accent-active/50 px-2 py-0.5 font-mono text-[0.65625rem] text-accent-bright">
                 @{activePersona.handle}
                 <button
                   type="button"
                   aria-label="Clear active persona"
                   onClick={() => onSelectPersona?.(null)}
-                  className="ml-0.5 hover:text-bright"
+                  className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-accent hover:text-bright"
                 >
-                  <X className="h-2.5 w-2.5" />
+                  <X className="h-3 w-3" aria-hidden="true" />
                 </button>
               </span>
             </div>
@@ -753,6 +776,10 @@ export function ChatComposer({
 
           <textarea
             ref={textareaRef}
+            aria-label="Message composer"
+            role="combobox"
+            aria-expanded={menuOpen}
+            aria-autocomplete="list"
             rows={1}
             value={text}
             disabled={disabled}
@@ -760,6 +787,7 @@ export function ChatComposer({
             onChange={(e) => updateText(e.target.value, e.target.selectionStart ?? e.target.value.length)}
             onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (menuOpen && menuItems.count > 0) {
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
@@ -795,7 +823,7 @@ export function ChatComposer({
             }}
             className={cn(
               "w-full resize-none bg-transparent text-foreground placeholder:text-dim focus:outline-none",
-              compact ? "min-h-[38px] px-3 pt-2 text-xs" : "min-h-[44px] px-3.5 pt-2.5 text-[13px]",
+              compact ? "min-h-[38px] px-3 pt-2 text-xs" : "min-h-[44px] px-3.5 pt-2.5 text-[0.8125rem]",
             )}
           />
 
@@ -803,19 +831,21 @@ export function ChatComposer({
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <button
                 type="button"
+                disabled={disabled}
                 aria-label="Insert slash skill"
                 onClick={() => insertTriggerPrefix("/")}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-40"
               >
-                <Slash className="h-3.5 w-3.5" />
+                <Slash className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"
+                disabled={disabled}
                 aria-label="Mention persona"
                 onClick={() => insertTriggerPrefix("@")}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-40"
               >
-                <AtSign className="h-3.5 w-3.5" />
+                <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               {footerLeft}
             </div>
@@ -828,20 +858,21 @@ export function ChatComposer({
                   variant="destructive"
                   size="xs"
                   className="sl-btn-danger min-h-[26px] shrink-0"
-                  onClick={() => void onStopRun(activeRunId)}
+                  onClick={() => void Promise.resolve(onStopRun(activeRunId)).catch(() => {})}
                 >
-                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                   Stop
                 </Button>
               )}
               <Button
                 type="button"
                 size="xs"
+                aria-label="Send"
                 className="sl-btn-primary min-h-[26px] shrink-0 rounded-lg px-2.5"
                 disabled={disabled || !text.trim()}
                 onClick={submit}
               >
-                <Send className="h-3 w-3" />
+                <Send className="h-3 w-3" aria-hidden="true" />
                 {!compact && <span>Send</span>}
               </Button>
             </div>

@@ -30,7 +30,7 @@ function renderCleanInlineText(raw: string): ReactNode[] {
       return <strong key={idx} className="font-semibold text-bright">{tok.slice(2, -2)}</strong>;
     }
     if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
-      return <code key={idx} className="rounded border border-border bg-deep px-1 py-0.5 font-mono text-[11px] text-accent-soft">{tok.slice(1, -1)}</code>;
+      return <code key={idx} className="rounded border border-border bg-deep px-1 py-0.5 font-mono text-[0.6875rem] text-accent-soft">{tok.slice(1, -1)}</code>;
     }
     return <Fragment key={idx}>{tok.replace(/\*\*/g, "")}</Fragment>;
   });
@@ -94,13 +94,13 @@ export function AiTriageCloseoutCard({
           className="sl-card flex flex-wrap items-center justify-between gap-2 border-border/60 bg-surface/65 px-3 py-2"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-dim">
+            <span className="inline-flex items-center gap-1 text-[0.6875rem] font-bold uppercase tracking-wider text-dim">
               <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />AI Verdict
             </span>
-            <Badge variant="meta" className="font-mono text-[10px] tracking-wide">
+            <Badge variant="meta" className="font-mono text-[0.625rem] tracking-wide">
               {triage?.status === "triaging" || triaging ? "TRIAGING" : "UNTRIAGED"}
             </Badge>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] text-muted-foreground">
               Correlate evidence, check tenant SOC memory, and pre-draft a closeout note.
             </span>
           </div>
@@ -120,17 +120,17 @@ export function AiTriageCloseoutCard({
         <Card className={cn("sl-card overflow-hidden border p-3", vStyle.ring)}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-dim">
+              <span className="inline-flex items-center gap-1 text-[0.6875rem] font-bold uppercase tracking-wider text-dim">
                 <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />AI Verdict
               </span>
-              <Badge variant={vStyle.badge} className="font-mono text-[10.5px] tracking-wide">{vStyle.label}</Badge>
+              <Badge variant={vStyle.badge} className="font-mono text-[0.65625rem] tracking-wide">{vStyle.label}</Badge>
               <div className="flex items-center gap-1.5" title={`AI confidence: ${confidence}%`}>
                 <div className="h-1.5 w-20 overflow-hidden rounded-full bg-deep/90">
                   <div className={cn("h-full rounded-full transition-all", vStyle.bar)} style={{ width: `${confidence}%` }} />
                 </div>
-                <span className="font-mono text-[11px] font-semibold text-bright">{confidence}%</span>
+                <span className="font-mono text-[0.6875rem] font-semibold text-bright">{confidence}%</span>
               </div>
-              {triage?.triaged_at && <span className="text-[10.5px] text-dim">{formatAgeShort(triage.triaged_at)}</span>}
+              {triage?.triaged_at && <span className="text-[0.65625rem] text-dim">{formatAgeShort(triage.triaged_at)}</span>}
             </div>
             <Button type="button" size="xs" variant="outline" disabled={triaging} onClick={() => void onRunAiTriage(true)} title="Re-run AI triage & refresh pre-drafted closeout (r)">
               <RefreshCw className={cn("h-3 w-3", triaging && "animate-spin")} />
@@ -147,7 +147,7 @@ export function AiTriageCloseoutCard({
           {reasoningSteps.length > 0 && (
             <div className="mt-2.5 border-t border-border/60 pt-2">
               <button type="button" aria-expanded={stepsExpanded} onClick={() => setStepsExpanded((v) => !v)}
-                className="flex w-full items-center justify-between text-left text-[11px] font-semibold text-muted-foreground transition-colors hover:text-bright">
+                className="flex w-full items-center justify-between text-left text-[0.6875rem] font-semibold text-muted-foreground transition-colors hover:text-bright">
                 <span className="inline-flex items-center gap-1.5">
                   {stepsExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                   AI Investigation Steps ({reasoningSteps.length})
@@ -157,7 +157,7 @@ export function AiTriageCloseoutCard({
               {stepsExpanded && (
                 <div className="mt-2 space-y-1.5">
                   {reasoningSteps.map((step, idx) => (
-                    <div key={`${step.label}-${idx}`} className="flex items-start gap-2 rounded border border-border/60 bg-deep/70 px-2.5 py-1.5 text-[11.5px]">
+                    <div key={`${step.label}-${idx}`} className="flex items-start gap-2 rounded border border-border/60 bg-deep/70 px-2.5 py-1.5 text-[0.71875rem]">
                       <StepIcon outcome={step.outcome} />
                       <div className="min-w-0 flex-1">
                         <span className="font-semibold text-bright">{step.label}: </span>
@@ -181,27 +181,27 @@ export function AiTriageCloseoutCard({
               type="button"
               aria-expanded={memoryExpanded}
               onClick={() => setMemoryExpanded((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[11px] font-bold text-cyan-bright hover:underline"
+              className="inline-flex items-center gap-1.5 text-[0.6875rem] font-bold text-cyan-bright hover:underline"
             >
               {memoryExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               <History className="h-3.5 w-3.5" />Tenant Memory &amp; Similar Alerts
             </button>
             <div className="flex items-center gap-1.5">
-              <Badge variant="outline" className="font-mono text-[10px]">tenant: {alert.tenant_id || "global"}</Badge>
-              {matchedMemoryCount > 0 && <Badge variant="cyan" className="text-[10px]">{matchedMemoryCount} SOC Memory Match{matchedMemoryCount === 1 ? "" : "es"}</Badge>}
+              <Badge variant="outline" className="font-mono text-[0.625rem]">tenant: {alert.tenant_id || "global"}</Badge>
+              {matchedMemoryCount > 0 && <Badge variant="cyan" className="text-[0.625rem]">{matchedMemoryCount} SOC Memory Match{matchedMemoryCount === 1 ? "" : "es"}</Badge>}
             </div>
           </div>
           {memoryExpanded && similarAlerts.length > 0 && (
             <div className="mt-2 space-y-1">
               {similarAlerts.slice(0, 3).map((sim) => (
                 <button key={sim.id} type="button" onClick={() => onSelectSimilarAlert?.(sim)}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[11px] transition-colors hover:border-cyan/60 hover:bg-hover">
+                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[0.6875rem] transition-colors hover:border-cyan/60 hover:bg-hover">
                   <span className="min-w-0 truncate font-medium text-foreground">
-                    <span className="mr-1.5 font-mono text-[10px] text-dim">{sim.external_id}</span>{sim.title}
+                    <span className="mr-1.5 font-mono text-[0.625rem] text-dim">{sim.external_id}</span>{sim.title}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
-                    <Badge variant="secondary" className="px-1.5 py-0 text-[9.5px]">{(sim.disposition_label || sim.disposition || sim.status_label || sim.status).replace(/_/g, " ")}</Badge>
-                    <span className="text-[10px] text-dim">{formatAgeShort(sim.occurred_at)}</span>
+                    <Badge variant="secondary" className="px-1.5 py-0 text-[0.59375rem]">{(sim.disposition_label || sim.disposition || sim.status_label || sim.status).replace(/_/g, " ")}</Badge>
+                    <span className="text-[0.625rem] text-dim">{formatAgeShort(sim.occurred_at)}</span>
                   </span>
                 </button>
               ))}
@@ -214,12 +214,12 @@ export function AiTriageCloseoutCard({
       <div data-testid="synced-notes-section" className="sl-card space-y-1.5 rounded-lg bg-surface/85 p-2.5 shadow-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-bright">
+            <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-semibold text-bright">
               <StickyNote className="h-3.5 w-3.5 text-cyan-bright" />Synced Notes &amp; Comments ({syncedNotes.length})
             </span>
             <Badge
               variant={hasUpstreamNotes ? "cyan" : "meta"}
-              className="px-1.5 py-0 text-[9.5px]"
+              className="px-1.5 py-0 text-[0.59375rem]"
               data-testid="notes-capability-badge"
             >
               {hasUpstreamNotes ? "Upstream Sync" : "Local Only (no upstream notes API)"}
@@ -247,24 +247,24 @@ export function AiTriageCloseoutCard({
           </div>
         </div>
         {syncedNotes.length === 0 ? (
-          <div className="text-[11px] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>
+          <div className="text-[0.6875rem] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>
         ) : (
           <div className="sl-scroll-thin max-h-72 space-y-1.5 overflow-y-auto pr-0.5">
             {syncedNotes.map((n, idx) => {
               const isLocal = isLocalAlertNote(n);
               return (
-              <div key={n.id || `${n.created_at}-${idx}`} className="rounded border border-border/60 bg-card/80 px-2.5 py-1.5 text-[11px]">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-dim">
+              <div key={n.id || `${n.created_at}-${idx}`} className="rounded border border-border/60 bg-card/80 px-2.5 py-1.5 text-[0.6875rem]">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[0.625rem] text-dim">
                   <span className="font-semibold text-foreground">{n.author || "analyst"}</span>
                   <span className="flex items-center gap-1.5">
                     <Badge
                       variant={isLocal ? "meta" : "ok"}
-                      className="px-1 py-0 text-[9px]"
+                      className="px-1 py-0 text-[0.5625rem]"
                       data-testid="note-sync-badge"
                     >
                       {isLocal ? "Local" : "Synced"}
                     </Badge>
-                    {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[9px]">{n.kind}</Badge>}
+                    {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[0.5625rem]">{n.kind}</Badge>}
                     <span title={n.created_at}>{formatAgeShort(n.created_at) || n.created_at}</span>
                   </span>
                 </div>

@@ -8,7 +8,7 @@ export function TabsList({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.List>) {
+}: React.ComponentPropsWithRef<typeof TabsPrimitive.List>) {
   return (
     <TabsPrimitive.List
       ref={ref}
@@ -26,7 +26,7 @@ export function TabsTrigger({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
+}: React.ComponentPropsWithRef<typeof TabsPrimitive.Trigger>) {
   return (
     <TabsPrimitive.Trigger
       ref={ref}
@@ -44,11 +44,14 @@ export function TabsContent({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.Content>) {
+}: React.ComponentPropsWithRef<typeof TabsPrimitive.Content>) {
   return (
     <TabsPrimitive.Content
       ref={ref}
-      className={cn("focus-visible:outline-none", className)}
+      className={cn(
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+        className,
+      )}
       {...props}
     />
   );

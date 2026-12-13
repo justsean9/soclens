@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Cloud, Loader2, RefreshCw } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -61,12 +61,19 @@ export function SalesforceCaseDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdMsg, setCreatedMsg] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open || !justOpened) return;
+    let cancelled = false;
     setSubject(defaultSubject);
     setDescription(defaultDescription);
     setPriority(defaultPriority || "High");
+    setAccountId("__none__");
+    setContactId("__none__");
+    setOwnerId("__none__");
     setConfirmed(false);
     setError(null);
     setCreatedMsg(null);
@@ -74,6 +81,7 @@ export function SalesforceCaseDialog({
     void ticketingApi
       .listSalesforceInstances()
       .then((list) => {
+        if (cancelled) return null;
         const enabled = list.filter((i) => i.enabled);
         setInstances(enabled);
         const firstId = enabled[0]?.id ?? "";
@@ -81,10 +89,34 @@ export function SalesforceCaseDialog({
         return ticketingApi.getSalesforceHydratedReferenceData(firstId || undefined);
       })
       .then((bundle) => {
-        if (bundle) setHydration(bundle);
+        if (!cancelled && bundle) setHydration(bundle);
       })
-      .catch((err) => setError(String(err)));
+      .catch((err) => {
+        if (!cancelled) setError(String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, defaultSubject, defaultDescription, defaultPriority]);
+
+  async function handleInstanceChange(nextId: string) {
+    setInstanceId(nextId);
+    setAccountId("__none__");
+    setContactId("__none__");
+    setOwnerId("__none__");
+    setHydrating(true);
+    setError(null);
+    try {
+      const bundle = await ticketingApi.getSalesforceHydratedReferenceData(
+        nextId === "primary" ? undefined : nextId || undefined,
+      );
+      if (bundle) setHydration(bundle);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setHydrating(false);
+    }
+  }
 
   async function handleRefreshHydration() {
     setHydrating(true);
@@ -135,12 +167,12 @@ export function SalesforceCaseDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl" data-testid="salesforce-case-dialog">
+      <DialogContent className="flex max-h-[90vh] max-w-2xl flex-col overflow-hidden" data-testid="salesforce-case-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Cloud className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
             <span>Create Salesforce Service Cloud Case</span>
-            <Badge variant="meta" className="font-mono text-[10px]">
+            <Badge variant="meta" className="font-mono text-[0.625rem]">
               Analyst-Confirmed
             </Badge>
           </DialogTitle>
@@ -150,11 +182,11 @@ export function SalesforceCaseDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 py-1">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto py-1 pr-1">
           <div className="flex flex-wrap items-end gap-2">
-            <label className="min-w-[180px] flex-1 space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Salesforce Instance</span>
-              <Select value={instanceId || "primary"} onValueChange={setInstanceId}>
+            <div className="min-w-[180px] flex-1 space-y-1 text-xs">
+              <span className="block font-medium text-muted-foreground">Salesforce Instance</span>
+              <Select value={instanceId || "primary"} onValueChange={(v) => void handleInstanceChange(v)}>
                 <SelectTrigger aria-label="Salesforce Instance">
                   <SelectValue />
                 </SelectTrigger>
@@ -170,11 +202,12 @@ export function SalesforceCaseDialog({
                   )}
                 </SelectContent>
               </Select>
-            </label>
+            </div>
             <Button
               type="button"
               size="xs"
               variant="outline"
+              aria-label="Refresh Hydration"
               disabled={hydrating}
               onClick={() => void handleRefreshHydration()}
             >
@@ -184,9 +217,15 @@ export function SalesforceCaseDialog({
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Account / Client</span>
-              <Select value={accountId} onValueChange={setAccountId}>
+            <div className="space-y-1 text-xs">
+              <span className="block font-medium text-muted-foreground">Account / Client</span>
+              <Select
+                value={accountId}
+                onValueChange={(v) => {
+                  setAccountId(v);
+                  setContactId("__none__");
+                }}
+              >
                 <SelectTrigger aria-label="Salesforce Account">
                   <SelectValue />
                 </SelectTrigger>
@@ -199,9 +238,9 @@ export function SalesforceCaseDialog({
                   ))}
                 </SelectContent>
               </Select>
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Contact</span>
+            </div>
+            <div className="space-y-1 text-xs">
+              <span className="block font-medium text-muted-foreground">Contact</span>
               <Select value={contactId} onValueChange={setContactId}>
                 <SelectTrigger aria-label="Salesforce Contact">
                   <SelectValue />
@@ -215,9 +254,9 @@ export function SalesforceCaseDialog({
                   ))}
                 </SelectContent>
               </Select>
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Owner / Queue</span>
+            </div>
+            <div className="space-y-1 text-xs">
+              <span className="block font-medium text-muted-foreground">Owner / Queue</span>
               <Select value={ownerId} onValueChange={setOwnerId}>
                 <SelectTrigger aria-label="Salesforce Owner">
                   <SelectValue />
@@ -236,12 +275,12 @@ export function SalesforceCaseDialog({
                   ))}
                 </SelectContent>
               </Select>
-            </label>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Priority</span>
+            <div className="space-y-1 text-xs">
+              <span className="block font-medium text-muted-foreground">Priority</span>
               <Select value={priority} onValueChange={setPriority}>
                 <SelectTrigger aria-label="Case Priority">
                   <SelectValue />
@@ -262,7 +301,7 @@ export function SalesforceCaseDialog({
                   ))}
                 </SelectContent>
               </Select>
-            </label>
+            </div>
             <label className="space-y-1 text-xs">
               <span className="font-medium text-muted-foreground">Type</span>
               <Input value={caseType} onChange={(e) => setCaseType(e.target.value)} />
@@ -300,12 +339,12 @@ export function SalesforceCaseDialog({
           </label>
 
           {error && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div role="alert" className="rounded-md border border-destructive/40 bg-destructive-bg/30 px-3 py-2 text-xs text-destructive-bright">
               {error}
             </div>
           )}
           {createdMsg && (
-            <div className="flex items-center gap-2 rounded-md border border-ok/40 bg-ok/10 px-3 py-2 text-xs text-ok-bright">
+            <div role="status" className="flex items-center gap-2 rounded-md border border-ok/40 bg-ok-bg/30 px-3 py-2 text-xs text-ok-bright">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{createdMsg}</span>
             </div>

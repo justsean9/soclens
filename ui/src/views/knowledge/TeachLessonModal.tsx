@@ -220,7 +220,7 @@ export function TeachLessonModal({
           {guard.hasSecret && (
             <div
               role="alert"
-              className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright"
+              className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright"
             >
               Potential secret/token detected — redact sensitive credentials before saving.
             </div>

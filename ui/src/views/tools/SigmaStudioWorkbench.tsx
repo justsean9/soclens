@@ -302,7 +302,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             >
               Sigma Rule YAML
             </label>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] text-muted-foreground">
               Ctrl/Cmd + Enter to transpile
             </span>
           </div>
@@ -312,7 +312,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             aria-describedby={parseError ? "sigma-yaml-error" : undefined}
             rows={18}
             spellCheck={false}
-            className="min-h-[340px] flex-1 font-mono text-[11.5px] leading-relaxed"
+            className="min-h-[340px] flex-1 font-mono text-[0.71875rem] leading-relaxed"
             placeholder="Paste or author a Sigma YAML rule..."
             value={yaml}
             onChange={(e) => {
@@ -335,7 +335,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
               <span className="text-xs font-semibold text-bright">Transpiled Dialects</span>
             </div>
             {transpileResponse?.rule_id && (
-              <span className="font-mono text-[10.5px] text-muted-foreground">
+              <span className="font-mono text-[0.65625rem] text-muted-foreground">
                 ID: {transpileResponse.rule_id}
               </span>
             )}
@@ -434,7 +434,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                         {query ? (
                           <pre
                             data-testid={`sigma-query-${dialect.id}`}
-                            className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-3 font-mono text-[11.5px] leading-relaxed text-foreground"
+                            className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-3 font-mono text-[0.71875rem] leading-relaxed text-foreground"
                           >
                             <code>{query}</code>
                           </pre>
@@ -447,7 +447,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                         {res.warnings.length > 0 && (
                           <div
                             role="status"
-                            className="space-y-1 rounded border border-warn/60 bg-warn-bg px-2.5 py-2 text-[11.5px] text-warn-bright"
+                            className="space-y-1 rounded border border-warn/60 bg-warn-bg px-2.5 py-2 text-[0.71875rem] text-warn-bright"
                           >
                             <div className="flex items-center gap-1.5 font-semibold">
                               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

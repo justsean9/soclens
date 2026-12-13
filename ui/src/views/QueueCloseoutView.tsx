@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useQueueFilteringAndSort } from "../hooks/useQueueFilteringAndSort";
@@ -106,7 +106,11 @@ export function QueueCloseoutView(
   const lastAutoFetchedNotesIdRef = useRef<string | null>(null);
   const localInFlightTriageRef = useRef<Set<string>>(new Set());
   const selectedAlertIdRef = useRef<string | null>(selectedAlert?.id ?? null);
-  selectedAlertIdRef.current = selectedAlert?.id ?? null;
+  useLayoutEffect(() => {
+    selectedAlertIdRef.current = selectedAlert?.id ?? null;
+  }, [selectedAlert?.id]);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => splitDragCleanupRef.current?.(), []);
   const [containerWidth, setContainerWidth] = useState(0);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
@@ -323,6 +327,8 @@ export function QueueCloseoutView(
         const u = await onRunAiTriage(alertId, force);
         if (selectedAlertIdRef.current === alertId && u?.ai_triage?.draft_closeout_note) setCloseoutNote(u.ai_triage.draft_closeout_note);
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
       localInFlightTriageRef.current.delete(alertId);
       setLocalTriagingIds((prev) => { if (!prev.has(alertId)) return prev; const n = new Set(prev); n.delete(alertId); return n; });
@@ -509,7 +515,7 @@ export function QueueCloseoutView(
   const showDockedCopilot = externalCopilotVisible && effectiveCopilotMode === "docked";
   const showFloatingCopilot = Boolean(copilotAlert) && effectiveCopilotMode === "floating" && dockTab !== "chat";
   const inspectorPct = Math.max(36, Math.min(68, prefs.inspectorWidthPct || 50));
-  const inspectorStyleWidth = inspectorExpanded ? "100%" : `${inspectorPct}%`;
+  const inspectorStyleWidth = inspectorExpanded ? "100%" : `min(${inspectorPct}%, calc(100% - 320px))`;
   const dockedRailPx = showDockedCopilot ? prefs.copilotDockWidth : 0;
   const inspectorPx = selectedAlert ? Math.min(1800, Math.max(440, Math.round((containerWidth * inspectorPct) / 100))) : 0;
   const queuePaneWidth = containerWidth > 0 ? Math.max(320, containerWidth - dockedRailPx - inspectorPx) : 0;
@@ -718,7 +724,7 @@ export function QueueCloseoutView(
         <div
           role={toastMsg.isError ? "alert" : "status"}
           className={cn(
-            "fixed bottom-9 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
+            "fixed bottom-9 left-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
             toastMsg.isError ? "border-destructive/60 text-destructive-bright" : "border-ok/60 text-bright",
           )}
         >

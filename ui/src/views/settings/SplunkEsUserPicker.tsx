@@ -122,7 +122,7 @@ export function SplunkEsUserPicker({
             variant="ghost"
             size="xs"
             onClick={() => setManualMode((v) => !v)}
-            className="shrink-0 text-[10.5px]"
+            className="shrink-0 text-[0.65625rem]"
           >
             {manualMode ? "Use Dropdown" : "Manual"}
           </Button>
@@ -130,15 +130,15 @@ export function SplunkEsUserPicker({
       </div>
 
       {errorMsg ? (
-        <div className="text-[10.5px] text-warn-bright">
+        <div className="text-[0.65625rem] text-warn-bright">
           Splunk ES user hydration unavailable: {errorMsg}
         </div>
       ) : loadedOnce && users.length === 0 ? (
-        <div className="text-[10.5px] text-dim">
+        <div className="text-[0.65625rem] text-dim">
           Connect Splunk ES or click Refresh Users to populate the live owner dropdown (manual fallback active).
         </div>
       ) : users.length > 0 ? (
-        <div className="text-[10.5px] text-dim">
+        <div className="text-[0.65625rem] text-dim">
           Hydrated {users.length} active Splunk ES user{users.length === 1 ? "" : "s"} for self-assignment &amp; closeout.
         </div>
       ) : null}

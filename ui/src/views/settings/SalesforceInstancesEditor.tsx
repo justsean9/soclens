@@ -27,6 +27,7 @@ export interface SalesforceInstancesEditorProps {
 }
 
 interface EditableInstance extends SalesforceInstanceInput {
+  _key: string;
   client_secret_draft: string;
   password_draft: string;
   refresh_token_draft: string;
@@ -36,8 +37,15 @@ interface EditableInstance extends SalesforceInstanceInput {
   has_access_token?: boolean;
 }
 
+let sfKeySeq = 1;
+function nextSfKey(): string {
+  sfKeySeq += 1;
+  return `sf_row_${sfKeySeq}`;
+}
+
 function toEditable(s: SalesforceInstanceSummary): EditableInstance {
   return {
+    _key: nextSfKey(),
     id: s.id,
     name: s.name,
     api_url: s.api_url,
@@ -82,6 +90,7 @@ export function SalesforceInstancesEditor({
     setInstances((prev) => [
       ...prev,
       {
+        _key: nextSfKey(),
         id: `sf-${idx}`,
         name: `Salesforce Instance ${idx}`,
         api_url: "",
@@ -136,6 +145,18 @@ export function SalesforceInstancesEditor({
         instanceSecrets: secrets,
       });
       await onAppliedBootstrap?.(next, "Saved Salesforce Service Cloud instances.");
+      setInstances((prev) =>
+        prev.map((i) => ({
+          ...i,
+          has_client_secret: i.has_client_secret || Boolean(i.client_secret_draft.trim()),
+          has_refresh_token: i.has_refresh_token || Boolean(i.refresh_token_draft.trim()),
+          has_access_token: i.has_access_token || Boolean(i.access_token_draft.trim()),
+          client_secret_draft: "",
+          password_draft: "",
+          refresh_token_draft: "",
+          access_token_draft: "",
+        })),
+      );
       setBanner("Saved Salesforce instances & encrypted vault credentials.");
       onStatus("Saved Salesforce Service Cloud instances.");
     } catch (e) {
@@ -185,7 +206,7 @@ export function SalesforceInstancesEditor({
             <h4 className="text-xs font-semibold text-bright">
               Multi-Instance Salesforce Service Cloud
             </h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Configure multiple orgs with OAuth2 &amp; separated Lightning web URLs.
             </p>
           </div>
@@ -229,12 +250,12 @@ export function SalesforceInstancesEditor({
         <div className="space-y-3">
           {instances.map((inst, idx) => (
             <div
-              key={`${inst.id}-${idx}`}
+              key={inst._key}
               className="space-y-2 rounded-lg border border-border/55 bg-surface p-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Badge variant="meta" className="font-mono text-[10px]">
+                  <Badge variant="meta" className="font-mono text-[0.625rem]">
                     {inst.id || `sf-${idx + 1}`}
                   </Badge>
                   <Switch
@@ -242,7 +263,7 @@ export function SalesforceInstancesEditor({
                     onCheckedChange={(v) => updateField(idx, { enabled: v })}
                     aria-label={`Enable ${inst.name || inst.id}`}
                   />
-                  <span className="text-[11px] text-muted-foreground">Enabled</span>
+                  <span className="text-[0.6875rem] text-muted-foreground">Enabled</span>
                 </div>
                 <Button
                   type="button"
@@ -308,6 +329,7 @@ export function SalesforceInstancesEditor({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Input
                   type="password"
+                  aria-label={`Client Secret (${inst.name || inst.id})`}
                   value={inst.client_secret_draft}
                   onChange={(e) => updateField(idx, { client_secret_draft: e.target.value })}
                   placeholder={
@@ -315,17 +337,42 @@ export function SalesforceInstancesEditor({
                   }
                   className="text-xs"
                 />
-                <Input
-                  type="password"
-                  value={inst.refresh_token_draft}
-                  onChange={(e) => updateField(idx, { refresh_token_draft: e.target.value })}
-                  placeholder={
-                    inst.has_refresh_token
-                      ? "Refresh/Bearer Token saved (enter to replace)"
-                      : "Refresh or Bearer Token"
-                  }
-                  className="text-xs"
-                />
+                {inst.auth_mode === "oauth2_password" ? (
+                  <Input
+                    type="password"
+                    aria-label={`Password (${inst.name || inst.id})`}
+                    value={inst.password_draft}
+                    onChange={(e) => updateField(idx, { password_draft: e.target.value })}
+                    placeholder="Salesforce Password (+ Security Token)"
+                    className="text-xs"
+                  />
+                ) : inst.auth_mode === "bearer_token" ? (
+                  <Input
+                    type="password"
+                    aria-label={`Access Token (${inst.name || inst.id})`}
+                    value={inst.access_token_draft}
+                    onChange={(e) => updateField(idx, { access_token_draft: e.target.value })}
+                    placeholder={
+                      inst.has_access_token
+                        ? "Bearer Access Token saved (enter to replace)"
+                        : "Bearer Access Token"
+                    }
+                    className="text-xs"
+                  />
+                ) : (
+                  <Input
+                    type="password"
+                    aria-label={`Refresh Token (${inst.name || inst.id})`}
+                    value={inst.refresh_token_draft}
+                    onChange={(e) => updateField(idx, { refresh_token_draft: e.target.value })}
+                    placeholder={
+                      inst.has_refresh_token
+                        ? "Refresh/Bearer Token saved (enter to replace)"
+                        : "Refresh or Bearer Token"
+                    }
+                    className="text-xs"
+                  />
+                )}
               </div>
             </div>
           ))}
@@ -333,13 +380,13 @@ export function SalesforceInstancesEditor({
       )}
 
       {banner && (
-        <div className="flex items-center gap-1.5 rounded border border-ok/40 bg-ok/10 px-2.5 py-1.5 text-xs text-ok-bright">
+        <div role="status" className="flex items-center gap-1.5 rounded border border-ok/40 bg-ok-bg/30 px-2.5 py-1.5 text-xs text-ok-bright">
           <CheckCircle2 className="h-3.5 w-3.5" />
           <span>{banner}</span>
         </div>
       )}
       {err && (
-        <div className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+        <div role="alert" className="rounded border border-destructive/40 bg-destructive-bg/30 px-2.5 py-1.5 text-xs text-destructive-bright">
           {err}
         </div>
       )}

@@ -139,7 +139,7 @@ export function SettingsSearchResults({
         <SearchX className="h-6 w-6 text-dim" aria-hidden="true" />
         <div className="space-y-1">
           <div className="text-xs font-semibold text-bright">No settings matched &ldquo;{query.trim()}&rdquo;</div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             Try searching by section name, theme, connector, or setting key.
           </p>
         </div>
@@ -174,12 +174,12 @@ export function SettingsSearchResults({
                       <Icon className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
                       <span className="truncate">{sec.label}</span>
                       {sec.admin && (
-                        <Badge variant="cyan" className="px-1 py-0 text-[9px]">
+                        <Badge variant="cyan" className="px-1 py-0 text-[0.5625rem]">
                           Admin
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    <p className="mt-0.5 truncate text-[0.6875rem] text-muted-foreground">
                       {sec.description}
                     </p>
                   </div>
@@ -222,11 +222,11 @@ export function SettingsSearchResults({
                     />
                     <span className="truncate">{item.descriptor.label}</span>
                   </div>
-                  <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                  <p className="mt-0.5 truncate text-[0.6875rem] text-muted-foreground">
                     {domainLabel(item.descriptor.domain)} · {item.statusLabel}
                   </p>
                 </div>
-                <Badge variant={item.enabled ? "ok" : "secondary"} className="shrink-0 text-[9.5px]">
+                <Badge variant={item.enabled ? "ok" : "secondary"} className="shrink-0 text-[0.59375rem]">
                   {item.enabled ? "Enabled" : "Disabled"}
                 </Badge>
               </button>

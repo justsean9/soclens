@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -55,19 +55,27 @@ export function QueueCloseoutModal({
   allowAiBulkDrafts = true,
 }: QueueCloseoutModalProps) {
   const primary = targets[0];
-  const provider = resolveProviderDescriptor(primary?.source ?? "splunk_es", providers);
+  const provider = useMemo(
+    () => resolveProviderDescriptor(primary?.source ?? "splunk_es", providers),
+    [primary?.source, providers],
+  );
   const isBulk = targets.length > 1;
   const canUseAiBulkDrafts = isBulk && allowAiBulkDrafts;
   const aiReadyCount = targets.filter((t) => t.ai_triage?.status === "ready").length;
+  const statusId = useId();
+  const dispId = useId();
+  const noteId = useId();
 
   const [useAiDrafts, setUseAiDrafts] = useState(true);
   const [status, setStatus] = useState("closed");
   const [disposition, setDisposition] = useState("benign_positive");
   const [comment, setComment] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !primary) return;
+    setSaveError(null);
     const alreadyClosed = isAlertClosed(primary, provider);
     const rawRecStatus = alreadyClosed
       ? primary.status
@@ -112,7 +120,7 @@ export function QueueCloseoutModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl overflow-hidden">
+      <DialogContent className="flex max-h-[90vh] max-w-xl flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             {isBulk
@@ -126,7 +134,7 @@ export function QueueCloseoutModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-w-0 space-y-3">
+        <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {isBulk && (
             <div className="min-w-0 space-y-2">
               {canUseAiBulkDrafts && (
@@ -139,7 +147,7 @@ export function QueueCloseoutModal({
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
                     <span className="truncate">Approve each alert&apos;s pre-drafted AI verdict &amp; note</span>
                   </span>
-                  <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[10px]">
+                  <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[0.625rem]">
                     {aiReadyCount}/{targets.length} AI Ready
                   </Badge>
                 </label>
@@ -152,23 +160,23 @@ export function QueueCloseoutModal({
                   return (
                     <div
                       key={item.id}
-                      className="min-w-0 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]"
+                      className="min-w-0 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[0.6875rem]"
                     >
                       <div className="flex min-w-0 items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
+                          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">
                             {p.short_badge}
                           </Badge>
                           <span className="truncate font-semibold text-bright">{item.title}</span>
                         </div>
-                        <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[9.5px]">
+                        <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[0.59375rem]">
                           {ai?.status === "ready"
                             ? `${ai.recommended_disposition.replace(/_/g, " ")} (${ai.confidence}%)`
                             : "Manual override"}
                         </Badge>
                       </div>
                       {ai?.draft_closeout_note && (
-                        <div className="mt-1 line-clamp-2 break-words text-[10.5px] text-muted-foreground">
+                        <div className="mt-1 line-clamp-2 break-words text-[0.65625rem] text-muted-foreground">
                           {ai.draft_closeout_note}
                         </div>
                       )}
@@ -183,8 +191,9 @@ export function QueueCloseoutModal({
             <>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-muted-foreground">Status</label>
+                  <label htmlFor={statusId} className="text-xs font-semibold text-muted-foreground">Status</label>
                   <select
+                    id={statusId}
                     aria-label="Closeout Status"
                     value={status}
                     onChange={(e) => setStatus(e.target.value)}
@@ -199,8 +208,9 @@ export function QueueCloseoutModal({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-muted-foreground">Disposition</label>
+                  <label htmlFor={dispId} className="text-xs font-semibold text-muted-foreground">Disposition</label>
                   <select
+                    id={dispId}
                     aria-label="Closeout Disposition"
                     value={disposition}
                     onChange={(e) => setDisposition(e.target.value)}
@@ -217,12 +227,13 @@ export function QueueCloseoutModal({
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-muted-foreground">Analyst Closeout Note</label>
+                  <label htmlFor={noteId} className="text-xs font-semibold text-muted-foreground">Analyst Closeout Note</label>
                   <Button type="button" variant="ghost" size="xs" onClick={handleDraftFromAi}>
                     Use AI Draft Note
                   </Button>
                 </div>
                 <Textarea
+                  id={noteId}
                   rows={4}
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
@@ -247,6 +258,11 @@ export function QueueCloseoutModal({
               )}
             </>
           )}
+          {saveError && (
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg/40 px-2.5 py-1.5 text-xs text-destructive-bright">
+              {saveError}
+            </div>
+          )}
         </div>
 
         <DialogFooter>
@@ -259,6 +275,7 @@ export function QueueCloseoutModal({
             disabled={saving || targets.length === 0}
             onClick={async () => {
               setSaving(true);
+              setSaveError(null);
               try {
                 await onConfirmCloseout(
                   targets.map((t) => t.id),
@@ -268,6 +285,8 @@ export function QueueCloseoutModal({
                   canUseAiBulkDrafts && useAiDrafts,
                 );
                 onOpenChange(false);
+              } catch (err) {
+                setSaveError(err instanceof Error ? err.message : String(err));
               } finally {
                 setSaving(false);
               }

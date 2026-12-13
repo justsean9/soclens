@@ -87,6 +87,8 @@ export function ChatToolPickerModal({
     }
   }, [catalogProp]);
 
+  const [loadingConfig, setLoadingConfig] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     setError("");
@@ -102,6 +104,7 @@ export function ChatToolPickerModal({
         .catch(() => {});
     }
     if (scopeId) {
+      setLoadingConfig(true);
       void soclensApi
         .getChatToolConfig(scopeType, scopeId, subId)
         .then((cfg) => {
@@ -114,12 +117,17 @@ export function ChatToolPickerModal({
             });
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (!cancelled) setError(String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingConfig(false);
+        });
     }
     return () => {
       cancelled = true;
     };
-  }, [open, scopeType, scopeId, subId, initialConfig]);
+  }, [open, scopeType, scopeId, subId, initialConfig, catalogProp]);
 
   const filteredTools = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -203,7 +211,7 @@ export function ChatToolPickerModal({
           <DialogTitle className="flex items-center gap-2">
             <Wrench className="h-4 w-4 text-cyan-bright" />
             <span>Per-Chat Tools — {chatTitle || "Active Chat"}</span>
-            <Badge variant="cyan" className="ml-1 font-mono text-[10px]">
+            <Badge variant="cyan" className="ml-1 font-mono text-[0.625rem]">
               {activeCount} / {catalog.length} Active
             </Badge>
           </DialogTitle>
@@ -216,6 +224,7 @@ export function ChatToolPickerModal({
           <Button
             type="button"
             size="xs"
+            aria-pressed={draft.tools_enabled && draft.mode === "all"}
             variant={draft.tools_enabled && draft.mode === "all" ? "default" : "outline"}
             onClick={() =>
               setDraft((p) => ({ ...p, tools_enabled: true, mode: "all", disabled_tools: [] }))
@@ -226,6 +235,7 @@ export function ChatToolPickerModal({
           <Button
             type="button"
             size="xs"
+            aria-pressed={draft.tools_enabled && draft.mode === "custom"}
             variant={draft.tools_enabled && draft.mode === "custom" ? "default" : "outline"}
             onClick={() =>
               setDraft((p) => ({
@@ -236,7 +246,7 @@ export function ChatToolPickerModal({
                   p.enabled_tools.length > 0
                     ? p.enabled_tools
                     : catalog
-                        .filter((t) => !(p.disabled_tools ?? []).includes(t.name))
+                        .filter((t) => !(p.disabled_tools ?? []).some((d) => d.toLowerCase() === t.name.toLowerCase()))
                         .map((t) => t.name),
               }))
             }
@@ -246,6 +256,7 @@ export function ChatToolPickerModal({
           <Button
             type="button"
             size="xs"
+            aria-pressed={!draft.tools_enabled}
             variant={!draft.tools_enabled ? "destructive" : "outline"}
             onClick={() => setDraft((p) => ({ ...p, tools_enabled: false }))}
           >
@@ -253,20 +264,34 @@ export function ChatToolPickerModal({
           </Button>
 
           <div className="relative ml-auto min-w-[190px] flex-1">
-            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-dim" />
+            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-dim" aria-hidden="true" />
             <Input
               type="search"
+              aria-label="Filter tools or groups"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter tools or groups..."
-              className="h-7 pl-7 text-[11px]"
+              className="h-7 pl-7 text-[0.6875rem]"
             />
           </div>
         </div>
 
+        {loadingConfig && (
+          <div role="status" aria-live="polite" className="text-[0.65625rem] text-muted-foreground">
+            Syncing saved chat tool configuration...
+          </div>
+        )}
+
         {!draft.tools_enabled ? (
           <div className="rounded-md border border-warn/40 bg-warn-bg p-3 text-xs text-warn-bright">
             <strong>Ask-Only Mode:</strong> All autonomous connector and OSINT tools are disabled for this chat. Switch to All Tools or Custom Subset to re-enable tools.
+          </div>
+        ) : groups.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+            <span>No tools match &ldquo;{search}&rdquo;.</span>
+            <Button type="button" size="xs" variant="outline" onClick={() => setSearch("")}>
+              Clear search
+            </Button>
           </div>
         ) : (
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
@@ -274,11 +299,11 @@ export function ChatToolPickerModal({
               <div key={group.id} className="rounded-md border border-border bg-deep p-2.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" />
-                    <span className="font-mono text-[11px] font-bold uppercase text-bright">
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" aria-hidden="true" />
+                    <span className="font-mono text-[0.6875rem] font-bold uppercase text-bright">
                       {group.label}
                     </span>
-                    <Badge variant="secondary" className="text-[9.5px]">
+                    <Badge variant="secondary" className="text-[0.59375rem]">
                       {group.tools.filter((t) => isToolActive(t.name)).length}/{group.tools.length}
                     </Badge>
                   </div>
@@ -287,6 +312,7 @@ export function ChatToolPickerModal({
                       type="button"
                       size="xs"
                       variant="ghost"
+                      aria-label={`Enable all ${group.label} tools`}
                       onClick={() => toggleGroup(group.tools, true)}
                     >
                       All
@@ -295,6 +321,7 @@ export function ChatToolPickerModal({
                       type="button"
                       size="xs"
                       variant="ghost"
+                      aria-label={`Disable all ${group.label} tools`}
                       onClick={() => toggleGroup(group.tools, false)}
                     >
                       None
@@ -304,24 +331,26 @@ export function ChatToolPickerModal({
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {group.tools.map((tool) => {
                     const checked = isToolActive(tool.name);
+                    const switchId = `tool-switch-${tool.name}`;
                     return (
-                      <label
+                      <div
                         key={tool.name}
-                        className="flex cursor-pointer items-center justify-between gap-2 rounded border border-border bg-card/80 px-2.5 py-1.5 text-xs hover:bg-accent/50"
+                        className="flex items-center justify-between gap-2 rounded border border-border bg-card/80 px-2.5 py-1.5 text-xs hover:bg-accent/50"
                         title={tool.description}
                       >
-                        <div className="min-w-0">
-                          <div className="truncate font-mono text-[11px] font-semibold text-bright">
+                        <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
+                          <span className="block truncate font-mono text-[0.6875rem] font-semibold text-bright">
                             {tool.name}
-                          </div>
-                          <div className="truncate text-[10px] text-dim">{tool.label}</div>
-                        </div>
+                          </span>
+                          <span className="block truncate text-[0.625rem] text-dim">{tool.label}</span>
+                        </label>
                         <Switch
+                          id={switchId}
                           aria-label={`Toggle tool ${tool.name}`}
                           checked={checked}
                           onCheckedChange={(v) => toggleTool(tool.name, v)}
                         />
-                      </label>
+                      </div>
                     );
                   })}
                 </div>
@@ -331,7 +360,7 @@ export function ChatToolPickerModal({
         )}
 
         {error && (
-          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright">
+          <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}

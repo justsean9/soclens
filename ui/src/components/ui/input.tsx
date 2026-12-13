@@ -1,7 +1,12 @@
 import * as React from "react";
 import { cn } from "../../lib/utils";
 
-export function Input({ className, type, ref, ...props }: React.ComponentProps<"input">) {
+export function Input({
+  className,
+  type,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<"input">) {
   return (
     <input
       type={type}

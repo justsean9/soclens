@@ -162,7 +162,7 @@ export function PersonasPanel({
             >
               <div className="min-w-0">
                 <div className="truncate font-semibold">{p.name}</div>
-                <div className="truncate font-mono text-[10px] text-dim">@{p.handle}</div>
+                <div className="truncate font-mono text-[0.625rem] text-dim">@{p.handle}</div>
               </div>
               <Badge variant="cyan">{p.avatar_badge || "SOC"}</Badge>
             </button>
@@ -182,7 +182,7 @@ export function PersonasPanel({
               {selectedId === "__new__" ? "Create New AI Persona" : `Edit Persona: ${form.name || "Untitled"}`}
             </strong>
             {isDirty && (
-              <Badge variant="warn" className="text-[10px]">
+              <Badge variant="warn" className="text-[0.625rem]">
                 Unsaved changes
               </Badge>
             )}
@@ -215,7 +215,7 @@ export function PersonasPanel({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Persona ID (slug)</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Persona ID (slug)</label>
             <Input
               className="font-mono"
               value={form.id}
@@ -225,7 +225,7 @@ export function PersonasPanel({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Display Name *</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Display Name *</label>
             <Input
               aria-invalid={nameInvalid}
               className={cn(nameInvalid && "border-destructive")}
@@ -240,7 +240,7 @@ export function PersonasPanel({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Handle</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Handle</label>
             <Input
               className="font-mono"
               value={form.handle}
@@ -249,7 +249,7 @@ export function PersonasPanel({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Role Title</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Role Title</label>
             <Input
               value={form.role_title}
               onChange={(e) => setForm((p) => ({ ...p, role_title: e.target.value }))}
@@ -257,7 +257,7 @@ export function PersonasPanel({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Avatar Badge</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Avatar Badge</label>
             <Input
               className="font-mono"
               value={form.avatar_badge}
@@ -268,12 +268,12 @@ export function PersonasPanel({
         </div>
 
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">
+          <label className="text-[0.6875rem] font-semibold text-bright">
             System Prompt / Investigation Persona Instructions
           </label>
           <Textarea
             rows={8}
-            className="font-mono text-[11.5px]"
+            className="font-mono text-[0.71875rem]"
             value={form.system_prompt}
             onChange={(e) => setForm((p) => ({ ...p, system_prompt: e.target.value }))}
             placeholder="Describe this persona's investigation methodology, tool preferences, and reporting style..."

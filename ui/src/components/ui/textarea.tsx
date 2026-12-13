@@ -1,7 +1,11 @@
 import * as React from "react";
 import { cn } from "../../lib/utils";
 
-export function Textarea({ className, ref, ...props }: React.ComponentProps<"textarea">) {
+export function Textarea({
+  className,
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<"textarea">) {
   return (
     <textarea
       className={cn(

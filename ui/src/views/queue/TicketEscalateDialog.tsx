@@ -115,7 +115,7 @@ export function TicketEscalateDialog({
                 ))}
               </div>
             ) : (
-              <Badge variant="meta" className="font-mono text-[10px]">
+              <Badge variant="meta" className="font-mono text-[0.625rem]">
                 {TICKETING_LABELS[platform]}
               </Badge>
             )}

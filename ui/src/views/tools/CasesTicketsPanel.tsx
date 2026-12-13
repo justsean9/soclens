@@ -232,7 +232,14 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
 
           <div className="flex flex-wrap items-center gap-2">
             {provider === "servicenow" ? (
-              <Select value={snowTable} onValueChange={setSnowTable}>
+              <Select
+                value={snowTable}
+                onValueChange={(nextTable) => {
+                  setSnowTable(nextTable);
+                  setSelectedSnowId(null);
+                  setSnowDetail(null);
+                }}
+              >
                 <SelectTrigger className="w-52 text-xs" aria-label="ServiceNow Table">
                   <SelectValue />
                 </SelectTrigger>
@@ -244,7 +251,14 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
                 </SelectContent>
               </Select>
             ) : (
-              <Select value={sfInstanceId || "primary"} onValueChange={setSfInstanceId}>
+              <Select
+                value={sfInstanceId || "primary"}
+                onValueChange={(nextId) => {
+                  setSfInstanceId(nextId);
+                  setSelectedSfId(null);
+                  setSfDetail(null);
+                }}
+              >
                 <SelectTrigger className="w-48 text-xs" aria-label="Salesforce Instance">
                   <SelectValue />
                 </SelectTrigger>
@@ -337,15 +351,15 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <Badge variant="cyan" className="font-mono text-[10px]">
+                      <Badge variant="cyan" className="font-mono text-[0.625rem]">
                         {rec.number}
                       </Badge>
-                      <span className="text-[10px] text-dim">{rec.state_label || rec.state}</span>
+                      <span className="text-[0.625rem] text-dim">{rec.state_label || rec.state}</span>
                     </div>
                     <div className="mt-1 line-clamp-2 text-xs font-medium text-bright">
                       {rec.short_description}
                     </div>
-                    <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                    <div className="mt-0.5 text-[0.65625rem] text-muted-foreground">
                       {rec.company || rec.account || "No Account"} · {rec.assigned_to || "Unassigned"}
                     </div>
                   </button>
@@ -364,17 +378,17 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <Badge variant="cyan" className="font-mono text-[10px]">
+                    <Badge variant="cyan" className="font-mono text-[0.625rem]">
                       #{c.case_number}
                     </Badge>
-                    <span className="text-[10px] text-dim">
+                    <span className="text-[0.625rem] text-dim">
                       {c.status} · {c.priority}
                     </span>
                   </div>
                   <div className="mt-1 line-clamp-2 text-xs font-medium text-bright">
                     {c.subject}
                   </div>
-                  <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+                  <div className="mt-0.5 text-[0.65625rem] text-muted-foreground">
                     {c.account_name || "No Account"} · {c.owner_name || "Unassigned"}
                   </div>
                 </button>

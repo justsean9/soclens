@@ -161,7 +161,7 @@ export interface QueueCopilotControlsProps {
   onTeachKnowledge?: () => void;
 }
 
-const SELECT_CLS = "h-6 rounded border border-input bg-deep px-1.5 text-[10.5px] text-foreground";
+const SELECT_CLS = "h-6 rounded border border-input bg-deep px-1.5 text-[0.65625rem] text-foreground";
 
 export function QueueCopilotControls(p: QueueCopilotControlsProps) {
   const activeThread = p.threads.find((t) => t.id === p.activeThreadId);
@@ -177,30 +177,30 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
               key={th.id} type="button" size="xs" variant={th.id === p.activeThreadId ? "default" : "ghost"}
               onClick={() => p.onSelectThread(th.id)}
               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); p.onThreadContextMenu(th, e.clientX, e.clientY); }}
-              className="h-6 max-w-[150px] gap-1 px-2 text-[10.5px]"
+              className="h-6 max-w-[150px] gap-1 px-2 text-[0.65625rem]"
             >
               <span className="truncate">{p.threadTitleOverrides[th.id] ?? th.title}</span>
-              {th.auto_named && !th.title_locked && <Badge variant="purple" className="px-1 py-0 text-[8.5px]">Auto</Badge>}
+              {th.auto_named && !th.title_locked && <Badge variant="purple" className="px-1 py-0 text-[0.53125rem]">Auto</Badge>}
             </Button>
           ))}
-          {p.alert && <Button type="button" size="xs" variant="outline" onClick={p.onCreateThread} className="h-6 px-1.5 text-[10.5px]">+ Tab</Button>}
+          {p.alert && <Button type="button" size="xs" variant="outline" onClick={p.onCreateThread} className="h-6 px-1.5 text-[0.65625rem]">+ Tab</Button>}
           {activeThread && !p.renamingThread && (
             <Button type="button" size="icon" variant="ghost" aria-label="Rename Queue Thread" title="Rename thread" className="h-6 w-6" onClick={p.onStartRenameThread}><Pencil className="h-3 w-3" /></Button>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <Button type="button" size="xs" variant={p.toolCount === 0 ? "destructive" : "cyan"} aria-label="Queue Thread Tools" onClick={p.onOpenToolPicker} disabled={!p.alert} className="h-6 px-1.5 text-[10.5px]">
+          <Button type="button" size="xs" variant={p.toolCount === 0 ? "destructive" : "cyan"} aria-label="Queue Thread Tools" onClick={p.onOpenToolPicker} disabled={!p.alert} className="h-6 px-1.5 text-[0.65625rem]">
             <Wrench className="h-3 w-3" />
             <span>{p.toolCount === 0 ? `Ask-Only (0/${p.totalTools})` : `Tools (${p.toolCount}/${p.totalTools})`}</span>
           </Button>
           {p.onOpenInTileWorkspace && p.alert && (
-            <Button type="button" size="xs" variant="outline" onClick={p.onOpenInTileWorkspace} title="Open this queue triage thread in the Multi-Chat Tile Workspace" className="h-6 px-1.5 text-[10.5px]">
+            <Button type="button" size="xs" variant="outline" onClick={p.onOpenInTileWorkspace} title="Open this queue triage thread in the Multi-Chat Tile Workspace" className="h-6 px-1.5 text-[0.65625rem]">
               <LayoutGrid className="h-3 w-3" /><span>Open in Tile Workspace</span>
             </Button>
           )}
           {p.hasActiveRun && (
-            <Button type="button" variant="destructive" size="xs" className="sl-btn-danger h-6 px-2 text-[10.5px]" onClick={p.onStopActiveRun}>
+            <Button type="button" variant="destructive" size="xs" className="sl-btn-danger h-6 px-2 text-[0.65625rem]" onClick={p.onStopActiveRun}>
               <Square className="h-2.5 w-2.5 fill-current" />Stop
             </Button>
           )}
@@ -215,7 +215,7 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
           <Input
             value={p.threadTitleDraft} autoFocus onChange={(e) => p.onChangeThreadTitleDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); p.onCommitRenameThread(); } else if (e.key === "Escape") p.onCancelRenameThread(); }}
-            className="h-6 max-w-xs text-[11px]" aria-label="Queue Thread Title Input"
+            className="h-6 max-w-xs text-[0.6875rem]" aria-label="Queue Thread Title Input"
           />
           <Button type="button" size="xs" variant="ok" onClick={p.onCommitRenameThread}>Save</Button>
           <Button type="button" size="xs" variant="ghost" onClick={p.onCancelRenameThread}>Cancel</Button>
@@ -238,7 +238,7 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
               <option value={MANUAL_MODEL_SENTINEL}>(Custom Model)</option>
             </select>
             {p.selectedModel === MANUAL_MODEL_SENTINEL && (
-              <Input value={p.manualModel} onChange={(e) => p.onChangeManualModel(e.target.value)} placeholder="Model..." className="h-6 w-28 text-[10.5px]" />
+              <Input value={p.manualModel} onChange={(e) => p.onChangeManualModel(e.target.value)} placeholder="Model..." className="h-6 w-28 text-[0.65625rem]" />
             )}
             <select aria-label="Queue AI Persona" value={p.personaId} onChange={(e) => p.onChangePersonaId(e.target.value)} className={`${SELECT_CLS} max-w-[140px]`}>
               <option value={AUTO_SENTINEL}>Default Persona</option>
@@ -254,18 +254,18 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
               <RefreshCw className={p.isProbingModels ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
               {p.isProbingModels ? "Probing..." : "Refresh Models"}
             </Button>
-            <Badge variant={badgeVariant} className="font-mono text-[10px]" title={p.effectiveModelError || p.selectedProvBaseUrl || `${p.selectedProvider} models`}>
+            <Badge variant={badgeVariant} className="font-mono text-[0.625rem]" title={p.effectiveModelError || p.selectedProvBaseUrl || `${p.selectedProvider} models`}>
               {badgeText}
             </Badge>
           </div>
 
           {p.effectiveModelError && (
-            <div role="alert" className="rounded border border-destructive/50 bg-destructive-bg px-2 py-1 text-[10.5px] text-destructive-bright">
+            <div role="alert" className="rounded border border-destructive/50 bg-destructive-bg px-2 py-1 text-[0.65625rem] text-destructive-bright">
               AI model probe ({p.selectedProvider}): {p.effectiveModelError}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[0.65625rem] text-muted-foreground">
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex cursor-pointer items-center gap-1.5"><Switch checked={p.showThinking} onCheckedChange={(v) => p.onToggleVisibility("show_thinking", v)} /><span>Thinking</span></label>
               <label className="flex cursor-pointer items-center gap-1.5"><Switch checked={p.showTools} onCheckedChange={(v) => p.onToggleVisibility("show_tools", v)} /><span>Tools</span></label>
@@ -273,12 +273,12 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
             </div>
             <div className="flex items-center gap-1.5">
               {p.tenantLearnings && p.tenantLearnings.length > 0 && (
-                <Badge variant="cyan" className="gap-1 font-mono text-[9.5px]" title={p.tenantLearnings.slice(0, 3).map((l) => l.title).join(" · ")}>
+                <Badge variant="cyan" className="gap-1 font-mono text-[0.59375rem]" title={p.tenantLearnings.slice(0, 3).map((l) => l.title).join(" · ")}>
                   <BookOpen className="h-2.5 w-2.5" />{p.tenantLearnings.length} memory
                 </Badge>
               )}
               {p.onTeachKnowledge && p.alert && (
-                <Button type="button" size="xs" variant="secondary" className="h-5 px-2 text-[10px]" onClick={p.onTeachKnowledge}>Teach Knowledge</Button>
+                <Button type="button" size="xs" variant="secondary" className="h-5 px-2 text-[0.625rem]" onClick={p.onTeachKnowledge}>Teach Knowledge</Button>
               )}
             </div>
           </div>

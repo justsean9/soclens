@@ -93,6 +93,12 @@ export function Topbar({
   }, [userMenuOpen]);
 
   useEffect(() => {
+    if (!verticalNavOpen) return;
+    const first = verticalNavRef.current?.querySelector<HTMLButtonElement>("button");
+    first?.focus();
+  }, [verticalNavOpen]);
+
+  useEffect(() => {
     if (!aiPopoverOpen && !userMenuOpen && !verticalNavOpen) return;
     function onDocClick(e: MouseEvent) {
       const target = e.target as Node;
@@ -115,10 +121,12 @@ export function Topbar({
       if (e.key === "Escape") {
         e.stopPropagation();
         const restoreUserFocus = userMenuOpen;
+        const restoreVertFocus = verticalNavOpen;
         setAiPopoverOpen(false);
         setUserMenuOpen(false);
         if (verticalNavOpen) onToggleVerticalMenu();
         if (restoreUserFocus) userMenuTriggerRef.current?.focus();
+        else if (restoreVertFocus) verticalMenuBtnRef.current?.focus();
       }
     }
     document.addEventListener("mousedown", onDocClick);
@@ -205,7 +213,7 @@ export function Topbar({
           {item.badge && (
             <Badge
               variant={item.badgeVariant ?? "secondary"}
-              className="sl-tab-badge px-1.5 py-0 text-[9.5px]"
+              className="sl-tab-badge px-1.5 py-0 text-[0.59375rem]"
             >
               {item.badge}
             </Badge>
@@ -241,7 +249,7 @@ export function Topbar({
         )}
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="sl-btn-primary flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-primary-border bg-primary text-[11px] font-bold text-primary-foreground">
+          <span className="sl-btn-primary flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-primary-border bg-primary text-[0.6875rem] font-bold text-primary-foreground">
             {branding.logo_text || "SL"}
           </span>
           <span className="sl-brand-title whitespace-nowrap text-sm font-bold tracking-tight text-bright">
@@ -251,14 +259,14 @@ export function Topbar({
           {branding.banner_text && (
             <Badge
               variant="cyan"
-              className="sl-pill max-w-[140px] truncate text-[10px]"
+              className="sl-pill max-w-[140px] truncate text-[0.625rem]"
               title={branding.banner_text}
             >
               {branding.banner_text}
             </Badge>
           )}
           {navLayout === "vertical" && (
-            <Badge variant="default" className="sl-pill shrink-0 text-[10px]">
+            <Badge variant="default" className="sl-pill shrink-0 text-[0.625rem]">
               {VIEW_LABELS[activeView]}
             </Badge>
           )}
@@ -278,7 +286,7 @@ export function Topbar({
           <div className="flex min-w-0 shrink items-center gap-1.5 pl-1">
             <Badge
               variant="warn"
-              className="sl-pill max-w-[160px] truncate font-mono text-[10px]"
+              className="sl-pill max-w-[160px] truncate font-mono text-[0.625rem]"
               title={`Queue · ${focusedQueueContext.externalId ?? focusedQueueContext.title}`}
             >
               Queue · {focusedQueueContext.externalId ?? focusedQueueContext.title}
@@ -315,12 +323,15 @@ export function Topbar({
           type="button"
           variant="outline"
           size="xs"
+          aria-label="Open Command Palette"
           className="sl-win98-btn sl-cmd-trigger h-7 shrink-0 gap-1.5 border-border-strong/80 bg-deep/75 px-2 text-foreground hover:border-border-strong hover:text-bright"
           onClick={onOpenCommandPalette}
           title="Open Command Palette (Ctrl/Cmd+K)"
         >
           <Search className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <kbd className="font-mono text-[10.5px] font-semibold leading-none">⌘K</kbd>
+          <kbd className="font-mono text-[0.65625rem] font-semibold leading-none">
+            {typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K"}
+          </kbd>
         </Button>
 
         {activeRuns.length > 0 && (
@@ -338,7 +349,7 @@ export function Topbar({
               }}
               title="Active AI sessions — click to open or stop"
             >
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" aria-hidden="true" />
               <span>AI Active ({activeRuns.length})</span>
             </Button>
 
@@ -376,7 +387,7 @@ export function Topbar({
               variant="destructive"
               role="status"
               data-testid="topbar-kill-switch"
-              className="sl-kill-switch-badge sl-pill sl-btn-danger h-7 shrink-0 gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-semibold"
+              className="sl-kill-switch-badge sl-pill sl-btn-danger h-7 shrink-0 gap-1 whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-semibold"
               title="AI Kill Switch is engaged by an administrator"
             >
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -418,7 +429,7 @@ export function Topbar({
             <span className="max-w-[110px] truncate text-xs font-medium text-bright">
               {identity.display_name}
             </span>
-            <span className="mr-0.5 rounded border border-border/80 bg-bar px-1 py-px font-mono text-[9.5px] font-semibold uppercase tracking-wide text-foreground">
+            <span className="mr-0.5 rounded border border-border/80 bg-bar px-1 py-px font-mono text-[0.59375rem] font-semibold uppercase tracking-wide text-foreground">
               {userBadgeText}
             </span>
             <ChevronDown
@@ -442,11 +453,11 @@ export function Topbar({
               <div className="border-b border-border px-2 py-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-bright">{identity.display_name}</span>
-                  <span className="shrink-0 rounded bg-bar px-1.5 py-0.5 font-mono text-[9px] uppercase text-muted-foreground">
+                  <span className="shrink-0 rounded bg-bar px-1.5 py-0.5 font-mono text-[0.5625rem] uppercase text-muted-foreground">
                     {identity.source}
                   </span>
                 </div>
-                <div className="truncate font-mono text-[10.5px] text-dim">{identity.analyst_id}</div>
+                <div className="truncate font-mono text-[0.65625rem] text-dim">{identity.analyst_id}</div>
               </div>
 
               <div className="flex flex-col gap-0.5 py-1">
@@ -461,14 +472,14 @@ export function Topbar({
                     type="button"
                     role="menuitem"
                     onClick={() => { setUserMenuOpen(false); onClick(); }}
-                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
+                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                   >
                     <span className="inline-flex items-center gap-2">
                       <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                       <span>{label}</span>
                     </span>
                     {kbd && (
-                      <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
                         {kbd}
                       </kbd>
                     )}
@@ -481,7 +492,7 @@ export function Topbar({
                   type="button"
                   role="menuitem"
                   onClick={() => { setUserMenuOpen(false); onToggleNavOrientation(); }}
-                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                 >
                   {navLayout === "horizontal" ? (
                     <PanelLeft className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />

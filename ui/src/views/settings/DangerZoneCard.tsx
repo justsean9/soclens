@@ -29,15 +29,19 @@ interface DangerZoneCardProps {
 export function DangerZoneCard({ actions }: DangerZoneCardProps) {
   const [pendingAction, setPendingAction] = useState<DangerActionItem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (actions.length === 0) return null;
 
   async function executeAction() {
     if (!pendingAction) return;
     setBusy(true);
+    setActionError(null);
     try {
       await pendingAction.onConfirm();
       setPendingAction(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -53,7 +57,7 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
           <AlertTriangle className="h-4 w-4 text-destructive-bright" aria-hidden="true" />
           <div>
             <h4 className="text-xs font-bold text-destructive-bright">Danger Zone</h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Destructive local setting resets require explicit confirmation.
             </p>
           </div>
@@ -67,14 +71,17 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
             >
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-bright">{action.title}</div>
-                <p className="text-[11px] text-muted-foreground">{action.description}</p>
+                <p className="text-[0.6875rem] text-muted-foreground">{action.description}</p>
               </div>
               <Button
                 type="button"
                 variant="destructive"
                 size="xs"
                 disabled={action.disabled || busy}
-                onClick={() => setPendingAction(action)}
+                onClick={() => {
+                  setActionError(null);
+                  setPendingAction(action);
+                }}
               >
                 <Trash2 className="h-3 w-3" aria-hidden="true" />
                 {action.buttonLabel}
@@ -95,6 +102,11 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
               {pendingAction?.confirmBody}
             </DialogDescription>
           </DialogHeader>
+          {actionError && (
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg/30 px-2.5 py-1.5 text-xs text-destructive-bright">
+              {actionError}
+            </div>
+          )}
           <DialogFooter className="gap-2">
             <Button
               type="button"

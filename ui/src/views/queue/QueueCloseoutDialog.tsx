@@ -66,7 +66,7 @@ function customToneClasses(tone: CustomCloseButton["tone"], active: boolean): st
 }
 
 const SELECT_CLS =
-  "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
+  "h-7 w-full rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
 const REFINE_CHIPS = [
   ["shorten", "Shorten"],
   ["executive", "Executive"],
@@ -162,25 +162,25 @@ export function QueueCloseoutDialog({
                     ? `Update Closeout • ${alert.external_id}`
                     : `Close Out Alert • ${alert.external_id}`}
               </span>
-              <Badge variant="outline" className="font-mono text-[10px]">
+              <Badge variant="outline" className="font-mono text-[0.625rem]">
                 {provider.short_badge}
               </Badge>
               {mode === "note" && (
                 <Badge
                   variant={hasUpstreamNotes ? "cyan" : "meta"}
-                  className="text-[10px]"
+                  className="text-[0.625rem]"
                   data-testid="dialog-notes-capability-badge"
                 >
                   {hasUpstreamNotes ? "Upstream Sync" : "Local Only (no upstream notes API)"}
                 </Badge>
               )}
               {isClosed && (
-                <Badge variant="ok" className="text-[10px]" data-testid="closed-status-badge">
+                <Badge variant="ok" className="text-[0.625rem]" data-testid="closed-status-badge">
                   {statusDisplayLabel}
                 </Badge>
               )}
               {isClosed && alert.disposition && (
-                <Badge variant="secondary" className="text-[10px]" data-testid="closed-disposition-badge">
+                <Badge variant="secondary" className="text-[0.625rem]" data-testid="closed-disposition-badge">
                   {dispositionDisplayLabel}
                 </Badge>
               )}
@@ -191,7 +191,7 @@ export function QueueCloseoutDialog({
                 type="button"
                 onClick={() => onModeChange("closeout")}
                 className={cn(
-                  "rounded px-2 py-0.5 text-[11px] font-semibold transition-colors",
+                  "rounded px-2 py-0.5 text-[0.6875rem] font-semibold transition-colors",
                   mode === "closeout" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-bright",
                 )}
               >
@@ -202,7 +202,7 @@ export function QueueCloseoutDialog({
                   type="button"
                   onClick={() => onModeChange("note")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[11px] font-semibold transition-colors",
+                    "rounded px-2 py-0.5 text-[0.6875rem] font-semibold transition-colors",
                     mode === "note" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-bright",
                   )}
                 >
@@ -223,7 +223,7 @@ export function QueueCloseoutDialog({
             <>
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-muted-foreground">Closeout Action</span>
+                  <span className="text-[0.6875rem] font-semibold text-muted-foreground">Closeout Action</span>
                   <div className="flex items-center gap-1.5">
                     {onAddCustomCloseButton && (
                       <Button
@@ -231,7 +231,7 @@ export function QueueCloseoutDialog({
                         size="xs"
                         variant="outline"
                         onClick={() => setAddingCustomBtn((v) => !v)}
-                        className="h-5 border-dashed px-1.5 text-[10px] text-cyan-bright hover:border-cyan"
+                        className="h-5 border-dashed px-1.5 text-[0.625rem] text-cyan-bright hover:border-cyan"
                       >
                         <Plus className="h-2.5 w-2.5" />Custom Button
                       </Button>
@@ -241,7 +241,7 @@ export function QueueCloseoutDialog({
                       size="xs"
                       variant="ghost"
                       onClick={() => setShowOverrides((v) => !v)}
-                      className="h-5 px-1.5 text-[10.5px]"
+                      className="h-5 px-1.5 text-[0.65625rem]"
                     >
                       {showOverrides ? "Hide status / disposition" : "Customize status / disposition"}
                     </Button>
@@ -269,7 +269,7 @@ export function QueueCloseoutDialog({
                           );
                         }}
                         className={cn(
-                          "flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] transition-colors",
+                          "flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left text-[0.6875rem] transition-colors",
                           active
                             ? isDestructive
                               ? "border-warn bg-warn-bg/50 text-warn-bright shadow-sm"
@@ -279,7 +279,7 @@ export function QueueCloseoutDialog({
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           {idx < 9 && (
-                            <kbd className="rounded border border-border bg-card px-1 py-0 font-mono text-[9.5px] text-dim">
+                            <kbd className="rounded border border-border bg-card px-1 py-0 font-mono text-[0.59375rem] text-dim">
                               {idx + 1}
                             </kbd>
                           )}
@@ -287,7 +287,7 @@ export function QueueCloseoutDialog({
                         </span>
                         <span className="flex shrink-0 items-center gap-1">
                           {isAiPick && (
-                            <span className="inline-flex items-center rounded-full border border-cyan/50 bg-cyan-bg px-1.5 py-0 text-[9px] font-semibold text-cyan-bright">
+                            <span className="inline-flex items-center rounded-full border border-cyan/50 bg-cyan-bg px-1.5 py-0 text-[0.5625rem] font-semibold text-cyan-bright">
                               ✦ AI Pick
                             </span>
                           )}
@@ -304,7 +304,7 @@ export function QueueCloseoutDialog({
                       <div
                         key={btn.id}
                         className={cn(
-                          "flex items-center justify-between gap-1 rounded-md border px-2 py-1.5 text-[11px] transition-colors",
+                          "flex items-center justify-between gap-1 rounded-md border px-2 py-1.5 text-[0.6875rem] transition-colors",
                           customToneClasses(btn.tone, selectedActionId === key),
                         )}
                       >
@@ -320,14 +320,14 @@ export function QueueCloseoutDialog({
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                         >
                           {shortcutNum <= 9 && (
-                            <kbd className="rounded border border-border bg-card px-1 py-0 font-mono text-[9.5px] text-dim">
+                            <kbd className="rounded border border-border bg-card px-1 py-0 font-mono text-[0.59375rem] text-dim">
                               {shortcutNum}
                             </kbd>
                           )}
                           <span className="truncate font-medium">{btn.label}</span>
                         </button>
                         <span className="flex shrink-0 items-center gap-1">
-                          <span className="rounded border border-cyan/40 bg-cyan-bg/50 px-1 py-0 text-[9px] font-semibold text-cyan-bright">
+                          <span className="rounded border border-cyan/40 bg-cyan-bg/50 px-1 py-0 text-[0.5625rem] font-semibold text-cyan-bright">
                             Custom
                           </span>
                           {onDeleteCustomCloseButton && (
@@ -362,7 +362,7 @@ export function QueueCloseoutDialog({
               {showOverrides && (
                 <div className="grid grid-cols-1 gap-2 rounded-md border border-border bg-deep/60 p-2 sm:grid-cols-2">
                   <label className="space-y-1">
-                    <span className="text-[10.5px] font-semibold text-muted-foreground">Status</span>
+                    <span className="text-[0.65625rem] font-semibold text-muted-foreground">Status</span>
                     <select
                       aria-label="Inline Closeout Status"
                       value={selectedStatus}
@@ -380,7 +380,7 @@ export function QueueCloseoutDialog({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[10.5px] font-semibold text-muted-foreground">Disposition</span>
+                    <span className="text-[0.65625rem] font-semibold text-muted-foreground">Disposition</span>
                     <select
                       aria-label="Inline Closeout Disposition"
                       value={selectedDisposition}
@@ -404,7 +404,7 @@ export function QueueCloseoutDialog({
 
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <label htmlFor={`closeout-note-${alert.id}`} className="text-[11px] font-semibold text-muted-foreground">
+              <label htmlFor={`closeout-note-${alert.id}`} className="text-[0.6875rem] font-semibold text-muted-foreground">
                 {mode === "note" ? "Analyst Note" : "Pre-Drafted Closeout Note"}
               </label>
               <div className="flex flex-wrap items-center gap-1">
@@ -414,7 +414,7 @@ export function QueueCloseoutDialog({
                     type="button"
                     disabled={refiningStyle !== null}
                     onClick={() => void handleRefineClick(style)}
-                    className="inline-flex items-center gap-1 rounded border border-border bg-deep px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-bright disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded border border-border bg-deep px-1.5 py-0.5 text-[0.625rem] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-bright disabled:opacity-50"
                   >
                     {refiningStyle === style ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Wand2 className="h-2.5 w-2.5" />}
                     {label}
@@ -423,7 +423,7 @@ export function QueueCloseoutDialog({
                 <button
                   type="button"
                   onClick={() => setShowSnippets((v) => !v)}
-                  className="rounded border border-border bg-deep px-1.5 py-0.5 text-[10px] font-medium text-accent-soft hover:border-primary-border"
+                  className="rounded border border-border bg-deep px-1.5 py-0.5 text-[0.625rem] font-medium text-accent-soft hover:border-primary-border"
                 >
                   Snippets ▾
                 </button>
@@ -442,7 +442,7 @@ export function QueueCloseoutDialog({
                       if (match) onSelectDisposition(match.value);
                       setShowSnippets(false);
                     }}
-                    className="rounded-full border border-border bg-card px-2 py-0.5 text-[10.5px] text-foreground transition-colors hover:border-primary-border hover:text-bright"
+                    className="rounded-full border border-border bg-card px-2 py-0.5 text-[0.65625rem] text-foreground transition-colors hover:border-primary-border hover:text-bright"
                   >
                     {snip.label}
                   </button>
@@ -466,7 +466,7 @@ export function QueueCloseoutDialog({
           </div>
 
           {mode === "closeout" && safetyGateRequired && (
-            <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2 text-[11px] text-warn-bright">
+            <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2 text-[0.6875rem] text-warn-bright">
               <div className="flex items-start gap-2">
                 <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <div className="space-y-1">
@@ -476,9 +476,9 @@ export function QueueCloseoutDialog({
                       : `Low AI confidence (${confidence}%) — verify before closing`}
                   </div>
                   {selectedAction?.confirmation_hint && (
-                    <div className="text-[10.5px] opacity-90">{selectedAction.confirmation_hint}</div>
+                    <div className="text-[0.65625rem] opacity-90">{selectedAction.confirmation_hint}</div>
                   )}
-                  <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-bright">
+                  <label className="flex cursor-pointer items-center gap-2 text-[0.6875rem] font-medium text-bright">
                     <input
                       type="checkbox"
                       checked={safetyConfirmed}
@@ -493,7 +493,7 @@ export function QueueCloseoutDialog({
 
           {mode === "closeout" && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground">
+              <label className="flex cursor-pointer items-center gap-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground">
                 <input
                   type="checkbox"
                   checked={teachKnowledge}
@@ -501,7 +501,7 @@ export function QueueCloseoutDialog({
                 />
                 <span>Teach SOC Knowledge from this closeout</span>
               </label>
-              <span className="text-[10.5px] text-dim">
+              <span className="text-[0.65625rem] text-dim">
                 {provider.supports_writeback ? `Syncs to ${provider.display_name}` : "Local audit record"}
               </span>
             </div>
@@ -543,7 +543,7 @@ export function QueueCloseoutDialog({
                   ? isClosed ? "Updating..." : "Closing..."
                   : isClosed ? `Update Closeout in ${provider.display_name}` : `Approve & Close in ${provider.display_name}`}
               </span>
-              <kbd className="ml-1 rounded border border-ok/40 bg-ok-bg/80 px-1 py-0 font-mono text-[9.5px] text-ok-bright">
+              <kbd className="ml-1 rounded border border-ok/40 bg-ok-bg/80 px-1 py-0 font-mono text-[0.59375rem] text-ok-bright">
                 ⌘↵
               </kbd>
             </Button>

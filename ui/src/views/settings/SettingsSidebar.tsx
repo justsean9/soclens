@@ -211,7 +211,7 @@ export function SettingsSidebar({
           <span className="truncate">{item.label}</span>
         </span>
         {badgeText && (
-          <Badge variant="secondary" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">
+          <Badge variant="secondary" className="shrink-0 px-1.5 py-0 font-mono text-[0.59375rem]">
             {badgeText}
           </Badge>
         )}
@@ -258,7 +258,7 @@ export function SettingsSidebar({
       <nav className="sl-scroll-thin flex-1 space-y-4 overflow-y-auto pr-0.5">
         {visiblePersonal.length > 0 && (
           <div className="space-y-0.5">
-            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
+            <div className="px-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
               Personal
             </div>
             {visiblePersonal.map(renderItem)}
@@ -267,7 +267,7 @@ export function SettingsSidebar({
 
         {isAdmin && visibleAdmin.length > 0 && (
           <div className="space-y-0.5 border-t border-border/45 pt-3">
-            <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
+            <div className="flex items-center gap-1.5 px-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
               <Shield className="h-3 w-3 text-cyan-bright/80" aria-hidden="true" />
               <span>Administration</span>
             </div>
@@ -276,7 +276,7 @@ export function SettingsSidebar({
         )}
 
         {q && visiblePersonal.length === 0 && visibleAdmin.length === 0 && (
-          <div className="px-2 py-3 text-[11px] text-dim">
+          <div className="px-2 py-3 text-[0.6875rem] text-dim">
             No matching navigation sections.
           </div>
         )}

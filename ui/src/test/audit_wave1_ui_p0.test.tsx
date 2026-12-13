@@ -297,7 +297,7 @@ describe("Wave 1 ui-p0 TDD suite", () => {
       />,
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByPlaceholderText("Type a message");
     fireEvent.change(input, { target: { value: "h" } });
     fireEvent.change(input, { target: { value: "he" } });
     fireEvent.change(input, { target: { value: "hel" } });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, Lock, MessageSquare, UserCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -48,6 +48,17 @@ export function CaseDetailDrawer({
   const [confirmMutation, setConfirmMutation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const activeRecordKey = `${provider}:${snowDetail?.record?.sys_id ?? ""}:${sfDetail?.case?.id ?? ""}`;
+  useEffect(() => {
+    setStatusInput("");
+    setPriorityInput("");
+    setCommentBody("");
+    setExternalVisible(false);
+    setConfirmExternal(false);
+    setConfirmMutation(false);
+    setErr(null);
+  }, [activeRecordKey]);
 
   if (loading) {
     return (
@@ -115,18 +126,18 @@ export function CaseDetailDrawer({
         <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/50 pb-2.5">
           <div>
             <div className="flex items-center gap-2">
-              <Badge variant="cyan" className="font-mono text-[10px]">
+              <Badge variant="cyan" className="font-mono text-[0.625rem]">
                 {rec.number}
               </Badge>
-              <Badge variant="meta" className="text-[10px]">
+              <Badge variant="meta" className="text-[0.625rem]">
                 {rec.state_label || rec.state}
               </Badge>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-[0.625rem]">
                 P{rec.priority || "-"}
               </Badge>
             </div>
             <h4 className="mt-1 text-sm font-semibold text-bright">{rec.short_description}</h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Assigned: {rec.assigned_to || "Unassigned"} · Group: {rec.assignment_group || "-"} ·
               CI: {rec.cmdb_ci || "-"}
             </p>
@@ -149,7 +160,7 @@ export function CaseDetailDrawer({
         </p>
 
         <div className="space-y-1.5">
-          <div className="text-[11px] font-semibold text-bright">
+          <div className="text-[0.6875rem] font-semibold text-bright">
             Journal History ({snowDetail?.journal_entries.length ?? 0})
           </div>
           <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
@@ -158,13 +169,13 @@ export function CaseDetailDrawer({
               return (
                 <div
                   key={j.sys_id}
-                  className="rounded border border-border/50 bg-surface p-2 text-[11px]"
+                  className="rounded border border-border/50 bg-surface p-2 text-[0.6875rem]"
                 >
                   <div className="mb-0.5 flex items-center justify-between gap-2">
-                    <Badge variant={isCustomer ? "warn" : "meta"} className="text-[9.5px]">
+                    <Badge variant={isCustomer ? "warn" : "meta"} className="text-[0.59375rem]">
                       {isCustomer ? "Customer-Visible Comment" : "Internal Work Note"}
                     </Badge>
-                    <span className="font-mono text-[10px] text-dim">
+                    <span className="font-mono text-[0.625rem] text-dim">
                       {j.created_by} · {j.created_on}
                     </span>
                   </div>
@@ -324,18 +335,18 @@ export function CaseDetailDrawer({
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/50 pb-2.5">
         <div>
           <div className="flex items-center gap-2">
-            <Badge variant="cyan" className="font-mono text-[10px]">
+            <Badge variant="cyan" className="font-mono text-[0.625rem]">
               #{sfCase.case_number}
             </Badge>
-            <Badge variant="meta" className="text-[10px]">
+            <Badge variant="meta" className="text-[0.625rem]">
               {sfCase.status}
             </Badge>
-            <Badge variant="outline" className="text-[10px]">
+            <Badge variant="outline" className="text-[0.625rem]">
               {sfCase.priority}
             </Badge>
           </div>
           <h4 className="mt-1 text-sm font-semibold text-bright">{sfCase.subject}</h4>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             Account: {sfCase.account_name || "-"} · Contact: {sfCase.contact_name || "-"} · Owner:{" "}
             {sfCase.owner_name || sfCase.owner_id}
           </p>
@@ -358,7 +369,7 @@ export function CaseDetailDrawer({
       </p>
 
       <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-bright">
+        <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-bright">
           <MessageSquare className="h-3.5 w-3.5" />
           <span>Case Comments ({sfDetail?.comments.length ?? 0})</span>
         </div>
@@ -366,13 +377,13 @@ export function CaseDetailDrawer({
           {(sfDetail?.comments ?? []).map((c) => (
             <div
               key={c.id}
-              className="rounded border border-border/50 bg-surface p-2 text-[11px]"
+              className="rounded border border-border/50 bg-surface p-2 text-[0.6875rem]"
             >
               <div className="mb-0.5 flex items-center justify-between gap-2">
-                <Badge variant={c.is_published ? "warn" : "meta"} className="text-[9.5px]">
+                <Badge variant={c.is_published ? "warn" : "meta"} className="text-[0.59375rem]">
                   {c.is_published ? "Published (External)" : "Internal Only"}
                 </Badge>
-                <span className="font-mono text-[10px] text-dim">
+                <span className="font-mono text-[0.625rem] text-dim">
                   {c.created_by_name} · {c.created_date}
                 </span>
               </div>

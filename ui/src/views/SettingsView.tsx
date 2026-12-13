@@ -311,7 +311,7 @@ export function SettingsView({
             <div className="font-semibold text-destructive-bright">
               Failed to load encrypted settings
             </div>
-            <div className="font-mono text-[11px] text-muted-foreground">{loadError}</div>
+            <div className="font-mono text-[0.6875rem] text-muted-foreground">{loadError}</div>
             <Button
               type="button"
               size="xs"
@@ -527,13 +527,13 @@ export function SettingsView({
                 {searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : activeNavMeta.label}
               </h2>
               {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
-                <Badge variant="cyan" className="text-[10px]">
+                <Badge variant="cyan" className="text-[0.625rem]">
                   Admin
                 </Badge>
               )}
             </div>
             {!searchQuery.trim() && (
-              <p className="truncate text-[11px] text-muted-foreground">
+              <p className="truncate text-[0.6875rem] text-muted-foreground">
                 {activeNavMeta.description}
               </p>
             )}
@@ -570,7 +570,7 @@ export function SettingsView({
           )}
         </header>
 
-        <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin flex-1 overflow-y-auto px-6 py-5">
+        <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin flex-1 overflow-y-auto px-6 py-5 scroll-pb-20">
           <div className={cn("mx-auto w-full space-y-4", isWide ? "max-w-5xl" : "max-w-3xl")}>
             <SettingsSectionRouter
               data={data}
@@ -647,10 +647,10 @@ export function SettingsView({
         onClose={() => setPamOpen(false)}
         defaultProvider={draft.secret_provider || "hashicorp_vault"}
         providerUrls={{
-          hashicorp_vault: draft.vault_addr,
-          onepassword_connect: draft.op_connect_host,
-          bitwarden: draft.bw_serve_url,
-          secret_server: draft.delinea_url,
+          hashicorp_vault: draft.vault_url,
+          onepassword_connect: draft.onepassword_url,
+          bitwarden: draft.bitwarden_url,
+          secret_server: draft.tss_url,
           akeyless: draft.akeyless_url,
         }}
         onHydrated={(count) => {

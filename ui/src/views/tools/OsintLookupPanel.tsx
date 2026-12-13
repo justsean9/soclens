@@ -62,7 +62,7 @@ export function OsintLookupPanel({
               hashes, or CVEs. Private RFC 1918 and loopback addresses are blocked automatically.
             </p>
           </div>
-          <Badge variant="cyan" className="text-[10px]">
+          <Badge variant="cyan" className="text-[0.625rem]">
             Passive · Read-Only
           </Badge>
         </div>
@@ -119,7 +119,7 @@ export function OsintLookupPanel({
                     {r.status} · {r.verdict}
                   </Badge>
                 </div>
-                <div className="text-[11.5px] text-muted-foreground">{r.summary}</div>
+                <div className="text-[0.71875rem] text-muted-foreground">{r.summary}</div>
               </Card>
             ))}
           </div>

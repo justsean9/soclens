@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { soclensApi } from "../ipc/client";
 import { themesApi } from "../ipc/themesApi";
 import { hydrateWorkspaceUiStateFromBackend } from "../lib/workspaceUiState";
@@ -58,19 +58,22 @@ export function useDisplayPrefs() {
   const [preferredLightTheme, setPreferredLightTheme] = useState<string>(DEFAULT_LIGHT_THEME_ID);
 
   const activeThemeRef = useRef(activeThemeId);
-  activeThemeRef.current = activeThemeId;
   const navLayoutRef = useRef(navLayout);
-  navLayoutRef.current = navLayout;
   const uiZoomRef = useRef(uiZoom);
-  uiZoomRef.current = uiZoom;
   const textScaleRef = useRef(textScale);
-  textScaleRef.current = textScale;
   const followOsRef = useRef(followOsAppearance);
-  followOsRef.current = followOsAppearance;
   const darkPrefRef = useRef(preferredDarkTheme);
-  darkPrefRef.current = preferredDarkTheme;
   const lightPrefRef = useRef(preferredLightTheme);
-  lightPrefRef.current = preferredLightTheme;
+
+  useLayoutEffect(() => {
+    activeThemeRef.current = activeThemeId;
+    navLayoutRef.current = navLayout;
+    uiZoomRef.current = uiZoom;
+    textScaleRef.current = textScale;
+    followOsRef.current = followOsAppearance;
+    darkPrefRef.current = preferredDarkTheme;
+    lightPrefRef.current = preferredLightTheme;
+  });
 
   const syncRegistry = useCallback(
     (personal: ThemeDefinition[], org: ThemeDefinition[]) => {

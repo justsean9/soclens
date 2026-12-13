@@ -54,7 +54,7 @@ export function LearningPolicyDrawer({
           <div className="flex items-center gap-2 pr-6">
             <SlidersHorizontal className="h-4 w-4 text-cyan-bright" />
             <SheetTitle>Knowledge &amp; Learning Policy</SheetTitle>
-            <Badge variant={isAdmin ? "ok" : "secondary"} className="ml-auto text-[10px]">
+            <Badge variant={isAdmin ? "ok" : "secondary"} className="ml-auto text-[0.625rem]">
               {isAdmin ? "Admin" : "Read-only"}
             </Badge>
           </div>
@@ -67,7 +67,7 @@ export function LearningPolicyDrawer({
           {!isAdmin && (
             <div
               role="status"
-              className="flex items-start gap-2 rounded border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground"
+              className="flex items-start gap-2 rounded border border-border bg-card px-3 py-2 text-[0.6875rem] text-muted-foreground"
             >
               <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-dim" />
               <span>
@@ -79,7 +79,7 @@ export function LearningPolicyDrawer({
           <section className="space-y-2 rounded border border-border bg-card p-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-bright">Frozen Prefix Budget</span>
-              <span className="font-mono text-[11px] text-bright">
+              <span className="font-mono text-[0.6875rem] text-bright">
                 {prefixChars.toLocaleString()} / {MAX_PREFIX_CHARS.toLocaleString()} chars ({prefixPct}%)
               </span>
             </div>
@@ -89,14 +89,14 @@ export function LearningPolicyDrawer({
                 style={{ width: `${prefixPct}%` }}
               />
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Approved lessons are compacted into the prompt prefix up to 2,500 characters per tenant scope.
             </p>
           </section>
 
           <section className="space-y-1.5 rounded border border-ok/30 bg-ok-bg/40 p-3">
             <div className="font-semibold text-bright">Manual-Only Learning Active</div>
-            <p className="text-[11px] text-muted-foreground leading-relaxed">
+            <p className="text-[0.6875rem] text-muted-foreground leading-relaxed">
               Auto-learning from chats, alert closures, and background platform scans is disabled.
               SOCLens AI reads directly from <strong>Static Reference Context</strong> (Splunk ES A&amp;I,
               authorized tools, runbooks) and <strong>Manually Taught Lessons</strong> (via{" "}
@@ -122,7 +122,7 @@ export function LearningPolicyDrawer({
               className="w-full font-mono text-xs"
             />
             <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[0.6875rem] text-muted-foreground">
                 Ordered field names used to isolate customer telemetry.
               </span>
               <Button

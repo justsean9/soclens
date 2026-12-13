@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { VIEW_SHORTCUT_KEYS } from "../lib/navigation";
 import { DEFAULT_UI_ZOOM, stepUiZoom } from "../lib/uiZoom";
 import type { ViewId } from "../types";
@@ -17,7 +17,9 @@ interface UseAppKeyboardShortcutsOpts {
 
 export function useAppKeyboardShortcuts(opts: UseAppKeyboardShortcutsOpts) {
   const optsRef = useRef(opts);
-  optsRef.current = opts;
+  useLayoutEffect(() => {
+    optsRef.current = opts;
+  });
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

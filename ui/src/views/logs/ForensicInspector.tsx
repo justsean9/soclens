@@ -185,10 +185,10 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
           <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 sm:grid-cols-3">
             {kvItems.map(([k, v]) => (
               <div key={k} className="bg-card px-2.5 py-2">
-                <dt className="text-[9.5px] font-bold uppercase tracking-wider text-dim">
+                <dt className="text-[0.59375rem] font-bold uppercase tracking-wider text-dim">
                   {k}
                 </dt>
-                <dd className="mt-0.5 break-all font-mono text-[11px] font-semibold text-bright">
+                <dd className="mt-0.5 break-all font-mono text-[0.6875rem] font-semibold text-bright">
                   {v}
                 </dd>
               </div>
@@ -200,7 +200,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
               <strong className="text-xs text-accent-soft">Summary &amp; Reason</strong>
               <Badge variant={entry.blocked ? "destructive" : "secondary"}>{entry.raw.status}</Badge>
             </div>
-            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+            <pre className="whitespace-pre-wrap break-words font-mono text-[0.6875rem] text-foreground">
               {entry.raw.detail || "No additional detail recorded."}
             </pre>
           </Card>
@@ -209,7 +209,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
         <TabsContent value="payload" className="flex-1 space-y-3 overflow-y-auto p-3.5">
           <Card className="sl-card space-y-1.5 border-border/60 bg-card p-3">
             <strong className="text-xs text-accent-soft">Event Detail Payload</strong>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-deep/85 p-2.5 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-deep/85 p-2.5 font-mono text-[0.6875rem] text-foreground">
               {entry.raw.detail || "(empty)"}
             </pre>
           </Card>
@@ -220,7 +220,7 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
                 type="button"
                 size="xs"
                 variant={ocsfStatus === "failed" ? "destructive" : "outline"}
-                className="sl-win98-btn h-6 px-2 text-[10.5px]"
+                className="sl-win98-btn h-6 px-2 text-[0.65625rem]"
                 onClick={() => void copyPayload("ocsf", entry.ocsf)}
               >
                 {ocsfStatus === "copied" ? (

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check, Copy, ExternalLink, Lock, MapPin, MessageSquare, Search, Shield,
 } from "lucide-react";
@@ -141,6 +141,10 @@ export function ProviderNativeSections({
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const scheduleTimeout = useSafeTimeout();
   const raw = alert.raw_json;
+
+  useEffect(() => {
+    setActiveGroup("All");
+  }, [alert.id]);
 
   const nativeDescription = useMemo(() => {
     const hit = lookupAnyPath(raw, blueprint.descriptionPaths);
@@ -305,13 +309,13 @@ export function ProviderNativeSections({
             {tlpItems.map((t) => (
               <TlpBadge key={t} value={t} />
             ))}
-            <span className="font-mono text-[10.5px] font-normal text-dim">{alert.external_id}</span>
+            <span className="font-mono text-[0.65625rem] font-normal text-dim">{alert.external_id}</span>
             {onOpenInSource && alert.source !== "demo" && (
               <button
                 type="button"
                 onClick={() => onOpenInSource(alert.id)}
                 title={`Open this event in ${provider.display_name}`}
-                className="inline-flex items-center gap-1 rounded border border-border bg-deep px-1.5 py-0.5 text-[10.5px] font-medium text-cyan-bright transition-colors hover:border-cyan/60 hover:bg-hover hover:text-bright"
+                className="inline-flex items-center gap-1 rounded border border-border bg-deep px-1.5 py-0.5 text-[0.65625rem] font-medium text-cyan-bright transition-colors hover:border-cyan/60 hover:bg-hover hover:text-bright"
               >
                 <span>Open in {provider.display_name}</span>
                 <ExternalLink className="h-2.5 w-2.5" />
@@ -325,7 +329,7 @@ export function ProviderNativeSections({
             data-testid="native-alert-description"
             className="border-b border-border/45 bg-surface/35 px-3 py-2.5"
           >
-            <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
+            <div className="mb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
               Description
             </div>
             <p className="sl-prose-cap whitespace-pre-wrap text-xs leading-relaxed text-foreground">
@@ -342,14 +346,14 @@ export function ProviderNativeSections({
                   <ScoreGaugeBar label={k.label} value={k.numValue} max={k.max ?? 100} />
                 ) : (
                   <>
-                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-dim">
+                    <div className="text-[0.59375rem] font-semibold uppercase tracking-wider text-dim">
                       {k.label}
                     </div>
                     <div className="mt-1">
                       {k.kind === "severity_bars" ? (
                         <SeverityBars value={k.value} />
                       ) : (
-                        <Badge variant="meta" className="font-mono text-[10.5px] capitalize">
+                        <Badge variant="meta" className="font-mono text-[0.65625rem] capitalize">
                           {unwrapDisplayValue(k.value)}
                         </Badge>
                       )}
@@ -376,7 +380,7 @@ export function ProviderNativeSections({
                 type="button"
                 onClick={() => setActiveGroup(grp)}
                 className={cn(
-                  "rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                  "rounded-full border px-2 py-0.5 text-[0.65625rem] font-medium transition-colors",
                   activeGroup === grp
                     ? "border-primary-border bg-accent-active text-bright"
                     : "border-border/70 bg-deep/60 text-muted-foreground hover:border-border-strong hover:text-bright",
@@ -392,10 +396,10 @@ export function ProviderNativeSections({
           {visibleFields.map((f) => (
             <div key={`${f.group}:${f.path}:${f.label}`} className="group relative bg-card px-3 py-2">
               <div className="flex items-center justify-between gap-1">
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-dim">
+                <span className="inline-flex items-center gap-1 text-[0.625rem] font-semibold uppercase tracking-wider text-dim">
                   {f.label}
                   {f.mapping && (
-                    <Badge variant="cyan" className="px-1 py-0 text-[8.5px]">
+                    <Badge variant="cyan" className="px-1 py-0 text-[0.53125rem]">
                       {f.mapping.locked_for_analysts && <Lock className="mr-0.5 h-2 w-2" />}
                       Mapped
                     </Badge>
@@ -450,9 +454,9 @@ export function ProviderNativeSections({
                   )}
                 </div>
               </div>
-              <div className="mt-0.5 break-all font-mono text-[11px] text-bright">
+              <div className="mt-0.5 break-all font-mono text-[0.6875rem] text-bright">
                 {f.semantic === "badge" ? (
-                  <Badge variant="meta" className="font-mono text-[10px]">
+                  <Badge variant="meta" className="font-mono text-[0.625rem]">
                     {f.value}
                   </Badge>
                 ) : (

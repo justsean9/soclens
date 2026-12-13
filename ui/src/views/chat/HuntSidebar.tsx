@@ -31,6 +31,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import type { ActivePointerDrag, PointerDragItem } from "../../hooks/useChatPointerDrag";
+import { isImeComposing } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import type { ActiveRunInfo, Channel, ChatGroup } from "../../types";
 
@@ -85,6 +86,7 @@ export function HuntSidebar({
   scope,
   search,
   activeRuns,
+  onCloseSidebar,
   onResizeWidth,
   onScopeChange,
   onSearchChange,
@@ -109,7 +111,23 @@ export function HuntSidebar({
   onStartPointerDrag,
 }: HuntSidebarProps) {
   const draggingRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
   const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !isNarrowViewport || !onCloseSidebar) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onCloseSidebar?.();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, isNarrowViewport, onCloseSidebar]);
   const [renamingChannelId, setRenamingChannelId] = useState<string | null>(null);
   const [channelDraft, setChannelDraft] = useState("");
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
@@ -180,6 +198,8 @@ export function HuntSidebar({
       window.removeEventListener("pointercancel", cleanupListeners);
       resizeCleanupRef.current = null;
     }
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = cleanupListeners;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanupListeners);
     window.addEventListener("pointercancel", cleanupListeners);
@@ -419,6 +439,7 @@ export function HuntSidebar({
             onChange={(e) => setChannelDraft(e.target.value)}
             onBlur={() => void commitChannelRename(ch)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void commitChannelRename(ch);
@@ -440,7 +461,7 @@ export function HuntSidebar({
                 onSelectThread(ch.id);
               }
             }}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {isRunning && (
               <span
@@ -459,7 +480,7 @@ export function HuntSidebar({
             {hasUnread && (
               <span
                 data-testid={`unread-badge-${ch.id}`}
-                className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-cyan-bright/20 px-1 text-[9.5px] font-bold text-cyan-bright"
+                className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-cyan-bright/20 px-1 text-[0.59375rem] font-bold text-cyan-bright"
                 title={`${unreadCount} unread response${unreadCount === 1 ? "" : "s"}`}
               >
                 {unreadCount}
@@ -484,7 +505,7 @@ export function HuntSidebar({
             const rect = e.currentTarget.getBoundingClientRect();
             setContextTarget({ kind: "channel", channel: ch, x: rect.right, y: rect.bottom });
           }}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-dim opacity-0 transition-opacity hover:bg-bar hover:text-bright group-hover:opacity-100"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-dim opacity-0 transition-opacity hover:bg-bar hover:text-bright focus-visible:opacity-100 group-hover:opacity-100"
         >
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
@@ -493,7 +514,15 @@ export function HuntSidebar({
   }
 
   return (
-    <aside
+    <>
+      {isNarrowViewport && onCloseSidebar && (
+        <div
+          aria-hidden="true"
+          onClick={onCloseSidebar}
+          className="fixed inset-0 z-20 bg-black/50"
+        />
+      )}
+      <aside
       data-testid="hunt-sidebar"
       style={isNarrowViewport ? undefined : { width: `${width}px` }}
       className={cn(
@@ -526,13 +555,13 @@ export function HuntSidebar({
 
         <Tabs value={scope} onValueChange={(v) => onScopeChange(v as typeof scope)}>
           <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="all" className="text-[10.5px]">
+            <TabsTrigger value="all" className="text-[0.65625rem]">
               All Visible
             </TabsTrigger>
-            <TabsTrigger value="mine" className="text-[10.5px]">
+            <TabsTrigger value="mine" className="text-[0.65625rem]">
               My Private
             </TabsTrigger>
-            <TabsTrigger value="shared" className="text-[10.5px]">
+            <TabsTrigger value="shared" className="text-[0.65625rem]">
               Shared
             </TabsTrigger>
           </TabsList>
@@ -551,7 +580,7 @@ export function HuntSidebar({
       <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         {pinned.length > 0 && (
           <div className="space-y-0.5">
-            <div className="flex items-center gap-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-dim">
+            <div className="flex items-center gap-1 px-1 text-[0.625rem] font-semibold uppercase tracking-wide text-dim">
               <Pin className="h-2.5 w-2.5" />
               <span>Pinned</span>
             </div>
@@ -570,7 +599,7 @@ export function HuntSidebar({
               data-drop-group-id={group.id}
               className={cn(
                 "space-y-0.5 rounded-md p-0.5 transition-colors",
-                isDropTarget && "bg-cyan-500/10 ring-2 ring-cyan-400/70",
+                isDropTarget && "bg-cyan-bg ring-2 ring-cyan-bright/70",
               )}
             >
               <div
@@ -579,7 +608,7 @@ export function HuntSidebar({
                   e.stopPropagation();
                   setContextTarget({ kind: "group", group, x: e.clientX, y: e.clientY });
                 }}
-                className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground"
+                className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[0.65625rem] font-semibold uppercase tracking-wide text-muted-foreground"
               >
                 {isRenamingGroup ? (
                   <Input
@@ -588,6 +617,7 @@ export function HuntSidebar({
                     onChange={(e) => setGroupDraft(e.target.value)}
                     onBlur={() => void commitGroupRename(group)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         void commitGroupRename(group);
@@ -595,12 +625,13 @@ export function HuntSidebar({
                         setRenamingGroupId(null);
                       }
                     }}
-                    className="h-5 flex-1 px-1 text-[10.5px]"
+                    className="h-5 flex-1 px-1 text-[0.65625rem]"
                     aria-label={`Rename group ${group.name}`}
                   />
                 ) : (
                   <button
                     type="button"
+                    aria-expanded={!group.is_collapsed}
                     onClick={() => onToggleGroupCollapse(group)}
                     className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-bright"
                   >
@@ -610,7 +641,7 @@ export function HuntSidebar({
                       <ChevronDown className="h-3 w-3 shrink-0" />
                     )}
                     <span className="truncate">{group.name}</span>
-                    <span className="text-[9.5px] text-dim">({items.length})</span>
+                    <span className="text-[0.59375rem] text-dim">({items.length})</span>
                   </button>
                 )}
                 <button
@@ -618,7 +649,7 @@ export function HuntSidebar({
                   aria-label={`New chat in ${group.name}`}
                   title={`New chat in ${group.name}`}
                   onClick={() => onNewThread(group.id)}
-                  className="rounded p-0.5 text-dim hover:bg-accent hover:text-bright"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-dim hover:bg-accent hover:text-bright"
                 >
                   <Plus className="h-3 w-3" />
                 </button>
@@ -626,7 +657,7 @@ export function HuntSidebar({
               {!group.is_collapsed && (
                 <div className="space-y-0.5 pl-1">
                   {items.length === 0 ? (
-                    <div className="rounded border border-dashed border-border/60 px-2 py-1 text-[10px] text-dim">
+                    <div className="rounded border border-dashed border-border/60 px-2 py-1 text-[0.625rem] text-dim">
                       Drop chat here
                     </div>
                   ) : (
@@ -644,11 +675,11 @@ export function HuntSidebar({
             className={cn(
               "space-y-0.5 rounded-md p-0.5 transition-colors",
               activeDrag?.hoverGroupId === "__ungrouped__" &&
-                "bg-cyan-500/10 ring-2 ring-cyan-400/70",
+                "bg-cyan-bg ring-2 ring-cyan-bright/70",
             )}
           >
             {chatGroups.length > 0 && (
-              <div className="rounded px-1 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-dim">
+              <div className="rounded px-1 py-0.5 text-[0.65625rem] font-semibold uppercase tracking-wide text-dim">
                 Ungrouped ({ungrouped.length})
               </div>
             )}
@@ -657,7 +688,7 @@ export function HuntSidebar({
         )}
 
         {filtered.length === 0 && (
-          <div className="rounded border border-dashed border-border p-3 text-center text-[11px] text-dim">
+          <div className="rounded border border-dashed border-border p-3 text-center text-[0.6875rem] text-dim">
             {channels.length === 0 ? "No chats yet. Start typing to begin." : "No chats match this filter."}
           </div>
         )}
@@ -666,10 +697,30 @@ export function HuntSidebar({
       {!isNarrowViewport && (
         <div
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label="Resize Chat Sidebar"
+          aria-valuenow={width}
+          aria-valuemin={220}
+          aria-valuemax={380}
           onMouseDown={startResize}
-          className="absolute inset-y-0 right-0 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-accent-brand/60"
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 48 : 16;
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              onResizeWidth(Math.max(220, width - step));
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              onResizeWidth(Math.min(380, width + step));
+            } else if (e.key === "Home") {
+              e.preventDefault();
+              onResizeWidth(220);
+            } else if (e.key === "End") {
+              e.preventDefault();
+              onResizeWidth(380);
+            }
+          }}
+          className="absolute inset-y-0 right-0 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-accent-brand/60 focus-visible:bg-accent-brand focus-visible:outline-none"
         />
       )}
 
@@ -681,5 +732,6 @@ export function HuntSidebar({
         onClose={() => setContextTarget(null)}
       />
     </aside>
+    </>
   );
 }

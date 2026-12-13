@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { computeTileDropZone, type TileDropZone } from "../components/chat/TileDropOverlay";
+import { getEffectiveUiZoom } from "../lib/uiZoom";
 
 export type PointerDragItem =
   | {
@@ -55,7 +56,10 @@ function hitTestTargets(
   ActivePointerDrag,
   "hoverGroupId" | "hoverTilePaneId" | "hoverTileZone" | "hoverSwapPaneId" | "hoverEmptySlot"
 > {
-  const els = document.elementsFromPoint(clientX, clientY);
+  const zoom = getEffectiveUiZoom();
+  const hitX = clientX * zoom;
+  const hitY = clientY * zoom;
+  const els = document.elementsFromPoint(hitX, hitY);
   let hoverGroupId: string | null = null;
   let hoverTilePaneId: string | null = null;
   let hoverTileZone: TileDropZone | null = null;
@@ -102,7 +106,9 @@ function hitTestTargets(
 export function useChatPointerDrag(options: UseChatPointerDragOptions = {}) {
   const [activeDrag, setActiveDrag] = useState<ActivePointerDrag | null>(null);
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+  useLayoutEffect(() => {
+    optionsRef.current = options;
+  });
 
   const pendingRef = useRef<{
     item: PointerDragItem;

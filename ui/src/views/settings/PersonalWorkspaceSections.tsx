@@ -71,12 +71,12 @@ export function NotificationsChatPanel({
           </p>
         </div>
         {savedNotice ? (
-          <Badge variant="ok" className="gap-1 text-[10px]">
+          <Badge variant="ok" className="gap-1 text-[0.625rem]">
             <Check className="h-3 w-3" aria-hidden="true" />
             Saved
           </Badge>
         ) : (
-          <Badge variant="secondary" className="text-[10px]">
+          <Badge variant="secondary" className="text-[0.625rem]">
             Auto-saves immediately
           </Badge>
         )}
@@ -135,7 +135,7 @@ export function NotificationsChatPanel({
           >
             <div>
               <div className="text-xs font-semibold text-bright">{row.title}</div>
-              <div className="text-[11px] text-muted-foreground">{row.desc}</div>
+              <div className="text-[0.6875rem] text-muted-foreground">{row.desc}</div>
             </div>
             <Switch checked={row.checked} onCheckedChange={row.onChange} />
           </label>
@@ -223,18 +223,18 @@ export function ConnectedServicesSummary({
                     <span className="text-xs font-semibold text-bright">
                       {svc.descriptor.label}
                     </span>
-                    <Badge variant="secondary" className="text-[9.5px]">
+                    <Badge variant="secondary" className="text-[0.59375rem]">
                       {domainLabel(svc.descriptor.domain)}
                     </Badge>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  <p className="mt-0.5 text-[0.6875rem] text-muted-foreground">
                     {svc.healthDetail || svc.descriptor.description}
                   </p>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-muted-foreground">{svc.statusLabel}</span>
-                  <Badge variant="secondary" className="gap-1 text-[10px]">
+                  <span className="text-[0.6875rem] text-muted-foreground">{svc.statusLabel}</span>
+                  <Badge variant="secondary" className="gap-1 text-[0.625rem]">
                     <Lock className="h-2.5 w-2.5" aria-hidden="true" />
                     Managed by Org Admin
                   </Badge>
@@ -249,7 +249,7 @@ export function ConnectedServicesSummary({
         <Card className="sl-card space-y-3 border-border/60 bg-card p-5">
           <div className="border-b border-border/45 pb-2.5">
             <h4 className="text-xs font-semibold text-bright">Unlocked Overrides</h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Workspace settings unlocked by your administrator for personal customization.
             </p>
           </div>
@@ -261,7 +261,7 @@ export function ConnectedServicesSummary({
               >
                 <div>
                   <div className="text-xs font-semibold text-bright">{item.label}</div>
-                  <div className="text-[11px] text-dim">{item.description}</div>
+                  <div className="text-[0.6875rem] text-dim">{item.description}</div>
                 </div>
                 <Input
                   className="font-mono text-xs"
@@ -339,15 +339,15 @@ export function ProfilesStoragePanel({
 
         <div className="grid grid-cols-1 gap-3 rounded-md bg-surface/70 p-3 text-xs sm:grid-cols-2">
           <div>
-            <span className="text-[11px] text-dim">Active Store</span>
-            <div className="flex items-center gap-1.5 font-mono text-[11.5px] text-bright">
+            <span className="text-[0.6875rem] text-dim">Active Store</span>
+            <div className="flex items-center gap-1.5 font-mono text-[0.71875rem] text-bright">
               <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
               {data.encryption_summary || "Encrypted Local Vault"}
             </div>
           </div>
           <div>
-            <span className="text-[11px] text-dim">Backend Dialect</span>
-            <div className="font-mono text-[11.5px] text-bright">
+            <span className="text-[0.6875rem] text-dim">Backend Dialect</span>
+            <div className="font-mono text-[0.71875rem] text-bright">
               {data.db_backend || "sqlite"} · profile &ldquo;{data.target_profile}&rdquo;
             </div>
           </div>

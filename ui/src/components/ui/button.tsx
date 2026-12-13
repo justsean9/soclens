@@ -23,9 +23,9 @@ const buttonVariants = cva(
       },
       size: {
         default: "h-8 px-3 py-1.5",
-        sm: "h-7 px-2.5 text-[11.5px]",
-        xs: "h-6 px-2 text-[11px]",
-        icon: "h-7 w-7",
+        sm: "h-7 px-2.5 text-[0.71875rem]",
+        xs: "h-6 min-h-[24px] px-2 text-[0.6875rem]",
+        icon: "h-7 w-7 min-h-[24px] min-w-[24px]",
       },
     },
     defaultVariants: {
@@ -36,10 +36,9 @@ const buttonVariants = cva(
 );
 
 export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+  extends React.ComponentPropsWithRef<"button">,
     VariantProps<typeof buttonVariants> {
   asChild?: boolean;
-  ref?: React.Ref<HTMLButtonElement>;
 }
 
 export function Button({
@@ -47,6 +46,7 @@ export function Button({
   variant,
   size,
   asChild = false,
+  type,
   ref,
   ...props
 }: ButtonProps) {
@@ -55,6 +55,7 @@ export function Button({
     <Comp
       className={cn(buttonVariants({ variant, size, className }))}
       ref={ref}
+      type={asChild ? type : (type ?? "button")}
       {...props}
     />
   );

@@ -116,12 +116,12 @@ export function PamSecretManagerSection({
               {providerLocked && <Lock className="h-3 w-3 text-warn-bright" aria-hidden="true" />}
               <span>Active Secret Provider</span>
               {showTechnicalKeys && (
-                <span className="font-mono text-[10.5px] font-normal text-dim">
+                <span className="font-mono text-[0.65625rem] font-normal text-dim">
                   (secret_provider)
                 </span>
               )}
             </label>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Choose which enterprise PAM / Vault backend supplies runtime secrets.
             </p>
           </div>
@@ -153,10 +153,10 @@ export function PamSecretManagerSection({
         ) : (
           <div className="space-y-3 border-t border-border/40 pt-3">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="text-[0.6875rem] font-semibold uppercase tracking-wide text-muted-foreground">
                 {PROVIDER_LABELS[activeProvider] ?? activeProvider} Connection
               </span>
-              <Badge variant="cyan" className="text-[10px]">
+              <Badge variant="cyan" className="text-[0.625rem]">
                 {activeProviderFields.length} field{activeProviderFields.length === 1 ? "" : "s"}
               </Badge>
             </div>
@@ -180,7 +180,7 @@ export function PamSecretManagerSection({
                       )}
                       <span>{item.label}</span>
                       {showTechnicalKeys && (
-                        <span className="font-mono text-[10.5px] font-normal text-dim">
+                        <span className="font-mono text-[0.65625rem] font-normal text-dim">
                           ({item.key})
                         </span>
                       )}
@@ -217,7 +217,7 @@ export function PamSecretManagerSection({
                         : item.description
                     }
                   />
-                  <p className="text-[11px] text-dim">{item.description}</p>
+                  <p className="text-[0.6875rem] text-dim">{item.description}</p>
                 </div>
               );
             })}

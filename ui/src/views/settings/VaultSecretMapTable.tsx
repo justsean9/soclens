@@ -126,13 +126,13 @@ export function VaultSecretMapTable({
         <div>
           <div className="flex items-center gap-2">
             <strong className="text-xs text-bright">Secret Path Mappings</strong>
-            <Badge variant="secondary" className="font-mono text-[10px]">
+            <Badge variant="secondary" className="font-mono text-[0.625rem]">
               {draftRows.filter((r) => r.key.trim()).length} mapped
             </Badge>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[0.6875rem] text-muted-foreground">
             Map SOCLens setting keys to PAM / Vault secret paths (for example{" "}
-            <code className="font-mono text-[10.5px]">splunk_token → pam://secret/soc/splunk</code>).
+            <code className="font-mono text-[0.65625rem]">splunk_token → pam://secret/soc/splunk</code>).
           </p>
         </div>
 
@@ -189,7 +189,7 @@ export function VaultSecretMapTable({
             </div>
           ) : (
             <div className="space-y-1.5">
-              <div className="grid grid-cols-[minmax(160px,1fr)_minmax(200px,1.5fr)_auto] gap-2 px-1 text-[10.5px] font-semibold uppercase tracking-wide text-dim">
+              <div className="grid grid-cols-[minmax(160px,1fr)_minmax(200px,1.5fr)_auto] gap-2 px-1 text-[0.65625rem] font-semibold uppercase tracking-wide text-dim">
                 <span>Setting Key</span>
                 <span>PAM / Vault Path</span>
                 <span className="sr-only">Actions</span>

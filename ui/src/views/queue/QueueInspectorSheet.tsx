@@ -143,8 +143,15 @@ export function QueueInspectorSheet({
     const onDocClick = (e: MouseEvent) => {
       if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [moreOpen]);
 
   const evidenceCount =
@@ -207,10 +214,10 @@ export function QueueInspectorSheet({
       <div className="shrink-0 border-b border-border/55 bg-header px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[10px]">
+            <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[0.625rem]">
               {provider.short_badge}
             </Badge>
-            <h2 className="line-clamp-2 min-w-0 text-[13px] font-bold leading-snug text-bright">
+            <h2 className="line-clamp-2 min-w-0 text-[0.8125rem] font-bold leading-snug text-bright">
               {alert.title}
             </h2>
           </div>
@@ -243,12 +250,13 @@ export function QueueInspectorSheet({
               <Button
                 type="button" variant="ghost" size="icon" className="h-6 w-6"
                 aria-label="More alert actions" title="More actions"
+                aria-haspopup="menu" aria-expanded={moreOpen}
                 onClick={() => setMoreOpen((v) => !v)}
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </Button>
               {moreOpen && (
-                <div className="sl-popover absolute right-0 top-full z-40 mt-1 w-52 rounded-md border border-border-strong bg-popover p-1.5 shadow-2xl">
+                <div role="menu" aria-label="Alert actions" className="sl-popover absolute right-0 top-full z-40 mt-1 w-52 rounded-md border border-border-strong bg-popover p-1.5 shadow-2xl">
                   <button type="button" onClick={() => { setMoreOpen(false); void onRunAiTriage(true); }}
                     className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
                     <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />Re-Triage with AI
@@ -299,27 +307,27 @@ export function QueueInspectorSheet({
       {/* Row 2: Metadata Strip + Clean Tabs + Copilot Pill */}
       <Tabs value={dockTab} onValueChange={(v) => onDockTabChange(v as InspectorTab)} className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-bar px-3.5 py-1.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[0.65625rem]">
             <Badge variant={severityVariant(alert.severity)} className="capitalize">{alert.severity}</Badge>
             <Badge variant="meta">{resolveStatusDisplayLabel(alert, provider)}</Badge>
             {alert.disposition && alert.disposition !== "undetermined" && (
-              <Badge variant="meta" className="text-[10px]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
+              <Badge variant="meta" className="text-[0.625rem]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
             )}
             {alert.tenant_id && (
-              <span className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+              <span className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-foreground">
                 {alert.tenant_id}
               </span>
             )}
-            <span className="text-[10.5px] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
+            <span className="text-[0.65625rem] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
             <TabsList className="h-7 p-0.5">
-              <TabsTrigger value="details" data-testid="inspector-tab-details" className="h-6 px-2.5 py-0 text-[11.5px]">Details</TabsTrigger>
-              <TabsTrigger value="evidence" data-testid="inspector-tab-evidence" className="h-6 px-2.5 py-0 text-[11.5px]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
-              <TabsTrigger value="graph" data-testid="inspector-tab-graph" className="h-6 px-2.5 py-0 text-[11.5px]">Graph</TabsTrigger>
-              <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[11.5px]">AI Chat</TabsTrigger>
-              <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
+              <TabsTrigger value="details" data-testid="inspector-tab-details" className="h-6 px-2.5 py-0 text-[0.71875rem]">Details</TabsTrigger>
+              <TabsTrigger value="evidence" data-testid="inspector-tab-evidence" className="h-6 px-2.5 py-0 text-[0.71875rem]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
+              <TabsTrigger value="graph" data-testid="inspector-tab-graph" className="h-6 px-2.5 py-0 text-[0.71875rem]">Graph</TabsTrigger>
+              <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[0.71875rem]">AI Chat</TabsTrigger>
+              <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[0.71875rem]">Raw JSON</TabsTrigger>
             </TabsList>
 
             <div className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
@@ -360,9 +368,9 @@ export function QueueInspectorSheet({
               {alertDrift.length > 0 && (
                 <div
                   data-testid="queue-entity-drift-notice"
-                  className="col-span-full rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2"
+                  className="col-span-full space-y-2 rounded-lg border border-warn/40 bg-warn-bg/30 p-3"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-warn-bright">
                     <span className="flex items-center gap-1.5">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                       Entity Exposure / Drift Detected ({alertDrift.length})
@@ -375,7 +383,7 @@ export function QueueInspectorSheet({
                     >
                       <div className="min-w-0">
                         <div className="font-semibold text-bright">{sg.title}</div>
-                        <div className="text-[11px] text-muted-foreground">{sg.reason}</div>
+                        <div className="text-[0.6875rem] text-muted-foreground">{sg.reason}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <Button
@@ -513,7 +521,7 @@ export function QueueInspectorSheet({
               {copiedJson ? "Copied JSON" : "Copy Raw JSON"}
             </Button>
           </div>
-          <pre className="overflow-x-auto rounded-md border border-border bg-deep p-3 font-mono text-[11px] leading-relaxed text-foreground">
+          <pre className="overflow-x-auto rounded-md border border-border bg-deep p-3 font-mono text-[0.6875rem] leading-relaxed text-foreground">
             {JSON.stringify(alert.raw_json, null, 2)}
           </pre>
         </TabsContent>

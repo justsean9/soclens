@@ -46,6 +46,13 @@ export function formatZoomPercent(zoom: number): string {
   return `${Math.round(clampUiZoom(zoom) * 100)}%`;
 }
 
+export function getEffectiveUiZoom(): number {
+  if (typeof document === "undefined") return DEFAULT_UI_ZOOM;
+  const raw = document.documentElement.style.getPropertyValue("--ui-zoom");
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? clampUiZoom(parsed) : DEFAULT_UI_ZOOM;
+}
+
 export function applyUiZoomAndTextScale(uiZoom: number, textScale: number): void {
   if (typeof document === "undefined") return;
   const z = clampUiZoom(uiZoom);

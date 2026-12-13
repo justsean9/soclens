@@ -77,15 +77,15 @@ export function TrioEscalationBar({
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">
+          <span className="text-[0.65625rem] font-bold uppercase tracking-wider text-dim">
             Response &amp; Escalation
           </span>
-          <Badge variant="meta" className="font-mono text-[9.5px]">
+          <Badge variant="meta" className="font-mono text-[0.59375rem]">
             {[ticketingLabel, notifyLabel].filter(Boolean).join(" · ")}
           </Badge>
         </div>
         {lastOutcome && (
-          <Badge variant="ok" className="max-w-full truncate text-[10px]">
+          <Badge variant="ok" className="max-w-full truncate text-[0.625rem]">
             {lastOutcome}
           </Badge>
         )}

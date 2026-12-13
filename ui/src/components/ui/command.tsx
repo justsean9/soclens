@@ -8,7 +8,7 @@ export function Command({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive>) {
   return (
     <CommandPrimitive
       ref={ref}
@@ -30,12 +30,12 @@ export function CommandDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="overflow-hidden p-0 shadow-2xl" aria-label="Command Palette">
+      <DialogContent className="overflow-hidden p-0 shadow-2xl">
         <DialogTitle className="sr-only">Command Palette</DialogTitle>
         <DialogDescription className="sr-only">
           Search views, actions, and themes.
         </DialogDescription>
-        <Command>{children}</Command>
+        <Command loop>{children}</Command>
       </DialogContent>
     </Dialog>
   );
@@ -45,10 +45,13 @@ export function CommandInput({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Input>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Input>) {
   return (
-    <div className="flex items-center border-b border-border px-3" cmdk-input-wrapper="">
-      <Search className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
+    <div
+      className="flex items-center border-b border-border px-3 pr-11 focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring"
+      cmdk-input-wrapper=""
+    >
+      <Search className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <CommandPrimitive.Input
         ref={ref}
         className={cn(
@@ -66,7 +69,7 @@ export function CommandList({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.List>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
       ref={ref}
@@ -80,7 +83,7 @@ CommandList.displayName = CommandPrimitive.List.displayName;
 export function CommandEmpty({
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Empty>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Empty>) {
   return (
     <CommandPrimitive.Empty ref={ref} className="py-6 text-center text-xs text-muted-foreground" {...props} />
   );
@@ -91,12 +94,12 @@ export function CommandGroup({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Group>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Group>) {
   return (
     <CommandPrimitive.Group
       ref={ref}
       className={cn(
-        "overflow-hidden p-1 text-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-muted-foreground",
+        "overflow-hidden p-1 text-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[0.65625rem] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-muted-foreground",
         className,
       )}
       {...props}
@@ -109,7 +112,7 @@ export function CommandSeparator({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Separator>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Separator>) {
   return (
     <CommandPrimitive.Separator ref={ref} className={cn("-mx-1 my-1 h-px bg-border", className)} {...props} />
   );
@@ -120,7 +123,7 @@ export function CommandItem({
   className,
   ref,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Item>) {
+}: React.ComponentPropsWithRef<typeof CommandPrimitive.Item>) {
   return (
     <CommandPrimitive.Item
       ref={ref}
@@ -135,5 +138,5 @@ export function CommandItem({
 CommandItem.displayName = CommandPrimitive.Item.displayName;
 
 export function CommandShortcut({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
-  return <span className={cn("ml-auto font-mono text-[10px] text-dim", className)} {...props} />;
+  return <span className={cn("ml-auto font-mono text-[0.625rem] text-dim", className)} {...props} />;
 }

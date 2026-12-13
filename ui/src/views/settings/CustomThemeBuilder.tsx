@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -105,13 +105,23 @@ export function CustomThemeBuilder({
   const [msg, setMsg] = useState<string | null>(null);
 
   const contrast = useMemo(() => evaluateThemeContrast(draft.tokens), [draft.tokens]);
+  const isPreviewingRef = useRef(isPreviewing);
+  const onRevertPreviewRef = useRef(onRevertPreview);
+  useEffect(() => {
+    isPreviewingRef.current = isPreviewing;
+    onRevertPreviewRef.current = onRevertPreview;
+  }, [isPreviewing, onRevertPreview]);
+  useEffect(() => {
+    if (isPreviewing) onPreview(draft);
+  }, [isPreviewing, draft, onPreview]);
+  useEffect(() => {
+    return () => {
+      if (isPreviewingRef.current) onRevertPreviewRef.current();
+    };
+  }, []);
 
   function updateDraft(updater: (prev: ThemeDefinition) => ThemeDefinition) {
-    setDraft((prev) => {
-      const next = updater(prev);
-      if (isPreviewing) onPreview(next);
-      return next;
-    });
+    setDraft(updater);
   }
 
   function handleStartClone(sourceId: string) {
@@ -121,7 +131,13 @@ export function CustomThemeBuilder({
     setDraft(cloned);
     setErr(null);
     setMsg(`Cloned "${src.name}" into draft.`);
-    if (isPreviewing) onPreview(cloned);
+  }
+
+  function handleDuplicateDraft() {
+    const cloned = cloneToDraft(draft, existingIds);
+    setDraft(cloned);
+    setErr(null);
+    setMsg(`Duplicated "${draft.name}" into draft.`);
   }
 
   function handleEditExisting(themeId: string) {
@@ -135,7 +151,6 @@ export function CustomThemeBuilder({
     setDraft(copy);
     setErr(null);
     setMsg(`Loaded "${hit.name}" for editing.`);
-    if (isPreviewing) onPreview(copy);
   }
 
   function handleTogglePreview() {
@@ -144,7 +159,6 @@ export function CustomThemeBuilder({
       onRevertPreview();
     } else {
       setIsPreviewing(true);
-      onPreview(draft);
     }
   }
 
@@ -237,7 +251,7 @@ export function CustomThemeBuilder({
           <Paintbrush className="h-4 w-4 text-accent-bright" />
           <div>
             <h4 className="text-xs font-semibold text-bright">Custom Theme Builder</h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Clone, customize tokens &amp; radii, validate WCAG AA contrast, and import/export JSON.
             </p>
           </div>
@@ -450,7 +464,7 @@ export function CustomThemeBuilder({
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {THEME_TOKEN_GROUPS.map((group) => (
           <div key={group.id} className="space-y-1.5 rounded-lg border border-border/50 bg-surface p-2.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-dim">
+            <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-dim">
               {group.label}
             </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -459,7 +473,7 @@ export function CustomThemeBuilder({
                 const hexVal = /^#[0-9a-f]{6}$/i.test(val) ? val : "#151e31";
                 const valid = !val || isSafeCssColorValue(val);
                 return (
-                  <div key={tok.key} className="flex items-center gap-1.5 text-[11px]">
+                  <div key={tok.key} className="flex items-center gap-1.5 text-[0.6875rem]">
                     <input
                       type="color"
                       value={hexVal}
@@ -473,8 +487,10 @@ export function CustomThemeBuilder({
                       className="h-7 w-7 shrink-0 cursor-pointer rounded border border-border bg-deep p-0 [&::-webkit-color-swatch-wrapper]:p-0.5 [&::-webkit-color-swatch]:rounded-sm [&::-webkit-color-swatch]:border-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[10px] text-muted-foreground">{tok.label}</div>
+                      <div className="truncate text-[0.625rem] text-muted-foreground">{tok.label}</div>
                       <Input
+                        aria-label={`${tok.label} color value`}
+                        aria-invalid={!valid}
                         value={val}
                         onChange={(e) =>
                           updateDraft((p) => ({
@@ -482,7 +498,7 @@ export function CustomThemeBuilder({
                             tokens: { ...p.tokens, [tok.key]: e.target.value },
                           }))
                         }
-                        className={`h-6 font-mono text-[10.5px] ${!valid ? "border-destructive" : ""}`}
+                        className={`h-6 font-mono text-[0.65625rem] ${!valid ? "border-destructive" : ""}`}
                       />
                     </div>
                   </div>
@@ -510,7 +526,7 @@ export function CustomThemeBuilder({
             </span>
           </div>
           {!contrast.allPassed && (
-            <label className="flex items-center gap-1.5 text-[11px] text-warn-bright">
+            <label className="flex items-center gap-1.5 text-[0.6875rem] text-warn-bright">
               <Checkbox
                 checked={Boolean(draft.wcag_override)}
                 onChange={(e) =>
@@ -526,10 +542,10 @@ export function CustomThemeBuilder({
           {contrast.checks.map((c) => (
             <div
               key={c.id}
-              className="flex items-center justify-between rounded border border-border/40 bg-surface px-2 py-1 text-[10.5px]"
+              className="flex items-center justify-between rounded border border-border/40 bg-surface px-2 py-1 text-[0.65625rem]"
             >
               <span className="truncate text-muted-foreground">{c.label}</span>
-              <Badge variant={c.passed ? "ok" : "warn"} className="ml-1 font-mono text-[9.5px]">
+              <Badge variant={c.passed ? "ok" : "warn"} className="ml-1 font-mono text-[0.59375rem]">
                 {c.ratio !== null ? `${c.ratio}:1` : "n/a"}
               </Badge>
             </div>
@@ -545,7 +561,7 @@ export function CustomThemeBuilder({
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
             placeholder="Paste .soclens-theme.json contents..."
-            className="font-mono text-[11px]"
+            className="font-mono text-[0.6875rem]"
             data-testid="theme-import-textarea"
           />
           <div className="flex items-center gap-2">
@@ -606,7 +622,7 @@ export function CustomThemeBuilder({
             type="button"
             size="xs"
             variant="outline"
-            onClick={() => handleStartClone(draft.id)}
+            onClick={handleDuplicateDraft}
           >
             <Copy className="mr-1 h-3 w-3" />
             Duplicate

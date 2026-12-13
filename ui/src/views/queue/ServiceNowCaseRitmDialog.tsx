@@ -340,7 +340,7 @@ export function ServiceNowCaseRitmDialog({
                   )}
                 >
                   <span className="text-xs font-semibold">{tab.label}</span>
-                  <span className="font-mono text-[9.5px] opacity-80">{tab.table}</span>
+                  <span className="font-mono text-[0.59375rem] opacity-80">{tab.table}</span>
                 </button>
               );
             })}
@@ -374,7 +374,7 @@ export function ServiceNowCaseRitmDialog({
               <span>{hydrating ? "Hydrating..." : "Refresh / Search SNOW"}</span>
             </Button>
             {hydrated && hydrated.ok && (
-              <Badge variant="secondary" className="font-mono text-[9.5px]">
+              <Badge variant="secondary" className="font-mono text-[0.59375rem]">
                 {hydrated.accounts.length} acct · {hydrated.contacts.length} contact ·{" "}
                 {hydrated.products.length} prod · {hydrated.catalog_items.length} cat
               </Badge>
@@ -382,7 +382,7 @@ export function ServiceNowCaseRitmDialog({
           </div>
 
           {(hydrateError || (hydrated?.warnings?.length ?? 0) > 0) && (
-            <div className="rounded-md border border-warn/50 bg-warn-bg/25 px-2.5 py-1.5 text-[11px] text-warn-bright">
+            <div className="rounded-md border border-warn/50 bg-warn-bg/25 px-2.5 py-1.5 text-[0.6875rem] text-warn-bright">
               {hydrateError && <div>{hydrateError}</div>}
               {hydrated?.warnings?.map((w, idx) => <div key={idx}>{w}</div>)}
             </div>
@@ -407,16 +407,16 @@ export function ServiceNowCaseRitmDialog({
 
           <div className="space-y-2">
             <label className="block space-y-1">
-              <span className="text-[11px] font-semibold text-muted-foreground">Short Description</span>
+              <span className="text-[0.6875rem] font-semibold text-muted-foreground">Short Description</span>
               <Input aria-label="ServiceNow Short Description" value={form.shortDesc} onChange={(e) => patchForm({ shortDesc: e.target.value })} placeholder="Concise ticket summary..." />
             </label>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-muted-foreground">Description</span>
+                <span className="text-[0.6875rem] font-semibold text-muted-foreground">Description</span>
                 <Textarea aria-label="ServiceNow Description" rows={3} value={form.description} onChange={(e) => patchForm({ description: e.target.value })} placeholder="Evidence, impacted assets, and remediation details..." />
               </label>
               <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-muted-foreground">Internal Work Notes (Optional)</span>
+                <span className="text-[0.6875rem] font-semibold text-muted-foreground">Internal Work Notes (Optional)</span>
                 <Textarea aria-label="ServiceNow Work Notes" rows={3} value={form.workNotes} onChange={(e) => patchForm({ workNotes: e.target.value })} placeholder="SOC-internal journal work notes..." />
               </label>
             </div>

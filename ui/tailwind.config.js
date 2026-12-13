@@ -16,6 +16,7 @@ function withCssAlpha(varName) {
 
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: ["selector", '[data-theme-mode="dark"]'],
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {

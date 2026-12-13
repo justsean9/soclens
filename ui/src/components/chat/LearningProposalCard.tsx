@@ -33,6 +33,7 @@ export function LearningProposalCardView({
 }: LearningProposalCardViewProps) {
   const [cardState, setCardState] = useState<LearningProposalCard>(card);
   const [draftItems, setDraftItems] = useState<ProposedLearningItem[]>(card.items);
+  const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,9 +41,11 @@ export function LearningProposalCardView({
   useEffect(() => {
     setCardState(card);
     setDraftItems(card.items);
+    setTagDrafts({});
     setEditingId(null);
     setError(null);
-  }, [messageId, card.status, card]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messageId, card.status]);
 
   const isProposed = cardState.status === "proposed";
   const selectedItems = draftItems.filter((item) => item.selected);
@@ -112,7 +115,7 @@ export function LearningProposalCardView({
           {isProposed ? <Sparkles className="h-4 w-4 shrink-0 text-accent-bright" /> : <BookOpenCheck className="h-4 w-4 shrink-0 text-ok-bright" />}
           <strong className="text-xs font-semibold text-bright">This is what I want to learn</strong>
           {cardState.source_summary && (
-            <span className="truncate rounded border border-border bg-deep px-2 py-0.5 text-[10px] text-dim">
+            <span className="truncate rounded border border-border bg-deep px-2 py-0.5 text-[0.625rem] text-dim">
               {cardState.source_summary}
             </span>
           )}
@@ -189,23 +192,33 @@ export function LearningProposalCardView({
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     aria-label={`Tags for ${item.title}`}
-                    value={item.tags.join(", ")}
+                    value={tagDrafts[item.proposal_id] ?? item.tags.join(", ")}
                     onChange={(e) =>
-                      updateItem(item.proposal_id, {
-                        tags: e.target.value
-                          .split(",")
-                          .map((t) => t.trim())
-                          .filter(Boolean),
-                      })
+                      setTagDrafts((prev) => ({ ...prev, [item.proposal_id]: e.target.value }))
                     }
+                    onBlur={() => {
+                      const raw = tagDrafts[item.proposal_id];
+                      if (raw === undefined) return;
+                      updateItem(item.proposal_id, {
+                        tags: raw.split(",").map((t) => t.trim()).filter(Boolean),
+                      });
+                    }}
                     placeholder="tag1, tag2"
-                    className="h-7 flex-1 font-mono text-[11px]"
+                    className="h-7 flex-1 font-mono text-[0.6875rem]"
                   />
                   <Button
                     type="button"
                     size="xs"
                     variant="secondary"
-                    onClick={() => setEditingId(null)}
+                    onClick={() => {
+                      const raw = tagDrafts[item.proposal_id];
+                      if (raw !== undefined) {
+                        updateItem(item.proposal_id, {
+                          tags: raw.split(",").map((t) => t.trim()).filter(Boolean),
+                        });
+                      }
+                      setEditingId(null);
+                    }}
                   >
                     <Check className="h-3 w-3" />
                     Done
@@ -236,25 +249,25 @@ export function LearningProposalCardView({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-bright">{item.title}</span>
-                      <Badge variant="secondary" className="font-mono text-[9.5px]">
+                      <Badge variant="secondary" className="font-mono text-[0.59375rem]">
                         {item.category}
                       </Badge>
-                      <Badge variant="cyan" className="font-mono text-[9.5px]">
+                      <Badge variant="cyan" className="font-mono text-[0.59375rem]">
                         {scopeLabel}
                       </Badge>
                     </div>
                     <p className="mt-1 leading-relaxed text-foreground">{item.lesson}</p>
                     {item.rationale && (
-                      <p className="mt-1 text-[11px] text-muted-foreground">
+                      <p className="mt-1 text-[0.6875rem] text-muted-foreground">
                         Why: {item.rationale}
                       </p>
                     )}
                     {item.tags.length > 0 && (
                       <div className="mt-1.5 flex flex-wrap gap-1">
-                        {item.tags.map((tag) => (
+                        {item.tags.map((tag, tIdx) => (
                           <span
-                            key={tag}
-                            className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[9.5px] text-dim"
+                            key={`${tag}-${tIdx}`}
+                            className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim"
                           >
                             #{tag}
                           </span>
@@ -283,14 +296,14 @@ export function LearningProposalCardView({
       </div>
 
       {error && (
-        <div className="mt-2 rounded border border-rose-500/50 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-300">
+        <div role="alert" className="mt-2 rounded border border-destructive/50 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
           {error}
         </div>
       )}
 
       {isProposed && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-[0.6875rem] text-muted-foreground">
             {selectedItems.length} of {draftItems.length} selected
           </span>
           <div className="flex flex-wrap items-center gap-1.5">

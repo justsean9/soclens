@@ -2,22 +2,31 @@ import * as React from "react";
 import { cn } from "../../lib/utils";
 
 export interface CheckboxProps
-  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> {
+  extends Omit<React.ComponentPropsWithRef<"input">, "type"> {
   indeterminate?: boolean;
-  ref?: React.Ref<HTMLInputElement>;
 }
 
-export function Checkbox({ className, indeterminate = false, ref, ...props }: CheckboxProps) {
+export function Checkbox({
+  className,
+  indeterminate = false,
+  ref,
+  ...props
+}: CheckboxProps) {
   const innerRef = React.useRef<HTMLInputElement | null>(null);
 
   const setRefs = React.useCallback(
     (node: HTMLInputElement | null) => {
       innerRef.current = node;
       if (typeof ref === "function") {
-        ref(node);
-      } else if (ref) {
-        ref.current = node;
+        return ref(node);
       }
+      if (ref) {
+        ref.current = node;
+        return () => {
+          ref.current = null;
+        };
+      }
+      return undefined;
     },
     [ref],
   );

@@ -386,19 +386,19 @@ export function ForensicLogsView({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-header px-3 py-1.5">
             <div className="flex items-center gap-2">
-              <strong className="text-xs text-bright">Log &amp; Audit Event Stream</strong>
+              <h2 className="text-xs font-semibold text-bright">Log &amp; Audit Event Stream</h2>
               <Badge
                 variant="meta"
                 role="status"
                 aria-live="polite"
                 aria-atomic="true"
-                className="font-mono text-[10.5px] tabular-nums"
+                className="font-mono text-[0.65625rem] tabular-nums"
               >
                 {countLabel}
               </Badge>
             </div>
             <div className="flex items-center gap-2">
-              <span className="hidden text-[11px] text-dim xl:inline">
+              <span className="hidden text-[0.6875rem] text-dim xl:inline">
                 ↑/↓ or j/k navigate • Enter expand • / search
               </span>
               <div
@@ -411,7 +411,7 @@ export function ForensicLogsView({
                   aria-pressed={density === "compact"}
                   onClick={() => setDensity("compact")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors",
+                    "rounded px-2 py-0.5 text-[0.65625rem] font-semibold transition-colors",
                     density === "compact"
                       ? "bg-accent-active text-bright"
                       : "text-muted-foreground hover:text-bright",
@@ -424,7 +424,7 @@ export function ForensicLogsView({
                   aria-pressed={density === "detailed"}
                   onClick={() => setDensity("detailed")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors",
+                    "rounded px-2 py-0.5 text-[0.65625rem] font-semibold transition-colors",
                     density === "detailed"
                       ? "bg-accent-active text-bright"
                       : "text-muted-foreground hover:text-bright",
@@ -438,7 +438,7 @@ export function ForensicLogsView({
                 size="xs"
                 variant={allExpanded ? "default" : "outline"}
                 aria-pressed={allExpanded}
-                className="sl-win98-btn h-6 px-2 text-[10.5px]"
+                className="sl-win98-btn h-6 px-2 text-[0.65625rem]"
                 onClick={() => {
                   if (allExpanded) {
                     setExpandedIds(new Set());
@@ -467,7 +467,7 @@ export function ForensicLogsView({
                 <button
                   type="button"
                   onClick={() => void refresh()}
-                  className="rounded border border-destructive/50 px-2 py-0.5 text-[11px] font-semibold hover:bg-destructive/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="rounded border border-destructive/50 px-2 py-0.5 text-[0.6875rem] font-semibold hover:bg-destructive/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   Retry
                 </button>
@@ -475,16 +475,17 @@ export function ForensicLogsView({
             )}
             <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
               <Table role="grid" aria-readonly="true" aria-label="Forensic audit log events">
+                <caption className="sr-only">Forensic audit log events</caption>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-9 px-2">
+                    <TableHead scope="col" className="w-9 px-2">
                       <span className="sr-only">Expand row</span>
                     </TableHead>
-                    <TableHead>TIME</TableHead>
-                    <TableHead>LEVEL</TableHead>
-                    <TableHead>EVENT / MODULE</TableHead>
-                    <TableHead>RUN / TRACE</TableHead>
-                    <TableHead>SUMMARY, SERVICE &amp; DETAILS</TableHead>
+                    <TableHead scope="col">TIME</TableHead>
+                    <TableHead scope="col">LEVEL</TableHead>
+                    <TableHead scope="col">EVENT / MODULE</TableHead>
+                    <TableHead scope="col">RUN / TRACE</TableHead>
+                    <TableHead scope="col">SUMMARY, SERVICE &amp; DETAILS</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

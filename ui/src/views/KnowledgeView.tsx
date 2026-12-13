@@ -149,20 +149,44 @@ export function KnowledgeView({
     setLoading(true);
     setLoadError("");
     try {
-      const [items, tenants, mappedEntities, scList, sugList] = await Promise.all([
+      const [itemsRes, tenantsRes, entitiesRes, scRes, sugRes] = await Promise.allSettled([
         soclensApi.listKnowledge(undefined, undefined),
-        soclensApi.listDiscoveredTenants().catch(() => null),
-        soclensApi.listKnowledgeEntities(undefined, undefined, undefined, 250).catch(() => []),
-        soclensApi.listStaticContext({ limit: 300 }).catch(() => []),
-        soclensApi.listEntitySuggestions({ status: "open", limit: 200 }).catch(() => []),
+        soclensApi.listDiscoveredTenants(),
+        soclensApi.listKnowledgeEntities(undefined, undefined, undefined, 250),
+        soclensApi.listStaticContext({ limit: 300 }),
+        soclensApi.listEntitySuggestions({ status: "open", limit: 200 }),
       ]);
       if (!mountedRef.current || seq !== refreshSeqRef.current) return;
-      setEntries(Array.isArray(items) ? items : []);
-      setEntities(Array.isArray(mappedEntities) ? mappedEntities : []);
-      setStaticEntries(Array.isArray(scList) ? scList : []);
-      setSuggestions(Array.isArray(sugList) ? sugList : []);
-      if (Array.isArray(tenants)) {
-        setDiscoveredTenants(tenants);
+      const errs: string[] = [];
+      if (itemsRes.status === "fulfilled") {
+        setEntries(Array.isArray(itemsRes.value) ? itemsRes.value : []);
+      } else {
+        errs.push(String(itemsRes.reason));
+      }
+      if (tenantsRes.status === "fulfilled") {
+        if (Array.isArray(tenantsRes.value)) setDiscoveredTenants(tenantsRes.value);
+      } else {
+        errs.push(String(tenantsRes.reason));
+      }
+      if (entitiesRes.status === "fulfilled") {
+        setEntities(Array.isArray(entitiesRes.value) ? entitiesRes.value : []);
+      } else {
+        errs.push(String(entitiesRes.reason));
+      }
+      if (scRes.status === "fulfilled") {
+        setStaticEntries(Array.isArray(scRes.value) ? scRes.value : []);
+      } else {
+        errs.push(String(scRes.reason));
+      }
+      if (sugRes.status === "fulfilled") {
+        setSuggestions(Array.isArray(sugRes.value) ? sugRes.value : []);
+      } else {
+        errs.push(String(sugRes.reason));
+      }
+      if (errs.length > 0) {
+        const msg = errs[0];
+        setLoadError(msg);
+        onStatus(`Failed to load knowledge: ${msg}`);
       }
     } catch (err) {
       if (!mountedRef.current || seq !== refreshSeqRef.current) return;
@@ -472,7 +496,7 @@ export function KnowledgeView({
               <Network className="h-3.5 w-3.5" />
               Entity Map &amp; Exposure ({entities.length})
               {suggestions.length > 0 && (
-                <Badge variant="destructive" className="ml-1 h-4 px-1 text-[10px]">
+                <Badge variant="destructive" className="ml-1 h-4 px-1 text-[0.625rem]">
                   {suggestions.length}
                 </Badge>
               )}
@@ -483,7 +507,7 @@ export function KnowledgeView({
             </TabsTrigger>
           </TabsList>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
             <span>{counts.approved} approved</span>
             <span>·</span>
             <span>{counts.pending} pending</span>
@@ -594,7 +618,7 @@ export function KnowledgeView({
           {/* Split Master-Detail */}
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[360px_minmax(0,1fr)]">
             <Card className="flex min-h-0 flex-col overflow-hidden p-2.5">
-              <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="mb-2 flex items-center justify-between text-[0.6875rem] text-muted-foreground">
                 <span>Showing {formatEntryCount(filtered.length)}</span>
               </div>
               <VirtualList

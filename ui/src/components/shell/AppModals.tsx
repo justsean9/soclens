@@ -34,7 +34,7 @@ export interface AppModalsProps {
   onZoomOut: () => void;
   onZoomReset: () => void;
   onStopRun: (runId: string) => void;
-  onSaveDesktopPrefs: (prefs: AppPreferences) => void;
+  onSaveDesktopPrefs: (prefs: AppPreferences) => void | Promise<boolean>;
 }
 
 export function AppModals(props: AppModalsProps) {

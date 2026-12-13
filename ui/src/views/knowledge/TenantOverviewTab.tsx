@@ -86,7 +86,7 @@ export function TenantOverviewTab({
                   <Building2 className="h-4 w-4 text-cyan-bright" />
                   <div>
                     <h3 className="font-mono text-sm font-bold text-bright">{tid}</h3>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[0.6875rem] text-muted-foreground">
                       {tid === "global"
                         ? "Shared across all tenant scopes"
                         : connectorSources.length > 0
@@ -101,7 +101,7 @@ export function TenantOverviewTab({
               </div>
 
               <div className="space-y-1 rounded border border-border/60 bg-deep p-2.5">
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center justify-between text-[0.6875rem]">
                   <span className="text-muted-foreground">Prompt Injection Budget</span>
                   <span className="font-mono text-bright">{prefixChars} / 2,500 chars ({prefixPct}%)</span>
                 </div>
@@ -113,7 +113,7 @@ export function TenantOverviewTab({
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 text-[10.5px]">
+              <div className="flex flex-wrap gap-1.5 text-[0.65625rem]">
                 <Badge variant="ok">{tenantStatics} static refs</Badge>
                 {tenantDrift > 0 && <Badge variant="destructive">{tenantDrift} open drift</Badge>}
                 <Badge variant="meta">{hosts} hosts</Badge>
@@ -124,19 +124,19 @@ export function TenantOverviewTab({
               </div>
 
               <div className="space-y-1">
-                <div className="text-[11px] font-semibold text-muted-foreground">
+                <div className="text-[0.6875rem] font-semibold text-muted-foreground">
                   Key Baselines &amp; Context
                 </div>
                 {approved.slice(0, 3).map((rule) => (
                   <div key={rule.id} className="rounded border border-border/50 bg-card px-2 py-1">
                     <div className="truncate font-semibold text-bright">{rule.title}</div>
-                    <div className="text-[10px] text-muted-foreground">
+                    <div className="text-[0.625rem] text-muted-foreground">
                       {formatCategoryLabel(rule.category)} · used {rule.use_count ?? 0}x
                     </div>
                   </div>
                 ))}
                 {approved.length === 0 && (
-                  <div className="text-[11px] text-dim">No approved rules yet for this tenant.</div>
+                  <div className="text-[0.6875rem] text-dim">No approved rules yet for this tenant.</div>
                 )}
               </div>
             </div>

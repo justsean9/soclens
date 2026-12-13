@@ -14,6 +14,7 @@ import {
 } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
+import { copyTextSafely } from "../../lib/clipboard";
 import {
   getEnabledNotificationPlatforms,
   resolveEnabledIntegrationSet,
@@ -99,7 +100,7 @@ export function ShiftHandoffModal({
             <DialogTitle className="flex items-center gap-2 text-sm">
               <Clock className="h-4 w-4 text-cyan-bright" />
               <span>Shift Handoff Digest &amp; SLA Targets</span>
-              <Badge variant="meta" className="text-[10px]">
+              <Badge variant="meta" className="text-[0.625rem]">
                 {alerts.length} Total Alerts
               </Badge>
             </DialogTitle>
@@ -111,7 +112,7 @@ export function ShiftHandoffModal({
 
           <div className="grid grid-cols-2 gap-2 rounded border border-border/50 bg-surface p-2.5 text-xs sm:grid-cols-4">
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Critical SLA (m)</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Critical SLA (m)</span>
               <Input
                 type="number"
                 value={cfg.criticalMins}
@@ -125,7 +126,7 @@ export function ShiftHandoffModal({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">High SLA (m)</span>
+              <span className="text-[0.65625rem] text-muted-foreground">High SLA (m)</span>
               <Input
                 type="number"
                 value={cfg.highMins}
@@ -139,7 +140,7 @@ export function ShiftHandoffModal({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Medium SLA (m)</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Medium SLA (m)</span>
               <Input
                 type="number"
                 value={cfg.mediumMins}
@@ -153,7 +154,7 @@ export function ShiftHandoffModal({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Low SLA (m)</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Low SLA (m)</span>
               <Input
                 type="number"
                 value={cfg.lowMins}
@@ -172,7 +173,7 @@ export function ShiftHandoffModal({
             rows={11}
             value={digest}
             onChange={(e) => setDigest(e.target.value)}
-            className="font-mono text-[11px]"
+            className="font-mono text-[0.6875rem]"
             data-testid="shift-handoff-digest-textarea"
           />
 
@@ -185,9 +186,12 @@ export function ShiftHandoffModal({
               variant="outline"
               size="sm"
               onClick={() => {
-                void navigator.clipboard?.writeText(digest);
-                setCopied(true);
-                scheduleTimeout(() => setCopied(false), 2000);
+                void copyTextSafely(digest).then((ok) => {
+                  if (ok) {
+                    setCopied(true);
+                    scheduleTimeout(() => setCopied(false), 2000);
+                  }
+                });
               }}
               data-testid="shift-handoff-copy"
             >

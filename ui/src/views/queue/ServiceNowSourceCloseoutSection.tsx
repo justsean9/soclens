@@ -70,7 +70,7 @@ export function ServiceNowSourceCloseoutSection({
     <div className="space-y-3">
       <div className="space-y-2.5 rounded-md border border-border-strong bg-deep/80 p-3">
         <label className="block space-y-1">
-          <span className="text-[11px] font-semibold text-bright">
+          <span className="text-[0.6875rem] font-semibold text-bright">
             AI Description / Closing Summary
           </span>
           <Textarea
@@ -94,7 +94,7 @@ export function ServiceNowSourceCloseoutSection({
           <div className="space-y-2.5 pl-5">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <label className="space-y-1">
-                <span className="text-[11px] font-semibold text-muted-foreground">Action</span>
+                <span className="text-[0.6875rem] font-semibold text-muted-foreground">Action</span>
                 <select
                   aria-label="Source Portal Closeout Action"
                   value={sourceActionId}
@@ -109,7 +109,7 @@ export function ServiceNowSourceCloseoutSection({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-semibold text-muted-foreground">Status</span>
+                <span className="text-[0.6875rem] font-semibold text-muted-foreground">Status</span>
                 <select
                   aria-label="Source Portal Closeout Status"
                   value={sourceStatus}
@@ -124,7 +124,7 @@ export function ServiceNowSourceCloseoutSection({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-semibold text-muted-foreground">Disposition</span>
+                <span className="text-[0.6875rem] font-semibold text-muted-foreground">Disposition</span>
                 <select
                   aria-label="Source Portal Closeout Disposition"
                   value={sourceDisposition}
@@ -142,9 +142,9 @@ export function ServiceNowSourceCloseoutSection({
 
             <div
               data-testid="snow-closing-note-preview"
-              className="rounded border border-cyan/40 bg-background/85 px-2.5 py-2 text-[11px]"
+              className="rounded border border-cyan/40 bg-background/85 px-2.5 py-2 text-[0.6875rem]"
             >
-              <div className="mb-0.5 text-[10px] font-bold uppercase tracking-wider text-cyan-bright">
+              <div className="mb-0.5 text-[0.625rem] font-bold uppercase tracking-wider text-cyan-bright">
                 Live Closing Note Preview ({resolvedProvider.display_name})
               </div>
               <div className="break-words font-mono text-foreground">{closingNotePreview}</div>
@@ -154,7 +154,7 @@ export function ServiceNowSourceCloseoutSection({
       </div>
 
       {needsSirConfirm && (
-        <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2.5 text-[11.5px] text-warn-bright">
+        <div className="rounded-md border border-warn/60 bg-warn-bg/35 p-2.5 text-[0.71875rem] text-warn-bright">
           <label className="flex cursor-pointer items-start gap-2">
             <Checkbox
               checked={confirmSir}
@@ -170,7 +170,7 @@ export function ServiceNowSourceCloseoutSection({
       )}
 
       {needsSourceConfirm && (
-        <div className="rounded-md border border-destructive/60 bg-destructive-bg/40 p-2.5 text-[11.5px] text-destructive-bright">
+        <div className="rounded-md border border-destructive/60 bg-destructive-bg/40 p-2.5 text-[0.71875rem] text-destructive-bright">
           <label className="flex cursor-pointer items-start gap-2">
             <Checkbox
               checked={confirmSource}
@@ -191,7 +191,7 @@ export function ServiceNowSourceCloseoutSection({
       )}
 
       {missingCatalogVars.length > 0 && (
-        <div className="rounded border border-warn/50 bg-warn-bg/25 px-2.5 py-1.5 text-[11px] text-warn-bright">
+        <div className="rounded border border-warn/50 bg-warn-bg/25 px-2.5 py-1.5 text-[0.6875rem] text-warn-bright">
           Complete mandatory catalog variables: {missingCatalogVars.map((v) => v.label).join(", ")}.
         </div>
       )}
@@ -218,7 +218,7 @@ export function ServiceNowSourceCloseoutSection({
                 SNOW Ticket: <code className="font-mono text-bright">{result.snow_number}</code>
               </span>
               {result.snow_request_number && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge variant="outline" className="font-mono text-[0.625rem]">
                   Parent {result.snow_request_number}
                 </Badge>
               )}
@@ -233,7 +233,7 @@ export function ServiceNowSourceCloseoutSection({
               <span>{copiedTicket ? "Copied" : "Copy Ticket #"}</span>
             </Button>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[0.6875rem]">
             <Badge variant={result.source_closed ? "ok" : closeSource ? "warn" : "secondary"}>
               {result.source_closed
                 ? result.source_synced
@@ -246,12 +246,12 @@ export function ServiceNowSourceCloseoutSection({
             <span className="text-foreground">{result.source_message || result.message}</span>
           </div>
           {result.closing_note && (
-            <div className="rounded border border-border bg-deep/80 px-2 py-1.5 font-mono text-[11px] text-foreground">
+            <div className="rounded border border-border bg-deep/80 px-2 py-1.5 font-mono text-[0.6875rem] text-foreground">
               Closing Note: {result.closing_note}
             </div>
           )}
           {result.snow_url && (
-            <div className="truncate font-mono text-[10.5px] text-muted-foreground" title={result.snow_url}>
+            <div className="truncate font-mono text-[0.65625rem] text-muted-foreground" title={result.snow_url}>
               Ref: {result.snow_url}
             </div>
           )}
