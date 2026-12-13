@@ -23,6 +23,17 @@ pub fn escape_spl_str(input: &str) -> String {
     out
 }
 
+/// Render only the SPL body `(use_where, body_expr)` without index/sourcetype/table clauses.
+pub fn render_spl_body(
+    rule: &SigmaRule,
+    options: &TranspileOptions,
+    warnings: &mut Vec<TranspileWarning>,
+) -> Result<(bool, String), SigmaError> {
+    let use_where = rule_requires_where(rule);
+    let body = render_expr(&rule.condition, rule, options, use_where, warnings)?;
+    Ok((use_where, body))
+}
+
 /// Render a `SigmaRule` as a deterministic, injection-safe Splunk SPL query.
 pub fn render_spl(
     rule: &SigmaRule,
@@ -41,12 +52,7 @@ pub fn render_spl(
         prefix_parts.push(format!("sourcetype=\"{}\"", escape_spl_str(st)));
     }
 
-    let use_where = rule_requires_where(rule);
-    let body = if use_where {
-        render_expr(&rule.condition, rule, options, true, warnings)?
-    } else {
-        render_expr(&rule.condition, rule, options, false, warnings)?
-    };
+    let (use_where, body) = render_spl_body(rule, options, warnings)?;
 
     let prefix = prefix_parts.join(" ");
     let mut query = if use_where {
@@ -89,7 +95,7 @@ fn fm_requires_where(fm: &FieldMatch) -> bool {
         || fm.modifiers.contains(&SigmaModifier::CaseSensitive)
 }
 
-fn render_expr(
+pub fn render_expr(
     expr: &ConditionExpr,
     rule: &SigmaRule,
     options: &TranspileOptions,

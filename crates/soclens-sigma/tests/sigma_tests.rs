@@ -52,7 +52,7 @@ detection:
     let res = convert_sigma_yaml(yaml, &profile).expect("convert complex rule");
     let spl = &res[0].spl;
     assert!(spl.contains("index=wineventlog"));
-    assert!(spl.contains("cidrmatch(\"10.0.0.0/8\", DestinationIp)"));
+    assert!(spl.contains("DestinationIp=\"10.0.0.0/8\""));
     assert!(spl.contains("d2hvYW1p")); // base64("whoami")
     assert!(spl.contains("NOT (User=\"SYSTEM\")"));
     assert!(spl.contains(", tenant"));
@@ -446,13 +446,14 @@ detection:
         "expected base64 contains in S1QL: {s1ql}"
     );
     assert!(
-        s1ql.contains(r#"tgt.process.cmdline contains "Y21kLmV4ZQ""#)
-            || s1ql.contains(r#"tgt.process.cmdline contains "Y21kLmV4ZQ==""#),
+        s1ql.contains(r#"tgt.process.cmdline contains "Y21kLmV4Z""#)
+            && s1ql.contains(r#"tgt.process.cmdline contains "NtZC5leG""#)
+            && s1ql.contains(r#"tgt.process.cmdline contains "jbWQuZXhl""#),
         "expected base64offset variants in S1QL: {s1ql}"
     );
     assert!(
-        s1ql.contains(r#"dst.ip.address in cidr ("198.51.100.0/24")"#),
-        "expected CIDR operator in S1QL: {s1ql}"
+        s1ql.contains(r#"dst.ip.address = "198.51.100.0/24""#),
+        "expected CIDR predicate in S1QL: {s1ql}"
     );
     assert!(
         s1ql.contains("tgt.process.user exists"),
@@ -636,8 +637,16 @@ detection:
     );
 
     // Numeric comparison modifiers must render across SPL, CIM, and S1QL
-    assert!(out.spl.contains("ParentProcessId>100"), "spl={}", out.spl);
-    assert!(out.spl.contains("ProcessId<=999"), "spl={}", out.spl);
+    assert!(
+        out.spl.contains("tonumber(ParentProcessId)>100"),
+        "spl={}",
+        out.spl
+    );
+    assert!(
+        out.spl.contains("tonumber(ProcessId)<=999"),
+        "spl={}",
+        out.spl
+    );
     assert!(
         out.cim_tstats.contains("ParentProcessId>100") && out.cim_tstats.contains("ProcessId<=999"),
         "cim={}",

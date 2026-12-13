@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 pub const MIN_RESPONSE_BYTES: usize = 1024;
 pub const HARD_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_JSONRPC_FRAME_BYTES: usize = 1024 * 1024;
-pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
+pub use soclens_core::settings_specs::TLS_VERIFICATION_REQUIRED_MSG;
 
 /// Global safety ceilings enforced across all MCP datasource adapters.
 #[derive(Debug, Clone)]

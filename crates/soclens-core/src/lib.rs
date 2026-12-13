@@ -24,3 +24,57 @@ pub use field_mapping::*;
 pub use integrations::*;
 pub use models::*;
 pub use static_context::*;
+
+/// Ensure `dir` exists as a non-symlink directory with owner-only (`0700` on Unix) permissions.
+/// When `reject_shared_root` is `true`, refuses `/` and `std::env::temp_dir()`.
+pub fn ensure_private_dir(dir: &std::path::Path, reject_shared_root: bool) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let is_shared_root = dir == std::path::Path::new("/") || dir == std::env::temp_dir();
+    if reject_shared_root && is_shared_root {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Refusing to set private permissions on root or system temp directory",
+        ));
+    }
+
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Refusing to use symlink as private directory",
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Private directory path is not a directory",
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(true).mode(0o700);
+                builder.create(dir)?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        Err(e) => return Err(e),
+    }
+
+    #[cfg(unix)]
+    if !is_shared_root {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+
+    Ok(())
+}

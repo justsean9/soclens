@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { matchProviderDispositionValue, matchProviderStatusValue } from "../lib/alertProviders";
+import { useSafeTimeout } from "./useSafeTimeout";
 import type {
   AlertQueueItem,
   CustomCloseButton,
@@ -81,6 +82,7 @@ export function useQueueKeyboardShortcuts({
   markCopilotToggled,
   updatePrefs,
 }: UseQueueKeyboardShortcutsOptions) {
+  const scheduleTimeout = useSafeTimeout();
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -135,7 +137,7 @@ export function useQueueKeyboardShortcuts({
         setDockTab("details");
         setCloseoutDialogMode("note");
         setCloseoutDialogOpen(true);
-        setTimeout(() => noteTextareaRef.current?.focus(), 40);
+        scheduleTimeout(() => noteTextareaRef.current?.focus(), 40);
       } else if (k === "c" && selectedAlert) {
         e.preventDefault();
         setDockTab("details");

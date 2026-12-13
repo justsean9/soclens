@@ -1,5 +1,5 @@
 use crate::ast::{ConditionExpr, FieldMatch, SelectionDef, SigmaModifier, SigmaRule, SigmaScalar};
-use crate::modifiers::{encode_base64_variants, expand_windash};
+use crate::modifiers::{encode_base64_variants, expand_windash, wildcard_matches};
 use crate::pipelines::{map_field_for_pipeline, SigmaConversionProfile};
 use crate::splunk_backend::{escape_spl_str, render_condition_expr};
 use crate::{validate_field_identifier, SigmaError};
@@ -144,9 +144,9 @@ pub fn render_cim_tstats(
 
 fn flatten_and_conjuncts<'a>(expr: &'a ConditionExpr, out: &mut Vec<&'a ConditionExpr>) {
     match expr {
-        ConditionExpr::And(l, r) => {
-            flatten_and_conjuncts(l, out);
-            flatten_and_conjuncts(r, out);
+        ConditionExpr::And { left, right } => {
+            flatten_and_conjuncts(left, out);
+            flatten_and_conjuncts(right, out);
         }
         other => out.push(other),
     }
@@ -171,20 +171,18 @@ fn sel_requires_post_where(sel: &SelectionDef) -> bool {
 
 fn expr_requires_post_where(expr: &ConditionExpr, rule: &SigmaRule) -> bool {
     match expr {
-        ConditionExpr::Identifier(name) => rule
+        ConditionExpr::Identifier { name } => rule
             .selections
             .get(name)
             .is_some_and(sel_requires_post_where),
-        ConditionExpr::Not(inner) => expr_requires_post_where(inner, rule),
-        ConditionExpr::And(l, r) | ConditionExpr::Or(l, r) => {
-            expr_requires_post_where(l, rule) || expr_requires_post_where(r, rule)
+        ConditionExpr::Not { expr: inner } => expr_requires_post_where(inner, rule),
+        ConditionExpr::And { left, right } | ConditionExpr::Or { left, right } => {
+            expr_requires_post_where(left, rule) || expr_requires_post_where(right, rule)
         }
-        ConditionExpr::OneOf(pat) | ConditionExpr::AllOf(pat) => {
-            let prefix = pat.trim_end_matches('*');
-            rule.selections
-                .iter()
-                .any(|(k, s)| (pat == "*" || k.starts_with(prefix)) && sel_requires_post_where(s))
-        }
+        ConditionExpr::OneOf { pattern } | ConditionExpr::AllOf { pattern } => rule
+            .selections
+            .iter()
+            .any(|(k, s)| wildcard_matches(pattern, k) && sel_requires_post_where(s)),
         ConditionExpr::OneOfThem | ConditionExpr::AllOfThem => {
             rule.selections.values().any(sel_requires_post_where)
         }
@@ -233,39 +231,38 @@ fn render_eval_expr(
     by_fields: &mut Vec<String>,
 ) -> Result<String, SigmaError> {
     match expr {
-        ConditionExpr::Identifier(name) => match rule.selections.get(name) {
+        ConditionExpr::Identifier { name } => match rule.selections.get(name) {
             Some(sel) => render_eval_sel(sel, profile, warnings, by_fields),
             None => {
                 warnings.push(format!("Unknown selection identifier '{name}'"));
                 Ok("false()".into())
             }
         },
-        ConditionExpr::Not(inner) => Ok(format!(
+        ConditionExpr::Not { expr: inner } => Ok(format!(
             "NOT ({})",
             render_eval_expr(inner, rule, profile, warnings, by_fields)?
         )),
-        ConditionExpr::And(l, r) => Ok(format!(
+        ConditionExpr::And { left, right } => Ok(format!(
             "({} AND {})",
-            render_eval_expr(l, rule, profile, warnings, by_fields)?,
-            render_eval_expr(r, rule, profile, warnings, by_fields)?
+            render_eval_expr(left, rule, profile, warnings, by_fields)?,
+            render_eval_expr(right, rule, profile, warnings, by_fields)?
         )),
-        ConditionExpr::Or(l, r) => Ok(format!(
+        ConditionExpr::Or { left, right } => Ok(format!(
             "({} OR {})",
-            render_eval_expr(l, rule, profile, warnings, by_fields)?,
-            render_eval_expr(r, rule, profile, warnings, by_fields)?
+            render_eval_expr(left, rule, profile, warnings, by_fields)?,
+            render_eval_expr(right, rule, profile, warnings, by_fields)?
         )),
-        ConditionExpr::OneOf(pat) | ConditionExpr::AllOf(pat) => {
-            let prefix = pat.trim_end_matches('*');
+        ConditionExpr::OneOf { pattern } | ConditionExpr::AllOf { pattern } => {
             let mut matched = Vec::new();
             for (k, sel) in &rule.selections {
-                if pat == "*" || k.starts_with(prefix) {
+                if wildcard_matches(pattern, k) {
                     matched.push(render_eval_sel(sel, profile, warnings, by_fields)?);
                 }
             }
             if matched.is_empty() {
                 return Ok("false()".into());
             }
-            let joiner = if matches!(expr, ConditionExpr::AllOf(_)) {
+            let joiner = if matches!(expr, ConditionExpr::AllOf { .. }) {
                 " AND "
             } else {
                 " OR "

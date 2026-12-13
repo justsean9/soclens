@@ -6,6 +6,7 @@ license.workspace = true
 description = "Standalone fail-closed read-only SOC Model Context Protocol (MCP) server powered by soclens-guards."
 
 [dependencies]
+base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 percent-encoding = { workspace = true }

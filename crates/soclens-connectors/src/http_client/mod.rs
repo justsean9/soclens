@@ -9,7 +9,8 @@ pub use crate::http_guards::{
 pub use dns_ca::SsrfValidatingDnsResolver;
 use dns_ca::{preload_ca_bundle_async, read_ca_bundle_cached_sync};
 pub use io_helpers::{
-    encode_path_segment, ensure_no_redirect_status, read_bounded_json, read_bounded_text,
+    compute_exponential_backoff_ms, encode_path_segment, ensure_no_redirect_status,
+    is_retryable_connector_error, read_bounded_json, read_bounded_text, sleep_retry_backoff,
     validate_and_encode_path_segment,
 };
 pub use ioc_guards::{is_public_ip, validate_external_ioc_target};
@@ -49,7 +50,7 @@ const MAX_CACHED_CLIENTS: usize = 64;
 
 pub const MAX_PAYLOAD_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
-pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
+pub use soclens_core::settings_specs::TLS_VERIFICATION_REQUIRED_MSG;
 
 #[derive(Debug, Clone)]
 pub struct HttpClientConfig {

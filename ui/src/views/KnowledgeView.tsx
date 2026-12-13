@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import {
   Building2,
   Database,
@@ -71,8 +71,8 @@ export function KnowledgeView({
     initialDiscoveredTenants,
   );
   const [loading, setLoading] = useState(true);
-  const [consolidating, setConsolidating] = useState(false);
-  const [rebuildingMap, setRebuildingMap] = useState(false);
+  const [consolidating, startConsolidateTransition] = useTransition();
+  const [rebuildingMap, startRebuildTransition] = useTransition();
   const [consolidationBanner, setConsolidationBanner] =
     useState<KnowledgeConsolidationReport | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -112,7 +112,22 @@ export function KnowledgeView({
     title?: string;
     lesson?: string;
   }>({});
-  const [batchApproving, setBatchApproving] = useState(false);
+  const [batchApproving, startBatchApproveTransition] = useTransition();
+  const [, startReviewTransition] = useTransition();
+  const [optimisticEntries, applyOptimisticEntry] = useOptimistic(
+    entries,
+    (
+      state: SocLearningEntry[],
+      action:
+        | { type: "review"; id: string; status: "approved" | "rejected" }
+        | { type: "delete"; id: string },
+    ) => {
+      if (action.type === "delete") {
+        return state.filter((e) => e.id !== action.id);
+      }
+      return state.map((e) => (e.id === action.id ? { ...e, status: action.status } : e));
+    },
+  );
 
   useEffect(() => {
     if (initialDiscoveredTenants.length > 0) {
@@ -165,59 +180,71 @@ export function KnowledgeView({
     void refresh();
   }, []);
 
-  async function handleConsolidateNoise() {
-    setConsolidating(true);
-    try {
-      const report = await soclensApi.consolidateKnowledgeBase();
-      setConsolidationBanner(report);
-      await refresh();
-      await onRefreshBootstrap();
-      onStatus(
-        `Cleaned ${report.noise_pruned} noisy item(s) and merged ${report.duplicates_merged} duplicate(s).`,
-      );
-    } catch (err) {
-      onStatus(`Knowledge consolidation failed: ${String(err)}`);
-    } finally {
-      setConsolidating(false);
-    }
+  function handleConsolidateNoise() {
+    startConsolidateTransition(async () => {
+      try {
+        const report = await soclensApi.consolidateKnowledgeBase();
+        setConsolidationBanner(report);
+        await refresh();
+        await onRefreshBootstrap();
+        onStatus(
+          `Cleaned ${report.noise_pruned} noisy item(s) and merged ${report.duplicates_merged} duplicate(s).`,
+        );
+      } catch (err) {
+        onStatus(`Knowledge consolidation failed: ${String(err)}`);
+      }
+    });
   }
 
-  async function handleRebuildEntityMap() {
-    setRebuildingMap(true);
-    try {
-      const rep = await soclensApi.rebuildKnowledgeEntityMap();
-      await refresh();
-      onStatus(
-        `Rebuilt entity map: ${rep.entities_upserted} entities and ${rep.edges_upserted} relationships from ${rep.alerts_scanned} alerts & ${rep.learnings_scanned} rules.`,
-      );
-    } catch (err) {
-      onStatus(`Rebuild entity map failed: ${String(err)}`);
-    } finally {
-      setRebuildingMap(false);
-    }
+  function handleRebuildEntityMap() {
+    startRebuildTransition(async () => {
+      try {
+        const rep = await soclensApi.rebuildKnowledgeEntityMap();
+        await refresh();
+        onStatus(
+          `Rebuilt entity map: ${rep.entities_upserted} entities and ${rep.edges_upserted} relationships from ${rep.alerts_scanned} alerts & ${rep.learnings_scanned} rules.`,
+        );
+      } catch (err) {
+        onStatus(`Rebuild entity map failed: ${String(err)}`);
+      }
+    });
   }
 
-  async function handleReview(id: string, status: "approved" | "rejected") {
-    try {
-      await soclensApi.reviewKnowledgeItem(id, status);
-      await refresh();
-      await onRefreshBootstrap();
-      onStatus(`Knowledge item ${status}.`);
-    } catch (err) {
-      onStatus(`Failed to review knowledge item: ${String(err)}`);
-    }
+  function handleReview(id: string, status: "approved" | "rejected"): Promise<void> {
+    return new Promise((resolve) => {
+      startReviewTransition(async () => {
+        applyOptimisticEntry({ type: "review", id, status });
+        try {
+          await soclensApi.reviewKnowledgeItem(id, status);
+          await refresh();
+          await onRefreshBootstrap();
+          onStatus(`Knowledge item ${status}.`);
+        } catch (err) {
+          onStatus(`Failed to review knowledge item: ${String(err)}`);
+        } finally {
+          resolve();
+        }
+      });
+    });
   }
 
-  async function handleDeleteEntry(id: string) {
-    try {
-      await soclensApi.deleteKnowledgeEntry(id);
-      if (selectedId === id) setSelectedId("");
-      await refresh();
-      await onRefreshBootstrap();
-      onStatus("Knowledge entry deleted.");
-    } catch (err) {
-      onStatus(`Failed to delete knowledge entry: ${String(err)}`);
-    }
+  function handleDeleteEntry(id: string): Promise<void> {
+    return new Promise((resolve) => {
+      startReviewTransition(async () => {
+        applyOptimisticEntry({ type: "delete", id });
+        try {
+          await soclensApi.deleteKnowledgeEntry(id);
+          if (selectedId === id) setSelectedId("");
+          await refresh();
+          await onRefreshBootstrap();
+          onStatus("Knowledge entry deleted.");
+        } catch (err) {
+          onStatus(`Failed to delete knowledge entry: ${String(err)}`);
+        } finally {
+          resolve();
+        }
+      });
+    });
   }
 
   async function handleUpdateLesson(args: {
@@ -234,22 +261,21 @@ export function KnowledgeView({
     onStatus(`Updated knowledge lesson: ${updated.title}`);
   }
 
-  async function handleBatchApprovePending() {
+  function handleBatchApprovePending() {
     const pendingItems = filtered.filter((e) => e.status === "pending");
     if (!isAdmin || pendingItems.length === 0) return;
-    setBatchApproving(true);
-    try {
-      for (const item of pendingItems) {
-        await soclensApi.reviewKnowledgeItem(item.id, "approved");
+    startBatchApproveTransition(async () => {
+      try {
+        for (const item of pendingItems) {
+          await soclensApi.reviewKnowledgeItem(item.id, "approved");
+        }
+        await refresh();
+        await onRefreshBootstrap();
+        onStatus(`Approved ${pendingItems.length} pending knowledge item(s).`);
+      } catch (err) {
+        onStatus(`Batch approval failed: ${String(err)}`);
       }
-      await refresh();
-      await onRefreshBootstrap();
-      onStatus(`Approved ${pendingItems.length} pending knowledge item(s).`);
-    } catch (err) {
-      onStatus(`Batch approval failed: ${String(err)}`);
-    } finally {
-      setBatchApproving(false);
-    }
+    });
   }
 
   const tenantOptions = useMemo(() => {
@@ -270,9 +296,11 @@ export function KnowledgeView({
     [entries],
   );
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return entries.filter((e) => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return optimisticEntries.filter((e) => {
       if (statusChip !== "all" && e.status !== statusChip) return false;
       if (tenantFilter !== "__all__" && e.tenant_id !== tenantFilter) return false;
       if (categoryFilter !== "__all__" && e.category !== categoryFilter) return false;
@@ -286,7 +314,7 @@ export function KnowledgeView({
         (e.linked_entities ?? []).some((ent) => ent.toLowerCase().includes(q))
       );
     });
-  }, [entries, statusChip, tenantFilter, categoryFilter, sourceFilter, searchQuery]);
+  }, [optimisticEntries, statusChip, tenantFilter, categoryFilter, sourceFilter, deferredSearchQuery]);
 
   const selectedEntry = useMemo(
     () => filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null,

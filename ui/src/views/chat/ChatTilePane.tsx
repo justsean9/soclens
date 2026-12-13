@@ -41,6 +41,7 @@ import type {
   FocusedQueueContext,
   LiveChatState,
   Persona,
+  ToolDefinition,
 } from "../../types";
 
 interface ChatTilePaneProps {
@@ -57,7 +58,7 @@ interface ChatTilePaneProps {
   personas: Persona[];
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
-  availableTools?: import("../../types").ToolDefinition[];
+  availableTools?: ToolDefinition[];
   syncRevision: number;
   toolConfigRevision: number;
   inlineError?: string | null;

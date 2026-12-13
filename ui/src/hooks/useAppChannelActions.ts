@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import type { Dispatch, RefObject, SetStateAction } from "react";
 import { soclensApi } from "../ipc/client";
 import type {
   AlertQueueItem,
@@ -13,10 +13,10 @@ import type {
 export interface UseAppChannelActionsParams {
   bootstrap: BootstrapState | null;
   activeChannelId: string;
-  activeChannelRef: MutableRefObject<string>;
+  activeChannelRef: RefObject<string>;
   selectedAlert: AlertQueueItem | null;
   alertThreads: AlertTriageThread[];
-  activeQueueThreadRef: MutableRefObject<string>;
+  activeQueueThreadRef: RefObject<string>;
   setActiveChannelId: Dispatch<SetStateAction<string>>;
   setFreeMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   setFreeLiveStates: Dispatch<SetStateAction<LiveChatState[]>>;

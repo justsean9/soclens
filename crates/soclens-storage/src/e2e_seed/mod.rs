@@ -51,17 +51,7 @@ pub struct E2eBootstrapSnapshot {
     pub rbac_roles: Vec<E2eRbacRoleSpec>,
 }
 
-async fn exec_sql(pool: &DbPool, sql: &'static str) -> Result<(), StorageError> {
-    match pool {
-        DbPool::Sqlite(sq) => {
-            sqlx::query(sql).execute(sq).await?;
-        }
-        DbPool::Postgres(pg) => {
-            sqlx::query(sql).execute(pg).await?;
-        }
-    }
-    Ok(())
-}
+use crate::exec_sql;
 
 async fn reset_all_tables(pool: &DbPool) -> Result<(), StorageError> {
     const DELETE_STATEMENTS: &[&str] = &[
@@ -74,10 +64,15 @@ async fn reset_all_tables(pool: &DbPool) -> Result<(), StorageError> {
         "DELETE FROM channels",
         "DELETE FROM chat_groups",
         "DELETE FROM soc_learnings",
+        "DELETE FROM soc_entity_suggestions",
+        "DELETE FROM soc_static_context",
+        "DELETE FROM soc_entity_edges",
+        "DELETE FROM soc_entities",
+        "DELETE FROM containment_blocks",
+        "DELETE FROM provider_field_mappings",
         "DELETE FROM discovered_tenants",
         "DELETE FROM forensic_audit_logs",
         "DELETE FROM app_kv_settings",
-        "DELETE FROM osint_cache",
         "DELETE FROM personas",
         "DELETE FROM workspaces",
     ];

@@ -654,7 +654,7 @@ pub async fn hydrate_pam_secrets_inner(
     let input_token = Zeroizing::new(auth_token);
     let actor = resolve_verified_identity(state)?.analyst_id;
     if verify_ssl == Some(false) {
-        let err = soclens_secrets::http::TLS_VERIFICATION_REQUIRED_MSG.to_string();
+        let err = soclens_core::settings_specs::TLS_VERIFICATION_REQUIRED_MSG.to_string();
         if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(

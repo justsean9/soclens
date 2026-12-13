@@ -7,21 +7,10 @@ use crate::ConnectorError;
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::SplunkEsUser;
+use soclens_guards::is_forbidden_invisible_char;
 use std::collections::HashMap;
 
 pub const MAX_SPLUNK_OWNER_LEN: usize = 128;
-
-fn is_forbidden_invisible_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200D}'
-            | '\u{2060}'
-            | '\u{FEFF}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
 
 fn is_forbidden_owner_delimiter(c: char) -> bool {
     matches!(

@@ -3,12 +3,12 @@
 
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
-    is_caller_admin, is_secret_store_key, locked_webhook_target_ids, redacted_audit_log,
-    require_admin, resolve_verified_identity, rule_referenced_webhook_target_ids,
+    is_caller_admin, locked_webhook_target_ids, redacted_audit_log, require_admin,
+    resolve_verified_identity, rule_referenced_webhook_target_ids,
     webhook_target_secret_requires_admin,
 };
 use crate::commands::settings_store_guard::{
-    apply_profile_runtime_and_sync, build_locked_value_map, canonicalize_profile_map,
+    build_locked_value_map, canonicalize_profile_map, commit_profile_candidate,
     effective_values_for_diff, ensure_not_system_identity, load_profile_pair_db_rows,
     map_db_config_changed, map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
     validate_profile_security_constraints, webhook_mutates_db_locked_targets,
@@ -26,8 +26,6 @@ use soclens_connectors::webhooks::{
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
-use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
-use soclens_secrets::settings_store::save_settings_store_async;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroize;
@@ -61,16 +59,6 @@ impl Drop for ZeroizeWebhookSecretMap {
                     v.zeroize();
                 }
             }
-        }
-    }
-}
-
-struct ZeroizeVaultSecretsMap(HashMap<String, String>);
-
-impl Drop for ZeroizeVaultSecretsMap {
-    fn drop(&mut self) {
-        for v in self.0.values_mut() {
-            v.zeroize();
         }
     }
 }
@@ -521,6 +509,7 @@ pub async fn save_webhook_targets_inner(
         db_changed,
         target_profile != active_profile_name,
         persist_settings_file,
+        "webhook secrets",
     )
     .await?;
 
@@ -653,6 +642,7 @@ pub async fn save_notification_rules_inner(
         db_changed,
         target_profile != active_profile_name,
         persist_settings_file,
+        "webhook secrets",
     )
     .await?;
 
@@ -704,106 +694,4 @@ fn build_candidate_profile(
         }
     }
     (candidate, effective_cleared)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn commit_profile_candidate(
-    state: &AppState,
-    target_profile: &str,
-    candidate: HashMap<String, String>,
-    db_rows: &[soclens_storage::admin_settings_repo::AdminControlledSettingRow],
-    effective_cleared: &[String],
-    db_changed: bool,
-    clear_pam_first: bool,
-    persist_settings_file: bool,
-) -> Result<(), String> {
-    let next_store = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut next_store = store.clone();
-        next_store
-            .profiles
-            .insert(target_profile.to_string(), candidate.clone());
-        next_store.active_profile = target_profile.to_string();
-        next_store
-    };
-    let new_summary = if persist_settings_file {
-        Some(
-            save_settings_store_async(next_store.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-        )
-    } else {
-        None
-    };
-    {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        *store = next_store;
-    }
-    let active_map = candidate;
-    if let Some(summary) = new_summary {
-        if let Ok(mut es) = state.encryption_summary.lock() {
-            *es = summary;
-        }
-    }
-    for cleared in effective_cleared {
-        state.remove_pam_secret_key(cleared);
-    }
-    let has_cleared_secrets = effective_cleared.iter().any(|k| is_secret_store_key(k));
-    let vault_path = state.workspace_dir.join("vault.enc.json");
-    if has_cleared_secrets && vault_path.is_file() {
-        let pass = state
-            .vault_master_key_for_read_async()
-            .await
-            .ok_or_else(|| {
-                "Vault is locked; unlock vault before clearing webhook secrets.".to_string()
-            })?;
-        let raw_vault = load_encrypted_secrets_async(
-            vault_path.clone(),
-            pass.clone(),
-            "ws_default".to_string(),
-        )
-        .await
-        .map_err(|e| redact_secrets(&format!("Failed to load vault for secret pruning: {e}")))?;
-        let mut vault_map = ZeroizeVaultSecretsMap(raw_vault);
-        let cleared_lc: HashSet<String> = effective_cleared
-            .iter()
-            .map(|k| k.trim().to_ascii_lowercase())
-            .collect();
-        let before_len = vault_map.0.len();
-        let mut removed_vals = Vec::new();
-        vault_map.0.retain(|k, v| {
-            if cleared_lc.contains(&k.trim().to_ascii_lowercase()) {
-                removed_vals.push(std::mem::take(v));
-                false
-            } else {
-                true
-            }
-        });
-        for mut rv in removed_vals {
-            rv.zeroize();
-        }
-        if vault_map.0.len() != before_len {
-            save_encrypted_secrets_async(
-                vault_path,
-                pass,
-                "ws_default".to_string(),
-                vault_map.0.clone(),
-            )
-            .await
-            .map_err(|e| {
-                redact_secrets(&format!(
-                    "Failed to prune cleared webhook secrets from vault: {e}"
-                ))
-            })?;
-        }
-    }
-    apply_profile_runtime_and_sync(
-        state,
-        &active_map,
-        db_rows,
-        effective_cleared,
-        db_changed,
-        clear_pam_first,
-    )
-    .await
 }

@@ -5,8 +5,11 @@
 SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with **zero webserver backends** and **zero listening ports**:
 
 - `crates/soclens-core`: Domain models, identity, timezone, IOC extraction, `StreamingSecretRedactor`, `leak_scanner`, read-only tool catalog.
+- `crates/soclens-guards`: Pure-Rust fail-closed `ReadOnlyToolRegistry` (90 canonical read-only tools) and deterministic SPL, LogQL, and PromQL query guards.
 - `crates/soclens-storage`: `sqlx` local SQLite + optional shared PostgreSQL (`LISTEN/NOTIFY`) repositories (`channels_repo`, `queue_repo`, `presence_repo`, `knowledge_repo`, `audit_repo`, `admin_settings_repo`).
-- `crates/soclens-sigma`: Pure-Rust Sigma YAML parser & compiler (Splunk SPL, CIM `tstats`, ES `savedsearches.conf`, SentinelOne S1QL).
+- `crates/sigma-studio`: Standalone pure-Rust Sigma YAML parser & multi-dialect transpiler (Splunk SPL, Microsoft KQL, Grafana Loki LogQL, SentinelOne S1QL).
+- `crates/soclens-sigma`: SOCLens Sigma conversion wrapper delegating parsing/AST/SPL/S1QL to `sigma-studio`, plus CIM `tstats`, Splunk ES `savedsearches.conf`, and rule library scanning.
+- `crates/soclens-mcp`: Standalone fail-closed read-only SOC Model Context Protocol (MCP) server powered by `soclens-guards`.
 - `crates/soclens-secrets`: OS keyring + `Argon2id`/`HKDF-SHA512`/`AES-256-GCM-SIV` local vault + PAM clients (HashiCorp Vault, 1Password Connect, Bitwarden, Delinea, Akeyless).
 - `crates/soclens-connectors`: Outbound `reqwest` (`rustls-tls`) clients for Splunk Core/ES, SentinelOne, Recorded Future, and 16 passive OSINT feeds.
 - `crates/soclens-ai`: Streaming OpenAI, Anthropic, Gemini, Ollama, Microsoft Copilot transports, Global AI Kill Switch, Dual-Chat orchestrator, and tenant-isolated SOC Knowledge learning.

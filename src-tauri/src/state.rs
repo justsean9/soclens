@@ -291,11 +291,7 @@ impl AppState {
                 for target in targets {
                     snap.pam_secrets
                         .retain(|pk, _| !pk.trim().eq_ignore_ascii_case(&target));
-                    snap.secret_sources
-                        .retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&target));
-                    snap.pam_secrets
-                        .insert(target.clone(), Zeroizing::new(val.clone()));
-                    snap.secret_sources.insert(target, "pam".to_string());
+                    snap.pam_secrets.insert(target, Zeroizing::new(val.clone()));
                 }
             }
             count

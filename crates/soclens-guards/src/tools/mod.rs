@@ -39,7 +39,7 @@ const fn build_readonly_tool_catalog() -> [ToolDefinition; TOTAL_READONLY_TOOLS]
 static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
     build_readonly_tool_catalog();
 
-/// Canonical 88 allowlisted read-only SOC tools (35 core + 53 integration tools)
+/// Canonical 90 allowlisted read-only SOC tools (35 core + 55 integration tools)
 /// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/lib/toolCatalog.ts`.
 pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
 
@@ -387,7 +387,7 @@ impl Default for ReadOnlyToolRegistry {
 }
 
 impl ReadOnlyToolRegistry {
-    /// Build a registry pre-populated with all 88 canonical read-only SOC tools.
+    /// Build a registry pre-populated with all 90 canonical read-only SOC tools.
     pub fn new() -> Self {
         let mut tools = BTreeMap::new();
         for def in READONLY_TOOL_CATALOG {

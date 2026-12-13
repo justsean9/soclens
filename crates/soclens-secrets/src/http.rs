@@ -11,7 +11,7 @@ use std::time::Duration;
 
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 15;
-pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
+pub use soclens_core::settings_specs::TLS_VERIFICATION_REQUIRED_MSG;
 
 #[derive(Debug, Clone)]
 pub struct HardenedHttpConfig {

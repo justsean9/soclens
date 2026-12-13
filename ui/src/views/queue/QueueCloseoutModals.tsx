@@ -82,12 +82,23 @@ export function QueueCloseoutModals({
             const res = await onBulkCloseout({ alertIds, status, disposition, comment, useAiDrafts });
             if (Array.isArray(res)) {
               failedCount = res.filter(
-                (r) => r?.alert?.status === "error" || r?.alert?.status === "not_found",
+                (r) =>
+                  r?.alert?.status === "error" ||
+                  r?.alert?.status === "not_found" ||
+                  r?.upstream_synced === false,
               ).length;
               closedCount = res.length - failedCount;
             }
           } else {
-            for (const id of alertIds) await onCloseout(id, status, disposition, comment);
+            closedCount = 0;
+            for (const id of alertIds) {
+              try {
+                await onCloseout(id, status, disposition, comment);
+                closedCount += 1;
+              } catch {
+                failedCount += 1;
+              }
+            }
           }
           onClearChecked();
           onShowToast(

@@ -32,31 +32,14 @@ pub enum SigmaError {
     InvalidCondition(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Studio(#[from] sigma_studio::SigmaError),
 }
 
 /// Validate a Sigma/SPL/CIM/S1QL field identifier against strict ASCII identifier rules
 /// (`^[A-Za-z0-9_.-]+$`, non-empty, <= 128 chars).
 pub fn validate_field_identifier(field: &str) -> Result<&str, SigmaError> {
-    let trimmed = field.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err(SigmaError::InvalidRule(format!(
-            "Invalid field identifier length: '{trimmed}'"
-        )));
-    }
-    if trimmed == "." || trimmed == ".." {
-        return Err(SigmaError::InvalidRule(format!(
-            "Invalid field identifier: '{trimmed}'"
-        )));
-    }
-    if !trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    {
-        return Err(SigmaError::InvalidRule(format!(
-            "Invalid field identifier '{trimmed}': only [A-Za-z0-9_.-] allowed."
-        )));
-    }
-    Ok(trimmed)
+    Ok(sigma_studio::validate_field_identifier(field)?)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +57,33 @@ pub struct SigmaConversionOutput {
     pub warnings: Vec<String>,
 }
 
+/// Convert a parsed `SigmaRule` into all 4 targets (SPL, CIM tstats,
+/// Splunk ES `savedsearches.conf`, and SentinelOne S1QL) using `profile`.
+pub fn convert_sigma_rule(
+    rule: &ast::SigmaRule,
+    profile: &SigmaConversionProfile,
+) -> Result<SigmaConversionOutput, SigmaError> {
+    let mut warnings = Vec::new();
+    let spl = splunk_backend::render_spl(rule, profile, &mut warnings)?;
+    let cim_tstats = cim_backend::render_cim_tstats(rule, profile, &mut warnings)?;
+    let savedsearch_stanza = savedsearches::render_savedsearch_stanza(rule, profile, &spl);
+    let s1ql = s1ql_backend::render_s1ql(rule, profile, &mut warnings)?;
+
+    Ok(SigmaConversionOutput {
+        title: rule.title.clone(),
+        rule_id: rule.id.clone().unwrap_or_else(|| "local".into()),
+        level: rule.level.clone().unwrap_or_else(|| "medium".into()),
+        status: rule.status.clone().unwrap_or_else(|| "experimental".into()),
+        mitre_tags: rule.mitre_tags(),
+        logsource_summary: rule.logsource_summary(),
+        spl,
+        cim_tstats,
+        savedsearch_stanza,
+        s1ql,
+        warnings,
+    })
+}
+
 /// Convert a single Sigma YAML rule into all 4 targets (SPL, CIM tstats,
 /// Splunk ES `savedsearches.conf`, and SentinelOne S1QL) using `profile`.
 pub fn convert_sigma_yaml(
@@ -83,34 +93,7 @@ pub fn convert_sigma_yaml(
     let rules = parse_sigma_collection(yaml_text)?;
     let mut outputs = Vec::with_capacity(rules.len());
     for rule in &rules {
-        let mut warnings = Vec::new();
-        let spl = splunk_backend::render_spl(rule, profile, &mut warnings)?;
-        let cim_tstats = cim_backend::render_cim_tstats(rule, profile, &mut warnings)?;
-        let savedsearch_stanza = savedsearches::render_savedsearch_stanza(rule, profile, &spl);
-        let s1ql = s1ql_backend::render_s1ql(rule, profile, &mut warnings)?;
-        let logsource_summary = [
-            rule.logsource.product.as_deref().unwrap_or(""),
-            rule.logsource.service.as_deref().unwrap_or(""),
-            rule.logsource.category.as_deref().unwrap_or(""),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(":");
-
-        outputs.push(SigmaConversionOutput {
-            title: rule.title.clone(),
-            rule_id: rule.id.clone().unwrap_or_else(|| "local".into()),
-            level: rule.level.clone().unwrap_or_else(|| "medium".into()),
-            status: rule.status.clone().unwrap_or_else(|| "experimental".into()),
-            mitre_tags: rule.mitre_tags(),
-            logsource_summary,
-            spl,
-            cim_tstats,
-            savedsearch_stanza,
-            s1ql,
-            warnings,
-        });
+        outputs.push(convert_sigma_rule(rule, profile)?);
     }
     Ok(outputs)
 }

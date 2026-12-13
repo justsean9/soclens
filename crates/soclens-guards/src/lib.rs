@@ -12,10 +12,10 @@ pub mod tools;
 
 pub use error::GuardError;
 pub use grafana::{
-    validate_instance_slug, validate_loki_window, validate_org_id, validate_prom_range_window,
-    validate_readonly_logql, validate_readonly_promql, validate_unix_secs, DEFAULT_LOKI_LIMIT,
-    MAX_LOGQL_LEN, MAX_LOKI_LIMIT, MAX_LOKI_RANGE_SECS, MAX_PROMQL_LEN, MAX_PROM_POINTS,
-    MAX_PROM_RANGE_SECS, MAX_UNIX_SECS,
+    is_forbidden_invisible_char, validate_instance_slug, validate_loki_window, validate_org_id,
+    validate_prom_range_window, validate_readonly_logql, validate_readonly_promql,
+    validate_unix_secs, DEFAULT_LOKI_LIMIT, MAX_LOGQL_LEN, MAX_LOKI_LIMIT, MAX_LOKI_RANGE_SECS,
+    MAX_PROMQL_LEN, MAX_PROM_POINTS, MAX_PROM_RANGE_SECS, MAX_UNIX_SECS,
 };
 pub use spl::{
     validate_readonly_spl, validate_spl_time_bound, validate_splunk_app, MAX_SPL_QUERY_BYTES,

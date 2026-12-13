@@ -17,6 +17,7 @@ import {
   type CaseExportFormat,
   type CaseExportOutput,
 } from "../../ipc/caseExportApi";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 
 export interface EvidenceExportModalProps {
   open: boolean;
@@ -40,6 +41,7 @@ export function EvidenceExportModal({
   const [bundle, setBundle] = useState<CaseExportOutput | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
 
   useEffect(() => {
     if (!open || !scopeId) return;
@@ -63,7 +65,7 @@ export function EvidenceExportModal({
     if (!bundle) return;
     void navigator.clipboard?.writeText(bundle.content);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    scheduleTimeout(() => setCopied(false), 2000);
   }
 
   function handleDownload() {

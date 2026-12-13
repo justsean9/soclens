@@ -8,60 +8,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 /// Ensure `dir` exists as a non-symlink directory with owner-only (`0700`) permissions on Unix.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), SecretError> {
-    if dir.as_os_str().is_empty() {
-        return Ok(());
-    }
-    if dir == Path::new("/") || dir == std::env::temp_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Refusing to set private permissions on root or system temp directory",
-        )
-        .into());
-    }
-
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Refusing to use symlink as private secret directory",
-                )
-                .into());
-            }
-            if !meta.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Private secret directory path is not a directory",
-                )
-                .into());
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            {
-                let mut builder = fs::DirBuilder::new();
-                builder.recursive(true).mode(0o700);
-                builder.create(dir)?;
-            }
-            #[cfg(not(unix))]
-            {
-                fs::create_dir_all(dir)?;
-            }
-        }
-        Err(e) => return Err(e.into()),
-    }
-
-    #[cfg(unix)]
-    {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
+    soclens_core::ensure_private_dir(dir, true)?;
 
     #[cfg(windows)]
-    {
+    if !dir.as_os_str().is_empty() {
         tighten_windows_acl_best_effort(dir);
     }
 

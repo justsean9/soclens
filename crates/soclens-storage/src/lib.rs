@@ -70,6 +70,19 @@ pub enum DbPool {
     Postgres(PgPool),
 }
 
+/// Execute a parameterless SQL statement against either SQLite or PostgreSQL.
+pub(crate) async fn exec_sql(pool: &DbPool, sql: &'static str) -> Result<(), StorageError> {
+    match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query(sql).execute(sq).await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query(sql).execute(pg).await?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct StorageEngine {
     pub pool: DbPool,

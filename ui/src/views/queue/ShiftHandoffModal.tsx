@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Clock, Copy, Send } from "lucide-react";
 import { SendNotificationModal } from "../../components/dispatch/SendNotificationModal";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import {
@@ -59,6 +60,7 @@ export function ShiftHandoffModal({
   const [digest, setDigest] = useState("");
   const [copied, setCopied] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
 
   useEffect(() => {
     if (!open) return;
@@ -185,7 +187,7 @@ export function ShiftHandoffModal({
               onClick={() => {
                 void navigator.clipboard?.writeText(digest);
                 setCopied(true);
-                setTimeout(() => setCopied(false), 2000);
+                scheduleTimeout(() => setCopied(false), 2000);
               }}
               data-testid="shift-handoff-copy"
             >

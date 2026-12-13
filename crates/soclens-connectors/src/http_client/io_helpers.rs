@@ -90,3 +90,36 @@ pub fn encode_path_segment(segment: &str) -> String {
     }
     out
 }
+
+/// Return `true` when a connector error is transient (HTTP transport error, 429, or 5xx).
+pub fn is_retryable_connector_error(err: &ConnectorError) -> bool {
+    match err {
+        ConnectorError::Http(_) => true,
+        ConnectorError::Upstream { status, .. } => *status == 429 || *status >= 500,
+        ConnectorError::NotConfigured(_) | ConnectorError::GuardBlocked(_) => false,
+    }
+}
+
+/// Compute bounded exponential backoff delay in milliseconds (capped at `max_delay_ms`).
+/// `attempt` is 1-based (`1` for the first retry).
+pub fn compute_exponential_backoff_ms(
+    attempt: usize,
+    base_delay_ms: u64,
+    max_delay_ms: u64,
+) -> u64 {
+    if base_delay_ms == 0 {
+        return 0;
+    }
+    let shift = attempt.saturating_sub(1).min(4) as u32;
+    base_delay_ms
+        .saturating_mul(1u64 << shift)
+        .min(max_delay_ms)
+}
+
+/// Sleep for the bounded exponential backoff duration when `base_delay_ms > 0`.
+pub async fn sleep_retry_backoff(attempt: usize, base_delay_ms: u64, max_delay_ms: u64) {
+    let delay = compute_exponential_backoff_ms(attempt, base_delay_ms, max_delay_ms);
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+}

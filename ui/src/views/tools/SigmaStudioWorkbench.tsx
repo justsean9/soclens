@@ -29,6 +29,7 @@ import {
   type SigmaValidationTargetStatus,
 } from "../../ipc/sigmaStudioApi";
 import { SigmaLiveValidationPanel } from "./SigmaLiveValidationPanel";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import {
   SIGMA_DIALECT_META,
   SIGMA_PIPELINE_OPTIONS,
@@ -41,6 +42,7 @@ export interface SigmaStudioWorkbenchProps {
 
 export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
   const savedToolsRef = useRef(loadWorkspaceUiState().tools);
+  const scheduleTimeout = useSafeTimeout();
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
     () =>
       SIGMA_STARTER_TEMPLATES.some((t) => t.id === savedToolsRef.current.sigmaTemplateId)
@@ -168,7 +170,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
       await navigator.clipboard?.writeText(query);
       setCopiedDialect(dialect);
       onStatus(`Copied ${dialect.toUpperCase()} query to clipboard.`);
-      window.setTimeout(() => {
+      scheduleTimeout(() => {
         setCopiedDialect((prev) => (prev === dialect ? null : prev));
       }, 1800);
     } catch (err) {

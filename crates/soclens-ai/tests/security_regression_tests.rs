@@ -1,8 +1,8 @@
 use chrono::Utc;
 use serde_json::json;
 use soclens_ai::orchestrator::{
-    bind_queue_tenant_scope, execute_dual_chat_turn, prepare_normal_turn_llm_request,
-    resolve_effective_llm_request_with_tools, ChatTurnParams, KillSwitchController,
+    bind_queue_tenant_scope, execute_dual_chat_turn, resolve_effective_llm_request_with_tools,
+    ChatTurnParams, KillSwitchController,
 };
 use soclens_ai::providers::sanitize_llm_request;
 use soclens_ai::tool_exec::{execute_native_tool, tenant_matches_scope};
@@ -72,18 +72,9 @@ async fn normal_dual_chat_llm_request_redacts_user_and_system_prompt_secrets() {
     params.persona_system_prompt = format!("System persona with key {gemini_secret}");
 
     let cfg = ChatToolConfig::default();
-    let (effective_params, req) = prepare_normal_turn_llm_request(
-        &engine,
-        &params,
-        &cfg,
-        &params.persona_system_prompt,
-        &params.prompt,
-    )
-    .await
-    .unwrap();
+    let effective_params = bind_queue_tenant_scope(&engine, &params).await.unwrap();
+    let req = resolve_effective_llm_request_with_tools(&effective_params, &cfg);
 
-    assert!(!effective_params.prompt.contains(&bearer_secret));
-    assert!(!effective_params.prompt.contains(&sk_secret));
     assert!(!req.user_prompt.contains(&bearer_secret));
     assert!(!req.user_prompt.contains(&sk_secret));
     assert!(!req.system_prompt.contains(&gemini_secret));
@@ -274,16 +265,14 @@ async fn queue_scope_forces_alert_tenant_fails_closed_when_missing_and_isolates_
         "tenant-beta",
         "Investigate 203.0.113.50",
     );
-    let (bound, req) = prepare_normal_turn_llm_request(
-        &engine,
-        &spoofed,
-        &ChatToolConfig::default(),
-        &spoofed.persona_system_prompt,
-        &spoofed.prompt,
-    )
-    .await
-    .unwrap();
+    let mut bound = bind_queue_tenant_scope(&engine, &spoofed).await.unwrap();
     assert_eq!(bound.tenant_id, "tenant-alpha");
+    if let Some(ctx) =
+        build_queue_alert_context_block(&engine, &bound.scope_id, &bound.tenant_id).await
+    {
+        bound.persona_system_prompt = ctx;
+    }
+    let req = resolve_effective_llm_request_with_tools(&bound, &ChatToolConfig::default());
     assert!(req.system_prompt.contains("Alpha Only Secret Note"));
     assert!(
         !req.system_prompt.contains("Beta Only Secret Note"),

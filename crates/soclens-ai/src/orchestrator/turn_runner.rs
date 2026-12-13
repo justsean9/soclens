@@ -257,13 +257,19 @@ pub(super) async fn run_inner_turn(
         )
         .await
         .unwrap_or_default();
-        let approved_lessons = knowledge_repo::query_relevant_learnings(
-            &storage.pool,
-            Some(ref_scope),
-            Some("approved"),
-        )
-        .await
-        .unwrap_or_default();
+        let is_queue_scope = effective_params.scope_type.eq_ignore_ascii_case("queue");
+        let approved_lessons = if is_queue_scope {
+            // `build_queue_alert_context_block` already queries and embeds approved manual lessons for queue alerts.
+            Vec::new()
+        } else {
+            knowledge_repo::query_relevant_learnings(
+                &storage.pool,
+                Some(ref_scope),
+                Some("approved"),
+            )
+            .await
+            .unwrap_or_default()
+        };
         if !statics.is_empty() || !approved_lessons.is_empty() {
             let mut ctx_block = String::new();
             if !statics.is_empty() {
@@ -444,14 +450,14 @@ pub(super) async fn run_inner_turn(
                         match delta {
                             StreamDelta::Thinking(t) => {
                                 let clean = thinking_redactor.push(&t);
-                                if !clean.is_empty() {
-                                    if let Some(cb) = on_delta {
-                                        cb(StreamDelta::Thinking(clean.clone()));
-                                    }
-                                }
                                 if !thinking_truncated {
                                     if thinking_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
                                         thinking_buf.push_str(&clean);
+                                        if !clean.is_empty() {
+                                            if let Some(cb) = on_delta {
+                                                cb(StreamDelta::Thinking(clean));
+                                            }
+                                        }
                                     } else {
                                         thinking_truncated = true;
                                     }
@@ -463,14 +469,14 @@ pub(super) async fn run_inner_turn(
                             }
                             StreamDelta::Token(tok) => {
                                 let clean = redactor.push(&tok);
-                                if !clean.is_empty() {
-                                    if let Some(cb) = on_delta {
-                                        cb(StreamDelta::Token(clean.clone()));
-                                    }
-                                }
                                 if !content_truncated {
                                     if content_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
                                         content_buf.push_str(&clean);
+                                        if !clean.is_empty() {
+                                            if let Some(cb) = on_delta {
+                                                cb(StreamDelta::Token(clean));
+                                            }
+                                        }
                                     } else {
                                         content_truncated = true;
                                     }

@@ -7,6 +7,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { useProviderFieldMappings } from "../../hooks/useProviderFieldMappings";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { cn } from "../../lib/utils";
 import type {
   AlertQueueItem, EmailEvidence, EndpointEvidence, NetworkEvidence, NormalizedObservable,
@@ -84,6 +85,7 @@ function EmailSecurityPanel({
   const [showBody, setShowBody] = useState(mode === "full");
   const [showHeaders, setShowHeaders] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const scheduleTimeout = useSafeTimeout();
 
   const senderDom = email.sender_domain?.toLowerCase() || extractDomain(email.sender_email);
   const rpDom = extractDomain(email.return_path);
@@ -92,7 +94,7 @@ function EmailSecurityPanel({
   const rtMismatch = Boolean(email.reply_to && email.reply_to.toLowerCase() !== email.sender_email.toLowerCase() && rtDom !== senderDom);
 
   const copyWithFlash = (k: string, val: string) => {
-    copyText(val); setCopiedKey(k); setTimeout(() => setCopiedKey((c) => (c === k ? null : c)), 1200);
+    copyText(val); setCopiedKey(k); scheduleTimeout(() => setCopiedKey((c) => (c === k ? null : c)), 1200);
   };
 
   return (
@@ -231,6 +233,7 @@ function EmailSecurityPanel({
 
 function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
   const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   const rows: Array<[string, string]> = [
     ["Host", endpoint.hostname || ""],
     ["User", endpoint.username || endpoint.user || ""],
@@ -265,7 +268,7 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
         <div className="border-t border-border/40 bg-surface/55 p-3">
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">Command Line</span>
-            <Button type="button" size="xs" variant="ghost" onClick={() => { copyText(endpoint.command_line || ""); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>
+            <Button type="button" size="xs" variant="ghost" onClick={() => { copyText(endpoint.command_line || ""); setCopied(true); scheduleTimeout(() => setCopied(false), 1200); }}>
               {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}{copied ? "Copied" : "Copy"}
             </Button>
           </div>
@@ -320,6 +323,7 @@ export function SourceEvidenceCard({
 }: SourceEvidenceCardProps) {
   const [activeObsKey, setActiveObsKey] = useState<string | null>(null);
   const [copiedObs, setCopiedObs] = useState<string | null>(null);
+  const scheduleTimeout = useSafeTimeout();
   const [mappingTarget, setMappingTarget] = useState<{
     fieldPath: string;
     existing?: ProviderFieldMapping;
@@ -435,7 +439,7 @@ export function SourceEvidenceCard({
                       </div>
                       {obs.detail && <div className="mb-1.5 text-[10.5px] text-muted-foreground">{obs.detail}</div>}
                       <div className="grid grid-cols-1 gap-1">
-                        <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => { copyText(obs.value); setCopiedObs(key); setTimeout(() => setCopiedObs(null), 1000); }}>
+                        <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => { copyText(obs.value); setCopiedObs(key); scheduleTimeout(() => setCopiedObs(null), 1000); }}>
                           {copiedObs === key ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}Copy Indicator
                         </Button>
                         <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => { copyText(defangIndicator(obs.value)); setActiveObsKey(null); }}>

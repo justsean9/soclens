@@ -4530,6 +4530,7 @@ dependencies = [
 name = "soclens-mcp"
 version = "4.0.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "clap",
  "percent-encoding",
@@ -4579,9 +4580,9 @@ dependencies = [
 name = "soclens-sigma"
 version = "4.0.0"
 dependencies = [
- "base64 0.22.1",
  "serde",
  "serde_json",
+ "sigma-studio",
  "tempfile",
  "thiserror 2.0.21",
  "walkdir",

@@ -5,30 +5,6 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-fn reject_symlink_or_non_dir(dir: &Path) -> Result<bool, StorageError> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Refusing to use symlink as database directory",
-                )
-                .into());
-            }
-            if !meta.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Database directory path is not a directory",
-                )
-                .into());
-            }
-            Ok(true)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
-
 fn reject_symlink_or_dir(path: &Path, label: &str) -> Result<bool, StorageError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -55,32 +31,7 @@ fn reject_symlink_or_dir(path: &Path, label: &str) -> Result<bool, StorageError>
 
 /// Ensure a directory exists as a non-symlink with owner-only (`0700` on Unix) permissions.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), StorageError> {
-    if dir.as_os_str().is_empty() {
-        return Ok(());
-    }
-    let existed = reject_symlink_or_non_dir(dir)?;
-    #[cfg(unix)]
-    {
-        use std::fs::DirBuilder;
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-
-        if !existed {
-            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        }
-        let is_shared_root = dir == Path::new("/") || dir == std::env::temp_dir();
-        if !is_shared_root {
-            reject_symlink_or_non_dir(dir)?;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if !existed {
-            // On Windows, user-profile directories inherit restrictive user ACLs.
-            fs::create_dir_all(dir)?;
-        }
-    }
-    Ok(())
+    Ok(soclens_core::ensure_private_dir(dir, false)?)
 }
 
 /// Create (if missing) and enforce owner-only (`0600` on Unix) permissions on a non-symlink database file.

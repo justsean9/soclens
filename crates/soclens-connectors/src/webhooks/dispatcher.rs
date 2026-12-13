@@ -17,7 +17,6 @@ use crate::ConnectorError;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
-use std::time::Duration;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -337,20 +336,18 @@ impl WebhookDispatcher {
                         ConnectorError::Upstream { status, .. } => {
                             matches!(*status, 429 | 500 | 502 | 503 | 504)
                         }
-                        ConnectorError::Http(_) => true,
-                        ConnectorError::GuardBlocked(_) | ConnectorError::NotConfigured(_) => false,
+                        other => crate::http_client::is_retryable_connector_error(other),
                     };
                     last_err = Some(err);
                     if !retryable || attempt >= max_attempts {
                         break;
                     }
-                    if self.retry_base_delay_ms > 0 {
-                        let delay = self
-                            .retry_base_delay_ms
-                            .saturating_mul(1u64 << (attempt - 1).min(4))
-                            .min(5_000);
-                        tokio::time::sleep(Duration::from_millis(delay)).await;
-                    }
+                    crate::http_client::sleep_retry_backoff(
+                        usize::from(attempt),
+                        self.retry_base_delay_ms,
+                        5_000,
+                    )
+                    .await;
                 }
             }
         }

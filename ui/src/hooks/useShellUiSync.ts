@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import {
   loadWorkspaceUiState,
   saveWorkspaceUiStatePatch,
@@ -12,8 +12,8 @@ interface UseShellUiSyncArgs {
   activeQueueThreadId: string;
   selectedAlertId: string | null;
   hasViewQueryParam: boolean;
-  userNavigatedRef: React.MutableRefObject<boolean>;
-  bootstrapAppliedRef: React.MutableRefObject<boolean>;
+  userNavigatedRef: RefObject<boolean>;
+  bootstrapAppliedRef: RefObject<boolean>;
   queueItems: AlertQueueItem[] | undefined;
   setActiveView: (v: ViewId) => void;
   setActiveChannelId: (id: string) => void;
