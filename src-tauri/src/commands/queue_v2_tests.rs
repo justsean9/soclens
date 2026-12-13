@@ -859,3 +859,98 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
         .get_cached_es_schema("https://splunk.example.test:8089", "")
         .is_none());
 }
+
+#[tokio::test]
+async fn bulk_closeout_preserves_upstream_synced_when_local_db_save_fails() {
+    use soclens_connectors::transport::mock::{MockJsonTransport, MockResponse, RequestMatcher};
+
+    let dir = TempDirGuard::new("bulk_upstream_preserved");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+    state
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("cloudflare_account_id".into(), "cf-acct-test".into());
+            snap.settings
+                .custom_fields
+                .insert("cloudflare_enabled".into(), "true".into());
+            snap.secrets.insert(
+                "cloudflare_api_token".into(),
+                zeroize::Zeroizing::new("cf-tok-test".into()),
+            );
+        })
+        .unwrap();
+
+    let alert = AlertQueueItem {
+        id: "alert_bulk_db_fail_1".into(),
+        external_id: "cf_alert_1".into(),
+        source: AlertSource::Cloudflare,
+        title: "Simulated DB failure after upstream writeback".into(),
+        severity: "high".into(),
+        status: "new".into(),
+        disposition: "undetermined".into(),
+        tenant_id: "default".into(),
+        raw_json: serde_json::json!({ "ip": "8.8.8.8" }),
+        ai_triage: Some(AiTriageAssessment {
+            status: "ready".into(),
+            verdict: "false_positive".into(),
+            confidence: 95,
+            recommended_status: "closed".into(),
+            recommended_disposition: "false_positive".into(),
+            recommended_action_id: Some("unblock_ip".into()),
+            draft_closeout_note: "Unblock verified IP".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    queue_repo::upsert_queue_item(&state.storage.pool, &alert)
+        .await
+        .unwrap();
+
+    let mock_tx = MockJsonTransport::new();
+    mock_tx.enqueue(
+        RequestMatcher::default(),
+        MockResponse::json(
+            200,
+            serde_json::json!({ "success": true, "result": { "id": "cf-blk-77" } }),
+        ),
+    );
+
+    // Force the subsequent local DB update to fail after upstream writeback succeeds.
+    if let soclens_storage::DbPool::Sqlite(sqlite) = &state.storage.pool {
+        sqlx::query(
+            "CREATE TRIGGER fail_alert_update BEFORE UPDATE ON queue_items
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated local db write failure');
+             END;",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+    } else {
+        panic!("expected sqlite test pool");
+    }
+
+    let err = crate::commands::queue_v2::execute_provider_action_core(
+        &state,
+        alert.id.clone(),
+        "block_ip".into(),
+        "closed".into(),
+        "true_positive".into(),
+        "Confirmed C2".into(),
+        Some(false),
+        Some(serde_json::json!({"ip": "8.8.8.8", "duration_days": 7, "confirm_destructive": true})),
+        Some(&mock_tx),
+    )
+    .await
+    .expect_err("expected local DB trigger failure after upstream writeback");
+
+    let mapped = crate::commands::queue_v2::map_bulk_action_failure(alert, err);
+    assert_eq!(mapped.alert.status, "error");
+    assert!(
+        mapped.upstream_synced,
+        "upstream_synced must remain true when upstream writeback succeeded before local DB save failed; msg={}",
+        mapped.upstream_message
+    );
+    assert!(mapped.upstream_message.contains("local DB save failed"));
+}

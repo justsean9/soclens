@@ -140,7 +140,7 @@ export function QueueTable({
   const [dragCol, setDragCol] = useState<QueueColKey | null>(null);
   const scrollBind = usePersistentScroll("queue-table");
   const estimatedRowHeight = density === "compact" ? 36 : density === "spacious" ? 64 : 46;
-  const { virtualItems, paddingTop, paddingBottom } = useVirtualList({
+  const { virtualItems, paddingTop, paddingBottom, measureElement } = useVirtualList({
     count: items.length,
     estimateSize: estimatedRowHeight,
     overscan: 6,
@@ -448,6 +448,7 @@ export function QueueTable({
                 return (
                   <TableRow
                     key={item.id}
+                    ref={measureElement(vi.index)}
                     data-testid={`queue-row-${item.id}`}
                     data-state={active ? "selected" : undefined}
                     className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}

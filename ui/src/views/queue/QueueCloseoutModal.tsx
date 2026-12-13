@@ -38,6 +38,7 @@ interface QueueCloseoutModalProps {
     useAiDrafts?: boolean,
   ) => Promise<void>;
   onQueueMutated?: () => void | Promise<void>;
+  allowAiBulkDrafts?: boolean;
 }
 
 export function QueueCloseoutModal({
@@ -51,10 +52,12 @@ export function QueueCloseoutModal({
   onOpenChange,
   onConfirmCloseout,
   onQueueMutated,
+  allowAiBulkDrafts = true,
 }: QueueCloseoutModalProps) {
   const primary = targets[0];
   const provider = resolveProviderDescriptor(primary?.source ?? "splunk_es", providers);
   const isBulk = targets.length > 1;
+  const canUseAiBulkDrafts = isBulk && allowAiBulkDrafts;
   const aiReadyCount = targets.filter((t) => t.ai_triage?.status === "ready").length;
 
   const [useAiDrafts, setUseAiDrafts] = useState(true);
@@ -80,8 +83,8 @@ export function QueueCloseoutModal({
     setStatus(recStatus);
     setDisposition(recDisp);
     setComment(primary.ai_triage?.draft_closeout_note || primary.closeout_note || "");
-    setUseAiDrafts(isBulk && aiReadyCount > 0);
-  }, [open, primary?.id, isBulk, aiReadyCount, provider]);
+    setUseAiDrafts(canUseAiBulkDrafts && aiReadyCount > 0);
+  }, [open, primary?.id, canUseAiBulkDrafts, aiReadyCount, provider]);
 
   function handleDraftFromAi() {
     if (primary?.ai_triage?.draft_closeout_note) {
@@ -126,19 +129,21 @@ export function QueueCloseoutModal({
         <div className="min-w-0 space-y-3">
           {isBulk && (
             <div className="min-w-0 space-y-2">
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-cyan/40 bg-cyan-bg/20 px-3 py-2 text-xs">
-                <span className="flex min-w-0 items-center gap-2 font-semibold text-bright">
-                  <Checkbox
-                    checked={useAiDrafts}
-                    onChange={(e) => setUseAiDrafts(e.target.checked)}
-                  />
-                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
-                  <span className="truncate">Approve each alert&apos;s pre-drafted AI verdict &amp; note</span>
-                </span>
-                <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[10px]">
-                  {aiReadyCount}/{targets.length} AI Ready
-                </Badge>
-              </label>
+              {canUseAiBulkDrafts && (
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-cyan/40 bg-cyan-bg/20 px-3 py-2 text-xs">
+                  <span className="flex min-w-0 items-center gap-2 font-semibold text-bright">
+                    <Checkbox
+                      checked={useAiDrafts}
+                      onChange={(e) => setUseAiDrafts(e.target.checked)}
+                    />
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
+                    <span className="truncate">Approve each alert&apos;s pre-drafted AI verdict &amp; note</span>
+                  </span>
+                  <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[10px]">
+                    {aiReadyCount}/{targets.length} AI Ready
+                  </Badge>
+                </label>
+              )}
 
               <div className="max-h-48 min-w-0 space-y-1.5 overflow-y-auto overflow-x-hidden rounded-md border border-border bg-deep p-2">
                 {targets.map((item) => {
@@ -174,7 +179,7 @@ export function QueueCloseoutModal({
             </div>
           )}
 
-          {(!isBulk || !useAiDrafts) && (
+          {(!canUseAiBulkDrafts || !useAiDrafts) && (
             <>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-1">
@@ -260,7 +265,7 @@ export function QueueCloseoutModal({
                   status,
                   disposition,
                   comment.trim(),
-                  isBulk && useAiDrafts,
+                  canUseAiBulkDrafts && useAiDrafts,
                 );
                 onOpenChange(false);
               } finally {
@@ -272,7 +277,7 @@ export function QueueCloseoutModal({
             {saving
               ? "Closing..."
               : isBulk
-                ? useAiDrafts
+                ? canUseAiBulkDrafts && useAiDrafts
                   ? `Bulk Approve AI Closeouts (${targets.length})`
                   : `Close Selected (${targets.length})`
                 : `Approve & Close in ${provider.display_name}`}

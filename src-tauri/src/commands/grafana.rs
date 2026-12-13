@@ -151,12 +151,11 @@ pub async fn test_grafana_connection_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<GrafanaConnectionTestReport, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.snapshot()?.settings.clone();
-    if !connector_not_disabled(&settings, "grafana_enabled") {
+    let snap = state.snapshot()?;
+    if !connector_not_disabled(&snap.settings, "grafana_enabled") {
         return Err("Grafana integration is disabled by admin policy.".into());
     }
-    let secrets = state.effective_secrets_snapshot()?;
-    let all = resolve_grafana_instances(&settings, &secrets);
+    let all = resolve_grafana_instances(&snap.settings, &snap.effective_secrets);
     let targets: Vec<GrafanaConfig> = if let Some(wanted) = instance_id
         .as_deref()
         .map(str::trim)
@@ -279,9 +278,12 @@ pub async fn query_grafana_loki_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<LokiQueryResult, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.snapshot()?.settings.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let snap = state.snapshot()?;
+    let cfg = resolve_target_grafana_config(
+        &snap.settings,
+        &snap.effective_secrets,
+        instance_id.as_deref(),
+    )?;
     let target = cfg.instance_id.clone();
     let req = LokiQueryRequest {
         query: query.clone(),
@@ -351,9 +353,12 @@ pub async fn query_grafana_promql_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<PromQueryResult, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.snapshot()?.settings.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let snap = state.snapshot()?;
+    let cfg = resolve_target_grafana_config(
+        &snap.settings,
+        &snap.effective_secrets,
+        instance_id.as_deref(),
+    )?;
     let target = cfg.instance_id.clone();
     let req = PromQueryRequest {
         query: query.clone(),
@@ -426,9 +431,12 @@ pub async fn search_grafana_dashboards_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<Vec<GrafanaDashboardSummary>, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.snapshot()?.settings.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let snap = state.snapshot()?;
+    let cfg = resolve_target_grafana_config(
+        &snap.settings,
+        &snap.effective_secrets,
+        instance_id.as_deref(),
+    )?;
     let target = cfg.instance_id.clone();
     let client = GrafanaClient::new(cfg);
     let res = match tx_opt {
@@ -487,9 +495,12 @@ pub async fn get_grafana_dashboard_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<GrafanaDashboardDetail, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.snapshot()?.settings.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let snap = state.snapshot()?;
+    let cfg = resolve_target_grafana_config(
+        &snap.settings,
+        &snap.effective_secrets,
+        instance_id.as_deref(),
+    )?;
     let target = cfg.instance_id.clone();
     let client = GrafanaClient::new(cfg);
     let res = match tx_opt {
@@ -536,9 +547,12 @@ pub fn build_grafana_deep_link_inner(
     to_ms: Option<i64>,
     vars: Option<HashMap<String, String>>,
 ) -> Result<String, String> {
-    let settings = state.snapshot()?.settings.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let snap = state.snapshot()?;
+    let cfg = resolve_target_grafana_config(
+        &snap.settings,
+        &snap.effective_secrets,
+        instance_id.as_deref(),
+    )?;
     let base = cfg
         .normalized_base_url()
         .map_err(|e| redact_secrets(&e.to_string()))?;

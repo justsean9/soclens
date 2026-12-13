@@ -74,14 +74,28 @@ export function QueueCloseoutModals({
         settings={settings}
         onOpenChange={onCloseModalOpenChange}
         onQueueMutated={onQueueMutated}
+        allowAiBulkDrafts={Boolean(onBulkCloseout)}
         onConfirmCloseout={async (alertIds, status, disposition, comment, useAiDrafts) => {
+          let closedCount = alertIds.length;
+          let failedCount = 0;
           if (alertIds.length > 1 && onBulkCloseout) {
-            await onBulkCloseout({ alertIds, status, disposition, comment, useAiDrafts });
+            const res = await onBulkCloseout({ alertIds, status, disposition, comment, useAiDrafts });
+            if (Array.isArray(res)) {
+              failedCount = res.filter(
+                (r) => r?.alert?.status === "error" || r?.alert?.status === "not_found",
+              ).length;
+              closedCount = res.length - failedCount;
+            }
           } else {
             for (const id of alertIds) await onCloseout(id, status, disposition, comment);
           }
           onClearChecked();
-          onShowToast(`Closed ${alertIds.length} alert(s).`);
+          onShowToast(
+            failedCount > 0
+              ? `Closed ${closedCount} alert(s); ${failedCount} failed.`
+              : `Closed ${closedCount} alert(s).`,
+            failedCount > 0,
+          );
         }}
       />
       <ShiftHandoffModal

@@ -43,9 +43,9 @@ describe("Wave 2 IPC contract (IpcError, Channel<ChatStreamEvent>, SnowEscalateA
     expect(formatIpcError(caught)).toBe("Admin role required");
 
     // String fallback
-    expect(parseIpcError("Legacy string failure")).toEqual({
+    expect(parseIpcError("Plain string failure")).toEqual({
       code: "internal",
-      message: "Legacy string failure",
+      message: "Plain string failure",
     });
   });
 

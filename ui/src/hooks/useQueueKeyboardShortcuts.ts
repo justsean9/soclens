@@ -119,6 +119,7 @@ export function useQueueKeyboardShortcuts({
         if (selectedAlert) { e.preventDefault(); onCloseDrawer(); return; }
       }
       if (inEdit || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (closeModalOpen || closeoutDialogOpen) return;
       const k = e.key.toLowerCase();
       if (e.key === "/") { e.preventDefault(); searchInputRef.current?.focus(); return; }
       if (k === "i") { e.preventDefault(); handleToggleCopilot(); return; }

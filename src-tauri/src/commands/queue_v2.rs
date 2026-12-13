@@ -402,6 +402,44 @@ pub async fn execute_provider_action_inner(
     .await
 }
 
+pub(crate) struct ProviderActionFailure {
+    pub(crate) message: String,
+    pub(crate) upstream_synced: bool,
+    pub(crate) upstream_message: String,
+}
+
+impl ProviderActionFailure {
+    fn pre_upstream(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            upstream_synced: false,
+            upstream_message: String::new(),
+        }
+    }
+}
+
+pub(crate) fn map_bulk_action_failure(
+    mut alert: AlertQueueItem,
+    err: ProviderActionFailure,
+) -> CloseoutActionResult {
+    alert.status = "error".into();
+    let msg = if err.upstream_synced && !err.upstream_message.trim().is_empty() {
+        format!(
+            "{} (local DB save failed: {})",
+            redact_secrets(&err.upstream_message),
+            redact_secrets(&err.message)
+        )
+    } else {
+        redact_secrets(&err.message)
+    };
+    CloseoutActionResult {
+        alert,
+        upstream_synced: err.upstream_synced,
+        upstream_message: msg,
+        learning_created: false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_provider_action_with_transport(
     state: &AppState,
@@ -414,7 +452,34 @@ pub(crate) async fn execute_provider_action_with_transport(
     extra_params: Option<Value>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<CloseoutActionResult, String> {
-    let actor = resolve_actor(state)?;
+    execute_provider_action_core(
+        state,
+        alert_id,
+        action_id,
+        status,
+        disposition,
+        comment,
+        teach_knowledge,
+        extra_params,
+        tx_override,
+    )
+    .await
+    .map_err(|e| e.message)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_provider_action_core(
+    state: &AppState,
+    alert_id: String,
+    action_id: String,
+    status: String,
+    disposition: String,
+    comment: String,
+    teach_knowledge: Option<bool>,
+    extra_params: Option<Value>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+) -> Result<CloseoutActionResult, ProviderActionFailure> {
+    let actor = resolve_actor(state).map_err(ProviderActionFailure::pre_upstream)?;
     if is_destructive_action(&action_id, extra_params.as_ref())
         && !has_destructive_confirmation(extra_params.as_ref())
     {
@@ -430,15 +495,20 @@ pub(crate) async fn execute_provider_action_with_transport(
             ),
         )
         .await;
-        return Err(format!(
+        return Err(ProviderActionFailure::pre_upstream(format!(
             "Destructive action '{}' requires explicit confirmation (confirm_destructive=true).",
             action_id.trim()
-        ));
+        )));
     }
     let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
+        .map_err(|e| ProviderActionFailure::pre_upstream(e.to_string()))?
+        .ok_or_else(|| {
+            ProviderActionFailure::pre_upstream(format!(
+                "Not found: alert '{}' not found.",
+                alert_id.trim()
+            ))
+        })?;
 
     let eff_status = if status.trim().is_empty() {
         "closed"
@@ -458,8 +528,11 @@ pub(crate) async fn execute_provider_action_with_transport(
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
     {
-        Some(explicit) => validate_owner_value(explicit)?,
-        None => resolve_closeout_self_owner(state, &alert.source, &actor)?,
+        Some(explicit) => {
+            validate_owner_value(explicit).map_err(ProviderActionFailure::pre_upstream)?
+        }
+        None => resolve_closeout_self_owner(state, &alert.source, &actor)
+            .map_err(ProviderActionFailure::pre_upstream)?,
     };
 
     let es_schema = if alert.source == AlertSource::SplunkEs {
@@ -512,7 +585,11 @@ pub(crate) async fn execute_provider_action_with_transport(
         is_closing.then_some(actor.as_str()),
     )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| ProviderActionFailure {
+        message: e.to_string(),
+        upstream_synced,
+        upstream_message: upstream_message.clone(),
+    })?
     .unwrap_or(alert);
 
     if !clean_comment.is_empty() {
@@ -538,7 +615,13 @@ pub(crate) async fn execute_provider_action_with_transport(
     }
 
     let learning_created = if teach_knowledge == Some(true) && !clean_comment.is_empty() {
-        maybe_record_closeout_learning(state, &updated, eff_disp, &clean_comment).await?
+        maybe_record_closeout_learning(state, &updated, eff_disp, &clean_comment)
+            .await
+            .map_err(|message| ProviderActionFailure {
+                message,
+                upstream_synced,
+                upstream_message: upstream_message.clone(),
+            })?
     } else {
         false
     };
@@ -646,7 +729,7 @@ pub async fn bulk_closeout_alerts_inner(
         } else {
             raw_act
         };
-        match execute_provider_action_inner(
+        match execute_provider_action_core(
             state,
             aid.clone(),
             act,
@@ -655,20 +738,12 @@ pub async fn bulk_closeout_alerts_inner(
             note,
             Some(false),
             None,
+            None,
         )
         .await
         {
             Ok(res) => results.push(res),
-            Err(err) => {
-                let mut err_alert = alert;
-                err_alert.status = "error".into();
-                results.push(CloseoutActionResult {
-                    alert: err_alert,
-                    upstream_synced: false,
-                    upstream_message: redact_secrets(&err),
-                    learning_created: false,
-                });
-            }
+            Err(err) => results.push(map_bulk_action_failure(alert, err)),
         }
     }
 
