@@ -13,6 +13,7 @@ import {
 } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
+import { copyTextSafely } from "../../lib/clipboard";
 import {
   getEnabledNotificationPlatforms,
   resolveEnabledIntegrationSet,
@@ -183,9 +184,12 @@ export function ShiftHandoffModal({
               variant="outline"
               size="sm"
               onClick={() => {
-                void navigator.clipboard?.writeText(digest);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 2000);
+                void copyTextSafely(digest).then((ok) => {
+                  if (ok) {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                  }
+                });
               }}
               data-testid="shift-handoff-copy"
             >

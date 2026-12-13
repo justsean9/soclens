@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, MessageSquarePlus, Send, Sparkles, Ticket } from "lucide-react";
 import { SendNotificationModal } from "../../components/dispatch/SendNotificationModal";
 import { Badge } from "../../components/ui/badge";
@@ -44,6 +44,10 @@ export function QueueActionDock({
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [lastOutcome, setLastOutcome] = useState("");
 
+  useEffect(() => {
+    setLastOutcome("");
+  }, [alert.id]);
+
   const enabledSet = useMemo(
     () => resolveEnabledIntegrationSet(enabledIntegrations, settings),
     [enabledIntegrations, settings],
@@ -65,7 +69,7 @@ export function QueueActionDock({
   return (
     <div
       data-testid="sticky-closeout-footer"
-      className="shrink-0 border-t border-border-strong bg-card/98 px-3.5 py-2 shadow-[0_-6px_20px_rgba(0,0,0,0.16)] backdrop-blur-sm"
+      className="shrink-0 border-t border-border-strong bg-card/95 px-3.5 py-2 shadow-[0_-6px_20px_rgba(0,0,0,0.16)] backdrop-blur-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">

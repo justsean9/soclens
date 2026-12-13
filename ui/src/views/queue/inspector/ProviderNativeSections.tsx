@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check, Copy, ExternalLink, Lock, MapPin, MessageSquare, Search, Shield,
 } from "lucide-react";
@@ -139,6 +139,10 @@ export function ProviderNativeSections({
   const [activeGroup, setActiveGroup] = useState("All");
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const raw = alert.raw_json;
+
+  useEffect(() => {
+    setActiveGroup("All");
+  }, [alert.id]);
 
   const nativeDescription = useMemo(() => {
     const hit = lookupAnyPath(raw, blueprint.descriptionPaths);

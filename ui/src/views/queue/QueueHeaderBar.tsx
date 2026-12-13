@@ -519,7 +519,7 @@ export function QueueHeaderBar({
                 {!preset.builtin && (
                   <button
                     type="button" aria-label={`Delete preset ${preset.label}`} onClick={() => onDeleteCustomPreset(preset.id)}
-                    className="rounded-r-full border border-border bg-deep/70 px-1 py-0.5 text-[0.625rem] text-dim hover:text-destructive-bright"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-r-full border border-border bg-deep/70 text-[0.625rem] text-dim hover:text-destructive-bright"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -533,9 +533,9 @@ export function QueueHeaderBar({
               e.preventDefault();
               if (presetName.trim()) { onSaveCurrentPreset(presetName.trim()); setPresetName(""); setSavingPreset(false); }
             }}>
-              <Input value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name..." className="h-6 w-28 px-1.5 text-[0.6875rem]" autoFocus />
+              <Input aria-label="New preset name" value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name..." className="h-6 w-28 px-1.5 text-[0.6875rem]" autoFocus />
               <Button type="submit" size="xs" variant="ok">Save</Button>
-              <Button type="button" size="xs" variant="ghost" onClick={() => { setSavingPreset(false); setPresetName(""); }}><X className="h-3 w-3" /></Button>
+              <Button type="button" size="xs" variant="ghost" aria-label="Cancel preset name" onClick={() => { setSavingPreset(false); setPresetName(""); }}><X className="h-3 w-3" /></Button>
             </form>
           ) : (
             <button

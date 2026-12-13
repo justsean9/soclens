@@ -231,9 +231,23 @@ export function SalesforceEscalatePane({
     <>
       <div className="sl-scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" data-testid="salesforce-escalate-pane">
         <div className="flex flex-wrap items-end gap-2">
-          <label className="min-w-[180px] flex-1 space-y-1 text-xs">
-            <span className="font-medium text-muted-foreground">Salesforce Instance</span>
-            <Select value={instanceId || "primary"} onValueChange={setInstanceId}>
+          <div className="min-w-[180px] flex-1 space-y-1 text-xs">
+            <span className="block font-medium text-muted-foreground">Salesforce Instance</span>
+            <Select
+              value={instanceId || "primary"}
+              onValueChange={(nextId) => {
+                setInstanceId(nextId);
+                setAccountId("__none__");
+                setContactId("__none__");
+                setOwnerId("__none__");
+                void ticketingApi
+                  .getSalesforceHydratedReferenceData(nextId === "primary" ? undefined : nextId)
+                  .then((bundle) => {
+                    if (bundle) setHydration(bundle);
+                  })
+                  .catch(() => {});
+              }}
+            >
               <SelectTrigger aria-label="Salesforce Instance">
                 <SelectValue />
               </SelectTrigger>
@@ -241,15 +255,17 @@ export function SalesforceEscalatePane({
                 {instances.length === 0 ? (
                   <SelectItem value="primary">Primary Instance</SelectItem>
                 ) : (
-                  instances.map((i) => (
-                    <SelectItem key={i.id} value={i.id}>
-                      {i.name || i.id}
-                    </SelectItem>
-                  ))
+                  instances
+                    .filter((i) => i.id !== "")
+                    .map((i) => (
+                      <SelectItem key={i.id} value={i.id}>
+                        {i.name || i.id}
+                      </SelectItem>
+                    ))
                 )}
               </SelectContent>
             </Select>
-          </label>
+          </div>
           <Button type="button" size="xs" variant="outline" disabled={hydrating} onClick={() => void handleRefreshHydration()}>
             <RefreshCw className={`mr-1.5 h-3 w-3 ${hydrating ? "animate-spin" : ""}`} />
             <span>Refresh Hydration</span>
@@ -257,45 +273,59 @@ export function SalesforceEscalatePane({
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <label className="space-y-1 text-xs">
-            <span className="font-medium text-muted-foreground">Account / Client</span>
-            <Select value={accountId} onValueChange={setAccountId}>
+          <div className="space-y-1 text-xs">
+            <span className="block font-medium text-muted-foreground">Account / Client</span>
+            <Select
+              value={accountId}
+              onValueChange={(v) => {
+                setAccountId(v);
+                setContactId("__none__");
+              }}
+            >
               <SelectTrigger aria-label="Salesforce Account"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="__none__">Unassigned Account</SelectItem>
-                {(hydration?.accounts ?? []).map((a) => (
-                  <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
-                ))}
+                {(hydration?.accounts ?? [])
+                  .filter((a) => a.id !== "")
+                  .map((a) => (
+                    <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
+                  ))}
               </SelectContent>
             </Select>
-          </label>
-          <label className="space-y-1 text-xs">
-            <span className="font-medium text-muted-foreground">Contact</span>
+          </div>
+          <div className="space-y-1 text-xs">
+            <span className="block font-medium text-muted-foreground">Contact</span>
             <Select value={contactId} onValueChange={setContactId}>
               <SelectTrigger aria-label="Salesforce Contact"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="__none__">No Contact</SelectItem>
-                {filteredContacts.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>{c.name} ({c.email})</SelectItem>
-                ))}
+                {filteredContacts
+                  .filter((c) => c.id !== "")
+                  .map((c) => (
+                    <SelectItem key={c.id} value={c.id}>{c.name} ({c.email})</SelectItem>
+                  ))}
               </SelectContent>
             </Select>
-          </label>
-          <label className="space-y-1 text-xs">
-            <span className="font-medium text-muted-foreground">Owner / Queue</span>
+          </div>
+          <div className="space-y-1 text-xs">
+            <span className="block font-medium text-muted-foreground">Owner / Queue</span>
             <Select value={ownerId} onValueChange={setOwnerId}>
               <SelectTrigger aria-label="Salesforce Owner"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="__none__">Default Owner</SelectItem>
-                {(hydration?.users ?? []).map((u) => (
-                  <SelectItem key={u.id} value={u.id}>User: {u.name}</SelectItem>
-                ))}
-                {(hydration?.queues ?? []).map((q) => (
-                  <SelectItem key={q.id} value={q.id}>Queue: {q.name}</SelectItem>
-                ))}
+                {(hydration?.users ?? [])
+                  .filter((u) => u.id !== "")
+                  .map((u) => (
+                    <SelectItem key={u.id} value={u.id}>User: {u.name}</SelectItem>
+                  ))}
+                {(hydration?.queues ?? [])
+                  .filter((q) => q.id !== "")
+                  .map((q) => (
+                    <SelectItem key={q.id} value={q.id}>Queue: {q.name}</SelectItem>
+                  ))}
               </SelectContent>
             </Select>
-          </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -305,7 +335,7 @@ export function SalesforceEscalatePane({
               <SelectTrigger aria-label="Case Priority"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {(hydration?.picklists.priority.length
-                  ? hydration.picklists.priority
+                  ? hydration.picklists.priority.filter((p) => p.value !== "")
                   : [{ value: "Critical", label: "Critical" }, { value: "High", label: "High" }, { value: "Medium", label: "Medium" }, { value: "Low", label: "Low" }]
                 ).map((p) => (
                   <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>

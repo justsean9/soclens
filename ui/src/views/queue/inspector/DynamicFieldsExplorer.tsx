@@ -235,7 +235,7 @@ export function DynamicFieldsExplorer({
       </div>
 
       {truncated && (
-        <div className="border-b border-amber-500/35 bg-amber-500/10 px-3 py-1 text-[0.65625rem] text-amber-400">
+        <div className="border-b border-warn/40 bg-warn-bg/30 px-3 py-1 text-[0.65625rem] text-warn-bright">
           Showing first 500 flattened keys. Use the Raw JSON tab for the complete payload.
         </div>
       )}

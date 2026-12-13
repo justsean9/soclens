@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -53,18 +53,26 @@ export function QueueCloseoutModal({
   onQueueMutated,
 }: QueueCloseoutModalProps) {
   const primary = targets[0];
-  const provider = resolveProviderDescriptor(primary?.source ?? "splunk_es", providers);
+  const provider = useMemo(
+    () => resolveProviderDescriptor(primary?.source ?? "splunk_es", providers),
+    [primary?.source, providers],
+  );
   const isBulk = targets.length > 1;
   const aiReadyCount = targets.filter((t) => t.ai_triage?.status === "ready").length;
+  const statusId = useId();
+  const dispId = useId();
+  const noteId = useId();
 
   const [useAiDrafts, setUseAiDrafts] = useState(true);
   const [status, setStatus] = useState("closed");
   const [disposition, setDisposition] = useState("benign_positive");
   const [comment, setComment] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !primary) return;
+    setSaveError(null);
     const alreadyClosed = isAlertClosed(primary, provider);
     const rawRecStatus = alreadyClosed
       ? primary.status
@@ -109,7 +117,7 @@ export function QueueCloseoutModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl overflow-hidden">
+      <DialogContent className="flex max-h-[90vh] max-w-xl flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             {isBulk
@@ -123,7 +131,7 @@ export function QueueCloseoutModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-w-0 space-y-3">
+        <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {isBulk && (
             <div className="min-w-0 space-y-2">
               <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-cyan/40 bg-cyan-bg/20 px-3 py-2 text-xs">
@@ -178,8 +186,9 @@ export function QueueCloseoutModal({
             <>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-muted-foreground">Status</label>
+                  <label htmlFor={statusId} className="text-xs font-semibold text-muted-foreground">Status</label>
                   <select
+                    id={statusId}
                     aria-label="Closeout Status"
                     value={status}
                     onChange={(e) => setStatus(e.target.value)}
@@ -194,8 +203,9 @@ export function QueueCloseoutModal({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-muted-foreground">Disposition</label>
+                  <label htmlFor={dispId} className="text-xs font-semibold text-muted-foreground">Disposition</label>
                   <select
+                    id={dispId}
                     aria-label="Closeout Disposition"
                     value={disposition}
                     onChange={(e) => setDisposition(e.target.value)}
@@ -212,12 +222,13 @@ export function QueueCloseoutModal({
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-muted-foreground">Analyst Closeout Note</label>
+                  <label htmlFor={noteId} className="text-xs font-semibold text-muted-foreground">Analyst Closeout Note</label>
                   <Button type="button" variant="ghost" size="xs" onClick={handleDraftFromAi}>
                     Use AI Draft Note
                   </Button>
                 </div>
                 <Textarea
+                  id={noteId}
                   rows={4}
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
@@ -242,6 +253,11 @@ export function QueueCloseoutModal({
               )}
             </>
           )}
+          {saveError && (
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg/40 px-2.5 py-1.5 text-xs text-destructive-bright">
+              {saveError}
+            </div>
+          )}
         </div>
 
         <DialogFooter>
@@ -254,6 +270,7 @@ export function QueueCloseoutModal({
             disabled={saving || targets.length === 0}
             onClick={async () => {
               setSaving(true);
+              setSaveError(null);
               try {
                 await onConfirmCloseout(
                   targets.map((t) => t.id),
@@ -263,6 +280,8 @@ export function QueueCloseoutModal({
                   isBulk && useAiDrafts,
                 );
                 onOpenChange(false);
+              } catch (err) {
+                setSaveError(err instanceof Error ? err.message : String(err));
               } finally {
                 setSaving(false);
               }

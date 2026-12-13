@@ -141,8 +141,15 @@ export function QueueInspectorSheet({
     const onDocClick = (e: MouseEvent) => {
       if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [moreOpen]);
 
   const evidenceCount =
@@ -241,12 +248,13 @@ export function QueueInspectorSheet({
               <Button
                 type="button" variant="ghost" size="icon" className="h-6 w-6"
                 aria-label="More alert actions" title="More actions"
+                aria-haspopup="menu" aria-expanded={moreOpen}
                 onClick={() => setMoreOpen((v) => !v)}
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </Button>
               {moreOpen && (
-                <div className="sl-popover absolute right-0 top-full z-40 mt-1 w-52 rounded-md border border-border-strong bg-popover p-1.5 shadow-2xl">
+                <div role="menu" aria-label="Alert actions" className="sl-popover absolute right-0 top-full z-40 mt-1 w-52 rounded-md border border-border-strong bg-popover p-1.5 shadow-2xl">
                   <button type="button" onClick={() => { setMoreOpen(false); void onRunAiTriage(true); }}
                     className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
                     <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />Re-Triage with AI
@@ -358,9 +366,9 @@ export function QueueInspectorSheet({
               {alertDrift.length > 0 && (
                 <div
                   data-testid="queue-entity-drift-notice"
-                  className="col-span-full rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2"
+                  className="col-span-full space-y-2 rounded-lg border border-warn/40 bg-warn-bg/30 p-3"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-warn-bright">
                     <span className="flex items-center gap-1.5">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                       Entity Exposure / Drift Detected ({alertDrift.length})

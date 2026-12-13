@@ -1,8 +1,14 @@
 import { useMemo, useState } from "react";
-import { Database, Lock, Pencil, Trash2, X } from "lucide-react";
+import { Database, Lock, Pencil, Trash2 } from "lucide-react";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
-import { Card } from "../../../components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "../../../components/ui/dialog";
 import { Input } from "../../../components/ui/input";
 import type { ProviderFieldMapping } from "../../../types";
 
@@ -54,26 +60,24 @@ export function FieldMappingsManagerModal({
   }
 
   return (
-    <div
-      role="dialog"
-      aria-label="Manage Shared Field Mappings"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4 backdrop-blur-xs"
-    >
-      <Card className="flex max-h-[80vh] w-full max-w-2xl flex-col border-border-strong bg-popover p-4 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/55 pb-2">
-          <div className="flex items-center gap-2">
+    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent
+        aria-label="Manage Shared Field Mappings"
+        className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden bg-popover p-4"
+      >
+        <DialogHeader className="border-b border-border/55 pb-2">
+          <DialogTitle className="flex items-center gap-2 text-xs font-bold text-bright">
             <Database className="h-4 w-4 text-cyan-bright" />
-            <h3 className="text-xs font-bold text-bright">
-              Shared DB Field Mappings ({mappings.length})
-            </h3>
-          </div>
-          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        </div>
+            <span>Shared DB Field Mappings ({mappings.length})</span>
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            Search, edit, or delete shared provider field mappings.
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="mb-2.5 flex items-center gap-2">
+        <div className="flex items-center gap-2">
           <Input
+            aria-label="Filter shared field mappings"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter mappings by path, label, or provider..."
@@ -82,25 +86,26 @@ export function FieldMappingsManagerModal({
         </div>
 
         {error && (
-          <div className="mb-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
+          <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}
 
-        <div className="sl-scroll-thin flex-1 overflow-auto rounded-md border border-border/60 bg-table">
+        <div className="sl-scroll-thin min-h-0 flex-1 overflow-auto rounded-md border border-border/60 bg-table">
           {filtered.length === 0 ? (
             <div className="p-6 text-center text-xs text-muted-foreground">
               No shared field mappings match your filter.
             </div>
           ) : (
             <table className="w-full border-collapse text-left text-[0.6875rem]">
+              <caption className="sr-only">Shared database field mappings</caption>
               <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[0.625rem] uppercase text-dim">
                 <tr>
-                  <th className="px-2.5 py-1.5">Provider</th>
-                  <th className="px-2.5 py-1.5">Field Path</th>
-                  <th className="px-2.5 py-1.5">Label</th>
-                  <th className="px-2.5 py-1.5">Section / Type</th>
-                  <th className="px-2.5 py-1.5 text-right">Actions</th>
+                  <th scope="col" className="px-2.5 py-1.5">Provider</th>
+                  <th scope="col" className="px-2.5 py-1.5">Field Path</th>
+                  <th scope="col" className="px-2.5 py-1.5">Label</th>
+                  <th scope="col" className="px-2.5 py-1.5">Section / Type</th>
+                  <th scope="col" className="px-2.5 py-1.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/45">
@@ -138,6 +143,7 @@ export function FieldMappingsManagerModal({
                             variant="ghost"
                             className="h-6 w-6"
                             disabled={locked}
+                            aria-label={`Edit mapping ${m.display_label}`}
                             title={locked ? "Locked by administrator" : "Edit mapping"}
                             onClick={() => onEdit(m)}
                           >
@@ -149,6 +155,7 @@ export function FieldMappingsManagerModal({
                             variant="ghost"
                             className="h-6 w-6 text-destructive-bright"
                             disabled={locked || busyId === m.id}
+                            aria-label={`Delete mapping ${m.display_label}`}
                             title={locked ? "Locked by administrator" : "Delete mapping"}
                             onClick={() => void handleDelete(m.id)}
                           >
@@ -163,7 +170,7 @@ export function FieldMappingsManagerModal({
             </table>
           )}
         </div>
-      </Card>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

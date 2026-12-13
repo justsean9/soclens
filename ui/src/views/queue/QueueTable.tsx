@@ -139,6 +139,8 @@ export function QueueTable({
   const [dragCol, setDragCol] = useState<QueueColKey | null>(null);
   const scrollBind = usePersistentScroll("queue-table");
   const [dragOverCol, setDragOverCol] = useState<QueueColKey | null>(null);
+  const [assigningBulk, setAssigningBulk] = useState(false);
+  const [bulkAssignError, setBulkAssignError] = useState<string | null>(null);
 
   const allVisibleChecked = items.length > 0 && items.every((item) => checkedIds.has(item.id));
   const compactSplit = paneWidth > 0 && paneWidth < 1080;
@@ -174,7 +176,7 @@ export function QueueTable({
       case "notes":
         return {
           label: ultraTight ? "AI" : "AI VERDICT & DRAFT",
-          className: cn(ultraTight ? "w-[82px] px-1.5 whitespace-nowrap" : compactSplit ? "w-[44%] px-1.5" : "min-w-[250px] px-2"),
+          className: cn(ultraTight ? "w-[82px] px-1.5 whitespace-nowrap" : compactSplit ? "w-[32%] px-1.5" : "min-w-[250px] px-2"),
         };
       case "assignee":
         return { label: "OWNER", className: "w-24 whitespace-nowrap px-2" };
@@ -333,12 +335,22 @@ export function QueueTable({
   }
 
   return (
-    <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} data-testid="queue-table" className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
+    <div
+      ref={scrollBind.ref}
+      onScroll={scrollBind.onScroll}
+      data-testid="queue-table"
+      tabIndex={0}
+      aria-label="Alert queue table"
+      className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
       <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
         <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
-        <TableHeader>
+        <caption className="sr-only">
+          Security Alert Queue ({items.length} of {totalItemCount} alerts)
+        </caption>
+        <TableHeader className="sticky top-0 z-10 bg-table-head">
           <TableRow>
-            <TableHead className="w-8 px-2">
+            <TableHead scope="col" className="w-8 px-2">
               <Checkbox
                 aria-label="Select all visible alerts"
                 checked={allVisibleChecked}
@@ -350,13 +362,21 @@ export function QueueTable({
               const meta = headerMeta(colKey);
               const sortTarget = SORTABLE_COL[colKey];
               const isDropTarget = dragOverCol === colKey && dragCol !== colKey;
+              const ariaSort = sortTarget
+                ? sortKey === sortTarget
+                  ? sortDir === "asc"
+                    ? "ascending"
+                    : "descending"
+                  : "none"
+                : undefined;
               return (
                 <TableHead
                   key={colKey}
+                  scope="col"
+                  aria-sort={ariaSort}
                   data-col-key={colKey}
                   draggable={Boolean(onReorderColumn)}
                   title={onReorderColumn ? "Drag to reorder column" : undefined}
-                  onClick={sortTarget ? () => onSort(sortTarget) : undefined}
                   onDragStart={(e) => {
                     if (!onReorderColumn) return;
                     setDragCol(colKey);
@@ -390,10 +410,21 @@ export function QueueTable({
                     isDropTarget && "border-l-2 border-l-cyan-bright bg-accent-active/40",
                   )}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
-                    <span>{meta.label}</span>
-                  </span>
+                  {sortTarget ? (
+                    <button
+                      type="button"
+                      onClick={() => onSort(sortTarget)}
+                      className="inline-flex w-full items-center gap-1 text-left hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded"
+                    >
+                      {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
+                      <span>{meta.label}</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1">
+                      {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
+                      <span>{meta.label}</span>
+                    </span>
+                  )}
                 </TableHead>
               );
             })}
@@ -430,10 +461,18 @@ export function QueueTable({
               return (
                 <TableRow
                   key={item.id}
+                  tabIndex={0}
                   data-testid={`queue-row-${item.id}`}
                   data-state={active ? "selected" : undefined}
-                  className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
+                  className={cn("cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring", active && "bg-accent-active hover:bg-accent-active")}
                   onClick={() => onSelectAlert(item)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectAlert(item);
+                    }
+                  }}
                 >
                   <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
                     <Checkbox
@@ -452,7 +491,7 @@ export function QueueTable({
       </div>
 
       {checkedAlerts.length >= 2 && (
-        <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">
+        <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit flex-wrap items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">
           <Badge variant="default" className="font-mono text-[0.65625rem]">{checkedAlerts.length} selected</Badge>
           <Button type="button" size="xs" variant="cyan" onClick={onCorrelateSelected}>
             <GitMerge className="h-3 w-3" />AI Correlate in Copilot
@@ -460,12 +499,30 @@ export function QueueTable({
           <Button type="button" size="xs" variant="ok" onClick={onOpenBulkCloseout}>
             <Sparkles className="h-3 w-3" />Bulk Approve AI Closeouts
           </Button>
-          <Button type="button" size="xs" variant="secondary" onClick={() => void onBulkAssignToSelf()}>
-            <UserCheck className="h-3 w-3" />Assign to Me
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            disabled={assigningBulk}
+            onClick={() => {
+              setAssigningBulk(true);
+              setBulkAssignError(null);
+              void onBulkAssignToSelf()
+                .catch((err) => setBulkAssignError(err instanceof Error ? err.message : String(err)))
+                .finally(() => setAssigningBulk(false));
+            }}
+          >
+            {assigningBulk ? <Loader2 className="h-3 w-3 animate-spin" /> : <UserCheck className="h-3 w-3" />}
+            {assigningBulk ? "Assigning..." : "Assign to Me"}
           </Button>
           <Button type="button" size="xs" variant="ghost" onClick={onClearChecked}>
             <X className="h-3 w-3" />Clear
           </Button>
+          {bulkAssignError && (
+            <span role="alert" className="text-[0.65625rem] text-destructive-bright">
+              {bulkAssignError}
+            </span>
+          )}
         </div>
       )}
     </div>

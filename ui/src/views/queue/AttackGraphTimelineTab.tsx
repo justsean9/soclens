@@ -8,6 +8,7 @@ import {
   defangIndicator,
   type AttackGraphNode,
 } from "../../lib/attackGraph";
+import { copyTextSafely } from "../../lib/clipboard";
 import type { AlertQueueItem } from "../../types";
 
 export interface AttackGraphTimelineTabProps {
@@ -54,10 +55,10 @@ export function AttackGraphTimelineTab({
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selected = nodeMap.get(selectedId) ?? nodes[0] ?? null;
 
-  function handleCopyDefanged(val: string) {
+  async function handleCopyDefanged(val: string) {
     const defanged = defangIndicator(val);
-    void navigator.clipboard?.writeText(defanged);
-    setCopiedMsg(`Copied defanged: ${defanged}`);
+    const ok = await copyTextSafely(defanged);
+    setCopiedMsg(ok ? `Copied defanged: ${defanged}` : "Clipboard copy failed");
     setTimeout(() => setCopiedMsg(null), 2000);
   }
 
@@ -113,7 +114,7 @@ export function AttackGraphTimelineTab({
             width={Math.round(680 * zoom)}
             height={Math.round(380 * zoom)}
             className="mx-auto block select-none"
-            role="img"
+            role="group"
             aria-label="Alert entity relationship graph"
           >
             {edges.map((e) => {

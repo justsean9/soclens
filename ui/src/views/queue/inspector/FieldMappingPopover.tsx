@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
-import { Lock, Save, X } from "lucide-react";
+import { Lock, Save } from "lucide-react";
 import { Button } from "../../../components/ui/button";
-import { Card } from "../../../components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "../../../components/ui/dialog";
 import { Input } from "../../../components/ui/input";
 import { Switch } from "../../../components/ui/switch";
 import type {
@@ -106,27 +112,24 @@ export function FieldMappingPopover({
   }
 
   return (
-    <div
-      role="dialog"
-      aria-label={`Map Field ${fieldPath}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4 backdrop-blur-xs"
-    >
-      <Card className="w-full max-w-md border-border-strong bg-popover p-4 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/55 pb-2">
-          <div>
-            <h3 className="text-xs font-bold text-bright">
-              {existing ? "Edit Shared Field Mapping" : "Map Field for Team DB"}
-            </h3>
-            <p className="font-mono text-[0.65625rem] text-cyan-bright">{fieldPath}</p>
-          </div>
-          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        </div>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent
+        aria-label={`Map Field ${fieldPath}`}
+        className="flex max-h-[90vh] max-w-md flex-col overflow-hidden bg-popover p-4"
+      >
+        <DialogHeader className="border-b border-border/55 pb-2">
+          <DialogTitle className="text-xs font-bold text-bright">
+            {existing ? "Edit Shared Field Mapping" : "Map Field for Team DB"}
+            <span className="sr-only"> — Map Field {fieldPath}</span>
+          </DialogTitle>
+          <DialogDescription className="font-mono text-[0.65625rem] text-cyan-bright">
+            {fieldPath}
+          </DialogDescription>
+        </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
+        <form onSubmit={(e) => void handleSubmit(e)} className="min-h-0 flex-1 space-y-3 overflow-y-auto pt-1 text-xs">
           {error && (
-            <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
+            <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
               {error}
             </div>
           )}
@@ -231,7 +234,7 @@ export function FieldMappingPopover({
             </Button>
           </div>
         </form>
-      </Card>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

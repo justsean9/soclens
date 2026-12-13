@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight, GitMerge, GripHorizontal, LayoutGrid, Lock, Maximize2,
   Minimize2, Minus, PanelRight, Pencil, Pin, Sparkles, Trash2, Wrench, X,
@@ -134,8 +134,10 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const [draggingFloating, setDraggingFloating] = useState(false);
   const liveRectRef = useRef(liveRect);
   const liveDockedWidthRef = useRef(liveDockedWidth);
-  liveRectRef.current = liveRect;
-  liveDockedWidthRef.current = liveDockedWidth;
+  useLayoutEffect(() => {
+    liveRectRef.current = liveRect;
+    liveDockedWidthRef.current = liveDockedWidth;
+  }, [liveRect, liveDockedWidth]);
 
   const resolvedThreadId = props.activeThreadId || threads[0]?.id || "_primary";
   const activeThread = threads.find((t) => t.id === resolvedThreadId);
@@ -216,24 +218,35 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   }
 
   async function handleInvestigationModeChange(nextMode: "full" | "ask") {
+    const prevCfg = toolConfig;
     const nextCfg: ChatToolConfig = { ...toolConfig, tools_enabled: nextMode === "full" };
     setToolConfig(nextCfg);
     if (!alert?.id) return;
     try {
       if (props.onSetThreadToolConfig) await props.onSetThreadToolConfig(resolvedThreadId, nextCfg);
       else { const saved = await soclensApi.setChatToolConfig("queue", alert.id, resolvedThreadId, nextCfg); if (saved && typeof saved.tools_enabled === "boolean") setToolConfig(saved); }
-    } catch { /* keep optimistic update */ }
+    } catch {
+      setToolConfig(prevCfg);
+    }
   }
 
   async function commitRenameThread() {
     const trimmed = threadTitleDraft.trim();
     setRenamingThread(false);
     if (!trimmed || trimmed === activeThreadTitle) return;
+    const prevOverride = threadTitleOverrides[resolvedThreadId];
     setThreadTitleOverrides((prev) => ({ ...prev, [resolvedThreadId]: trimmed }));
     try {
       if (props.onRenameThread) await props.onRenameThread(resolvedThreadId, trimmed);
       else await soclensApi.renameAlertThread(resolvedThreadId, trimmed);
-    } catch { /* ignore in mocked environments */ }
+    } catch {
+      setThreadTitleOverrides((prev) => {
+        const next = { ...prev };
+        if (prevOverride === undefined) delete next[resolvedThreadId];
+        else next[resolvedThreadId] = prevOverride;
+        return next;
+      });
+    }
   }
 
   function handleStopActiveRun(runIdOverride?: string) {
@@ -473,7 +486,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     <div
       role="region" aria-label="Queue AI Copilot" data-testid="copilot-floating-window"
       style={{ left: renderedFloatingRect.x, top: renderedFloatingRect.y, width: renderedFloatingRect.width, height: renderedFloatingRect.height }}
-      className="sl-floating-copilot fixed z-40 flex flex-col overflow-hidden"
+      className="sl-floating-copilot fixed z-40 flex max-h-[calc(100vh-8rem)] flex-col overflow-hidden"
     >
       {shellContent}
       {!expanded && (

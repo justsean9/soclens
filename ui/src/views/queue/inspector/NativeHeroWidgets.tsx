@@ -35,7 +35,7 @@ export function SeverityBars({ value }: { value: string }) {
         {[1, 2, 3].map((i) => (
           <span
             key={i}
-            className={cn("h-2.5 w-1 rounded-xs", i <= level ? tone : "bg-border")}
+            className={cn("h-2.5 w-1 rounded-sm", i <= level ? tone : "bg-border")}
           />
         ))}
       </span>

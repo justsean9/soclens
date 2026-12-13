@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { soclensApi } from "../ipc/client";
@@ -7,6 +7,7 @@ import {
   DEFAULT_QUEUE_PRESETS, isAlertClosed, isStatusClosed, matchProviderDispositionValue,
   matchProviderStatusValue, normalizeQueueColumnOrder, resolveProviderDescriptor,
 } from "../lib/alertProviders";
+import { isImeComposing } from "../lib/keyboard";
 import { formatSyncReportSummary } from "../lib/settingsUtils";
 import { DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../lib/queueSla";
 import { cn } from "../lib/utils";
@@ -144,7 +145,11 @@ export function QueueCloseoutView(
   const lastAutoFetchedNotesIdRef = useRef<string | null>(null);
   const localInFlightTriageRef = useRef<Set<string>>(new Set());
   const selectedAlertIdRef = useRef<string | null>(selectedAlert?.id ?? null);
-  selectedAlertIdRef.current = selectedAlert?.id ?? null;
+  useLayoutEffect(() => {
+    selectedAlertIdRef.current = selectedAlert?.id ?? null;
+  }, [selectedAlert?.id]);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => splitDragCleanupRef.current?.(), []);
   const [containerWidth, setContainerWidth] = useState(0);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
@@ -497,6 +502,8 @@ export function QueueCloseoutView(
         setDockTab("chat");
         await onSendMessage(`Triage alert ${alertId} and draft a concise closeout note.`);
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
       localInFlightTriageRef.current.delete(alertId);
       setLocalTriagingIds((prev) => {
@@ -506,13 +513,17 @@ export function QueueCloseoutView(
         return next;
       });
     }
-  }, [onRunAiTriage, onSendMessage, propTriagingAlertIds]);
+  }, [onRunAiTriage, onSendMessage, propTriagingAlertIds, showToast]);
 
   const handleRefineNote = useCallback(async (style: RefineStyle) => {
     if (!selectedAlert) return;
-    if (onRefineCloseoutNote) setCloseoutNote(await onRefineCloseoutNote(selectedAlert.id, closeoutNote, style, selectedDisposition));
-    else if (style === "shorten") setCloseoutNote((prev) => prev.split("\n").slice(0, 2).join(" ").slice(0, 240));
-  }, [selectedAlert, onRefineCloseoutNote, closeoutNote, selectedDisposition]);
+    try {
+      if (onRefineCloseoutNote) setCloseoutNote(await onRefineCloseoutNote(selectedAlert.id, closeoutNote, style, selectedDisposition));
+      else if (style === "shorten") setCloseoutNote((prev) => prev.split("\n").slice(0, 2).join(" ").slice(0, 240));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [selectedAlert, onRefineCloseoutNote, closeoutNote, selectedDisposition, showToast]);
 
   const handleAddNoteOnly = useCallback(async (noteText: string): Promise<boolean> => {
     if (!selectedAlert || !selectedProvider || !noteText.trim()) return false;
@@ -655,6 +666,8 @@ export function QueueCloseoutView(
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (isImeComposing(e)) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       const inEdit = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
@@ -765,7 +778,14 @@ export function QueueCloseoutView(
       const inspPx = Math.max(440, Math.min(availW - 320, rect.right - dockedPx - ev.clientX));
       updatePrefs({ inspectorWidthPct: Math.round((inspPx / availW) * 100) });
     };
-    const onUp = () => { setDraggingSplit(false); window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+    const onUp = () => {
+      setDraggingSplit(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      splitDragCleanupRef.current = null;
+    };
+    splitDragCleanupRef.current?.();
+    splitDragCleanupRef.current = onUp;
     window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
   }
 
@@ -775,7 +795,7 @@ export function QueueCloseoutView(
   const showDockedCopilot = externalCopilotVisible && effectiveCopilotMode === "docked";
   const showFloatingCopilot = Boolean(copilotAlert) && effectiveCopilotMode === "floating" && dockTab !== "chat";
   const inspectorPct = Math.max(36, Math.min(68, prefs.inspectorWidthPct || 50));
-  const inspectorStyleWidth = inspectorExpanded ? "100%" : `${inspectorPct}%`;
+  const inspectorStyleWidth = inspectorExpanded ? "100%" : `min(${inspectorPct}%, calc(100% - 320px))`;
   const dockedRailPx = showDockedCopilot ? prefs.copilotDockWidth : 0;
   const inspectorPx = selectedAlert ? Math.min(1800, Math.max(440, Math.round((containerWidth * inspectorPct) / 100))) : 0;
   const queuePaneWidth = containerWidth > 0 ? Math.max(320, containerWidth - dockedRailPx - inspectorPx) : 0;
@@ -925,13 +945,33 @@ export function QueueCloseoutView(
         )}
 
         {selectedAlert && !inspectorExpanded && (
-          <div role="separator" aria-orientation="vertical" aria-label="Resize Alert Inspector"
-            data-dragging={draggingSplit ? "true" : undefined} onPointerDown={startSplitResize} className="sl-resize-gutter" />
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize Alert Inspector"
+            aria-valuenow={inspectorPct}
+            aria-valuemin={36}
+            aria-valuemax={68}
+            data-dragging={draggingSplit ? "true" : undefined}
+            onPointerDown={startSplitResize}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 6 : 2;
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                updatePrefs({ inspectorWidthPct: Math.min(68, inspectorPct + step) });
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                updatePrefs({ inspectorWidthPct: Math.max(36, inspectorPct - step) });
+              }
+            }}
+            className="sl-resize-gutter focus-visible:bg-accent-brand focus-visible:outline-none"
+          />
         )}
 
         {selectedAlert && selectedProvider && (
           <div data-testid="queue-inspector-drawer" role="dialog" aria-label="Alert Details" style={{ width: inspectorStyleWidth }}
-            className={cn("min-w-[440px] shrink-0 overflow-hidden", inspectorExpanded ? "flex-1" : "max-w-[1800px]")}>
+            className={cn("min-w-[360px] shrink-0 overflow-hidden", inspectorExpanded ? "flex-1" : "max-w-[1800px]")}>
             <QueueInspectorSheet
               alert={selectedAlert} provider={selectedProvider} similarAlerts={similarAlerts}
               dockTab={dockTab} expanded={inspectorExpanded} triaging={activeTriagingIds.has(selectedAlert.id)} submittingCloseout={submittingCloseout}
@@ -992,7 +1032,7 @@ export function QueueCloseoutView(
         <div
           role={toastMsg.isError ? "alert" : "status"}
           className={cn(
-            "fixed bottom-9 left-4 z-50 flex items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
+            "fixed bottom-9 left-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl",
             toastMsg.isError ? "border-destructive/60 text-destructive-bright" : "border-ok/60 text-bright",
           )}
         >
