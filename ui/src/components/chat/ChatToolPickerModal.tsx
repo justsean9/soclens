@@ -253,8 +253,12 @@ export function ChatToolPickerModal({
           </Button>
 
           <div className="relative ml-auto min-w-[190px] flex-1">
+            <label htmlFor="chat-tool-picker-search" className="sr-only">
+              Filter tools or groups
+            </label>
             <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-dim" />
             <Input
+              id="chat-tool-picker-search"
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -304,19 +308,22 @@ export function ChatToolPickerModal({
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {group.tools.map((tool) => {
                     const checked = isToolActive(tool.name);
+                    const switchId = `chat-tool-switch-${tool.name}`;
                     return (
                       <label
                         key={tool.name}
+                        htmlFor={switchId}
                         className="flex cursor-pointer items-center justify-between gap-2 rounded border border-border bg-card/80 px-2.5 py-1.5 text-xs hover:bg-accent/50"
                         title={tool.description}
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-mono text-[11px] font-semibold text-bright">
-                            {tool.name}
+                          <div className="truncate text-xs font-semibold text-bright">
+                            {tool.label}
                           </div>
-                          <div className="truncate text-[10px] text-dim">{tool.label}</div>
+                          <div className="truncate font-mono text-[10px] text-dim">{tool.name}</div>
                         </div>
                         <Switch
+                          id={switchId}
                           aria-label={`Toggle tool ${tool.name}`}
                           checked={checked}
                           onCheckedChange={(v) => toggleTool(tool.name, v)}
@@ -337,13 +344,13 @@ export function ChatToolPickerModal({
         )}
 
         <DialogFooter>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             type="button"
+            variant="default"
             size="sm"
-            className="sl-btn-primary"
             disabled={saving}
             onClick={() => void handleSave()}
           >
