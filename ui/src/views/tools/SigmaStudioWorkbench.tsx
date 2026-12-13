@@ -72,6 +72,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
   const [earliest, setEarliest] = useState<string>(() => savedToolsRef.current.sigmaEarliest);
   const [latest, setLatest] = useState<string>(() => savedToolsRef.current.sigmaLatest);
   const sigmaMountedRef = useRef(false);
+  const autoTranspiledRef = useRef(false);
 
   useEffect(() => {
     if (!sigmaMountedRef.current) {
@@ -115,6 +116,14 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
     void loadTargets();
   }, [loadTargets]);
 
+  useEffect(() => {
+    if (autoTranspiledRef.current) return;
+    autoTranspiledRef.current = true;
+    if (!transpileResponse && yaml.trim()) {
+      void handleTranspile();
+    }
+  }, []);
+
   const resultsByDialect = useMemo(() => {
     const map: Partial<Record<SigmaDialect, SigmaDialectResult>> = {};
     for (const item of transpileResponse?.results ?? []) {
@@ -149,6 +158,9 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
         targets: [...ALL_SIGMA_DIALECTS],
         pipeline: pipeline === "__default__" ? null : pipeline,
       });
+      if (!response || !Array.isArray(response.results)) {
+        return;
+      }
       setTranspileResponse(response);
       const okCount = response.results.filter((r) => r.query && !r.error).length;
       onStatus(
@@ -291,8 +303,8 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section aria-label="Sigma YAML Editor" className="flex flex-col space-y-1.5">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-stretch">
+        <section aria-label="Sigma YAML Editor" className="flex h-full min-h-[380px] flex-col space-y-1.5">
           <div className="flex items-center justify-between">
             <label
               htmlFor="sigma-studio-yaml-input"
@@ -310,7 +322,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             aria-describedby={parseError ? "sigma-yaml-error" : undefined}
             rows={18}
             spellCheck={false}
-            className="min-h-[340px] flex-1 font-mono text-[11.5px] leading-relaxed"
+            className="min-h-[340px] flex-1 resize-none font-mono text-[11.5px] leading-relaxed"
             placeholder="Paste or author a Sigma YAML rule..."
             value={yaml}
             onChange={(e) => {
@@ -326,7 +338,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
           />
         </section>
 
-        <section aria-label="Transpiled Query Output" className="flex flex-col space-y-2">
+        <section aria-label="Transpiled Query Output" className="flex h-full min-h-[380px] flex-col space-y-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
               <Code2 className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
@@ -342,7 +354,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
           <Tabs
             value={activeDialect}
             onValueChange={(val) => setActiveDialect(val as SigmaDialect)}
-            className="flex flex-1 flex-col"
+            className="flex min-h-0 flex-1 flex-col"
           >
             <TabsList aria-label="Query dialects" className="w-full justify-start">
               {SIGMA_DIALECT_META.map((dialect) => {
@@ -382,9 +394,9 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                 <TabsContent
                   key={dialect.id}
                   value={dialect.id}
-                  className="mt-2 flex-1 space-y-2.5"
+                  className="mt-2 flex min-h-0 flex-1 flex-col space-y-2.5"
                 >
-                  <Card className="space-y-2.5 bg-bar p-3">
+                  <Card className="flex min-h-0 flex-1 flex-col space-y-2.5 bg-bar p-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <strong className="text-xs text-bright">{dialect.fullName}</strong>
@@ -432,7 +444,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                         {query ? (
                           <pre
                             data-testid={`sigma-query-${dialect.id}`}
-                            className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-3 font-mono text-[11.5px] leading-relaxed text-foreground"
+                            className="min-h-[240px] flex-1 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-3 font-mono text-[11.5px] leading-relaxed text-foreground"
                           >
                             <code>{query}</code>
                           </pre>

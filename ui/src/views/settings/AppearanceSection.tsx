@@ -196,7 +196,7 @@ export function AppearanceSection({
             </Button>
           </div>
         ) : (
-          <div className="sl-scroll-thin grid max-h-80 grid-cols-2 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-3 lg:grid-cols-4">
+          <div className="sl-scroll-thin grid max-h-80 grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2 lg:grid-cols-3">
             {filteredThemes.map((t) => {
               const selected = t.id === activeThemeId;
               const swatchSurface = t.tokens["--bg-surface"] ?? "#151e31";

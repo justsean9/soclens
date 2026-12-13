@@ -7,11 +7,25 @@ import { soclensApi } from "../../ipc/client";
 import { formatSyncReportSummary } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
 import { SettingsFeedbackBanner } from "../settings/SettingsFeedbackBanner";
+import { INTEGRATION_CATALOG } from "../settings/integrationCatalog";
 import type {
   BootstrapState,
   ConnectorHealthCard,
   DatabaseConnectionTestResult,
 } from "../../types";
+
+function isHealthCardDisabled(cardId: string, enabledIntegrations?: string[]): boolean {
+  if (!Array.isArray(enabledIntegrations)) return false;
+  const enabledSet = new Set(enabledIntegrations);
+  if (cardId.startsWith("grafana:")) {
+    return !enabledSet.has("grafana");
+  }
+  const matchedDescriptor = INTEGRATION_CATALOG.find(
+    (d) => d.id === cardId || (d.healthIds && d.healthIds.includes(cardId)),
+  );
+  if (!matchedDescriptor) return false;
+  return !enabledSet.has(matchedDescriptor.id);
+}
 
 interface AdminDiagnosticsPanelProps {
   bootstrap: BootstrapState;
@@ -57,59 +71,51 @@ export function AdminDiagnosticsPanel({
   return (
     <div className="space-y-4" data-testid="admin-diagnostics-panel">
       <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-bright">Diagnostics &amp; System Doctor</h3>
-            <p className="text-xs text-muted-foreground">
-              Verify native desktop runtime posture, database connectivity, and connector readiness.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={diagBusy}
-              onClick={() => void runDiagnostics()}
-            >
-              <RefreshCw className={cn("h-3 w-3", diagBusy && "animate-spin")} aria-hidden="true" />
-              {diagBusy ? "Running..." : "Run Diagnostics"}
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              disabled={syncBusy}
-              onClick={async () => {
-                setSyncBusy(true);
-                setErrorMsg(null);
-                setSyncMsg(null);
-                try {
-                  const report = await soclensApi.syncConnectorsDetailed();
-                  if (report && typeof report === "object" && "total_synced" in report) {
-                    await onRefresh();
-                    const summary = formatSyncReportSummary(report).summary;
-                    setSyncMsg(summary);
-                    onStatus(summary);
-                  } else {
-                    const n = await soclensApi.syncConnectorsNow();
-                    await onRefresh();
-                    const summary = `Synced ${n ?? 0} item(s).`;
-                    setSyncMsg(summary);
-                    onStatus(summary);
-                  }
-                } catch (err) {
-                  const msg = `Connector sync failed: ${String(err)}`;
-                  setErrorMsg(msg);
-                  onStatus(msg);
-                } finally {
-                  setSyncBusy(false);
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={diagBusy}
+            onClick={() => void runDiagnostics()}
+          >
+            <RefreshCw className={cn("h-3 w-3", diagBusy && "animate-spin")} aria-hidden="true" />
+            {diagBusy ? "Running..." : "Run Diagnostics"}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            disabled={syncBusy}
+            onClick={async () => {
+              setSyncBusy(true);
+              setErrorMsg(null);
+              setSyncMsg(null);
+              try {
+                const report = await soclensApi.syncConnectorsDetailed();
+                if (report && typeof report === "object" && "total_synced" in report) {
+                  await onRefresh();
+                  const summary = formatSyncReportSummary(report).summary;
+                  setSyncMsg(summary);
+                  onStatus(summary);
+                } else {
+                  const n = await soclensApi.syncConnectorsNow();
+                  await onRefresh();
+                  const summary = `Synced ${n ?? 0} item(s).`;
+                  setSyncMsg(summary);
+                  onStatus(summary);
                 }
-              }}
-            >
-              {syncBusy ? "Syncing..." : "Sync Connectors Now"}
-            </Button>
-          </div>
+              } catch (err) {
+                const msg = `Connector sync failed: ${String(err)}`;
+                setErrorMsg(msg);
+                onStatus(msg);
+              } finally {
+                setSyncBusy(false);
+              }
+            }}
+          >
+            {syncBusy ? "Syncing..." : "Sync Connectors Now"}
+          </Button>
         </div>
 
         <SettingsFeedbackBanner
@@ -144,29 +150,37 @@ export function AdminDiagnosticsPanel({
 
         {healthCards.length > 0 && (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {healthCards.map((c) => (
-              <Card
-                key={c.id}
-                className="flex items-center justify-between gap-2 border-border/55 bg-surface/60 p-2.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="font-semibold text-bright">{c.label}</div>
-                  <div
-                    className={
-                      !c.ok && c.error
-                        ? "truncate text-[11px] text-destructive-bright"
-                        : "truncate text-[11px] text-muted-foreground"
-                    }
-                    title={!c.ok && c.error ? c.error : c.detail}
-                  >
-                    {!c.ok && c.error ? c.error : c.detail}
+            {healthCards.map((c) => {
+              const isDisabled = isHealthCardDisabled(c.id, bootstrap.enabled_integrations);
+              const detailText = isDisabled
+                ? "Disabled in Integrations Hub"
+                : !c.ok && c.error
+                  ? c.error
+                  : c.detail;
+              return (
+                <Card
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 border-border/55 bg-surface/60 p-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-bright">{c.label}</div>
+                    <div
+                      className={
+                        !isDisabled && !c.ok && c.error
+                          ? "truncate text-[11px] text-destructive-bright"
+                          : "truncate text-[11px] text-muted-foreground"
+                      }
+                      title={detailText}
+                    >
+                      {detailText}
+                    </div>
                   </div>
-                </div>
-                <Badge variant={c.ok ? "ok" : c.error ? "destructive" : "secondary"}>
-                  {c.status}
-                </Badge>
-              </Card>
-            ))}
+                  <Badge variant={isDisabled ? "secondary" : c.ok ? "ok" : c.error ? "destructive" : "secondary"}>
+                    {isDisabled ? "Disabled" : c.status}
+                  </Badge>
+                </Card>
+              );
+            })}
           </div>
         )}
       </Card>
