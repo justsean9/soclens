@@ -42,16 +42,16 @@ use uuid::Uuid;
 fn triage_context(
     state: &AppState,
 ) -> Result<(TriageLlmConfig, soclens_core::AIPolicyConfig), String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
-    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
+    let policy = state.snapshot()?.policy.clone();
     Ok((TriageLlmConfig { settings, secrets }, policy))
 }
 
 pub async fn list_alert_providers_inner(
     state: &AppState,
 ) -> Result<Vec<ProviderDescriptor>, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let configured = configured_builtin_provider_ids(&settings, &secrets);
     let custom = load_custom_providers(&state.storage.pool).await;
@@ -74,8 +74,10 @@ pub async fn list_alert_providers_inner(
 #[tauri::command]
 pub async fn list_alert_providers(
     state: State<'_, AppState>,
-) -> Result<Vec<ProviderDescriptor>, String> {
-    list_alert_providers_inner(&state).await
+) -> Result<Vec<ProviderDescriptor>, crate::ipc_error::IpcError> {
+    list_alert_providers_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn save_custom_provider_inner(
@@ -98,7 +100,7 @@ pub async fn save_custom_provider_inner(
         providers.push(clean.clone());
     }
     save_custom_providers(&state.storage.pool, &providers).await?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -112,7 +114,10 @@ pub async fn save_custom_provider_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("providers_updated", "providers", &clean.id, "default");
@@ -123,8 +128,10 @@ pub async fn save_custom_provider_inner(
 pub async fn save_custom_provider(
     state: State<'_, AppState>,
     config: CustomProviderConfig,
-) -> Result<ProviderDescriptor, String> {
-    save_custom_provider_inner(&state, config).await
+) -> Result<ProviderDescriptor, crate::ipc_error::IpcError> {
+    save_custom_provider_inner(&state, config)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_custom_provider_inner(
@@ -146,7 +153,7 @@ pub async fn delete_custom_provider_inner(
         ));
     }
     save_custom_providers(&state.storage.pool, &providers).await?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -156,7 +163,10 @@ pub async fn delete_custom_provider_inner(
             &format!("Deleted custom alert provider '{clean_id}'"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("providers_updated", "providers", &clean_id, "default");
@@ -167,8 +177,10 @@ pub async fn delete_custom_provider_inner(
 pub async fn delete_custom_provider(
     state: State<'_, AppState>,
     provider_id: String,
-) -> Result<(), String> {
-    delete_custom_provider_inner(&state, provider_id).await
+) -> Result<(), crate::ipc_error::IpcError> {
+    delete_custom_provider_inner(&state, provider_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn import_alert_payload_inner(
@@ -257,7 +269,7 @@ pub async fn import_alert_payload(
     provider_id: Option<String>,
     tenant_id: Option<String>,
     auto_triage: Option<bool>,
-) -> Result<Vec<AlertQueueItem>, String> {
+) -> Result<Vec<AlertQueueItem>, crate::ipc_error::IpcError> {
     import_alert_payload_inner(
         &state,
         payload,
@@ -267,6 +279,7 @@ pub async fn import_alert_payload(
         auto_triage,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn run_alert_ai_triage_inner(
@@ -317,8 +330,10 @@ pub async fn run_alert_ai_triage(
     state: State<'_, AppState>,
     alert_id: String,
     force: Option<bool>,
-) -> Result<AlertQueueItem, String> {
-    run_alert_ai_triage_inner(&state, alert_id, force).await
+) -> Result<AlertQueueItem, crate::ipc_error::IpcError> {
+    run_alert_ai_triage_inner(&state, alert_id, force)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn refine_closeout_note_inner(
@@ -356,8 +371,10 @@ pub async fn refine_closeout_note(
     current_note: String,
     style: String,
     disposition: String,
-) -> Result<String, String> {
-    refine_closeout_note_inner(&state, alert_id, current_note, style, disposition).await
+) -> Result<String, crate::ipc_error::IpcError> {
+    refine_closeout_note_inner(&state, alert_id, current_note, style, disposition)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -385,6 +402,44 @@ pub async fn execute_provider_action_inner(
     .await
 }
 
+pub(crate) struct ProviderActionFailure {
+    pub(crate) message: String,
+    pub(crate) upstream_synced: bool,
+    pub(crate) upstream_message: String,
+}
+
+impl ProviderActionFailure {
+    fn pre_upstream(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            upstream_synced: false,
+            upstream_message: String::new(),
+        }
+    }
+}
+
+pub(crate) fn map_bulk_action_failure(
+    mut alert: AlertQueueItem,
+    err: ProviderActionFailure,
+) -> CloseoutActionResult {
+    alert.status = "error".into();
+    let msg = if err.upstream_synced && !err.upstream_message.trim().is_empty() {
+        format!(
+            "{} (local DB save failed: {})",
+            redact_secrets(&err.upstream_message),
+            redact_secrets(&err.message)
+        )
+    } else {
+        redact_secrets(&err.message)
+    };
+    CloseoutActionResult {
+        alert,
+        upstream_synced: err.upstream_synced,
+        upstream_message: msg,
+        learning_created: false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_provider_action_with_transport(
     state: &AppState,
@@ -397,7 +452,34 @@ pub(crate) async fn execute_provider_action_with_transport(
     extra_params: Option<Value>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<CloseoutActionResult, String> {
-    let actor = resolve_actor(state)?;
+    execute_provider_action_core(
+        state,
+        alert_id,
+        action_id,
+        status,
+        disposition,
+        comment,
+        teach_knowledge,
+        extra_params,
+        tx_override,
+    )
+    .await
+    .map_err(|e| e.message)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_provider_action_core(
+    state: &AppState,
+    alert_id: String,
+    action_id: String,
+    status: String,
+    disposition: String,
+    comment: String,
+    teach_knowledge: Option<bool>,
+    extra_params: Option<Value>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+) -> Result<CloseoutActionResult, ProviderActionFailure> {
+    let actor = resolve_actor(state).map_err(ProviderActionFailure::pre_upstream)?;
     if is_destructive_action(&action_id, extra_params.as_ref())
         && !has_destructive_confirmation(extra_params.as_ref())
     {
@@ -413,15 +495,20 @@ pub(crate) async fn execute_provider_action_with_transport(
             ),
         )
         .await;
-        return Err(format!(
+        return Err(ProviderActionFailure::pre_upstream(format!(
             "Destructive action '{}' requires explicit confirmation (confirm_destructive=true).",
             action_id.trim()
-        ));
+        )));
     }
     let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
+        .map_err(|e| ProviderActionFailure::pre_upstream(e.to_string()))?
+        .ok_or_else(|| {
+            ProviderActionFailure::pre_upstream(format!(
+                "Not found: alert '{}' not found.",
+                alert_id.trim()
+            ))
+        })?;
 
     let eff_status = if status.trim().is_empty() {
         "closed"
@@ -441,12 +528,15 @@ pub(crate) async fn execute_provider_action_with_transport(
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
     {
-        Some(explicit) => validate_owner_value(explicit)?,
-        None => resolve_closeout_self_owner(state, &alert.source, &actor)?,
+        Some(explicit) => {
+            validate_owner_value(explicit).map_err(ProviderActionFailure::pre_upstream)?
+        }
+        None => resolve_closeout_self_owner(state, &alert.source, &actor)
+            .map_err(ProviderActionFailure::pre_upstream)?,
     };
 
     let es_schema = if alert.source == AlertSource::SplunkEs {
-        let settings = state.settings.lock().ok().map(|g| g.clone());
+        let settings = state.snapshot().ok().map(|s| s.settings.clone());
         let secrets = state.effective_secrets_snapshot().ok();
         match (settings, secrets) {
             (Some(st), Some(sc)) => get_or_fetch_es_closing_schema(state, &st, &sc).await,
@@ -495,7 +585,11 @@ pub(crate) async fn execute_provider_action_with_transport(
         is_closing.then_some(actor.as_str()),
     )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| ProviderActionFailure {
+        message: e.to_string(),
+        upstream_synced,
+        upstream_message: upstream_message.clone(),
+    })?
     .unwrap_or(alert);
 
     if !clean_comment.is_empty() {
@@ -521,7 +615,13 @@ pub(crate) async fn execute_provider_action_with_transport(
     }
 
     let learning_created = if teach_knowledge == Some(true) && !clean_comment.is_empty() {
-        maybe_record_closeout_learning(state, &updated, eff_disp, &clean_comment).await?
+        maybe_record_closeout_learning(state, &updated, eff_disp, &clean_comment)
+            .await
+            .map_err(|message| ProviderActionFailure {
+                message,
+                upstream_synced,
+                upstream_message: upstream_message.clone(),
+            })?
     } else {
         false
     };
@@ -561,7 +661,7 @@ pub async fn execute_provider_action(
     comment: String,
     teach_knowledge: Option<bool>,
     extra_params: Option<Value>,
-) -> Result<CloseoutActionResult, String> {
+) -> Result<CloseoutActionResult, crate::ipc_error::IpcError> {
     execute_provider_action_inner(
         &state,
         alert_id,
@@ -573,6 +673,7 @@ pub async fn execute_provider_action(
         extra_params,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn bulk_closeout_alerts_inner(
@@ -604,6 +705,16 @@ pub async fn bulk_closeout_alerts_inner(
             .await
             .map_err(|e| e.to_string())?
         else {
+            results.push(CloseoutActionResult {
+                alert: AlertQueueItem {
+                    id: aid.clone(),
+                    status: "not_found".into(),
+                    ..Default::default()
+                },
+                upstream_synced: false,
+                upstream_message: format!("Not found: Queue alert `{aid}` not found."),
+                learning_created: false,
+            });
             continue;
         };
         let (raw_act, st, dp, note) = resolve_bulk_item_fields(
@@ -618,19 +729,45 @@ pub async fn bulk_closeout_alerts_inner(
         } else {
             raw_act
         };
-        results.push(
-            execute_provider_action_inner(state, aid, act, st, dp, note, Some(false), None).await?,
-        );
+        match execute_provider_action_core(
+            state,
+            aid.clone(),
+            act,
+            st,
+            dp,
+            note,
+            Some(false),
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(res) => results.push(res),
+            Err(err) => results.push(map_bulk_action_failure(alert, err)),
+        }
     }
+
+    let succeeded = results
+        .iter()
+        .filter(|r| !matches!(r.alert.status.as_str(), "error" | "not_found"))
+        .count();
+    let failed = results.len().saturating_sub(succeeded);
+    let audit_status = if failed == 0 {
+        "ok"
+    } else if succeeded > 0 {
+        "partial"
+    } else {
+        "error"
+    };
 
     append_audit(
         state,
         &actor,
         "bulk_alert_closeout",
         "ws_default",
-        "ok",
+        audit_status,
         &format!(
-            "Bulk closed {} alert(s) (use_ai_drafts={use_ai})",
+            "Bulk closeout processed {} alert(s): succeeded={succeeded} failed={failed} (use_ai_drafts={use_ai})",
             results.len()
         ),
     )
@@ -649,7 +786,7 @@ pub async fn bulk_closeout_alerts(
     disposition: Option<String>,
     comment: Option<String>,
     use_ai_drafts: Option<bool>,
-) -> Result<Vec<CloseoutActionResult>, String> {
+) -> Result<Vec<CloseoutActionResult>, crate::ipc_error::IpcError> {
     bulk_closeout_alerts_inner(
         &state,
         alert_ids,
@@ -659,6 +796,7 @@ pub async fn bulk_closeout_alerts(
         use_ai_drafts,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn find_similar_alerts_inner(
@@ -675,8 +813,10 @@ pub async fn find_similar_alerts_inner(
 pub async fn find_similar_alerts(
     state: State<'_, AppState>,
     alert_id: String,
-) -> Result<Vec<AlertQueueItem>, String> {
-    find_similar_alerts_inner(&state, alert_id).await
+) -> Result<Vec<AlertQueueItem>, crate::ipc_error::IpcError> {
+    find_similar_alerts_inner(&state, alert_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn fetch_alert_notes_inner(
@@ -714,8 +854,10 @@ pub async fn fetch_alert_notes_inner(
 pub async fn fetch_alert_notes(
     state: State<'_, AppState>,
     alert_id: String,
-) -> Result<AlertQueueItem, String> {
-    fetch_alert_notes_inner(&state, alert_id).await
+) -> Result<AlertQueueItem, crate::ipc_error::IpcError> {
+    fetch_alert_notes_inner(&state, alert_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn add_alert_note_inner(
@@ -773,6 +915,8 @@ pub async fn add_alert_note(
     state: State<'_, AppState>,
     alert_id: String,
     note: String,
-) -> Result<CloseoutActionResult, String> {
-    add_alert_note_inner(&state, alert_id, note).await
+) -> Result<CloseoutActionResult, crate::ipc_error::IpcError> {
+    add_alert_note_inner(&state, alert_id, note)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

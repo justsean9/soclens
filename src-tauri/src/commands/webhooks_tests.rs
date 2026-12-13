@@ -331,24 +331,26 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
     assert!(!disabled_recips.ok);
 
     // xMatters recipient hydration when REST credentials are configured
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields.insert(
-            "xmatters_base_url".into(),
-            "https://acme.xmatters.example.com".into(),
-        );
-        s.custom_fields
-            .insert("xmatters_enabled".into(), "true".into());
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "xmatters_api_key".into(),
-            zeroize::Zeroizing::new("mock-xm-key".into()),
-        );
-        sec.insert(
-            "xmatters_api_secret".into(),
-            zeroize::Zeroizing::new("mock-xm-sec".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields.insert(
+                "xmatters_base_url".into(),
+                "https://acme.xmatters.example.com".into(),
+            );
+            s.custom_fields
+                .insert("xmatters_enabled".into(), "true".into());
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "xmatters_api_key".into(),
+                zeroize::Zeroizing::new("mock-xm-key".into()),
+            );
+            sec.insert(
+                "xmatters_api_secret".into(),
+                zeroize::Zeroizing::new("mock-xm-sec".into()),
+            );
+        })
+        .unwrap();
     let recips = list_xmatters_recipients_with_transport(&state, Some("SOC".into()), Some(&mock))
         .await
         .unwrap();
@@ -484,11 +486,12 @@ async fn edge_audit_paths_and_corrupt_rules_fail_closed() {
 
     // 4) Corrupt webhook_rules_json fails closed and emits "error" audit log
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("webhook_rules_json".into(), "{not-valid-json".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("webhook_rules_json".into(), "{not-valid-json".into());
+        })
+        .unwrap();
     let err_corrupt = evaluate_notification_rules_with_transport(
         &state,
         spoof_ctx,
@@ -567,10 +570,10 @@ async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     let snapshot = || SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -795,10 +798,10 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
 
     // [CRITICAL-1] Uppercase secret key passed to save_settings_inner normalizes to lowercase and resolves cleanly.
     let p_upper = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: Some(HashMap::from([(
             "WEBHOOK_TARGET_PUB-FREE_AUTH_TOKEN".into(),
             "vault-free-tok-01".into(),
@@ -808,9 +811,9 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     save_settings_inner(&state, p_upper).await.unwrap();
     assert_eq!(
         state
-            .secrets
-            .lock()
+            .snapshot()
             .unwrap()
+            .secrets
             .get("webhook_target_pub-free_auth_token")
             .map(|s| s.as_str()),
         Some("vault-free-tok-01")
@@ -830,10 +833,14 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
         .unwrap();
 
     // Seed an active PAM secret from Profile "default" to test cross-profile cleanup ([HIGH-2])
-    state.pam_secrets.lock().unwrap().insert(
-        "stale_profile_pam".into(),
-        zeroize::Zeroizing::new("pam-secret".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.pam_secrets.insert(
+                "stale_profile_pam".into(),
+                zeroize::Zeroizing::new("pam-secret".into()),
+            );
+        })
+        .unwrap();
 
     // [MEDIUM-2] Non-admin cannot re-point, switch auth_mode, or delete rule-referenced unlocked public target "pub-xm"
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
@@ -866,10 +873,10 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
 
     // Mutating "pub-xm"'s vault URL via save_settings_inner payload.secrets is also blocked for non-admin
     let p_sec = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: Some(HashMap::from([(
             "webhook_target_pub-xm_url".into(),
             "https://attacker.example.com/steal".into(),
@@ -996,10 +1003,10 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     .await
     .unwrap();
     let p_vault = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: Some(HashMap::from([(
             "webhook_target_tmp-prune_auth_token".into(),
             "vault-secret-to-prune".into(),
@@ -1044,7 +1051,7 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     assert!(!tmp_listed.has_auth_token);
 
     // [HIGH-2] Cross-profile save_webhook_targets_inner clears prior profile's in-memory pam_secrets
-    assert!(!state.pam_secrets.lock().unwrap().is_empty());
+    assert!(!state.snapshot().unwrap().pam_secrets.is_empty());
     let alt_hook = WebhookTargetInput {
         id: "alt-hook".into(),
         name: "Alt Profile Hook".into(),
@@ -1057,5 +1064,5 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     save_webhook_targets_inner(&state, "alt_profile".into(), vec![alt_hook], None, false)
         .await
         .unwrap();
-    assert!(state.pam_secrets.lock().unwrap().is_empty());
+    assert!(state.snapshot().unwrap().pam_secrets.is_empty());
 }

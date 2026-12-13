@@ -117,11 +117,14 @@ async fn deny_save_settings<T>(
     detail: &str,
     msg: String,
 ) -> Result<T, String> {
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(actor, "save_settings", target, "denied", detail),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Err(msg)
 }
 
@@ -166,7 +169,8 @@ pub async fn enforce_save_settings_rbac(
     let lock_err =
         |k: &str| format!("Permission denied: setting `{k}` is locked by administrator policy.");
 
-    if json_differs(&lock_clone(&state.policy, "Policy")?, &payload.policy)? {
+    let snap = state.snapshot()?;
+    if json_differs(&snap.policy, &payload.policy)? {
         return deny_save_settings(
             state,
             actor,
@@ -177,7 +181,7 @@ pub async fn enforce_save_settings_rbac(
         )
         .await;
     }
-    if json_differs(&lock_clone(&state.branding, "Branding")?, &payload.branding)? {
+    if json_differs(&snap.branding, &payload.branding)? {
         return deny_save_settings(
             state,
             actor,
@@ -189,8 +193,8 @@ pub async fn enforce_save_settings_rbac(
         .await;
     }
 
-    let current_settings = lock_clone(&state.settings, "Settings")?;
-    let current_prefs = lock_clone(&state.preferences, "Preferences")?;
+    let current_settings = snap.settings.clone();
+    let current_prefs = snap.preferences.clone();
     let active_profile_map = {
         let store = lock_clone(&state.settings_store, "Settings store")?;
         let active = if store.active_profile.trim().is_empty() {

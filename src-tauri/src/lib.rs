@@ -6,6 +6,7 @@ compile_error!(
 pub mod commands;
 pub mod hydration;
 pub mod hydration_commit;
+pub mod ipc_error;
 pub mod pam_auto;
 #[cfg(test)]
 mod pam_auto_tests;
@@ -278,10 +279,10 @@ pub fn run() {
                         let min_to_tray = close_app
                             .try_state::<AppState>()
                             .and_then(|s| {
-                                s.preferences
-                                    .lock()
-                                    .ok()
-                                    .map(|p| p.minimize_to_tray && !p.quit_on_close)
+                                s.snapshot().ok().map(|snap| {
+                                    snap.preferences.minimize_to_tray
+                                        && !snap.preferences.quit_on_close
+                                })
                             })
                             .unwrap_or(true);
                         if !is_quitting && min_to_tray {

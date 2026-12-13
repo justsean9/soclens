@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyThemeDefinition,
   getAllThemeDefinitions,
+  loadAllBuiltinThemes,
   setCustomThemesInRegistry,
 } from "../themes";
 import { evaluateThemeContrast } from "../themes/contrast";
@@ -16,6 +17,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 describe("Custom Theme Engine & Builder (#48)", () => {
+  beforeAll(async () => {
+    await loadAllBuiltinThemes();
+  });
+
   beforeEach(() => {
     setCustomThemesInRegistry([], []);
     document.documentElement.removeAttribute("data-theme");

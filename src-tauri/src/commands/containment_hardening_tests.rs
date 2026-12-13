@@ -20,12 +20,24 @@ async fn setup_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
     let state = AppState::new_for_test(dir.0.clone()).await;
     let (settings, secrets, _) = hydrate_top25();
-    *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets
-        .into_iter()
-        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
-        .collect();
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.sec".into());
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets = secrets
+                .into_iter()
+                .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+                .collect();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.sec".into());
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -193,10 +205,13 @@ async fn high3_wazuh_enforces_command_allowlist_no_integer_coercion_and_canonica
 
     // 4. Admin-configured `wazuh_allowed_active_response_commands` allows custom allowlisted command
     //    and persists canonicalized IP (`::ffff:8.8.8.8` -> `8.8.8.8`) with sanitized outbound alert.
-    st.settings.lock().unwrap().custom_fields.insert(
-        "wazuh_allowed_active_response_commands".into(),
-        "firewall-drop,host-deny".into(),
-    );
+    st.update_snapshot(|snap| {
+        snap.settings.custom_fields.insert(
+            "wazuh_allowed_active_response_commands".into(),
+            "firewall-drop,host-deny".into(),
+        );
+    })
+    .unwrap();
     let r_ok = execute_provider_action_with_transport(
         &st,
         "wz_mapped".into(),

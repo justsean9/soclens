@@ -186,10 +186,10 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
     .unwrap();
 
     let payload = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: Some(HashMap::from([(
             "salesforce_access_token".into(),
             "new-rotated-sf-tok-222222".into(),
@@ -199,9 +199,9 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
     save_settings_inner(&state, payload).await.unwrap();
     assert_eq!(
         state
-            .secrets
-            .lock()
+            .snapshot()
             .unwrap()
+            .secrets
             .get("salesforce_access_token")
             .map(|s| s.as_str()),
         Some("new-rotated-sf-tok-222222")
@@ -415,8 +415,16 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
         "cold-vault-tok-01".to_string(),
     )]);
     save_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default", &vmap).unwrap();
-    state.secrets.lock().unwrap().clear();
-    state.secret_sources.lock().unwrap().clear();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.clear();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secret_sources.clear();
+        })
+        .unwrap();
     *state.vault_master_key.lock().unwrap() = None;
 
     // 1. Cold-start locked vault must FAIL CLOSED on clearing AND rotating ([HIGH-2]).
@@ -489,9 +497,9 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
     .unwrap();
     assert_eq!(
         state
-            .settings
-            .lock()
+            .snapshot()
             .unwrap()
+            .settings
             .custom_fields
             .get("salesforce_api_url")
             .map(String::as_str),
@@ -555,10 +563,10 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
     .unwrap_err()
     .contains("Permission denied"));
     let mut bad_mask = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -628,11 +636,15 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
     )
     .await
     .unwrap();
-    let mut settings = state.settings.lock().unwrap().clone();
+    let mut settings = state.snapshot().unwrap().settings.clone();
     settings
         .custom_fields
         .insert("salesforce_auth_mode".into(), "bearer_token".into());
-    *state.settings.lock().unwrap() = settings;
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
 
     let mock = MockJsonTransport::new();
     mock.enqueue(
@@ -668,13 +680,17 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
         let dir = TempDirGuard::new("sf_ca_alias");
         let state = AppState::new_for_test(dir.0.clone()).await;
 
-        let mut base = state.settings.lock().unwrap().clone();
+        let mut base = state.snapshot().unwrap().settings.clone();
         base.splunk_ca_bundle = "/etc/ssl/corp-sf-ca.pem".into();
         base.custom_fields.insert(
             "salesforce_ca_bundle".into(),
             "/etc/ssl/corp-sf-ca.pem".into(),
         );
-        *state.settings.lock().unwrap() = base;
+        state
+            .update_snapshot(|snap| {
+                snap.settings = base;
+            })
+            .unwrap();
 
         // Seed another profile in settings_store containing rogue `ca_bundle`.
         state.settings_store.lock().unwrap().profiles.insert(
@@ -697,20 +713,20 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
 
         // Analyst CANNOT override `splunk_ca_bundle` (`ca_bundle`) via `save_settings_inner`.
         let mut p = SaveSettingsPayload {
-            settings: state.settings.lock().unwrap().clone(),
-            policy: state.policy.lock().unwrap().clone(),
-            preferences: state.preferences.lock().unwrap().clone(),
-            branding: state.branding.lock().unwrap().clone(),
+            settings: state.snapshot().unwrap().settings.clone(),
+            policy: state.snapshot().unwrap().policy.clone(),
+            preferences: state.snapshot().unwrap().preferences.clone(),
+            branding: state.snapshot().unwrap().branding.clone(),
             secrets: None,
             vault_passphrase: None,
         };
         if is_sensitive {
             // Even when masking `splunk_ca_bundle`, clearing `salesforce_ca_bundle` is denied.
             let mut clr_p = SaveSettingsPayload {
-                settings: state.settings.lock().unwrap().clone(),
-                policy: state.policy.lock().unwrap().clone(),
-                preferences: state.preferences.lock().unwrap().clone(),
-                branding: state.branding.lock().unwrap().clone(),
+                settings: state.snapshot().unwrap().settings.clone(),
+                policy: state.snapshot().unwrap().policy.clone(),
+                preferences: state.snapshot().unwrap().preferences.clone(),
+                branding: state.snapshot().unwrap().branding.clone(),
                 secrets: None,
                 vault_passphrase: None,
             };
@@ -788,10 +804,10 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     let mut p = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -846,9 +862,9 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
     .unwrap();
     assert_eq!(
         state
-            .settings
-            .lock()
+            .snapshot()
             .unwrap()
+            .settings
             .custom_fields
             .get("salesforce_api_url")
             .map(String::as_str),
@@ -856,10 +872,10 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
     );
 
     let mut p_trail = SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -870,9 +886,9 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
     save_settings_inner(&state, p_trail).await.unwrap();
     assert_eq!(
         state
-            .settings
-            .lock()
+            .snapshot()
             .unwrap()
+            .settings
             .custom_fields
             .get("salesforce_api_url")
             .map(String::as_str),

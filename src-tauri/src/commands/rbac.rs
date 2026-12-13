@@ -122,9 +122,9 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
     }
 
     let manual = state
-        .preferences
-        .lock()
+        .snapshot()
         .map_err(|_| "Permission denied: preferences state unavailable.".to_string())?
+        .preferences
         .manual_analyst_id
         .clone();
     if let Some(m) = manual.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -170,11 +170,10 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
     }
 
     let mut allowlist = rbac.admin_analysts;
-    let rows = state
-        .db_admin_rows
-        .lock()
+    let snap = state
+        .snapshot()
         .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
-    for row in rows.iter() {
+    for row in snap.db_admin_rows.iter() {
         if row.locked_for_analysts
             && row
                 .key
@@ -184,7 +183,6 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
             allowlist.extend(parse_admin_analysts_csv(&row.value_text));
         }
     }
-    drop(rows);
 
     if !allowlist.is_empty() {
         return Ok(allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin));
@@ -194,12 +192,7 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
         return Ok(rbac.db_role_is_admin);
     }
 
-    let manual = state
-        .preferences
-        .lock()
-        .map_err(|_| "Permission denied: preferences state unavailable.".to_string())?
-        .manual_analyst_id
-        .clone();
+    let manual = snap.preferences.manual_analyst_id.clone();
     if let Some(m) = manual.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if !m.eq_ignore_ascii_case(&rbac.os_identity.analyst_id) {
             return Ok(false);
@@ -245,13 +238,11 @@ pub async fn refresh_active_db_admin_rows(
     )
     .await
     .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
-    {
-        let mut guard = state
-            .db_admin_rows
-            .lock()
-            .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
-        *guard = db_rows.clone();
-    }
+    state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows = db_rows.clone();
+        })
+        .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
     Ok(db_rows)
 }
 
@@ -284,7 +275,7 @@ pub async fn require_admin(state: &AppState, action: &str) -> Result<String, Str
     let identity = resolve_verified_identity(state)?;
     let _ = refresh_active_db_admin_rows(state).await?;
     if !is_caller_admin(state)? {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &identity.analyst_id,
@@ -294,7 +285,10 @@ pub async fn require_admin(state: &AppState, action: &str) -> Result<String, Str
                 &format!("Unauthorized non-admin attempt on `{action}`"),
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(format!(
             "Permission denied: administrator role is required for `{action}`."
         ));
@@ -309,40 +303,52 @@ pub async fn authorize_analyst_or_admin(state: &AppState, action: &str) -> Resul
     let identity = match resolve_verified_identity(state) {
         Ok(id) => id,
         Err(err) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log("unknown", action, "rbac_guard", "denied", &err),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(format!("Permission denied: {err}"));
         }
     };
     let clean_actor = identity.analyst_id.trim();
     if clean_actor.is_empty() || clean_actor.eq_ignore_ascii_case("system") {
         let detail = format!("Unverified or reserved identity rejected on `{action}`");
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log("unknown", action, "rbac_guard", "denied", &detail),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(format!(
             "Permission denied: verified analyst identity is required for `{action}`."
         ));
     }
     if let Err(err) = refresh_active_db_admin_rows(state).await {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(clean_actor, action, "rbac_guard", "denied", &err),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(err);
     }
     if let Err(err) = resolve_caller_rbac_role(state) {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(clean_actor, action, "rbac_guard", "denied", &err),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(err);
     }
     Ok(identity.analyst_id)

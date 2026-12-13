@@ -118,9 +118,9 @@ pub(crate) fn load_containment_policies(
     settings: &ConnectorSettings,
 ) -> Result<ContainmentPolicies, String> {
     let db = state
-        .db_admin_rows
-        .lock()
+        .snapshot()
         .map_err(|_| "Permission denied: administrator allowlist state unavailable.".to_string())?
+        .db_admin_rows
         .clone();
     let protected_cidrs = collect_list_union(settings, &db, "protected_blocklist_cidrs");
     let protected_email_domains = collect_list_union(settings, &db, "protected_email_domains");

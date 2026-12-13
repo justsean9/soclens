@@ -124,7 +124,7 @@ async fn salesforce_instance_persistence_masks_secrets_and_blocks_tls_disable() 
     assert!(listed[1].has_refresh_token);
 
     // Secrets must never leak into custom_fields.
-    let settings = state.settings.lock().unwrap().clone();
+    let settings = state.snapshot().unwrap().settings.clone();
     assert!(!settings
         .custom_fields
         .contains_key("salesforce_access_token"));
@@ -157,11 +157,12 @@ async fn salesforce_ipc_enforces_confirmation_gates_identity_assign_and_audit() 
     )
     .await
     .unwrap();
-    {
-        // Set active analyst identity in local SQLite mode for Assign to Me test.
-        let mut prefs = state.preferences.lock().unwrap();
-        prefs.manual_analyst_id = Some("sim.analyst@sim-corp.test".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            // Set active analyst identity in local SQLite mode for Assign to Me test.
+            snap.preferences.manual_analyst_id = Some("sim.analyst@sim-corp.test".into());
+        })
+        .unwrap();
 
     let tx = MockJsonTransport::new();
 
@@ -464,10 +465,12 @@ async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_am
     assert_eq!(boot.policy.learning_mode, "manual");
 
     // 7. Assign-to-me skips inactive users and fails closed on ambiguous display_name.
-    {
-        let mut prefs = state.preferences.lock().unwrap();
-        prefs.manual_analyst_id = Some("unknown.local".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let prefs = &mut snap.preferences;
+            prefs.manual_analyst_id = Some("unknown.local".into());
+        })
+        .unwrap();
     let ambiguous_bundle = SalesforceHydrationBundle {
         instance_id: "primary".into(),
         hydrated_at: "2026-12-11T10:00:00Z".into(),
@@ -660,9 +663,9 @@ async fn salesforce_sensitive_mask_roundtrip_connection_masking_and_text_validat
     .unwrap();
     assert_eq!(updated_boot.preferences.timezone, "UTC");
     assert!(state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .get("salesforce_instances_json")
         .is_some_and(|v| v.contains("emea-secret.my.salesforce.example.com")));
@@ -737,9 +740,9 @@ async fn salesforce_sensitive_mask_roundtrip_connection_masking_and_text_validat
         .await
         .unwrap();
     let rt_json = state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .get("salesforce_instances_json")
         .cloned()
@@ -838,18 +841,26 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
     // End-to-end `update_salesforce_case_with_transport` never auto-learns on closure.
     let dir = TempDirGuard::new("sf_fp_comment_deny");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    let mut s = state.settings.lock().unwrap().clone();
+    let mut s = state.snapshot().unwrap().settings.clone();
     s.custom_fields.insert(
         "salesforce_api_url".into(),
         "https://us.my.salesforce.example.com".into(),
     );
     s.custom_fields
         .insert("salesforce_auth_mode".into(), "bearer_token".into());
-    *state.settings.lock().unwrap() = s;
-    state.secrets.lock().unwrap().insert(
-        "salesforce_access_token".into(),
-        zeroize::Zeroizing::new("tok-comment-deny".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.settings = s;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "salesforce_access_token".into(),
+                zeroize::Zeroizing::new("tok-comment-deny".into()),
+            );
+        })
+        .unwrap();
 
     let tx = MockJsonTransport::new();
     tx.enqueue(

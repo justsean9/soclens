@@ -230,7 +230,8 @@ async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
     .await
     .unwrap();
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         assert_eq!(
             sec.get("splunk_token").map(|s| s.as_str()),
             Some("demo-splunk-bearer-secret-9999")

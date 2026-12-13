@@ -64,7 +64,7 @@ pub async fn get_xmatters_on_call_with_transport(
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<XMattersOnCallResult, String> {
     let _ = resolve_verified_identity(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_xmatters_connector(&settings, &secrets);
     let eff_group = group
@@ -162,7 +162,7 @@ pub async fn page_on_call_xmatters_with_transport(
         return Err(msg);
     }
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_xmatters_connector(&settings, &secrets);
     let has_rest = conn.config.has_credentials();

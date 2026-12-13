@@ -84,7 +84,7 @@ async fn record_tool_audit(
         "tool={tool_name} tenant={} summary={} args={args_preview}",
         params.tenant_id, summary
     ));
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &storage.pool,
         &ForensicAuditLog {
             id: format!("aud_{}", Uuid::new_v4().simple()),
@@ -99,7 +99,10 @@ async fn record_tool_audit(
             created_at: Utc::now(),
         },
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 }
 
 pub async fn execute_native_tool(

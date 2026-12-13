@@ -137,7 +137,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         Ok(id) if !id.analyst_id.trim().is_empty() => id.analyst_id,
         Ok(_) => {
             let msg = "Permission denied: verified analyst identity is empty.";
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     "unknown",
@@ -147,11 +147,14 @@ pub async fn dispatch_grafana_writeback_with_transport(
                     msg,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return (false, format!("Saved locally ({msg})"));
         }
         Err(err) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     "unknown",
@@ -161,7 +164,10 @@ pub async fn dispatch_grafana_writeback_with_transport(
                     &err,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return (false, format!("Saved locally ({err})"));
         }
     };
@@ -175,7 +181,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
     let cfg = match pick_grafana_instance_for_alert(settings, secrets, alert) {
         Ok(c) => c,
         Err(reason) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -185,7 +191,10 @@ pub async fn dispatch_grafana_writeback_with_transport(
                     &reason,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return (false, format!("Saved locally ({reason})"));
         }
     };
@@ -196,7 +205,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
     if act_norm == "create_silence" {
         if !has_destructive_confirmation(extra) {
             let msg = "Grafana create_silence requires explicit confirmation.";
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -206,7 +215,10 @@ pub async fn dispatch_grafana_writeback_with_transport(
                     msg,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return (false, format!("Saved locally ({msg})"));
         }
         let matchers = extract_silence_matchers(alert, extra);
@@ -231,7 +243,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         };
         return match res {
             Ok(r) => {
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -241,12 +253,15 @@ pub async fn dispatch_grafana_writeback_with_transport(
                         &format!("action=create_silence: {}", r.message),
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 (r.synced, redact_secrets(&r.message))
             }
             Err(e) => {
                 let err_msg = redact_secrets(&e.to_string());
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -256,7 +271,10 @@ pub async fn dispatch_grafana_writeback_with_transport(
                         &format!("action=create_silence failed: {err_msg}"),
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 (
                     false,
                     format!("Saved locally; Grafana writeback failed: {err_msg}"),
@@ -294,7 +312,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
     };
     match res {
         Ok(r) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -304,12 +322,15 @@ pub async fn dispatch_grafana_writeback_with_transport(
                     &format!("action={act_norm}: {}", r.message),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             (r.synced, redact_secrets(&r.message))
         }
         Err(e) => {
             let err_msg = redact_secrets(&e.to_string());
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -319,7 +340,10 @@ pub async fn dispatch_grafana_writeback_with_transport(
                     &format!("action={act_norm} failed: {err_msg}"),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             (
                 false,
                 format!("Saved locally; Grafana writeback failed: {err_msg}"),

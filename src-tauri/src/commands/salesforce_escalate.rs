@@ -138,7 +138,7 @@ pub async fn escalate_to_salesforce_and_close_source_with_transport(
         }
     }
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let iid_label = input
         .instance_id
@@ -301,6 +301,8 @@ pub async fn escalate_to_salesforce_and_close_source_with_transport(
 pub async fn escalate_to_salesforce_and_close_source(
     state: State<'_, AppState>,
     input: SalesforceEscalateAndCloseInput,
-) -> Result<SalesforceEscalateAndCloseResult, String> {
-    escalate_to_salesforce_and_close_source_with_transport(&state, input, None).await
+) -> Result<SalesforceEscalateAndCloseResult, crate::ipc_error::IpcError> {
+    escalate_to_salesforce_and_close_source_with_transport(&state, input, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

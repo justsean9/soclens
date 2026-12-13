@@ -87,7 +87,8 @@ async fn non_admin_cannot_bypass_locked_secret_aliases_via_structured_settings_o
         "expected alias lock error on import, got: {imp_err}"
     );
 
-    let sec = state.secrets.lock().unwrap();
+    let _snap_sec = state.snapshot().unwrap();
+    let sec = &_snap_sec.secrets;
     assert_eq!(
         sec.get("s1_token").map(|s| s.as_str()),
         Some("locked-s1-secret")
@@ -106,10 +107,14 @@ async fn non_admin_cannot_bypass_locked_secret_aliases_via_structured_settings_o
 async fn import_and_profile_switch_reject_secondary_system_id_and_strip_masked_placeholders() {
     let dir = TempDirGuard::new("import_sys");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    state.secrets.lock().unwrap().insert(
-        "splunk_token".into(),
-        zeroize::Zeroizing::new("real-splunk-secret".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("real-splunk-secret".into()),
+            );
+        })
+        .unwrap();
 
     // 1. Secondary profile containing `soclens_analyst_id = "System"` must fail import cleanly.
     let sys_import_path = dir.0.join("sys_secondary.json");
@@ -135,9 +140,9 @@ async fn import_and_profile_switch_reject_secondary_system_id_and_strip_masked_p
     assert!(sw_err.contains("cannot be impersonated"), "got: {sw_err}");
     assert_ne!(
         state
-            .preferences
-            .lock()
+            .snapshot()
             .unwrap()
+            .preferences
             .manual_analyst_id
             .as_deref(),
         Some("system")
@@ -156,9 +161,9 @@ async fn import_and_profile_switch_reject_secondary_system_id_and_strip_masked_p
             .unwrap();
     assert_eq!(
         state
-            .secrets
-            .lock()
+            .snapshot()
             .unwrap()
+            .secrets
             .get("splunk_token")
             .map(|s| s.as_str()),
         Some("real-splunk-secret")
@@ -191,18 +196,22 @@ async fn store_and_grafana_commands_refresh_db_admin_rows_before_rbac_check() {
     }
     // Seed stale `state.db_admin_rows` cache holding `alice`, while DB itself has revoked `alice`
     // and locked `https_proxy` & `grafana_base_url`.
-    state.db_admin_rows.lock().unwrap().push(
-        soclens_storage::admin_settings_repo::AdminControlledSettingRow {
-            profile_name: "default".into(),
-            key: "soclens_admin_analysts".into(),
-            category: "rbac".into(),
-            value_text: "alice".into(),
-            is_sensitive: false,
-            locked_for_analysts: true,
-            updated_by: "bootstrap".into(),
-            updated_at: 1.0,
-        },
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.push(
+                soclens_storage::admin_settings_repo::AdminControlledSettingRow {
+                    profile_name: "default".into(),
+                    key: "soclens_admin_analysts".into(),
+                    category: "rbac".into(),
+                    value_text: "alice".into(),
+                    is_sensitive: false,
+                    locked_for_analysts: true,
+                    updated_by: "bootstrap".into(),
+                    updated_at: 1.0,
+                },
+            );
+        })
+        .unwrap();
 
     upsert_admin_controlled_setting(
         &state.storage.pool,
@@ -419,39 +428,43 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
     .unwrap();
 
     // Inject stale local vault secrets across both canonical spec keys & runtime aliases.
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "rf_llm_api_key".into(),
-            zeroize::Zeroizing::new("stale-vault-rf-llm".into()),
-        );
-        sec.insert(
-            "llm_api_key".into(),
-            zeroize::Zeroizing::new("stale-vault-alias-llm".into()),
-        );
-        sec.insert(
-            "rf_token".into(),
-            zeroize::Zeroizing::new("stale-vault-rf".into()),
-        );
-        sec.insert(
-            "rf_api_token".into(),
-            zeroize::Zeroizing::new("stale-vault-rf-api".into()),
-        );
-        sec.insert(
-            "s1_token".into(),
-            zeroize::Zeroizing::new("stale-vault-s1".into()),
-        );
-        sec.insert(
-            "s1_api_token".into(),
-            zeroize::Zeroizing::new("stale-vault-s1-api".into()),
-        );
-    }
-    {
-        let mut src = state.secret_sources.lock().unwrap();
-        src.insert("rf_llm_api_key".into(), "vault".into());
-        src.insert("rf_api_token".into(), "vault".into());
-        src.insert("s1_api_token".into(), "vault".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "rf_llm_api_key".into(),
+                zeroize::Zeroizing::new("stale-vault-rf-llm".into()),
+            );
+            sec.insert(
+                "llm_api_key".into(),
+                zeroize::Zeroizing::new("stale-vault-alias-llm".into()),
+            );
+            sec.insert(
+                "rf_token".into(),
+                zeroize::Zeroizing::new("stale-vault-rf".into()),
+            );
+            sec.insert(
+                "rf_api_token".into(),
+                zeroize::Zeroizing::new("stale-vault-rf-api".into()),
+            );
+            sec.insert(
+                "s1_token".into(),
+                zeroize::Zeroizing::new("stale-vault-s1".into()),
+            );
+            sec.insert(
+                "s1_api_token".into(),
+                zeroize::Zeroizing::new("stale-vault-s1-api".into()),
+            );
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            let src = &mut snap.secret_sources;
+            src.insert("rf_llm_api_key".into(), "vault".into());
+            src.insert("rf_api_token".into(), "vault".into());
+            src.insert("s1_api_token".into(), "vault".into());
+        })
+        .unwrap();
 
     // Phase 1: With admin key available, locked `llm_api_key` overrides stale vault `rf_llm_api_key`,
     // and locked empty `rf_token` scrubs both `rf_token` and `rf_api_token`.
@@ -460,7 +473,8 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
         .unwrap();
 
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         let sec_plain: HashMap<String, String> = sec
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().to_string()))
@@ -480,7 +494,8 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
         assert!(!sec.contains_key("rf_token") && !sec.contains_key("rf_api_token"));
     }
     {
-        let src = state.secret_sources.lock().unwrap();
+        let _snap_src = state.snapshot().unwrap();
+        let src = &_snap_src.secret_sources;
         assert_eq!(
             src.get("rf_llm_api_key").map(String::as_str),
             Some("db_admin")
@@ -490,40 +505,44 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
 
     // Phase 2: When admin key is unavailable so locked sensitive rows become undecryptable (`""`),
     // any stale local/vault aliases must be scrubbed rather than revived or used.
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "rf_llm_api_key".into(),
-            zeroize::Zeroizing::new("stale-vault-rf-llm".into()),
-        );
-        sec.insert(
-            "s1_token".into(),
-            zeroize::Zeroizing::new("stale-vault-s1".into()),
-        );
-        sec.insert(
-            "s1_api_token".into(),
-            zeroize::Zeroizing::new("stale-vault-s1-api".into()),
-        );
-        let mut src = state.secret_sources.lock().unwrap();
-        src.insert("s1_api_token".into(), "vault".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "rf_llm_api_key".into(),
+                zeroize::Zeroizing::new("stale-vault-rf-llm".into()),
+            );
+            sec.insert(
+                "s1_token".into(),
+                zeroize::Zeroizing::new("stale-vault-s1".into()),
+            );
+            sec.insert(
+                "s1_api_token".into(),
+                zeroize::Zeroizing::new("stale-vault-s1-api".into()),
+            );
+            let src = &mut snap.secret_sources;
+            src.insert("s1_api_token".into(), "vault".into());
+        })
+        .unwrap();
     state.admin_settings_key = None;
     rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
         .await
         .unwrap();
 
-    let sec = state.secrets.lock().unwrap();
+    let _snap_sec = state.snapshot().unwrap();
+    let sec = &_snap_sec.secrets;
     let sec_plain: HashMap<String, String> = sec
         .iter()
         .map(|(k, v)| (k.clone(), v.as_str().to_string()))
         .collect();
     assert!(resolve_llm_api_key("openai", &sec_plain).is_empty());
     assert!(!sec.contains_key("s1_token") && !sec.contains_key("s1_api_token"));
-    drop(sec);
+    let _ = sec;
 
-    let src = state.secret_sources.lock().unwrap();
+    let _snap_src = state.snapshot().unwrap();
+    let src = &_snap_src.secret_sources;
     assert!(!src.contains_key("s1_api_token") && !src.contains_key("s1_token"));
-    drop(src);
+    let _ = src;
 
     // Direct `apply_effective_to_runtime` with locked empty row and no other values must also scrub.
     let mut s = ConnectorSettings::default();
@@ -634,19 +653,19 @@ async fn require_admin_refreshes_stale_db_admin_rows_on_non_settings_commands() 
         rbac.db_role_is_admin = false;
     }
     state
-        .db_admin_rows
-        .lock()
-        .unwrap()
-        .push(AdminControlledSettingRow {
-            profile_name: "default".into(),
-            key: "soclens_admin_analysts".into(),
-            category: "rbac".into(),
-            value_text: "revoked.user".into(),
-            is_sensitive: false,
-            locked_for_analysts: true,
-            updated_by: "bootstrap".into(),
-            updated_at: 1.0,
-        });
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.push(AdminControlledSettingRow {
+                profile_name: "default".into(),
+                key: "soclens_admin_analysts".into(),
+                category: "rbac".into(),
+                value_text: "revoked.user".into(),
+                is_sensitive: false,
+                locked_for_analysts: true,
+                updated_by: "bootstrap".into(),
+                updated_at: 1.0,
+            });
+        })
+        .unwrap();
     upsert_admin_controlled_setting(
         &state.storage.pool,
         Some("default"),

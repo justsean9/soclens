@@ -193,11 +193,14 @@ pub(crate) async fn emit_sf_audit(
     status: &str,
     detail: &str,
 ) {
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(actor, action, target, status, detail),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 }
 
 pub(crate) fn resolve_active_analyst_sf_user<'a>(
@@ -468,9 +471,9 @@ pub(crate) struct SensitiveSfScrubber {
 impl SensitiveSfScrubber {
     pub(crate) fn from_state(state: &AppState, cfg: &SalesforceConfig) -> Result<Self, String> {
         let db_rows = state
-            .db_admin_rows
-            .lock()
+            .snapshot()
             .map_err(|_| "Admin policy state unavailable.".to_string())?
+            .db_admin_rows
             .clone();
         let sens = crate::hydration::sensitive_keys_from_db_rows(&db_rows);
         let mask_all_inst = db_rows.iter().any(|r| {

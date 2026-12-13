@@ -17,18 +17,14 @@ use soclens_connectors::slack::{
 };
 use soclens_connectors::teams::{
     evaluate_routing_rules, parse_routing_rules_json, parse_teams_targets_json,
-    MatchedNotificationRoute, NotificationCooldownTracker, RoutingAlertContext, TeamsConfig,
-    TeamsConnector, TeamsDeliveryMode, TeamsNotificationRequest,
+    MatchedNotificationRoute, RoutingAlertContext, TeamsConfig, TeamsConnector, TeamsDeliveryMode,
+    TeamsNotificationRequest,
 };
 use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ConnectorSettings;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
 use tauri::State;
-
-static ROUTING_COOLDOWN: LazyLock<Mutex<NotificationCooldownTracker>> =
-    LazyLock::new(|| Mutex::new(NotificationCooldownTracker::new()));
 
 type Secrets = HashMap<String, String>;
 
@@ -217,7 +213,7 @@ pub async fn list_notification_targets_inner(
     state: &AppState,
 ) -> Result<NotificationTargetListResult, String> {
     let _ = resolve_verified_identity(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let mut targets = Vec::new();
 
@@ -333,7 +329,7 @@ pub async fn send_slack_notification_with_transport(
         .await;
         return Err(msg);
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let (slug, conn, enabled) =
         match resolve_slack_connector(&settings, &secrets, req.target_id.as_deref()) {
@@ -475,7 +471,7 @@ pub async fn send_teams_notification_with_transport(
         .await;
         return Err(msg);
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let (slug, conn, enabled, pinned) =
         match resolve_teams_connector(&settings, &secrets, req.target_id.as_deref()) {
@@ -628,7 +624,7 @@ pub async fn send_test_notification_with_transport(
         .await;
         return Err(msg);
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     match norm.as_str() {
         "slack" => {
@@ -873,7 +869,7 @@ pub async fn evaluate_notification_routing_inner(
             message: msg,
         });
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let rules =
         match parse_routing_rules_json(&cf_str(&settings, "notification_routing_rules_json")) {
             Ok(r) => r,
@@ -893,7 +889,10 @@ pub async fn evaluate_notification_routing_inner(
         };
     let now = Utc::now().timestamp();
     let matched = {
-        let mut guard = ROUTING_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = state
+            .notification_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         evaluate_routing_rules(&rules, &ctx, false, &mut guard, now)
     };
     let active_count = matched.iter().filter(|m| !m.suppressed_by_cooldown).count();
@@ -948,8 +947,10 @@ pub async fn evaluate_notification_routing_inner(
 #[tauri::command]
 pub async fn list_notification_targets(
     state: State<'_, AppState>,
-) -> Result<NotificationTargetListResult, String> {
-    list_notification_targets_inner(&state).await
+) -> Result<NotificationTargetListResult, crate::ipc_error::IpcError> {
+    list_notification_targets_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -957,8 +958,10 @@ pub async fn send_slack_notification(
     state: State<'_, AppState>,
     request: SlackNotificationRequest,
     confirmed: Option<bool>,
-) -> Result<NotificationDispatchResult, String> {
-    send_slack_notification_with_transport(&state, request, confirmed, None).await
+) -> Result<NotificationDispatchResult, crate::ipc_error::IpcError> {
+    send_slack_notification_with_transport(&state, request, confirmed, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -966,8 +969,10 @@ pub async fn send_teams_notification(
     state: State<'_, AppState>,
     request: TeamsNotificationRequest,
     confirmed: Option<bool>,
-) -> Result<NotificationDispatchResult, String> {
-    send_teams_notification_with_transport(&state, request, confirmed, None).await
+) -> Result<NotificationDispatchResult, crate::ipc_error::IpcError> {
+    send_teams_notification_with_transport(&state, request, confirmed, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -977,15 +982,18 @@ pub async fn send_test_notification(
     target_id: Option<String>,
     channel_id: Option<String>,
     confirmed: Option<bool>,
-) -> Result<NotificationDispatchResult, String> {
+) -> Result<NotificationDispatchResult, crate::ipc_error::IpcError> {
     send_test_notification_with_transport(&state, platform, target_id, channel_id, confirmed, None)
         .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn evaluate_notification_routing(
     state: State<'_, AppState>,
     context: RoutingAlertContext,
-) -> Result<NotificationRoutingEvalResult, String> {
-    evaluate_notification_routing_inner(&state, context).await
+) -> Result<NotificationRoutingEvalResult, crate::ipc_error::IpcError> {
+    evaluate_notification_routing_inner(&state, context)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

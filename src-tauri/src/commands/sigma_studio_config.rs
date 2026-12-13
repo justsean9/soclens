@@ -261,11 +261,14 @@ pub(crate) async fn audit_error(
     raw_err: &str,
 ) -> String {
     let msg = redact_secrets(raw_err);
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(actor, action, target, "error", &msg),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     msg
 }
 
@@ -275,16 +278,12 @@ pub(crate) async fn snapshot_settings_and_secrets(
     action: &str,
     target: &str,
 ) -> Result<(ConnectorSettings, ZeroizeSecretMap), String> {
-    let res = state
-        .settings
-        .lock()
-        .map(|g| g.clone())
-        .map_err(|e| e.to_string())
-        .and_then(|s| {
-            state
-                .effective_secrets_snapshot()
-                .map(|sec| (s, ZeroizeSecretMap(sec)))
-        });
+    let res = state.snapshot().map(|snap| {
+        (
+            snap.settings.clone(),
+            ZeroizeSecretMap(snap.effective_secrets.clone()),
+        )
+    });
     match res {
         Ok(pair) => Ok(pair),
         Err(err) => Err(audit_error(state, actor, action, target, &err).await),

@@ -355,7 +355,11 @@ async fn writeback_enforces_rbac_silence_confirmation_and_secret_redaction_with_
     };
 
     // 1. Impersonating reserved `system` identity MUST be denied + audited.
-    state.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("system".into());
+        })
+        .unwrap();
     let denied = dispatch_grafana_writeback_with_transport(
         &state,
         &settings,
@@ -372,7 +376,11 @@ async fn writeback_enforces_rbac_silence_confirmation_and_secret_redaction_with_
     assert!(!denied.0 && denied.1.contains("Permission denied"));
 
     // 2. Unconfirmed `create_silence` MUST fail closed + audit denied.
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.soc".into());
+        })
+        .unwrap();
     let unconf = dispatch_grafana_writeback_with_transport(
         &state,
         &settings,
@@ -502,7 +510,7 @@ async fn connection_test_deep_links_health_reserved_slugs_and_lib_registration()
     assert!(explore_link.starts_with("https://grafana.sim-corp.test/explore?"));
 
     // Configured builtin providers & offline health card.
-    let s = state.settings.lock().unwrap().clone();
+    let s = state.snapshot().unwrap().settings.clone();
     let eff_sec = state.effective_secrets_snapshot().unwrap();
     assert!(configured_builtin_provider_ids(&s, &eff_sec).contains("grafana"));
     let mut cards = Vec::new();
@@ -532,7 +540,11 @@ async fn connection_test_deep_links_health_reserved_slugs_and_lib_registration()
 async fn multi_instance_writeback_routes_by_grafana_instance_id_and_fails_closed() {
     let dir = TempDirGuard::new("grafana_multi_wb");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.soc".into());
+        })
+        .unwrap();
 
     // Build real AlertQueueItem via GrafanaClient::list_active_alerts_with_transport
     // so `raw_json["grafana_instance_id"] == "prod-eu"` matches production ingestion.
@@ -759,7 +771,11 @@ async fn query_grafana_loki_promql_search_and_get_dashboard_audit_and_redact() {
     let dir = TempDirGuard::new("grafana_queries");
     let state = AppState::new_for_test(dir.0.clone()).await;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.soc".into());
+        })
+        .unwrap();
 
     let tok = synthetic_secret_token();
     let mut secrets = HashMap::new();

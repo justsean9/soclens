@@ -30,8 +30,8 @@ use tauri::State;
 #[tauri::command]
 pub async fn list_salesforce_instances(
     state: State<'_, AppState>,
-) -> Result<Vec<SalesforceInstanceSummary>, String> {
-    list_salesforce_instances_inner(&state)
+) -> Result<Vec<SalesforceInstanceSummary>, crate::ipc_error::IpcError> {
+    list_salesforce_instances_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -40,8 +40,10 @@ pub async fn save_salesforce_instances(
     profile: String,
     instances: Vec<SalesforceInstanceInput>,
     instance_secrets: Option<HashMap<String, SalesforceInstanceSecretInput>>,
-) -> Result<BootstrapState, String> {
-    save_salesforce_instances_inner(&state, profile, instances, instance_secrets, true).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    save_salesforce_instances_inner(&state, profile, instances, instance_secrets, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn test_salesforce_connection_with_transport(
@@ -50,7 +52,7 @@ pub async fn test_salesforce_connection_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<SalesforceConnectionTestReport, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !connector_not_disabled(&settings, "salesforce_enabled") {
         emit_sf_audit(
             state,
@@ -153,8 +155,10 @@ pub async fn test_salesforce_connection_with_transport(
 pub async fn test_salesforce_connection(
     state: State<'_, AppState>,
     instance_id: Option<String>,
-) -> Result<SalesforceConnectionTestReport, String> {
-    test_salesforce_connection_with_transport(&state, instance_id, None).await
+) -> Result<SalesforceConnectionTestReport, crate::ipc_error::IpcError> {
+    test_salesforce_connection_with_transport(&state, instance_id, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn hydrate_salesforce_reference_data_with_transport(
@@ -169,7 +173,7 @@ pub async fn hydrate_salesforce_reference_data_with_transport(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("primary");
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -245,8 +249,10 @@ pub async fn hydrate_salesforce_reference_data(
     state: State<'_, AppState>,
     instance_id: Option<String>,
     limit: Option<usize>,
-) -> Result<SalesforceHydrationBundle, String> {
-    hydrate_salesforce_reference_data_with_transport(&state, instance_id, limit, None).await
+) -> Result<SalesforceHydrationBundle, crate::ipc_error::IpcError> {
+    hydrate_salesforce_reference_data_with_transport(&state, instance_id, limit, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn get_salesforce_hydrated_reference_data_inner(
@@ -261,7 +267,7 @@ pub async fn get_salesforce_hydrated_reference_data_inner(
         .unwrap_or("primary");
     let mut cached = get_cached_salesforce_hydration_inner(state, iid).await?;
     if let Some(ref mut bundle) = cached {
-        let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+        let settings = state.snapshot()?.settings.clone();
         let secrets = state.effective_secrets_snapshot()?;
         if let Ok(cfg) = resolve_target_salesforce_config(&settings, &secrets, Some(iid)) {
             let scrubber = SensitiveSfScrubber::from_state(state, &cfg)?;
@@ -281,8 +287,10 @@ pub async fn get_salesforce_hydrated_reference_data_inner(
 pub async fn get_salesforce_hydrated_reference_data(
     state: State<'_, AppState>,
     instance_id: Option<String>,
-) -> Result<Option<SalesforceHydrationBundle>, String> {
-    get_salesforce_hydrated_reference_data_inner(&state, instance_id).await
+) -> Result<Option<SalesforceHydrationBundle>, crate::ipc_error::IpcError> {
+    get_salesforce_hydrated_reference_data_inner(&state, instance_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn search_salesforce_cases_with_transport(
@@ -297,7 +305,7 @@ pub async fn search_salesforce_cases_with_transport(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("primary");
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -351,8 +359,10 @@ pub async fn search_salesforce_cases(
     state: State<'_, AppState>,
     instance_id: Option<String>,
     filter: SalesforceCaseFilter,
-) -> Result<Vec<SalesforceCase>, String> {
-    search_salesforce_cases_with_transport(&state, instance_id, filter, None).await
+) -> Result<Vec<SalesforceCase>, crate::ipc_error::IpcError> {
+    search_salesforce_cases_with_transport(&state, instance_id, filter, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn get_salesforce_case_with_transport(
@@ -367,7 +377,7 @@ pub async fn get_salesforce_case_with_transport(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("primary");
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -423,8 +433,10 @@ pub async fn get_salesforce_case(
     state: State<'_, AppState>,
     instance_id: Option<String>,
     case_id: String,
-) -> Result<SalesforceCaseDetail, String> {
-    get_salesforce_case_with_transport(&state, instance_id, case_id, None).await
+) -> Result<SalesforceCaseDetail, crate::ipc_error::IpcError> {
+    get_salesforce_case_with_transport(&state, instance_id, case_id, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn create_salesforce_case_with_transport(
@@ -452,7 +464,7 @@ pub async fn create_salesforce_case_with_transport(
         .await;
         return Err("Confirmation required before creating a Salesforce Case.".into());
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -516,8 +528,10 @@ pub async fn create_salesforce_case(
     instance_id: Option<String>,
     request: SalesforceCreateCaseRequest,
     confirmed: bool,
-) -> Result<SalesforceCreatedRecord, String> {
-    create_salesforce_case_with_transport(&state, instance_id, request, confirmed, None).await
+) -> Result<SalesforceCreatedRecord, crate::ipc_error::IpcError> {
+    create_salesforce_case_with_transport(&state, instance_id, request, confirmed, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn update_salesforce_case_with_transport(
@@ -546,7 +560,7 @@ pub async fn update_salesforce_case_with_transport(
         .await;
         return Err("Confirmation required before updating a Salesforce Case.".into());
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -618,9 +632,10 @@ pub async fn update_salesforce_case(
     case_id: String,
     request: SalesforceUpdateCaseRequest,
     confirmed: bool,
-) -> Result<(), String> {
+) -> Result<(), crate::ipc_error::IpcError> {
     update_salesforce_case_with_transport(&state, instance_id, case_id, request, confirmed, None)
         .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn assign_salesforce_case_with_transport(
@@ -650,7 +665,7 @@ pub async fn assign_salesforce_case_with_transport(
         .await;
         return Err("Confirmation required before assigning a Salesforce Case.".into());
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -778,7 +793,7 @@ pub async fn assign_salesforce_case(
     owner_id: Option<String>,
     assign_to_me: bool,
     confirmed: bool,
-) -> Result<SalesforceAssignCaseResult, String> {
+) -> Result<SalesforceAssignCaseResult, crate::ipc_error::IpcError> {
     assign_salesforce_case_with_transport(
         &state,
         instance_id,
@@ -789,6 +804,7 @@ pub async fn assign_salesforce_case(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn add_salesforce_case_comment_with_transport(
@@ -831,7 +847,7 @@ pub async fn add_salesforce_case_comment_with_transport(
             "Explicit external-visibility confirmation (published_confirmed=true) is required before posting a published client-visible CaseComment.".into(),
         );
     }
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_config_or_audit(
         state,
@@ -896,7 +912,7 @@ pub async fn add_salesforce_case_comment(
     request: SalesforceAddCommentRequest,
     confirmed: bool,
     published_confirmed: bool,
-) -> Result<SalesforceCreatedRecord, String> {
+) -> Result<SalesforceCreatedRecord, crate::ipc_error::IpcError> {
     add_salesforce_case_comment_with_transport(
         &state,
         instance_id,
@@ -906,4 +922,5 @@ pub async fn add_salesforce_case_comment(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }

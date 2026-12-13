@@ -258,9 +258,13 @@ async fn rehydrate_settings_none_enforces_rbac_tls_dsn_oracle_locks_and_vault_ch
         .await
         .unwrap_err()
         .contains("Permission denied"));
-    assert!(!state.secrets.lock().unwrap().contains_key("db_password"));
+    assert!(!state
+        .snapshot()
+        .unwrap()
+        .secrets
+        .contains_key("db_password"));
     assert_eq!(
-        state.preferences.lock().unwrap().timezone,
+        state.snapshot().unwrap().preferences.timezone,
         "America/New_York"
     );
 
@@ -342,19 +346,23 @@ async fn case_canonicalization_across_db_hydration_structured_save_and_delete() 
     .unwrap();
     assert_eq!(
         state
-            .secrets
-            .lock()
+            .snapshot()
             .unwrap()
+            .secrets
             .get("splunk_token")
             .map(|s| s.as_str()),
         Some("canary-tok-888")
     );
 
     // 2. Uppercase DB rows demote local admin, report locked=true, and scrub vault + PAM secrets.
-    state.secrets.lock().unwrap().insert(
-        "s1_token".into(),
-        zeroize::Zeroizing::new("stale-vault-s1".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "s1_token".into(),
+                zeroize::Zeroizing::new("stale-vault-s1".into()),
+            );
+        })
+        .unwrap();
     state
         .apply_pam_secrets_in_memory(HashMap::from([
             ("S1_TOKEN".into(), "pam-s1-stale".into()),
@@ -455,11 +463,15 @@ async fn case_canonicalization_across_db_hydration_structured_save_and_delete() 
     assert!(!remaining.iter().any(|r| r.key == "splunk_token"));
     assert!(!remaining.iter().any(|r| r.key == "slack_bot_token"));
     assert!(!state
-        .pam_secrets
-        .lock()
+        .snapshot()
         .unwrap()
+        .pam_secrets
         .contains_key("splunk_token"));
-    assert!(!state.secrets.lock().unwrap().contains_key("splunk_token"));
+    assert!(!state
+        .snapshot()
+        .unwrap()
+        .secrets
+        .contains_key("splunk_token"));
     let snap_after_del = state.effective_secrets_snapshot().unwrap();
     assert!(!snap_after_del.contains_key("splunk_token"));
     assert!(!snap_after_del.contains_key("slack_bot_token"));

@@ -47,7 +47,11 @@ pub fn clear_rbac_overrides(state: &AppState) {
 }
 
 pub fn set_analyst(state: &AppState, analyst_id: &str) {
-    state.preferences.lock().unwrap().manual_analyst_id = Some(analyst_id.to_string());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some(analyst_id.to_string());
+        })
+        .unwrap();
 }
 
 pub async fn seed_alert(state: &AppState, id: &str, source: AlertSource, external_id: &str) {

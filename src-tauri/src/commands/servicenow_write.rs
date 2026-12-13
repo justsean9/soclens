@@ -31,12 +31,11 @@ pub(crate) fn validate_opt_table(table: Option<&str>) -> Result<Option<&'static 
 pub(crate) fn load_snow_connector(
     state: &AppState,
 ) -> Result<(ConnectorSettings, ServiceNowConnector, bool), String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let conn = build_servicenow_connector(&settings, &secrets);
-    let ready =
-        conn.config.has_credentials() && connector_not_disabled(&settings, "servicenow_enabled");
-    Ok((settings, conn, ready))
+    let snap = state.snapshot()?;
+    let conn = build_servicenow_connector(&snap.settings, &snap.effective_secrets);
+    let ready = conn.config.has_credentials()
+        && connector_not_disabled(&snap.settings, "servicenow_enabled");
+    Ok((snap.settings.clone(), conn, ready))
 }
 
 pub(crate) fn clean_kv_map(

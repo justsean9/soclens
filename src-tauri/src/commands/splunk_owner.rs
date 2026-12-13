@@ -22,7 +22,7 @@ pub fn validate_owner_value(raw: &str) -> Result<String, String> {
 
 /// Return true when Splunk ES integration is enabled and base URL + credentials are configured.
 pub fn is_splunk_es_configured(state: &AppState) -> bool {
-    let Ok(settings) = state.settings.lock().map(|g| g.clone()) else {
+    let Ok(settings) = state.snapshot().map(|s| s.settings.clone()) else {
         return false;
     };
     let Ok(secrets) = state.effective_secrets_snapshot() else {
@@ -68,7 +68,7 @@ pub async fn list_splunk_es_users_inner(
     state: &AppState,
     refresh: Option<bool>,
 ) -> Result<Vec<SplunkEsUser>, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     if !is_connector_enabled("splunk", &settings, &secrets) {
         return Ok(Vec::new());
@@ -97,8 +97,10 @@ pub async fn list_splunk_es_users_inner(
 pub async fn list_splunk_es_users(
     state: State<'_, AppState>,
     refresh: Option<bool>,
-) -> Result<Vec<SplunkEsUser>, String> {
-    list_splunk_es_users_inner(&state, refresh).await
+) -> Result<Vec<SplunkEsUser>, crate::ipc_error::IpcError> {
+    list_splunk_es_users_inner(&state, refresh)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn assign_alert_to_self_inner(
@@ -130,7 +132,7 @@ pub async fn assign_alert_to_self_inner(
         .map_err(|e| e.to_string())?
         .unwrap_or(item);
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &identity.analyst_id,
@@ -143,7 +145,10 @@ pub async fn assign_alert_to_self_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("queue_updated", "queue", &fresh.id, "default");
@@ -196,7 +201,11 @@ mod tests {
     async fn resolve_self_owner_enforces_priority_fail_closed_and_injection_guard() {
         let dir = TempDirGuard::new("splunk_owner_resolve");
         let state = AppState::new_for_test(dir.0.clone()).await;
-        state.preferences.lock().unwrap().manual_analyst_id = Some("local.analyst".into());
+        state
+            .update_snapshot(|snap| {
+                snap.preferences.manual_analyst_id = Some("local.analyst".into());
+            })
+            .unwrap();
 
         // Splunk ES with neither splunk_es_user nor splunk_username MUST fail closed.
         let err = resolve_self_owner_for_alert(&state, &AlertSource::SplunkEs).unwrap_err();
@@ -204,30 +213,37 @@ mod tests {
 
         // Explicit "unassigned" also fails closed.
         state
-            .settings
-            .lock()
-            .unwrap()
-            .custom_fields
-            .insert("splunk_es_user".into(), "unassigned".into());
+            .update_snapshot(|snap| {
+                snap.settings
+                    .custom_fields
+                    .insert("splunk_es_user".into(), "unassigned".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_self_owner_for_alert(&state, &AlertSource::SplunkEs).unwrap_err(),
             SPLUNK_OWNER_REQUIRED_ERR
         );
 
         // Control-character / newline injection fails closed immediately.
-        state.settings.lock().unwrap().custom_fields.insert(
-            "splunk_es_user".into(),
-            "daniel.brooks\r\nnewOwner=evil".into(),
-        );
+        state
+            .update_snapshot(|snap| {
+                snap.settings.custom_fields.insert(
+                    "splunk_es_user".into(),
+                    "daniel.brooks\r\nnewOwner=evil".into(),
+                );
+            })
+            .unwrap();
         assert!(resolve_self_owner_for_alert(&state, &AlertSource::SplunkEs).is_err());
 
         // Falls back to splunk_username when splunk_es_user is cleared.
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.custom_fields.remove("splunk_es_user");
-            s.custom_fields
-                .insert("splunk_username".into(), "svc.analyst".into());
-        }
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.custom_fields.remove("splunk_es_user");
+                s.custom_fields
+                    .insert("splunk_username".into(), "svc.analyst".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_self_owner_for_alert(&state, &AlertSource::SplunkEs).unwrap(),
             "svc.analyst"
@@ -235,11 +251,12 @@ mod tests {
 
         // Priority 1: splunk_es_user overrides splunk_username.
         state
-            .settings
-            .lock()
-            .unwrap()
-            .custom_fields
-            .insert("splunk_es_user".into(), "daniel.brooks".into());
+            .update_snapshot(|snap| {
+                snap.settings
+                    .custom_fields
+                    .insert("splunk_es_user".into(), "daniel.brooks".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_self_owner_for_alert(&state, &AlertSource::SplunkEs).unwrap(),
             "daniel.brooks"
@@ -251,11 +268,12 @@ mod tests {
             "local.analyst"
         );
         state
-            .settings
-            .lock()
-            .unwrap()
-            .custom_fields
-            .insert("rf_user_account".into(), "rf.analyst@example.com".into());
+            .update_snapshot(|snap| {
+                snap.settings
+                    .custom_fields
+                    .insert("rf_user_account".into(), "rf.analyst@example.com".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_self_owner_for_alert(&state, &AlertSource::RecordedFuture).unwrap(),
             "rf.analyst@example.com"
@@ -273,14 +291,15 @@ mod tests {
             .unwrap()
             .is_empty());
 
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.splunk_base_url = "https://splunk.example.com:8089".into();
-            state.secrets.lock().unwrap().insert(
-                "splunk_token".into(),
-                zeroize::Zeroizing::new("demo-tok".into()),
-            );
-        }
+        state
+            .update_snapshot(|snap| {
+                snap.settings.splunk_base_url = "https://splunk.example.com:8089".into();
+                snap.secrets.insert(
+                    "splunk_token".into(),
+                    zeroize::Zeroizing::new("demo-tok".into()),
+                );
+            })
+            .unwrap();
         state.set_cached_es_users(
             "https://splunk.example.com:8089",
             "",
@@ -307,7 +326,11 @@ mod tests {
     async fn assign_and_closeout_enforce_owner_and_persist_assignee() {
         let dir = TempDirGuard::new("splunk_assign_close");
         let state = AppState::new_for_test(dir.0.clone()).await;
-        state.preferences.lock().unwrap().manual_analyst_id = Some("local.analyst".into());
+        state
+            .update_snapshot(|snap| {
+                snap.preferences.manual_analyst_id = Some("local.analyst".into());
+            })
+            .unwrap();
 
         let a1 = sample_splunk_alert("splunk_evt_1", "evt-1@@notable@@1");
         let a2 = sample_splunk_alert("splunk_evt_2", "evt-2@@notable@@2");
@@ -333,14 +356,15 @@ mod tests {
         );
 
         // 2. Closing a Splunk ES alert when Splunk IS configured without owner MUST fail closed!
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.splunk_base_url = "https://splunk.example.com:8089".into();
-            state.secrets.lock().unwrap().insert(
-                "splunk_token".into(),
-                zeroize::Zeroizing::new("demo-tok".into()),
-            );
-        }
+        state
+            .update_snapshot(|snap| {
+                snap.settings.splunk_base_url = "https://splunk.example.com:8089".into();
+                snap.secrets.insert(
+                    "splunk_token".into(),
+                    zeroize::Zeroizing::new("demo-tok".into()),
+                );
+            })
+            .unwrap();
         let close_err = execute_provider_action_inner(
             &state,
             a1.id.clone(),
@@ -367,12 +391,14 @@ mod tests {
         assert_eq!(missing_owner_err, SPLUNK_OWNER_REQUIRED_ERR);
 
         // 3. Configure Splunk ES User Profile (offline mode without network host so unit tests stay pure)
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.splunk_base_url.clear();
-            s.custom_fields
-                .insert("splunk_es_user".into(), "daniel.brooks".into());
-        }
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.splunk_base_url.clear();
+                s.custom_fields
+                    .insert("splunk_es_user".into(), "daniel.brooks".into());
+            })
+            .unwrap();
 
         // Assign to self persists splunk_es_user & writes redacted audit log `alert_assigned`.
         let assigned = assign_alert_to_self_inner(&state, a1.id.clone())

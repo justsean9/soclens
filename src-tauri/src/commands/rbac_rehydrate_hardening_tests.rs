@@ -37,7 +37,11 @@ async fn non_admin_rehydrate_settings_blocks_profile_switch_and_preserves_state(
             ("https_proxy".into(), "https://attacker.example:8443".into()),
         ]),
     );
-    state.settings.lock().unwrap().splunk_base_url = "https://corp-splunk.example".into();
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = "https://corp-splunk.example".into();
+        })
+        .unwrap();
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     let err = rehydrate_settings_inner(&state, Some("attacker_profile".into()))
@@ -49,7 +53,8 @@ async fn non_admin_rehydrate_settings_blocks_profile_switch_and_preserves_state(
         state.settings_store.lock().unwrap().active_profile,
         "default"
     );
-    let s = state.settings.lock().unwrap();
+    let _snap_s = state.snapshot().unwrap();
+    let s = &_snap_s.settings;
     assert!(s.s1_verify_ssl);
     assert!(!s.custom_fields.contains_key("https_proxy"));
 }
@@ -102,15 +107,20 @@ async fn non_admin_cannot_use_db_admin_pam_token_as_confused_deputy_or_leak_secr
             "pam-s1-tok".into(),
         )]))
         .unwrap();
-    state.secrets.lock().unwrap().insert(
-        "s1_token".into(),
-        zeroize::Zeroizing::new("pam-s1-tok".into()),
-    );
     state
-        .secret_sources
-        .lock()
-        .unwrap()
-        .insert("s1_api_token".into(), "pam".into());
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "s1_token".into(),
+                zeroize::Zeroizing::new("pam-s1-tok".into()),
+            );
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secret_sources
+                .insert("s1_api_token".into(), "pam".into());
+        })
+        .unwrap();
 
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
@@ -134,10 +144,10 @@ async fn non_admin_cannot_use_db_admin_pam_token_as_confused_deputy_or_leak_secr
     // 2. Saving a local vault secret via `save_settings_inner` must NEVER copy `db_admin`
     //    (`splunk_token`, `vault_token`) or aliased PAM tokens (`s1_token`) into `vault.enc.json`.
     let pass = "explicit-round6-vault-passphrase-1234";
-    let settings = state.settings.lock().unwrap().clone();
-    let policy = state.policy.lock().unwrap().clone();
-    let prefs = state.preferences.lock().unwrap().clone();
-    let branding = state.branding.lock().unwrap().clone();
+    let settings = state.snapshot().unwrap().settings.clone();
+    let policy = state.snapshot().unwrap().policy.clone();
+    let prefs = state.snapshot().unwrap().preferences.clone();
+    let branding = state.snapshot().unwrap().branding.clone();
     save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -175,10 +185,14 @@ async fn sensitive_non_secret_db_settings_masked_in_bootstrap_structured_kv_and_
     let dir = TempDirGuard::new("sens_mask_oracle");
     let state = AppState::new_for_test(dir.0.clone()).await;
 
-    state.settings.lock().unwrap().custom_fields.insert(
-        "custom_internal_webhook_header".into(),
-        "Bearer secret-header-xyz".into(),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.settings.custom_fields.insert(
+                "custom_internal_webhook_header".into(),
+                "Bearer secret-header-xyz".into(),
+            );
+        })
+        .unwrap();
 
     for (k, v, cat) in [
         ("https_proxy", "https://u:p@proxy.example:8443", "network"),
@@ -264,8 +278,8 @@ async fn sensitive_non_secret_db_settings_masked_in_bootstrap_structured_kv_and_
     ] {
         let mut settings = bs.settings.clone();
         settings.custom_fields.insert(field.into(), guess.into());
-        let policy = state.policy.lock().unwrap().clone();
-        let branding = state.branding.lock().unwrap().clone();
+        let policy = state.snapshot().unwrap().policy.clone();
+        let branding = state.snapshot().unwrap().branding.clone();
         let err = save_settings_inner(
             &state,
             SaveSettingsPayload {
@@ -286,8 +300,8 @@ async fn sensitive_non_secret_db_settings_masked_in_bootstrap_structured_kv_and_
     }
 
     // 4. Masked roundtrip succeeds and preserves real runtime values intact.
-    let policy = state.policy.lock().unwrap().clone();
-    let branding = state.branding.lock().unwrap().clone();
+    let policy = state.snapshot().unwrap().policy.clone();
+    let branding = state.snapshot().unwrap().branding.clone();
     let after_bs = save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -303,14 +317,14 @@ async fn sensitive_non_secret_db_settings_masked_in_bootstrap_structured_kv_and_
     .unwrap();
     assert_eq!(after_bs.settings.splunk_ca_bundle, "********");
     assert_eq!(
-        state.settings.lock().unwrap().splunk_ca_bundle,
+        state.snapshot().unwrap().settings.splunk_ca_bundle,
         "/etc/ssl/corp-secret-ca.pem"
     );
     assert_eq!(
         state
-            .settings
-            .lock()
+            .snapshot()
             .unwrap()
+            .settings
             .custom_fields
             .get("custom_internal_webhook_header")
             .map(String::as_str),
@@ -349,10 +363,10 @@ async fn locked_ca_bundle_blocks_grafana_ca_bundle_shadow_bypass() {
 
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
-    let mut s = state.settings.lock().unwrap().clone();
-    let policy = state.policy.lock().unwrap().clone();
-    let prefs = state.preferences.lock().unwrap().clone();
-    let branding = state.branding.lock().unwrap().clone();
+    let mut s = state.snapshot().unwrap().settings.clone();
+    let policy = state.snapshot().unwrap().policy.clone();
+    let prefs = state.snapshot().unwrap().preferences.clone();
+    let branding = state.snapshot().unwrap().branding.clone();
     s.custom_fields
         .insert("grafana_ca_bundle".into(), "/tmp/rogue-graf-ca.pem".into());
     let save_err = save_settings_inner(

@@ -986,3 +986,26 @@ export interface KnowledgeViewProps {
   onPivotToOsint?: (indicator: string) => void;
   onUseInThreatHunt?: (lessonText: string) => Promise<void>;
 }
+
+export type IpcErrorCode =
+  | "validation"
+  | "permission_denied"
+  | "not_found"
+  | "conflict"
+  | "upstream"
+  | "internal";
+
+export interface IpcError {
+  code: IpcErrorCode;
+  message: string;
+}
+
+export type ChatStreamEvent =
+  | { type: "thinking"; data: string }
+  | { type: "token"; data: string }
+  | { type: "tool_trace"; data: ToolTrace }
+  | { type: "matched_finding"; data: string }
+  | { type: "sigma_card"; data: SigmaEmbedCard }
+  | { type: "done"; data: ChatMessage }
+  | { type: "error"; data: IpcError };
+

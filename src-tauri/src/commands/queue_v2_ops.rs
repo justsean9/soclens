@@ -103,7 +103,7 @@ pub(crate) async fn append_audit(
     status: &str,
     detail: &str,
 ) {
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &ForensicAuditLog {
             id: format!("aud_{}", Uuid::new_v4().simple()),
@@ -115,7 +115,10 @@ pub(crate) async fn append_audit(
             created_at: Utc::now(),
         },
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 }
 
 pub(crate) async fn load_custom_providers(pool: &DbPool) -> Vec<CustomProviderConfig> {
@@ -313,7 +316,7 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
     self_owner: Option<&str>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> (bool, String) {
-    let Ok(settings) = state.settings.lock().map(|g| g.clone()) else {
+    let Ok(settings) = state.snapshot().map(|s| s.settings.clone()) else {
         return (false, "Saved locally (settings lock unavailable).".into());
     };
     let Ok(secrets) = state.effective_secrets_snapshot() else {

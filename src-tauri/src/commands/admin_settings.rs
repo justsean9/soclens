@@ -50,8 +50,10 @@ pub async fn list_admin_controlled_settings_inner(
 pub async fn list_admin_controlled_settings(
     state: State<'_, AppState>,
     profile: Option<String>,
-) -> Result<Vec<AdminControlledSettingItem>, String> {
-    list_admin_controlled_settings_inner(&state, profile).await
+) -> Result<Vec<AdminControlledSettingItem>, crate::ipc_error::IpcError> {
+    list_admin_controlled_settings_inner(&state, profile)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,7 +107,7 @@ pub async fn upsert_admin_controlled_setting_inner(
     } else {
         state.try_remove_pam_secret_key(&clean_key)?;
     }
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -119,7 +121,10 @@ pub async fn upsert_admin_controlled_setting_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("settings_updated", "settings", &target_profile, "default");
@@ -136,7 +141,7 @@ pub async fn upsert_admin_controlled_setting(
     category: Option<String>,
     is_sensitive: Option<bool>,
     locked_for_analysts: Option<bool>,
-) -> Result<Vec<AdminControlledSettingItem>, String> {
+) -> Result<Vec<AdminControlledSettingItem>, crate::ipc_error::IpcError> {
     upsert_admin_controlled_setting_inner(
         &state,
         profile,
@@ -147,6 +152,7 @@ pub async fn upsert_admin_controlled_setting(
         locked_for_analysts,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_admin_controlled_setting_inner(
@@ -196,11 +202,8 @@ pub async fn delete_admin_controlled_setting_inner(
         )
         .await?;
         let still_has_pam_ref = {
-            let rows = state
-                .db_admin_rows
-                .lock()
-                .map_err(|_| "Admin settings state unavailable.".to_string())?;
-            rows.iter().any(|r| {
+            let snap = state.snapshot()?;
+            snap.db_admin_rows.iter().any(|r| {
                 r.key.trim().eq_ignore_ascii_case(&clean_key)
                     && is_pam_reference(r.value_text.trim())
             })
@@ -212,7 +215,7 @@ pub async fn delete_admin_controlled_setting_inner(
     } else {
         state.try_remove_pam_secret_key(&clean_key)?;
     }
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -222,7 +225,10 @@ pub async fn delete_admin_controlled_setting_inner(
             &format!("Deleted admin setting from profile `{target_profile}`"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("settings_updated", "settings", &target_profile, "default");
@@ -237,8 +243,10 @@ pub async fn delete_admin_controlled_setting(
     state: State<'_, AppState>,
     profile: Option<String>,
     key: String,
-) -> Result<Vec<AdminControlledSettingItem>, String> {
-    delete_admin_controlled_setting_inner(&state, profile, key).await
+) -> Result<Vec<AdminControlledSettingItem>, crate::ipc_error::IpcError> {
+    delete_admin_controlled_setting_inner(&state, profile, key)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn rehydrate_settings_inner(
@@ -263,7 +271,7 @@ pub async fn rehydrate_settings_inner(
     let requested = profile.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(req) = requested {
         if req != prev_active_profile && !is_admin {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -273,7 +281,10 @@ pub async fn rehydrate_settings_inner(
                     &format!("Non-admin attempted cross-profile rehydrate to `{req}`"),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(
                 "Permission denied: administrator role is required to rehydrate another profile."
                     .into(),
@@ -293,7 +304,7 @@ pub async fn rehydrate_settings_inner(
         None
     };
 
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let admin_key = state.admin_key_clone();
     let (reloaded_store, target_profile, target_db_rows) = if let Some((mut reloaded, summary)) =
         loaded_file
@@ -456,7 +467,7 @@ pub async fn rehydrate_settings_inner(
     )
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -468,7 +479,10 @@ pub async fn rehydrate_settings_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     get_bootstrap_state_inner(state).await
 }
 
@@ -476,6 +490,8 @@ pub async fn rehydrate_settings_inner(
 pub async fn rehydrate_settings(
     state: State<'_, AppState>,
     profile: Option<String>,
-) -> Result<BootstrapState, String> {
-    rehydrate_settings_inner(&state, profile).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    rehydrate_settings_inner(&state, profile)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

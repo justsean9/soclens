@@ -83,7 +83,7 @@ fn resolve_secret_source(
 pub fn list_grafana_instances_inner(
     state: &AppState,
 ) -> Result<Vec<GrafanaInstanceSummary>, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
     let mut out = Vec::new();
@@ -243,12 +243,10 @@ pub async fn save_grafana_instances_inner(
         );
         (active_name, active_map, existing)
     };
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows.clone();
-    }
+    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
@@ -553,7 +551,7 @@ pub async fn save_grafana_instances_inner(
     )
     .await?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -568,7 +566,10 @@ pub async fn save_grafana_instances_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     get_bootstrap_state_inner(state).await
 }

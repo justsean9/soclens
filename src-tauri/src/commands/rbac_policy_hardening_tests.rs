@@ -111,10 +111,10 @@ async fn decoy_keys_placeholder_masks_and_privileged_secrets_blocked_in_import_a
     .contains("Permission denied"));
 
     // 3. Decoy keys, literal `"********"`, and privileged `payload.secrets` in `save_settings` MUST be denied.
-    let base_settings = state.settings.lock().unwrap().clone();
-    let base_policy = state.policy.lock().unwrap().clone();
-    let base_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_settings = state.snapshot().unwrap().settings.clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let base_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
 
     let mut decoy_cf = base_settings.clone();
     decoy_cf
@@ -186,14 +186,16 @@ async fn locked_analyst_id_secret_oracle_and_locked_empty_non_secret_scrubbing_e
     }
 
     // Seed pre-existing stale non-secret runtime settings before admin locks them empty.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields.insert(
-            "https_proxy".into(),
-            "https://stale-proxy.example:8080".into(),
-        );
-        s.splunk_base_url = "https://stale-splunk.example:8089".into();
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields.insert(
+                "https_proxy".into(),
+                "https://stale-proxy.example:8080".into(),
+            );
+            s.splunk_base_url = "https://stale-splunk.example:8089".into();
+        })
+        .unwrap();
 
     // 1. Lock `https_proxy` empty, `splunk_password` to a decryptable secret, and `soclens_analyst_id` to "junior_analyst".
     upsert_admin_controlled_setting_inner(
@@ -232,27 +234,29 @@ async fn locked_analyst_id_secret_oracle_and_locked_empty_non_secret_scrubbing_e
 
     // Locked-empty `https_proxy` MUST scrub stale runtime `custom_fields["https_proxy"]`.
     assert!(!state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .contains_key("https_proxy"));
 
     // Also verify scrubbing when eff.values is completely empty (only a locked-empty row exists in DB).
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields.insert(
-            "https_proxy".into(),
-            "https://stale-again.example:8080".into(),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields.insert(
+                "https_proxy".into(),
+                "https://stale-again.example:8080".into(),
+            );
+        })
+        .unwrap();
     rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
         .await
         .unwrap();
     assert!(!state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .contains_key("https_proxy"));
 
@@ -260,10 +264,10 @@ async fn locked_analyst_id_secret_oracle_and_locked_empty_non_secret_scrubbing_e
     assert!(!is_caller_admin(&state).unwrap());
 
     // 2. Non-admin MUST NOT clear locked `soclens_analyst_id` via `save_settings` to escalate back to OS-owner admin.
-    let base_settings = state.settings.lock().unwrap().clone();
-    let base_policy = state.policy.lock().unwrap().clone();
-    let mut escalated_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_settings = state.snapshot().unwrap().settings.clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let mut escalated_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
     escalated_prefs.manual_analyst_id = None;
     assert!(save_settings_inner(
         &state,
@@ -287,7 +291,7 @@ async fn locked_analyst_id_secret_oracle_and_locked_empty_non_secret_scrubbing_e
         " HTTPS_PROXY ".into(),
         "https://attacker-proxy.example:8080".into(),
     );
-    let cur_prefs = state.preferences.lock().unwrap().clone();
+    let cur_prefs = state.snapshot().unwrap().preferences.clone();
     assert!(save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -363,13 +367,15 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
             HashMap::from([("auto_slack_learning_enabled".into(), "true".into())]),
         );
     }
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields
-            .insert("splunk_es_tenant_field".into(), "customer_code".into());
-        s.custom_fields
-            .insert("ca_bundle".into(), "/tmp/stale-ca.pem".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields
+                .insert("splunk_es_tenant_field".into(), "customer_code".into());
+            s.custom_fields
+                .insert("ca_bundle".into(), "/tmp/stale-ca.pem".into());
+        })
+        .unwrap();
     state
         .apply_pam_secrets_in_memory(HashMap::from([("splunk_token".into(), "pam-tok".into())]))
         .unwrap();
@@ -422,9 +428,9 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
 
     // 6. Stale custom_fields["ca_bundle"] and locked-empty PAM secret must be scrubbed.
     assert!(!state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .contains_key("ca_bundle"));
     assert!(!state
@@ -434,11 +440,12 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
 
     // Also verify non-empty locked ca_bundle scrubs stale custom_fields["ca_bundle"].
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("ca_bundle".into(), "/tmp/stale-ca.pem".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("ca_bundle".into(), "/tmp/stale-ca.pem".into());
+        })
+        .unwrap();
     upsert_admin_controlled_setting_inner(
         &state,
         Some("default".into()),
@@ -451,13 +458,13 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
     .await
     .unwrap();
     assert!(!state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .contains_key("ca_bundle"));
     assert_eq!(
-        state.settings.lock().unwrap().splunk_ca_bundle,
+        state.snapshot().unwrap().settings.splunk_ca_bundle,
         "/etc/ssl/corp-ca.pem"
     );
 
@@ -504,10 +511,10 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
     }
 
     // 2 & 4. Non-canonical key substitution in save_settings & uppercase locked SECRET_PROVIDER blocked.
-    let base_settings = state.settings.lock().unwrap().clone();
-    let base_policy = state.policy.lock().unwrap().clone();
-    let base_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_settings = state.snapshot().unwrap().settings.clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let base_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
 
     let mut proxy_sub = base_settings.clone();
     proxy_sub.custom_fields.remove("https_proxy");

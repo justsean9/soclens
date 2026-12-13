@@ -18,7 +18,7 @@ pub async fn list_slack_channels_with_transport(
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<SlackChannelListResult, String> {
     let _ = resolve_verified_identity(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_slack_connector(&settings, &secrets);
     if !conn.config.has_bot_token() || !connector_not_disabled(&settings, "slack_enabled") {
@@ -110,7 +110,7 @@ pub async fn slack_escalate_or_war_room_with_transport(
         .map(|t| redact_secrets(t.trim()))
         .unwrap_or_default();
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_slack_connector(&settings, &secrets);
     let enabled = connector_not_disabled(&settings, "slack_enabled");

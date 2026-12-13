@@ -178,9 +178,9 @@ pub(crate) async fn record_sync_batch(
 pub async fn sync_connectors_detailed_inner(
     state: &AppState,
 ) -> Result<ConnectorSyncReport, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
-    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
+    let policy = state.snapshot()?.policy.clone();
     let tenant_fields = collect_tenant_fields(&settings, &policy.env_tenant_fields);
     let primary_tf = tenant_fields
         .first()
@@ -429,7 +429,8 @@ pub async fn sync_connectors_detailed_inner(
     .await;
 
     let http_cfg = build_http_client_config(&settings, 20);
-    for cfg in load_custom_providers(pool).await {
+    let mut custom_set = tokio::task::JoinSet::new();
+    for (idx, cfg) in load_custom_providers(pool).await.into_iter().enumerate() {
         if cfg.poll_url.trim().is_empty() {
             continue;
         }
@@ -456,12 +457,25 @@ pub async fn sync_connectors_detailed_inner(
                 continue;
             }
         };
-        let res = poll_custom_http_provider(&cfg, sec.as_deref(), &http_cfg).await;
+        let hc = http_cfg.clone();
+        custom_set.spawn(async move {
+            let res = poll_custom_http_provider(&cfg, sec.as_deref(), &hc).await;
+            (idx, cfg.id, res)
+        });
+    }
+    let mut custom_results = Vec::with_capacity(custom_set.len());
+    while let Some(joined) = custom_set.join_next().await {
+        if let Ok(item) = joined {
+            custom_results.push(item);
+        }
+    }
+    custom_results.sort_by_key(|(idx, _, _)| *idx);
+    for (_, cfg_id, res) in custom_results {
         record_sync_batch(
             pool,
-            &cfg.id,
+            &cfg_id,
             Some("tenant"),
-            Some(&cfg.id),
+            Some(&cfg_id),
             res,
             &mut total_synced,
             &mut discovered_set,
@@ -498,7 +512,7 @@ pub async fn sync_connectors_detailed<R: tauri::Runtime>(
     state: State<'_, AppState>,
 ) -> Result<ConnectorSyncReport, String> {
     let report = sync_connectors_detailed_inner(&state).await?;
-    let prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
+    let prefs = state.snapshot()?.preferences.clone();
     if report.total_synced > 0 && prefs.desktop_notifications {
         let _ = app
             .notification()
@@ -559,11 +573,11 @@ pub async fn test_connector_health_mode_inner(
     live: bool,
 ) -> Result<Vec<serde_json::Value>, String> {
     let is_admin = crate::commands::rbac::is_caller_admin(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
     let db_ctrl_count = if is_admin {
-        state.db_admin_rows.lock().map(|g| g.len()).unwrap_or(0)
+        state.snapshot().map(|s| s.db_admin_rows.len()).unwrap_or(0)
     } else {
         0
     };
@@ -864,8 +878,8 @@ pub async fn test_connector_health_mode_inner(
 #[tauri::command]
 pub async fn list_discovered_tenants(
     state: State<'_, AppState>,
-) -> Result<Vec<DiscoveredTenant>, String> {
+) -> Result<Vec<DiscoveredTenant>, crate::ipc_error::IpcError> {
     knowledge_repo::list_discovered_tenants(&state.storage.pool)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }

@@ -202,7 +202,13 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
       const results = await soclensApi.bulkCloseoutAlerts(args);
       const list = Array.isArray(results) ? results : [];
       await onRefreshBootstrap?.();
-      onStatus?.(`Closed ${list.length || args.alertIds.length} alert(s).`);
+      const failed = list.filter((r) => r?.alert?.status === "error" || r?.alert?.status === "not_found").length;
+      const closed = list.length - failed;
+      onStatus?.(
+        failed > 0
+          ? `Closed ${closed} alert(s); ${failed} failed.`
+          : `Closed ${closed || args.alertIds.length} alert(s).`,
+      );
       return list;
     } catch (err) {
       onStatus?.(`Bulk closeout failed: ${String(err)}`);

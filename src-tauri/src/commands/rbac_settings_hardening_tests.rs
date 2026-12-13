@@ -40,7 +40,7 @@ async fn high2_non_admin_cannot_erase_privileged_keys_via_structured_settings_or
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
 
     // Admin saves privileged containment settings via `save_settings_inner`.
-    let mut admin_settings = state.settings.lock().unwrap().clone();
+    let mut admin_settings = state.snapshot().unwrap().settings.clone();
     admin_settings
         .custom_fields
         .insert("Protected_Blocklist_Cidrs".into(), "1.1.1.0/24".into());
@@ -55,9 +55,9 @@ async fn high2_non_admin_cannot_erase_privileged_keys_via_structured_settings_or
         "firewall-drop,host-deny".into(),
     );
 
-    let base_policy = state.policy.lock().unwrap().clone();
-    let base_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let base_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
     save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -106,7 +106,8 @@ async fn high2_non_admin_cannot_erase_privileged_keys_via_structured_settings_or
     .await
     .unwrap();
     {
-        let s = state.settings.lock().unwrap();
+        let _snap_s = state.snapshot().unwrap();
+        let s = &_snap_s.settings;
         assert_eq!(
             s.custom_fields
                 .get("protected_blocklist_cidrs")
@@ -201,7 +202,7 @@ async fn high2_non_admin_cannot_erase_privileged_keys_via_structured_settings_or
     .unwrap_err();
     assert!(dup_err.contains("conflicting duplicate"));
 
-    let mut dup_settings = state.settings.lock().unwrap().clone();
+    let mut dup_settings = state.snapshot().unwrap().settings.clone();
     dup_settings
         .custom_fields
         .insert("Protected_Blocklist_Cidrs".into(), String::new());
@@ -244,9 +245,9 @@ async fn high2_non_admin_cannot_erase_privileged_keys_via_structured_settings_or
     );
     assert_eq!(
         state
-            .settings
-            .lock()
+            .snapshot()
             .unwrap()
+            .settings
             .custom_fields
             .get("protected_blocklist_cidrs")
             .map(String::as_str),
@@ -310,10 +311,10 @@ async fn low2_is_caller_admin_fails_closed_on_poisoned_db_admin_rows_mutex() {
     // Sanity: before poisoning, local SQLite OS owner is admin.
     assert!(is_caller_admin(&state).unwrap());
 
-    // Poison `state.db_admin_rows` mutex from a panicking thread.
-    let rows_arc = Arc::clone(&state.db_admin_rows);
+    // Poison `state.runtime_snapshot` lock from a panicking thread.
+    let rows_arc = Arc::clone(&state.runtime_snapshot);
     let handle = std::thread::spawn(move || {
-        let _guard = rows_arc.lock().unwrap();
+        let _guard = rows_arc.write().unwrap();
         panic!("intentional mutex poison for fail-closed RBAC test");
     });
     assert!(handle.join().is_err());
@@ -330,12 +331,24 @@ async fn low1_servicenow_escalate_rejects_missing_alert_before_upstream_post() {
     let dir = TempDirGuard::new("low1_missing_alert");
     let state = AppState::new_for_test(dir.0.clone()).await;
     let (settings, secrets, _) = hydrate_top25();
-    *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets
-        .into_iter()
-        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
-        .collect();
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.snow".into());
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets = secrets
+                .into_iter()
+                .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+                .collect();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.snow".into());
+        })
+        .unwrap();
 
     let mock = MockJsonTransport::new();
     mock.enqueue(
@@ -420,21 +433,22 @@ async fn adversarial_remediation_fail_closed_policy_load_secret_stripping_and_de
         .or_default()
         .insert("protected_blocklist_cidrs".into(), "203.0.113.0/24".into());
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("db_password".into(), "real-db-pw-canary".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("db_password".into(), "real-db-pw-canary".into());
+        })
+        .unwrap();
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     let bs_clean = get_bootstrap_state_inner(&state).await.unwrap();
     assert!(!bs_clean.settings.custom_fields.contains_key("db_password"));
 
     let make_payload = || SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -450,9 +464,9 @@ async fn adversarial_remediation_fail_closed_policy_load_secret_stripping_and_de
         .unwrap_err()
         .contains("Permission denied"));
     assert!(state
-        .db_admin_rows
-        .lock()
+        .snapshot()
         .unwrap()
+        .db_admin_rows
         .iter()
         .any(|r| r.key == "https_proxy" && r.locked_for_analysts));
 
@@ -538,5 +552,5 @@ async fn adversarial_remediation_fail_closed_policy_load_secret_stripping_and_de
         .await
         .unwrap_err()
         .contains("policy state unavailable"));
-    assert!(!state.db_admin_rows.lock().unwrap().is_empty());
+    assert!(!state.snapshot().unwrap().db_admin_rows.is_empty());
 }

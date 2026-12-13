@@ -131,7 +131,7 @@ pub struct ServiceNowEscalateAndCloseResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SnowEscalateAndCloseInput {
     pub alert_id: String,
     pub table: String,

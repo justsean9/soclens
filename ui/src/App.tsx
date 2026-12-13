@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppModals } from "./components/shell/AppModals";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
+import { ChatSyncProvider } from "./contexts/ChatSyncContext";
+import { QueueProvider } from "./contexts/QueueContext";
+import { ShellProvider } from "./contexts/ShellContext";
 import { useAppChannelActions } from "./hooks/useAppChannelActions";
 import { useAppKeyboardShortcuts } from "./hooks/useAppKeyboardShortcuts";
 import { useAvailableTools } from "./hooks/useAvailableTools";
+import { useChatMessaging } from "./hooks/useChatMessaging";
 import { useDisplayPrefs } from "./hooks/useDisplayPrefs";
 import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
-import { getInitialShellUiState, resolveInitialView, useE2eCaptureDataset, useShellUiSync } from "./hooks/useShellUiSync";
-import { ipcListen, soclensApi } from "./ipc/client";
+import {
+  getInitialShellUiState,
+  resolveInitialView,
+  useE2eCaptureDataset,
+  useShellUiSync,
+} from "./hooks/useShellUiSync";
+import { useWorkspaceSyncEvents } from "./hooks/useWorkspaceSyncEvents";
+import { formatIpcError, soclensApi } from "./ipc/client";
 import {
   resolveNavigationForRole,
   type NavigationTarget,
@@ -26,25 +36,43 @@ import type {
   AlertTriageThread,
   AppPreferences,
   BootstrapState,
-  ChatMessage,
   ChatSendOptions,
   ChatSkillDefinition,
   FocusedQueueContext,
-  LiveChatState,
   PendingTileTarget,
   Persona,
   ViewId,
-  WorkspaceSyncEvent,
 } from "./types";
-import { ForensicLogsView } from "./views/ForensicLogsView";
-import { FreeChatView } from "./views/FreeChatView";
-import { KnowledgeView } from "./views/KnowledgeView";
-import { QueueCloseoutView } from "./views/QueueCloseoutView";
-import { SettingsView } from "./views/SettingsView";
-import { ToolsView } from "./views/ToolsView";
+
+const FreeChatView = lazy(() =>
+  import("./views/FreeChatView").then((m) => ({ default: m.FreeChatView })),
+);
+const QueueCloseoutView = lazy(() =>
+  import("./views/QueueCloseoutView").then((m) => ({ default: m.QueueCloseoutView })),
+);
+const SettingsView = lazy(() =>
+  import("./views/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+const ToolsView = lazy(() =>
+  import("./views/ToolsView").then((m) => ({ default: m.ToolsView })),
+);
+const ForensicLogsView = lazy(() =>
+  import("./views/ForensicLogsView").then((m) => ({ default: m.ForensicLogsView })),
+);
+const KnowledgeView = lazy(() =>
+  import("./views/KnowledgeView").then((m) => ({ default: m.KnowledgeView })),
+);
 
 function isErrorBannerMessage(msg: string): boolean {
   return /^(failed|error|could not|invalid|cannot)\b/i.test(msg.trim()) || /\b(failed|error):/i.test(msg);
+}
+
+function ViewLoadingFallback() {
+  return (
+    <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
+      Loading view...
+    </div>
+  );
 }
 
 export function App() {
@@ -93,12 +121,9 @@ export function App() {
   const [logsRunFilter, setLogsRunFilter] = useState<string | undefined>(undefined);
 
   const [activeChannelId, setActiveChannelId] = useState(() => getInitialShellUiState().activeChannelId);
-  const [freeMessages, setFreeMessages] = useState<ChatMessage[]>([]);
-  const [freeLiveStates, setFreeLiveStates] = useState<LiveChatState[]>([]);
   const [syncRevision, setSyncRevision] = useState(0);
   const [toolConfigRevision, setToolConfigRevision] = useState(0);
   const [pendingTileTarget, setPendingTileTarget] = useState<PendingTileTarget | null>(null);
-  const [chatErrors, setChatErrors] = useState<Record<string, string>>({});
 
   const [selectedAlert, setSelectedAlert] = useState<AlertQueueItem | null>(null);
   const [alertThreads, setAlertThreads] = useState<AlertTriageThread[]>([]);
@@ -109,9 +134,8 @@ export function App() {
   const bootstrapAppliedRef = useRef(false);
   const restoredAlertIdRef = useRef<string | null>(getInitialShellUiState().selectedAlertId);
   const [focusedQueueContext, setFocusedQueueContext] = useState<FocusedQueueContext | null>(null);
-  const [queueMessages, setQueueMessages] = useState<ChatMessage[]>([]);
-  const [queueLiveStates, setQueueLiveStates] = useState<LiveChatState[]>([]);
 
+  const mountedRef = useRef(true);
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
   const activeChannelRef = useRef(activeChannelId);
@@ -123,6 +147,7 @@ export function App() {
   selectedAlertIdRef.current = selectedAlert?.id ?? "";
   const activeQueueThreadRef = useRef(activeQueueThreadId);
   activeQueueThreadRef.current = activeQueueThreadId;
+  const alertThreadsSeqRef = useRef(0);
   const isAdminRef = useRef(false);
   isAdminRef.current = bootstrap?.is_admin === true;
   const startupSyncTriggeredRef = useRef(false);
@@ -178,7 +203,7 @@ export function App() {
       applyBootstrap(state);
       void loadPendingKnowledge();
     } catch (err) {
-      setBootstrapError(String(err));
+      setBootstrapError(formatIpcError(err));
     }
   }, [applyBootstrap, loadPendingKnowledge]);
 
@@ -208,19 +233,15 @@ export function App() {
       const detailed = await soclensApi.syncConnectorsDetailed();
       if (detailed && typeof detailed === "object" && "total_synced" in detailed) {
         const { summary, hasErrors } = formatSyncReportSummary(detailed);
-        if (detailed.total_synced > 0 || !silentOnZero || hasErrors) {
-          setStatusBanner(summary);
-        }
+        if (detailed.total_synced > 0 || !silentOnZero || hasErrors) setStatusBanner(summary);
         return detailed.total_synced;
       }
       const count = await soclensApi.syncConnectorsNow();
       const safeCount = typeof count === "number" ? count : 0;
-      if (safeCount > 0 || !silentOnZero) {
-        setStatusBanner(`Synced ${safeCount} queue item(s).`);
-      }
+      if (safeCount > 0 || !silentOnZero) setStatusBanner(`Synced ${safeCount} queue item(s).`);
       return safeCount;
     } catch (err) {
-      setStatusBanner(`Connector sync failed: ${String(err)}`);
+      setStatusBanner(`Connector sync failed: ${formatIpcError(err)}`);
       return 0;
     }
   }, []);
@@ -236,29 +257,49 @@ export function App() {
       await loadBootstrap();
       await Promise.all([refreshActiveRuns(), refreshPersonas(), loadPendingKnowledge()]);
     } catch (err) {
-      setStatusBanner(`Workspace refresh failed: ${String(err)}`);
+      setStatusBanner(`Workspace refresh failed: ${formatIpcError(err)}`);
     } finally {
       setRefreshingWorkspace(false);
     }
   }, [applyBootstrap, loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshPersonas, runLiveConnectorSync]);
 
+  const {
+    freeMessages,
+    setFreeMessages,
+    freeLiveStates,
+    setFreeLiveStates,
+    queueMessages,
+    setQueueMessages,
+    queueLiveStates,
+    setQueueLiveStates,
+    chatErrors,
+    refreshFreeChat,
+    refreshQueueChat,
+    handleSendScopedMessage,
+    handleStopRun,
+  } = useChatMessaging({
+    mountedRef,
+    bootstrap,
+    activeChannelRef,
+    selectedAlertIdRef,
+    activeQueueThreadRef,
+    setStatusBanner,
+    setSyncRevision,
+    loadBootstrap,
+    refreshActiveRuns,
+  });
+
   useEffect(() => {
     if (!bootstrap || startupSyncTriggeredRef.current) return;
     if (!Array.isArray(bootstrap.configured_secrets)) return;
-    const readiness = computeKeyReadiness(bootstrap);
-    if (!readiness.hasConnectorKeys) return;
+    if (!computeKeyReadiness(bootstrap).hasConnectorKeys) return;
     startupSyncTriggeredRef.current = true;
     void runLiveConnectorSync(true)
       .then((synced) => {
-        if (synced > 0) void loadBootstrap().catch((err) => setStatusBanner(`Bootstrap load failed: ${String(err)}`));
+        if (synced > 0) void loadBootstrap().catch((err) => setStatusBanner(`Bootstrap load failed: ${formatIpcError(err)}`));
       })
-      .catch((err) => setStatusBanner(`Startup sync failed: ${String(err)}`));
+      .catch((err) => setStatusBanner(`Startup sync failed: ${formatIpcError(err)}`));
   }, [bootstrap, loadBootstrap, runLiveConnectorSync]);
-
-  const mountedRef = useRef(true);
-  const freeChatSeqRef = useRef(0);
-  const queueChatSeqRef = useRef(0);
-  const alertThreadsSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -268,8 +309,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${String(err)}`));
-    void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${String(err)}`));
+    void loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
+    void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${formatIpcError(err)}`));
     void refreshActiveRuns().catch(() => { /* non-fatal */ });
     void soclensApi
       .listChatSkills()
@@ -279,53 +320,9 @@ export function App() {
       .catch(() => { /* ignore */ });
   }, []);
 
-  const refreshFreeChat = useCallback(async (channelId: string) => {
-    if (!channelId) return;
-    const seq = ++freeChatSeqRef.current;
-    try {
-      const [msgs, live] = await Promise.all([
-        soclensApi.getChatMessages("channel", channelId, "default"),
-        soclensApi.getLiveChatStates("channel", channelId, "default"),
-      ]);
-      if (!mountedRef.current || seq !== freeChatSeqRef.current || activeChannelRef.current !== channelId) {
-        return;
-      }
-      setFreeMessages(Array.isArray(msgs) ? msgs : []);
-      setFreeLiveStates(Array.isArray(live) ? live : []);
-    } catch (err) {
-      if (mountedRef.current && seq === freeChatSeqRef.current) {
-        setStatusBanner(`Failed to refresh chat: ${String(err)}`);
-      }
-    }
-  }, []);
-
   useEffect(() => {
     if (activeChannelId) void refreshFreeChat(activeChannelId);
   }, [activeChannelId, refreshFreeChat]);
-
-  const refreshQueueChat = useCallback(async (alertId: string, threadId: string) => {
-    const seq = ++queueChatSeqRef.current;
-    try {
-      const [msgs, live] = await Promise.all([
-        soclensApi.getChatMessages("queue", alertId, threadId),
-        soclensApi.getLiveChatStates("queue", alertId, threadId),
-      ]);
-      if (
-        !mountedRef.current ||
-        seq !== queueChatSeqRef.current ||
-        selectedAlertIdRef.current !== alertId ||
-        activeQueueThreadRef.current !== threadId
-      ) {
-        return;
-      }
-      setQueueMessages(Array.isArray(msgs) ? msgs : []);
-      setQueueLiveStates(Array.isArray(live) ? live : []);
-    } catch (err) {
-      if (mountedRef.current && seq === queueChatSeqRef.current) {
-        setStatusBanner(`Failed to refresh queue chat: ${String(err)}`);
-      }
-    }
-  }, []);
 
   useEffect(() => {
     if (!selectedAlert) {
@@ -353,17 +350,16 @@ export function App() {
             ? requested
             : safe[0]?.id ?? "default";
         setActiveQueueThreadId(nextThread);
-        void refreshQueueChat(alertId, nextThread);
       })
       .catch((err) => {
         if (!cancelled && mountedRef.current && seq === alertThreadsSeqRef.current) {
-          setStatusBanner(`Failed to load alert threads: ${String(err)}`);
+          setStatusBanner(`Failed to load alert threads: ${formatIpcError(err)}`);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedAlert?.id, refreshQueueChat]);
+  }, [selectedAlert?.id, setQueueLiveStates, setQueueMessages]);
 
   useEffect(() => {
     if (selectedAlert && activeQueueThreadId) {
@@ -371,115 +367,25 @@ export function App() {
     }
   }, [selectedAlert?.id, activeQueueThreadId, refreshQueueChat]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlistenFn: (() => void) | null = null;
-    void ipcListen<WorkspaceSyncEvent>("workspace:sync_event", (evt) => {
-      if (disposed || !evt) return;
-      void refreshActiveRuns();
-
-      if (
-        evt.event_type === "channels_updated" ||
-        evt.event_type === "channel_updated" ||
-        evt.event_type === "group_updated"
-      ) {
-        void loadBootstrap();
-        setSyncRevision((v) => v + 1);
-      } else if (evt.event_type === "thread_updated") {
-        const alertId = selectedAlertIdRef.current;
-        if (alertId && evt.scope_id === alertId) {
-          const seq = ++alertThreadsSeqRef.current;
-          void soclensApi
-            .getAlertThreads(alertId)
-            .then((threads) => {
-              if (
-                !disposed &&
-                mountedRef.current &&
-                seq === alertThreadsSeqRef.current &&
-                selectedAlertIdRef.current === alertId &&
-                Array.isArray(threads)
-              ) {
-                setAlertThreads(threads);
-              }
-            })
-            .catch(() => { /* ignore */ });
-        }
-        setSyncRevision((v) => v + 1);
-      } else if (evt.event_type === "tool_config_updated") {
-        setToolConfigRevision((v) => v + 1);
-        void loadBootstrap();
-      } else if (evt.scope_type === "knowledge" || evt.event_type === "knowledge_updated") {
-        void loadPendingKnowledge();
-        setSyncRevision((v) => v + 1);
-      } else if (
-        evt.event_type === "queue_updated" ||
-        evt.event_type === "alert_updated" ||
-        evt.event_type === "policy_updated" ||
-        evt.event_type === "settings_updated"
-      ) {
-        void loadBootstrap();
-      }
-
-      if (evt.scope_type === "channel") {
-        setSyncRevision((v) => v + 1);
-        const chId = activeChannelRef.current;
-        const isFocusedChannel =
-          activeViewRef.current === "free-chat" &&
-          Boolean(evt.scope_id) &&
-          evt.scope_id === chId &&
-          focusedQueueContextRef.current === null;
-        if (evt.event_type === "chat_message_created" && evt.scope_id) {
-          if (isFocusedChannel) {
-            void soclensApi.markChannelRead(evt.scope_id).catch(() => {});
-            setBootstrap((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    channels: prev.channels.map((c) =>
-                      c.id === evt.scope_id ? { ...c, unread_count: 0 } : c,
-                    ),
-                  }
-                : prev,
-            );
-          } else {
-            setBootstrap((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    channels: prev.channels.map((c) =>
-                      c.id === evt.scope_id
-                        ? { ...c, unread_count: (c.unread_count ?? 0) + 1 }
-                        : c,
-                    ),
-                  }
-                : prev,
-            );
-          }
-        }
-        if (chId && (!evt.scope_id || evt.scope_id === chId)) void refreshFreeChat(chId);
-      } else if (evt.scope_type === "queue") {
-        setSyncRevision((v) => v + 1);
-        const alertId = selectedAlertIdRef.current;
-        const activeThread = activeQueueThreadRef.current;
-        if (alertId && evt.scope_id === alertId && (!evt.sub_id || evt.sub_id === activeThread)) {
-          void refreshQueueChat(alertId, activeThread);
-        }
-      }
-    })
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else unlistenFn = unlisten;
-      })
-      .catch((err) => {
-        if (!disposed && mountedRef.current) {
-          setStatusBanner(`Workspace event subscription failed: ${String(err)}`);
-        }
-      });
-    return () => {
-      disposed = true;
-      unlistenFn?.();
-    };
-  }, [loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshFreeChat, refreshQueueChat]);
+  useWorkspaceSyncEvents({
+    mountedRef,
+    activeViewRef,
+    activeChannelRef,
+    focusedQueueContextRef,
+    selectedAlertIdRef,
+    activeQueueThreadRef,
+    alertThreadsSeqRef,
+    setBootstrap,
+    setAlertThreads,
+    setSyncRevision,
+    setToolConfigRevision,
+    setStatusBanner,
+    loadBootstrap,
+    loadPendingKnowledge,
+    refreshActiveRuns,
+    refreshFreeChat,
+    refreshQueueChat,
+  });
 
   const handleNavigate = useCallback((target: NavigationTarget) => {
     userNavigatedRef.current = true;
@@ -505,7 +411,7 @@ export function App() {
     }
     setActiveView(resolved.view);
     setVerticalNavOpen(false);
-  }, []);
+  }, [setVerticalNavOpen]);
 
   useAppKeyboardShortcuts({
     isAdminRef,
@@ -540,7 +446,7 @@ export function App() {
     void soclensApi.markChannelRead(activeChannelId).catch(() => {});
   }, [activeView, activeChannelId, focusedQueueContext, bootstrap?.channels]);
 
-  function handleReturnToQueue(ctx?: FocusedQueueContext | null) {
+  const handleReturnToQueue = useCallback((ctx?: FocusedQueueContext | null) => {
     const target = ctx ?? focusedQueueContext;
     if (target && bootstrap) {
       const alert = bootstrap.queue_items.find((q) => q.id === target.alertId) ?? null;
@@ -552,9 +458,9 @@ export function App() {
     }
     setActiveView("queue-chat");
     setVerticalNavOpen(false);
-  }
+  }, [bootstrap, focusedQueueContext, setVerticalNavOpen]);
 
-  function handleSelectFreeChannel(id: string) {
+  const handleSelectFreeChannel = useCallback((id: string) => {
     setActiveChannelId(id);
     if (id) {
       setBootstrap((prev) =>
@@ -569,9 +475,9 @@ export function App() {
       );
       void soclensApi.markChannelRead(id).catch(() => {});
     }
-  }
+  }, []);
 
-  async function handleSaveDesktopPrefs(prefs: AppPreferences): Promise<boolean> {
+  const handleSaveDesktopPrefs = useCallback(async (prefs: AppPreferences): Promise<boolean> => {
     if (!bootstrap) return false;
     try {
       const next = await soclensApi.saveSettings({
@@ -580,12 +486,12 @@ export function App() {
       applyBootstrap(next);
       return true;
     } catch (err) {
-      setStatusBanner(`Failed to save preferences: ${String(err)}`);
+      setStatusBanner(`Failed to save preferences: ${formatIpcError(err)}`);
       return false;
     }
-  }
+  }, [applyBootstrap, bootstrap]);
 
-  async function handleUpdatePolicy(nextPolicy: AIPolicyConfig) {
+  const handleUpdatePolicy = useCallback(async (nextPolicy: AIPolicyConfig) => {
     if (!bootstrap) return;
     try {
       const next = await soclensApi.saveSettings({
@@ -593,96 +499,19 @@ export function App() {
       });
       applyBootstrap(next);
     } catch (err) {
-      setStatusBanner(`Failed to update AI policy: ${String(err)}`);
+      setStatusBanner(`Failed to update AI policy: ${formatIpcError(err)}`);
     }
-  }
+  }, [applyBootstrap, bootstrap]);
 
-  async function handleToggleChatVisibility(key: "show_thinking" | "show_tools" | "show_matched_findings", val: boolean) {
+  const handleToggleChatVisibility = useCallback(async (
+    key: "show_thinking" | "show_tools" | "show_matched_findings",
+    val: boolean,
+  ) => {
     if (!bootstrap) return;
     await handleSaveDesktopPrefs({ ...bootstrap.preferences, [key]: val });
-  }
+  }, [bootstrap, handleSaveDesktopPrefs]);
 
-  async function handleSendScopedMessage(
-    scopeType: "channel" | "queue",
-    scopeId: string,
-    subId: string,
-    prompt: string,
-    opts?: ChatSendOptions,
-  ) {
-    if (!scopeId) return;
-    const errKey = `${scopeType}:${scopeId}:${subId}`;
-    setChatErrors((prev) => {
-      if (!(errKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[errKey];
-      return next;
-    });
-    const tenantId =
-      scopeType === "queue"
-        ? bootstrap?.queue_items.find((q) => q.id === scopeId)?.tenant_id ?? ""
-        : "";
-    try {
-      await soclensApi.sendChatMessage(
-        scopeType,
-        scopeId,
-        subId,
-        prompt,
-        tenantId,
-        opts?.personaPrompt ?? "",
-        opts,
-      );
-      setSyncRevision((v) => v + 1);
-      if (scopeType === "channel" && scopeId === activeChannelRef.current) {
-        await refreshFreeChat(scopeId);
-      }
-      if (scopeType === "queue" && scopeId === selectedAlertIdRef.current) {
-        await refreshQueueChat(scopeId, subId);
-      }
-      if (scopeType === "channel") {
-        const ch = bootstrap?.channels.find((c) => c.id === scopeId);
-        if (ch && !ch.title_locked && !ch.auto_named) {
-          void loadBootstrap();
-        }
-      }
-      void refreshActiveRuns();
-    } catch (err) {
-      const msg = String(err);
-      setChatErrors((prev) => ({ ...prev, [errKey]: msg }));
-      setStatusBanner(`Chat send failed: ${msg}`);
-    }
-  }
-
-  async function handleSendFreeChat(prompt: string, opts?: ChatSendOptions) {
-    let targetId = activeChannelId;
-    if (!targetId) {
-      const created = await handleNewThread();
-      if (!created?.id) return;
-      targetId = created.id;
-      setActiveChannelId(targetId);
-    }
-    await handleSendScopedMessage("channel", targetId, "default", prompt, opts);
-  }
-
-  async function handleSendQueueChat(prompt: string, opts?: ChatSendOptions) {
-    if (!selectedAlert) return;
-    await handleSendScopedMessage("queue", selectedAlert.id, activeQueueThreadId, prompt, opts);
-  }
-
-  async function handleStopRun(runId: string) {
-    try {
-      await soclensApi.stopAiRun(runId);
-      setStatusBanner(`Stop signal sent for AI run ${runId.slice(0, 12)}.`);
-    } catch (err) {
-      setStatusBanner(`Failed to stop AI run ${runId.slice(0, 12)}: ${String(err)}`);
-    } finally {
-      await refreshActiveRuns();
-      setSyncRevision((v) => v + 1);
-      if (activeChannelId) void refreshFreeChat(activeChannelId);
-      if (selectedAlert) void refreshQueueChat(selectedAlert.id, activeQueueThreadId);
-    }
-  }
-
-  function handleJumpToRun(run: ActiveRunInfo) {
+  const handleJumpToRun = useCallback((run: ActiveRunInfo) => {
     if (run.scope_type === "queue" && bootstrap) {
       const targetAlert = bootstrap.queue_items.find((q) => q.id === run.scope_id) ?? null;
       if (targetAlert) setSelectedAlert(targetAlert);
@@ -692,7 +521,23 @@ export function App() {
     }
     if (run.scope_id) setActiveChannelId(run.scope_id);
     setActiveView("free-chat");
-  }
+  }, [bootstrap]);
+
+  const channelActionsRef = useRef<(() => Promise<string | null>) | null>(null);
+  const handleSendFreeChat = useCallback(async (prompt: string, opts?: ChatSendOptions) => {
+    let targetId = activeChannelId;
+    if (!targetId && channelActionsRef.current) {
+      const createdId = await channelActionsRef.current();
+      targetId = createdId ?? activeChannelRef.current;
+    }
+    if (!targetId) return;
+    await handleSendScopedMessage("channel", targetId, "default", prompt, opts);
+  }, [activeChannelId, handleSendScopedMessage]);
+
+  const handleSendQueueChat = useCallback(async (prompt: string, opts?: ChatSendOptions) => {
+    if (!selectedAlert) return;
+    await handleSendScopedMessage("queue", selectedAlert.id, activeQueueThreadId, prompt, opts);
+  }, [activeQueueThreadId, handleSendScopedMessage, selectedAlert]);
 
   const {
     handleNewThread,
@@ -729,7 +574,132 @@ export function App() {
     handleSendFreeChat,
   });
 
-  if (!bootstrap) {
+  channelActionsRef.current = async () => {
+    const created = await handleNewThread();
+    if (created?.id) {
+      setActiveChannelId(created.id);
+      return created.id;
+    }
+    return null;
+  };
+
+  const isAdmin = bootstrap?.is_admin === true;
+
+  const shellContextValue = useMemo(
+    () =>
+      bootstrap
+        ? {
+            bootstrap,
+            isAdmin,
+            activeView,
+            navLayout,
+            verticalNavOpen,
+            activeThemeId,
+            themeControls,
+            uiZoom,
+            textScale,
+            statusBanner,
+            refreshingWorkspace,
+            pendingKnowledgeCount,
+            personas,
+            chatSkills,
+            activeRuns,
+            availableTools,
+            setStatusBanner,
+            setActiveView,
+            handleNavigate,
+            loadBootstrap,
+            applyBootstrap,
+            handleWorkspaceRefresh,
+            handleSelectTheme,
+            handleToggleNavOrientation,
+            handleChangeUiZoom,
+            handleChangeTextScale,
+            handleResetDisplayScale,
+            handleSaveDesktopPrefs,
+            handleUpdatePolicy,
+            handleToggleChatVisibility,
+            refreshPersonas,
+            refreshActiveRuns,
+            loadPendingKnowledge,
+          }
+        : null,
+    [
+      activeRuns, activeThemeId, activeView, applyBootstrap, availableTools, bootstrap,
+      chatSkills, handleChangeTextScale, handleChangeUiZoom, handleNavigate,
+      handleResetDisplayScale, handleSaveDesktopPrefs, handleSelectTheme,
+      handleToggleChatVisibility, handleToggleNavOrientation, handleUpdatePolicy,
+      handleWorkspaceRefresh, isAdmin, loadBootstrap, loadPendingKnowledge, navLayout,
+      pendingKnowledgeCount, personas, refreshActiveRuns, refreshPersonas,
+      refreshingWorkspace, statusBanner, textScale, themeControls, uiZoom, verticalNavOpen,
+    ],
+  );
+
+  const chatSyncContextValue = useMemo(
+    () => ({
+      activeChannelId,
+      freeMessages,
+      freeLiveStates,
+      syncRevision,
+      toolConfigRevision,
+      pendingTileTarget,
+      focusedQueueContext,
+      chatErrors,
+      setActiveChannelId,
+      setPendingTileTarget,
+      setFocusedQueueContext,
+      handleSelectFreeChannel,
+      refreshFreeChat,
+      handleSendScopedMessage,
+      handleSendFreeChat,
+      handleStopRun,
+      handleJumpToRun,
+      handleNewThread,
+      handleDeleteThread,
+      handleClearThread,
+      handleDuplicateThread,
+      handlePinThread,
+    }),
+    [
+      activeChannelId, chatErrors, focusedQueueContext, freeLiveStates, freeMessages,
+      handleClearThread, handleDeleteThread, handleDuplicateThread, handleJumpToRun,
+      handleNewThread, handlePinThread, handleSelectFreeChannel, handleSendFreeChat,
+      handleSendScopedMessage, handleStopRun, pendingTileTarget, refreshFreeChat,
+      syncRevision, toolConfigRevision,
+    ],
+  );
+
+  const queueContextValue = useMemo(
+    () => ({
+      selectedAlert,
+      alertThreads,
+      activeQueueThreadId,
+      queueMessages,
+      queueLiveStates,
+      queueActions,
+      setSelectedAlert,
+      setActiveQueueThreadId,
+      refreshQueueChat,
+      handleSendQueueChat,
+      handleReturnToQueue,
+      handleCreateQueueThread,
+      handleDeleteQueueThread,
+      handleAssignToSelf,
+      handlePivotToHunt,
+      handleTeachFromAlert,
+      handleUseInThreatHunt,
+      handleAlertMutated,
+    }),
+    [
+      activeQueueThreadId, alertThreads, handleAlertMutated, handleAssignToSelf,
+      handleCreateQueueThread, handleDeleteQueueThread, handlePivotToHunt,
+      handleReturnToQueue, handleSendQueueChat, handleTeachFromAlert,
+      handleUseInThreatHunt, queueActions, queueLiveStates, queueMessages,
+      refreshQueueChat, selectedAlert,
+    ],
+  );
+
+  if (!bootstrap || !shellContextValue) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-xs text-muted-foreground">
         {bootstrapError ? (
@@ -751,7 +721,7 @@ export function App() {
                   void soclensApi
                     .configureDatabaseBackend(undefined)
                     .then(() => loadBootstrap())
-                    .catch((e) => setBootstrapError(String(e)))
+                    .catch((e) => setBootstrapError(formatIpcError(e)))
                 }
               >
                 Fallback to Local SQLite
@@ -766,318 +736,325 @@ export function App() {
   }
 
   const keyReadiness = computeKeyReadiness(bootstrap);
-  const isAdmin = bootstrap.is_admin === true;
 
   return (
-    <div
-      data-testid="app-shell"
-      data-active-view={activeView}
-      data-active-theme={activeThemeId}
-      className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
-    >
-      <Topbar
-        activeView={activeView}
-        navLayout={navLayout}
-        verticalNavOpen={verticalNavOpen}
-        branding={bootstrap.branding}
-        identity={bootstrap.identity}
-        queueCount={bootstrap.queue_items.length}
-        pendingKnowledgeCount={pendingKnowledgeCount}
-        isAdmin={isAdmin}
-        killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
-        activeRuns={activeRuns}
-        focusedQueueContext={focusedQueueContext}
-        onReturnToQueue={() => handleReturnToQueue()}
-        onSelectView={(v) => handleNavigate({ view: v })}
-        onToggleNavOrientation={() => void handleToggleNavOrientation()}
-        onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
-        onToggleKillSwitch={() =>
-          killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
-        }
-        onStopRun={handleStopRun}
-        onJumpToRun={handleJumpToRun}
-        onOpenCommandPalette={() => setCommandOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
-        onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
-      />
+    <ShellProvider value={shellContextValue}>
+      <ChatSyncProvider value={chatSyncContextValue}>
+        <QueueProvider value={queueContextValue}>
+          <div
+            data-testid="app-shell"
+            data-active-view={activeView}
+            data-active-theme={activeThemeId}
+            className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
+          >
+            <Topbar
+              activeView={activeView}
+              navLayout={navLayout}
+              verticalNavOpen={verticalNavOpen}
+              branding={bootstrap.branding}
+              identity={bootstrap.identity}
+              queueCount={bootstrap.queue_items.length}
+              pendingKnowledgeCount={pendingKnowledgeCount}
+              isAdmin={isAdmin}
+              killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+              activeRuns={activeRuns}
+              focusedQueueContext={focusedQueueContext}
+              onReturnToQueue={() => handleReturnToQueue()}
+              onSelectView={(v) => handleNavigate({ view: v })}
+              onToggleNavOrientation={() => void handleToggleNavOrientation()}
+              onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
+              onToggleKillSwitch={() =>
+                killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
+              }
+              onStopRun={handleStopRun}
+              onJumpToRun={handleJumpToRun}
+              onOpenCommandPalette={() => setCommandOpen(true)}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
+              onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+            />
 
-      {bootstrap.policy.kill_switch_engaged && (
-        <div id="killSwitchBanner" data-testid="kill-switch-banner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
-          <strong>Global AI Kill Switch Engaged — all outbound LLM calls are blocked.</strong>
-          {isAdmin ? (
-            <Button variant="outline" size="xs" onClick={() => killSwitchDialog.requestKillSwitch(false)}>
-              Release Kill Switch
-            </Button>
-          ) : (
-            <span className="text-[11px] font-medium">Contact an administrator to release.</span>
-          )}
-        </div>
-      )}
+            {bootstrap.policy.kill_switch_engaged && (
+              <div id="killSwitchBanner" data-testid="kill-switch-banner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
+                <strong>Global AI Kill Switch Engaged — all outbound LLM calls are blocked.</strong>
+                {isAdmin ? (
+                  <Button variant="outline" size="xs" onClick={() => killSwitchDialog.requestKillSwitch(false)}>
+                    Release Kill Switch
+                  </Button>
+                ) : (
+                  <span className="text-[11px] font-medium">Contact an administrator to release.</span>
+                )}
+              </div>
+            )}
 
-      {statusBanner && (
-        <div
-          role="status"
-          className={
-            isErrorBannerMessage(statusBanner)
-              ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright"
-              : "flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground"
-          }
-        >
-          <span>{statusBanner}</span>
-          <Button variant="ghost" size="xs" onClick={() => setStatusBanner("")}>Dismiss</Button>
-        </div>
-      )}
+            {statusBanner && (
+              <div
+                role="status"
+                className={
+                  isErrorBannerMessage(statusBanner)
+                    ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright"
+                    : "flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground"
+                }
+              >
+                <span>{statusBanner}</span>
+                <Button variant="ghost" size="xs" onClick={() => setStatusBanner("")}>Dismiss</Button>
+              </div>
+            )}
 
-      <main data-testid="app-main" className="min-h-0 flex-1 overflow-hidden">
-        {activeView === "free-chat" && (
-          <FreeChatView
-            channels={bootstrap.channels ?? []}
-            chatGroups={bootstrap.chat_groups ?? []}
-            currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
-            activeThreadId={activeChannelId}
-            messages={freeMessages}
-            liveStates={freeLiveStates}
-            showThinking={bootstrap.preferences.show_thinking}
-            showTools={bootstrap.preferences.show_tools}
-            showMatchedFindings={bootstrap.preferences.show_matched_findings}
-            killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
-            pendingKnowledgeCount={pendingKnowledgeCount}
-            discoveredTenants={bootstrap.discovered_tenants}
-            settings={bootstrap.settings}
-            personas={personas}
-            chatSkills={chatSkills}
-            activeRuns={activeRuns}
-            availableTools={availableTools}
-            enabledIntegrations={bootstrap.enabled_integrations}
-            configuredSecrets={bootstrap.configured_secrets}
-            syncRevision={syncRevision}
-            toolConfigRevision={toolConfigRevision}
-            pendingTileTarget={pendingTileTarget}
-            inlineError={chatErrors[`channel:${activeChannelId}:default`] ?? null}
-            chatErrors={chatErrors}
-            onConsumePendingTile={() => setPendingTileTarget(null)}
-            onFocusedQueueContextChange={setFocusedQueueContext}
-            onReturnToQueue={handleReturnToQueue}
-            onSelectThread={handleSelectFreeChannel}
-            onNewThread={(gid) => handleNewThread(gid)}
-            onDeleteThread={handleDeleteThread}
-            onClearThread={handleClearThread}
-            onDuplicateThread={handleDuplicateThread}
-            onPinThread={handlePinThread}
-            onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendFreeChat(prompt, opts)}
-            onSendScopedMessage={handleSendScopedMessage}
-            onStopRun={(runId: string) => handleStopRun(runId)}
-            onTyping={(active) => { if (activeChannelId) void soclensApi.updateTypingPresence("channel", activeChannelId, "default", active); }}
-            onScopedTyping={(st, sid, sub, active) => {
-              if (sid) void soclensApi.updateTypingPresence(st, sid, sub, active);
-            }}
-            onToggleVisibility={(k, v) => void handleToggleChatVisibility(k, v)}
-            onBootstrapRefresh={loadBootstrap}
-            onOpenView={setActiveView}
-            onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); setActiveView("logs"); }}
-          />
-        )}
+            <main data-testid="app-main" className="min-h-0 flex-1 overflow-hidden">
+              <Suspense fallback={<ViewLoadingFallback />}>
+                {activeView === "free-chat" && (
+                  <FreeChatView
+                    channels={bootstrap.channels ?? []}
+                    chatGroups={bootstrap.chat_groups ?? []}
+                    currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
+                    activeThreadId={activeChannelId}
+                    messages={freeMessages}
+                    liveStates={freeLiveStates}
+                    showThinking={bootstrap.preferences.show_thinking}
+                    showTools={bootstrap.preferences.show_tools}
+                    showMatchedFindings={bootstrap.preferences.show_matched_findings}
+                    killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+                    pendingKnowledgeCount={pendingKnowledgeCount}
+                    discoveredTenants={bootstrap.discovered_tenants}
+                    settings={bootstrap.settings}
+                    personas={personas}
+                    chatSkills={chatSkills}
+                    activeRuns={activeRuns}
+                    availableTools={availableTools}
+                    enabledIntegrations={bootstrap.enabled_integrations}
+                    configuredSecrets={bootstrap.configured_secrets}
+                    syncRevision={syncRevision}
+                    toolConfigRevision={toolConfigRevision}
+                    pendingTileTarget={pendingTileTarget}
+                    inlineError={chatErrors[`channel:${activeChannelId}:default`] ?? null}
+                    chatErrors={chatErrors}
+                    onConsumePendingTile={() => setPendingTileTarget(null)}
+                    onFocusedQueueContextChange={setFocusedQueueContext}
+                    onReturnToQueue={handleReturnToQueue}
+                    onSelectThread={handleSelectFreeChannel}
+                    onNewThread={(gid) => handleNewThread(gid)}
+                    onDeleteThread={handleDeleteThread}
+                    onClearThread={handleClearThread}
+                    onDuplicateThread={handleDuplicateThread}
+                    onPinThread={handlePinThread}
+                    onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendFreeChat(prompt, opts)}
+                    onSendScopedMessage={handleSendScopedMessage}
+                    onStopRun={(runId: string) => handleStopRun(runId)}
+                    onTyping={(active) => { if (activeChannelId) void soclensApi.updateTypingPresence("channel", activeChannelId, "default", active); }}
+                    onScopedTyping={(st, sid, sub, active) => {
+                      if (sid) void soclensApi.updateTypingPresence(st, sid, sub, active);
+                    }}
+                    onToggleVisibility={(k, v) => void handleToggleChatVisibility(k, v)}
+                    onBootstrapRefresh={loadBootstrap}
+                    onOpenView={setActiveView}
+                    onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); setActiveView("logs"); }}
+                  />
+                )}
 
-        {activeView === "queue-chat" && (
-          <QueueCloseoutView
-            items={bootstrap.queue_items}
-            availableTools={availableTools}
-            enabledIntegrations={bootstrap.enabled_integrations}
-            configuredSecrets={bootstrap.configured_secrets}
-            selectedAlert={selectedAlert}
-            threads={alertThreads}
-            activeThreadId={activeQueueThreadId}
-            messages={queueMessages}
-            liveStates={queueLiveStates}
-            showThinking={bootstrap.preferences.show_thinking}
-            showTools={bootstrap.preferences.show_tools}
-            showMatchedFindings={bootstrap.preferences.show_matched_findings}
-            killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
-            settings={bootstrap.settings}
-            personas={personas}
-            chatSkills={chatSkills}
-            activeRuns={activeRuns}
-            toolConfigRevision={toolConfigRevision}
-            inlineError={
-              selectedAlert
-                ? (chatErrors[`queue:${selectedAlert.id}:${activeQueueThreadId}`] ?? null)
-                : null
-            }
-            onSelectAlert={setSelectedAlert}
-            onCloseDrawer={() => setSelectedAlert(null)}
-            onSelectThread={setActiveQueueThreadId}
-            onCreateThread={() => void handleCreateQueueThread()}
-            onDeleteThread={handleDeleteQueueThread}
-            onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendQueueChat(prompt, opts)}
-            onSendAlertMessage={(alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) =>
-              handleSendScopedMessage("queue", alertId, threadId || "default", prompt, opts)
-            }
-            onStopRun={(runId: string) => handleStopRun(runId)}
-            onTyping={(active) => { if (selectedAlert) void soclensApi.updateTypingPresence("queue", selectedAlert.id, activeQueueThreadId, active); }}
-            onToggleVisibility={(k: "show_thinking" | "show_tools" | "show_matched_findings", v: boolean) => void handleToggleChatVisibility(k, v)}
-            onCloseout={async (alertId, status, disposition, comment) => {
-              await soclensApi.closeoutAlert(alertId, status, disposition, comment);
-              await loadBootstrap();
-              setStatusBanner(`Alert ${alertId} updated (${status} / ${disposition}).`);
-            }}
-            onAssignToSelf={handleAssignToSelf}
-            onPivotToHunt={handlePivotToHunt}
-            onTeachFromAlert={handleTeachFromAlert}
-            onSynced={() => void loadBootstrap()}
-            onStatus={setStatusBanner}
-            onOpenInTileWorkspace={(alertId, threadId, title) => {
-              setPendingTileTarget({ scopeType: "queue", scopeId: alertId, subId: threadId, title });
-              setActiveView("free-chat");
-            }}
-            onOpenView={setActiveView}
-            onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
-            uiZoom={uiZoom}
-            currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
-            providers={queueActions.providers}
-            queueUiPrefs={queueActions.queueUiPrefs}
-            onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs}
-            triagingAlertIds={queueActions.triagingAlertIds}
-            onRunAiTriage={queueActions.runAiTriage}
-            onRefineCloseoutNote={queueActions.refineCloseoutNote}
-            onExecuteProviderAction={queueActions.executeProviderAction}
-            onBulkCloseout={queueActions.bulkCloseoutAlerts}
-            onFindSimilarAlerts={queueActions.findSimilarAlerts}
-            onRefreshProviders={queueActions.refreshProviders}
-            onFetchAlertNotes={queueActions.fetchAlertNotes}
-            onAddAlertNote={queueActions.addAlertNote}
-          />
-        )}
+                {activeView === "queue-chat" && (
+                  <QueueCloseoutView
+                    items={bootstrap.queue_items}
+                    availableTools={availableTools}
+                    enabledIntegrations={bootstrap.enabled_integrations}
+                    configuredSecrets={bootstrap.configured_secrets}
+                    selectedAlert={selectedAlert}
+                    threads={alertThreads}
+                    activeThreadId={activeQueueThreadId}
+                    messages={queueMessages}
+                    liveStates={queueLiveStates}
+                    showThinking={bootstrap.preferences.show_thinking}
+                    showTools={bootstrap.preferences.show_tools}
+                    showMatchedFindings={bootstrap.preferences.show_matched_findings}
+                    killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+                    settings={bootstrap.settings}
+                    personas={personas}
+                    chatSkills={chatSkills}
+                    activeRuns={activeRuns}
+                    toolConfigRevision={toolConfigRevision}
+                    inlineError={
+                      selectedAlert
+                        ? (chatErrors[`queue:${selectedAlert.id}:${activeQueueThreadId}`] ?? null)
+                        : null
+                    }
+                    onSelectAlert={setSelectedAlert}
+                    onCloseDrawer={() => setSelectedAlert(null)}
+                    onSelectThread={setActiveQueueThreadId}
+                    onCreateThread={() => void handleCreateQueueThread()}
+                    onDeleteThread={handleDeleteQueueThread}
+                    onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendQueueChat(prompt, opts)}
+                    onSendAlertMessage={(alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) =>
+                      handleSendScopedMessage("queue", alertId, threadId || "default", prompt, opts)
+                    }
+                    onStopRun={(runId: string) => handleStopRun(runId)}
+                    onTyping={(active) => { if (selectedAlert) void soclensApi.updateTypingPresence("queue", selectedAlert.id, activeQueueThreadId, active); }}
+                    onToggleVisibility={(k: "show_thinking" | "show_tools" | "show_matched_findings", v: boolean) => void handleToggleChatVisibility(k, v)}
+                    onCloseout={async (alertId, status, disposition, comment) => {
+                      await soclensApi.closeoutAlert(alertId, status, disposition, comment);
+                      await loadBootstrap();
+                      setStatusBanner(`Alert ${alertId} updated (${status} / ${disposition}).`);
+                    }}
+                    onAssignToSelf={handleAssignToSelf}
+                    onPivotToHunt={handlePivotToHunt}
+                    onTeachFromAlert={handleTeachFromAlert}
+                    onSynced={() => void loadBootstrap()}
+                    onStatus={setStatusBanner}
+                    onOpenInTileWorkspace={(alertId, threadId, title) => {
+                      setPendingTileTarget({ scopeType: "queue", scopeId: alertId, subId: threadId, title });
+                      setActiveView("free-chat");
+                    }}
+                    onOpenView={setActiveView}
+                    onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
+                    uiZoom={uiZoom}
+                    currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
+                    providers={queueActions.providers}
+                    queueUiPrefs={queueActions.queueUiPrefs}
+                    onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs}
+                    triagingAlertIds={queueActions.triagingAlertIds}
+                    onRunAiTriage={queueActions.runAiTriage}
+                    onRefineCloseoutNote={queueActions.refineCloseoutNote}
+                    onExecuteProviderAction={queueActions.executeProviderAction}
+                    onBulkCloseout={queueActions.bulkCloseoutAlerts}
+                    onFindSimilarAlerts={queueActions.findSimilarAlerts}
+                    onRefreshProviders={queueActions.refreshProviders}
+                    onFetchAlertNotes={queueActions.fetchAlertNotes}
+                    onAddAlertNote={queueActions.addAlertNote}
+                  />
+                )}
 
-        {activeView === "settings" && (
-          <SettingsView
-            bootstrap={bootstrap}
-            activeThemeId={activeThemeId}
-            themeControls={{
-              ...themeControls,
-              onSaveOrg: isAdmin ? themeControls.onSaveOrg : undefined,
-              onDeleteOrg: isAdmin ? themeControls.onDeleteOrg : undefined,
-            }}
-            preferences={bootstrap.preferences}
-            policy={bootstrap.policy}
-            branding={bootstrap.branding}
-            settings={bootstrap.settings}
-            isAdmin={isAdmin}
-            personas={personas}
-            providers={queueActions.providers}
-            uiZoom={uiZoom}
-            textScale={textScale}
-            initialSection={settingsSection}
-            initialIntegrationId={settingsIntegrationId}
-            navigationRevision={navRevision}
-            onSelectTheme={(id) => void handleSelectTheme(id)}
-            onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
-            onChangeTextScale={(s) => void handleChangeTextScale(s)}
-            onResetDisplayScale={() => void handleResetDisplayScale()}
-            onSaveDesktopPrefs={handleSaveDesktopPrefs}
-            onSettingsUpdated={async () => { await loadBootstrap(); }}
-            onBootstrapUpdated={applyBootstrap}
-            onRefreshPersonas={refreshPersonas}
-            onSaveCustomProvider={queueActions.saveCustomProvider}
-            onDeleteCustomProvider={queueActions.deleteCustomProvider}
-            onStatus={setStatusBanner}
-          />
-        )}
+                {activeView === "settings" && (
+                  <SettingsView
+                    bootstrap={bootstrap}
+                    activeThemeId={activeThemeId}
+                    themeControls={{
+                      ...themeControls,
+                      onSaveOrg: isAdmin ? themeControls.onSaveOrg : undefined,
+                      onDeleteOrg: isAdmin ? themeControls.onDeleteOrg : undefined,
+                    }}
+                    preferences={bootstrap.preferences}
+                    policy={bootstrap.policy}
+                    branding={bootstrap.branding}
+                    settings={bootstrap.settings}
+                    isAdmin={isAdmin}
+                    personas={personas}
+                    providers={queueActions.providers}
+                    uiZoom={uiZoom}
+                    textScale={textScale}
+                    initialSection={settingsSection}
+                    initialIntegrationId={settingsIntegrationId}
+                    navigationRevision={navRevision}
+                    onSelectTheme={(id) => void handleSelectTheme(id)}
+                    onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+                    onChangeTextScale={(s) => void handleChangeTextScale(s)}
+                    onResetDisplayScale={() => void handleResetDisplayScale()}
+                    onSaveDesktopPrefs={handleSaveDesktopPrefs}
+                    onSettingsUpdated={async () => { await loadBootstrap(); }}
+                    onBootstrapUpdated={applyBootstrap}
+                    onRefreshPersonas={refreshPersonas}
+                    onSaveCustomProvider={queueActions.saveCustomProvider}
+                    onDeleteCustomProvider={queueActions.deleteCustomProvider}
+                    onStatus={setStatusBanner}
+                  />
+                )}
 
-        {activeView === "tools" && (
-          <ToolsView
-            initialTab={toolsTab}
-            initialIndicator={osintIndicator}
-            navigationRevision={navRevision}
-            queueItems={bootstrap.queue_items}
-            onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
-            onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
-            onStatus={setStatusBanner}
-          />
-        )}
+                {activeView === "tools" && (
+                  <ToolsView
+                    initialTab={toolsTab}
+                    initialIndicator={osintIndicator}
+                    navigationRevision={navRevision}
+                    queueItems={bootstrap.queue_items}
+                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
+                    onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
+                    onStatus={setStatusBanner}
+                  />
+                )}
 
-        {activeView === "logs" && (
-          <ForensicLogsView
-            timezone={bootstrap.preferences.timezone}
-            runIdFilter={logsRunFilter}
-            onClearRunFilter={() => setLogsRunFilter(undefined)}
-          />
-        )}
+                {activeView === "logs" && (
+                  <ForensicLogsView
+                    timezone={bootstrap.preferences.timezone}
+                    runIdFilter={logsRunFilter}
+                    onClearRunFilter={() => setLogsRunFilter(undefined)}
+                  />
+                )}
 
-        {activeView === "knowledge" && (
-          <KnowledgeView
-            policy={bootstrap.policy}
-            discoveredTenants={bootstrap.discovered_tenants}
-            isAdmin={isAdmin}
-            timezone={bootstrap.preferences.timezone}
-            onUpdatePolicy={handleUpdatePolicy}
-            onRefreshBootstrap={async () => { await loadBootstrap(); }}
-            onStatus={setStatusBanner}
-            onOpenView={setActiveView}
-            onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
-            onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
-            onUseInThreatHunt={handleUseInThreatHunt}
-          />
-        )}
-      </main>
+                {activeView === "knowledge" && (
+                  <KnowledgeView
+                    policy={bootstrap.policy}
+                    discoveredTenants={bootstrap.discovered_tenants}
+                    isAdmin={isAdmin}
+                    timezone={bootstrap.preferences.timezone}
+                    onUpdatePolicy={handleUpdatePolicy}
+                    onRefreshBootstrap={async () => { await loadBootstrap(); }}
+                    onStatus={setStatusBanner}
+                    onOpenView={setActiveView}
+                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
+                    onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
+                    onUseInThreatHunt={handleUseInThreatHunt}
+                  />
+                )}
+              </Suspense>
+            </main>
 
-      <StatusBar
-        workspace={bootstrap.active_workspace}
-        timezone={bootstrap.preferences.timezone}
-        navLayout={navLayout}
-        activeRuns={activeRuns}
-        keysConfigured={keyReadiness.keysReady}
-        configuredSecretsCount={keyReadiness.configuredSecretCount}
-        keysTooltip={keyReadiness.tooltip}
-        refreshing={refreshingWorkspace}
-        uiZoom={uiZoom}
-        textScale={textScale}
-        onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
-        onChangeTextScale={(s) => void handleChangeTextScale(s)}
-        onResetDisplayScale={() => void handleResetDisplayScale()}
-        onSelectView={(v) => handleNavigate({ view: v })}
-        onToggleNavOrientation={() => void handleToggleNavOrientation()}
-        onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
-        onStopRun={handleStopRun}
-        onJumpToRun={handleJumpToRun}
-        onRefresh={() => void handleWorkspaceRefresh()}
-      />
+            <StatusBar
+              workspace={bootstrap.active_workspace}
+              timezone={bootstrap.preferences.timezone}
+              navLayout={navLayout}
+              activeRuns={activeRuns}
+              keysConfigured={keyReadiness.keysReady}
+              configuredSecretsCount={keyReadiness.configuredSecretCount}
+              keysTooltip={keyReadiness.tooltip}
+              refreshing={refreshingWorkspace}
+              uiZoom={uiZoom}
+              textScale={textScale}
+              onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+              onChangeTextScale={(s) => void handleChangeTextScale(s)}
+              onResetDisplayScale={() => void handleResetDisplayScale()}
+              onSelectView={(v) => handleNavigate({ view: v })}
+              onToggleNavOrientation={() => void handleToggleNavOrientation()}
+              onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+              onStopRun={handleStopRun}
+              onJumpToRun={handleJumpToRun}
+              onRefresh={() => void handleWorkspaceRefresh()}
+            />
 
-      <AppModals
-        commandOpen={commandOpen}
-        onCommandOpenChange={setCommandOpen}
-        shortcutsOpen={shortcutsOpen}
-        onShortcutsOpenChange={setShortcutsOpen}
-        analystDialogOpen={analystDialogOpen}
-        onAnalystDialogOpenChange={setAnalystDialogOpen}
-        timezoneDialogOpen={timezoneDialogOpen}
-        onTimezoneDialogOpenChange={setTimezoneDialogOpen}
-        isAdmin={isAdmin}
-        activeRuns={activeRuns}
-        identity={bootstrap.identity}
-        preferences={bootstrap.preferences}
-        killSwitchTargetEngaged={killSwitchDialog.targetEngaged}
-        killSwitchSubmitting={killSwitchDialog.submitting}
-        killSwitchCurrentEngaged={bootstrap.policy.kill_switch_engaged}
-        onCloseKillSwitch={killSwitchDialog.closeDialog}
-        onConfirmKillSwitch={killSwitchDialog.confirmKillSwitch}
-        onRequestKillSwitch={killSwitchDialog.requestKillSwitch}
-        onSelectView={(v) => handleNavigate({ view: v })}
-        onNavigate={handleNavigate}
-        onNewHunt={() => {
-          setActiveView("free-chat");
-          void handleNewThread();
-        }}
-        onSelectTheme={(id) => void handleSelectTheme(id)}
-        onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
-        onRefreshWorkspace={() => void handleWorkspaceRefresh()}
-        onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
-        onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
-        onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
-        onStopRun={handleStopRun}
-        onSaveDesktopPrefs={(prefs) => void handleSaveDesktopPrefs(prefs)}
-      />
-    </div>
+            <AppModals
+              commandOpen={commandOpen}
+              onCommandOpenChange={setCommandOpen}
+              shortcutsOpen={shortcutsOpen}
+              onShortcutsOpenChange={setShortcutsOpen}
+              analystDialogOpen={analystDialogOpen}
+              onAnalystDialogOpenChange={setAnalystDialogOpen}
+              timezoneDialogOpen={timezoneDialogOpen}
+              onTimezoneDialogOpenChange={setTimezoneDialogOpen}
+              isAdmin={isAdmin}
+              activeRuns={activeRuns}
+              identity={bootstrap.identity}
+              preferences={bootstrap.preferences}
+              killSwitchTargetEngaged={killSwitchDialog.targetEngaged}
+              killSwitchSubmitting={killSwitchDialog.submitting}
+              killSwitchCurrentEngaged={bootstrap.policy.kill_switch_engaged}
+              onCloseKillSwitch={killSwitchDialog.closeDialog}
+              onConfirmKillSwitch={killSwitchDialog.confirmKillSwitch}
+              onRequestKillSwitch={killSwitchDialog.requestKillSwitch}
+              onSelectView={(v) => handleNavigate({ view: v })}
+              onNavigate={handleNavigate}
+              onNewHunt={() => {
+                setActiveView("free-chat");
+                void handleNewThread();
+              }}
+              onSelectTheme={(id) => void handleSelectTheme(id)}
+              onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
+              onRefreshWorkspace={() => void handleWorkspaceRefresh()}
+              onZoomIn={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, 1))}
+              onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
+              onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
+              onStopRun={handleStopRun}
+              onSaveDesktopPrefs={(prefs) => void handleSaveDesktopPrefs(prefs)}
+            />
+          </div>
+        </QueueProvider>
+      </ChatSyncProvider>
+    </ShellProvider>
   );
 }
 

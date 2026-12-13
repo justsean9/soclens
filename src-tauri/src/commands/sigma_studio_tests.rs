@@ -280,23 +280,27 @@ async fn sigma_validate_live_and_targets_with_mock_transport() {
     let dir = TempDirGuard::new("sigma_live");
     let state = AppState::new_for_test(dir.0.clone()).await;
     set_role(&state, CallerRole::Admin);
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://splunk.example.com:8089".into();
-        s.custom_fields.insert(
-            "grafana_loki_direct_url".into(),
-            "http://127.0.0.1:3100".into(),
-        );
-        s.custom_fields
-            .insert("loki_allow_loopback_http".into(), "true".into());
-    }
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "splunk_token".into(),
-            zeroize::Zeroizing::new("mock-splunk-tok".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.splunk_base_url = "https://splunk.example.com:8089".into();
+            s.custom_fields.insert(
+                "grafana_loki_direct_url".into(),
+                "http://127.0.0.1:3100".into(),
+            );
+            s.custom_fields
+                .insert("loki_allow_loopback_http".into(), "true".into());
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("mock-splunk-tok".into()),
+            );
+        })
+        .unwrap();
 
     let splunk_mock = MockJsonTransport::new();
     splunk_mock.enqueue(
@@ -423,49 +427,55 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
     );
 
     for val in [None, Some("false")] {
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.custom_fields.insert(
-                "grafana_loki_direct_url".into(),
-                "http://127.0.0.1:3100".into(),
-            );
-            match val {
-                Some(v) => {
-                    s.custom_fields
-                        .insert("loki_allow_loopback_http".into(), v.into());
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.custom_fields.insert(
+                    "grafana_loki_direct_url".into(),
+                    "http://127.0.0.1:3100".into(),
+                );
+                match val {
+                    Some(v) => {
+                        s.custom_fields
+                            .insert("loki_allow_loopback_http".into(), v.into());
+                    }
+                    None => {
+                        s.custom_fields.remove("loki_allow_loopback_http");
+                    }
                 }
-                None => {
-                    s.custom_fields.remove("loki_allow_loopback_http");
-                }
-            }
-        }
+            })
+            .unwrap();
         let blk = live(&state, SigmaLiveTarget::Loki, r#"{job="sysmon"}"#, &mock).await;
         assert!(!blk.valid && mock.recorded_requests().is_empty());
     }
 
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://splunk.example.com:8089".into();
-        s.custom_fields.insert(
-            "grafana_base_url".into(),
-            "https://grafana.example.com".into(),
-        );
-        s.custom_fields.insert(
-            "grafana_loki_direct_url".into(),
-            "https://loki-other.example.com".into(),
-        );
-    }
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "splunk_token".into(),
-            zeroize::Zeroizing::new("mock-sp-secret-0001".into()),
-        );
-        sec.insert(
-            "grafana_api_token".into(),
-            zeroize::Zeroizing::new("glsa_mock_graf_0001".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.splunk_base_url = "https://splunk.example.com:8089".into();
+            s.custom_fields.insert(
+                "grafana_base_url".into(),
+                "https://grafana.example.com".into(),
+            );
+            s.custom_fields.insert(
+                "grafana_loki_direct_url".into(),
+                "https://loki-other.example.com".into(),
+            );
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("mock-sp-secret-0001".into()),
+            );
+            sec.insert(
+                "grafana_api_token".into(),
+                zeroize::Zeroizing::new("glsa_mock_graf_0001".into()),
+            );
+        })
+        .unwrap();
     let loki_ok = MockResponse::json(
         200,
         json!({"status":"success","data":{"resultType":"streams","result":[]}}),
@@ -483,10 +493,14 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
         .header_value("Authorization")
         .is_none());
 
-    state.settings.lock().unwrap().custom_fields.insert(
-        "grafana_loki_direct_url".into(),
-        "https://grafana.example.com/loki".into(),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.settings.custom_fields.insert(
+                "grafana_loki_direct_url".into(),
+                "https://grafana.example.com/loki".into(),
+            );
+        })
+        .unwrap();
     mock.enqueue(
         RequestMatcher::new(HttpMethod::Get, "/loki/api/v1/query_range"),
         loki_ok,
@@ -502,22 +516,22 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
     );
 
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("splunk_enabled".into(), "false".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("splunk_enabled".into(), "false".into());
+        })
+        .unwrap();
     assert!(
         !live(&state, SigmaLiveTarget::Splunk, "index=main", &mock)
             .await
             .valid
     );
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .remove("splunk_enabled");
+        .update_snapshot(|snap| {
+            snap.settings.custom_fields.remove("splunk_enabled");
+        })
+        .unwrap();
 
     mock.enqueue(
         RequestMatcher::new(HttpMethod::Post, "/services/search/parser"),
@@ -533,7 +547,11 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
                 .contains("mock-sp-secret-0001")
     );
 
-    state.settings.lock().unwrap().splunk_verify_ssl = false;
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_verify_ssl = false;
+        })
+        .unwrap();
     let before = mock.recorded_requests().len();
     let tls_blk = live(&state, SigmaLiveTarget::Splunk, "index=main", &mock).await;
     assert!(
@@ -623,20 +641,26 @@ async fn ui_pipelines_e2e_transpile_to_live_rbac_key_and_ca_precedence() {
         .is_err());
     }
 
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://splunk.example.com:8089".into();
-        s.custom_fields.insert(
-            "grafana_loki_direct_url".into(),
-            "http://127.0.0.1:3100".into(),
-        );
-        s.custom_fields
-            .insert("loki_allow_loopback_http".into(), "true".into());
-    }
-    state.secrets.lock().unwrap().insert(
-        "splunk_token".into(),
-        zeroize::Zeroizing::new("mock-sp-tok-e2e".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.splunk_base_url = "https://splunk.example.com:8089".into();
+            s.custom_fields.insert(
+                "grafana_loki_direct_url".into(),
+                "http://127.0.0.1:3100".into(),
+            );
+            s.custom_fields
+                .insert("loki_allow_loopback_http".into(), "true".into());
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("mock-sp-tok-e2e".into()),
+            );
+        })
+        .unwrap();
 
     let spl_q = sigma_transpile_inner(
         &state,
@@ -718,13 +742,13 @@ async fn ui_pipelines_e2e_transpile_to_live_rbac_key_and_ca_precedence() {
 
     assert!(is_privileged_setting_key("loki_allow_loopback_http"));
     set_role(&state, CallerRole::Analyst);
-    let mut attacker = state.settings.lock().unwrap().clone();
+    let mut attacker = state.snapshot().unwrap().settings.clone();
     attacker
         .custom_fields
         .insert("loki_allow_loopback_http".into(), "false".into());
-    let policy = state.policy.lock().unwrap().clone();
-    let preferences = state.preferences.lock().unwrap().clone();
-    let branding = state.branding.lock().unwrap().clone();
+    let policy = state.snapshot().unwrap().policy.clone();
+    let preferences = state.snapshot().unwrap().preferences.clone();
+    let branding = state.snapshot().unwrap().branding.clone();
     let err = save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -812,7 +836,7 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     .await
     .unwrap();
     // Verify `upsert("true")` -> `delete` directly revokes runtime flag and KV persistence
-    let mut s1 = state.settings.lock().unwrap().clone();
+    let mut s1 = state.snapshot().unwrap().settings.clone();
     s1.custom_fields
         .insert("grafana_enabled".into(), "true".into());
     assert!(resolve_loki_target_config(&s1, &HashMap::new()).allow_loopback_http);
@@ -821,7 +845,7 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
         .await
         .unwrap();
     {
-        let s_del = state.settings.lock().unwrap().clone();
+        let s_del = state.snapshot().unwrap().settings.clone();
         assert!(!s_del.custom_fields.contains_key("loki_allow_loopback_http"));
         assert!(!resolve_loki_target_config(&s_del, &HashMap::new()).allow_loopback_http);
     }
@@ -834,9 +858,9 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
         .await
         .unwrap();
     assert!(!state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .contains_key("loki_allow_loopback_http"));
 
@@ -851,7 +875,7 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     )
     .await
     .unwrap();
-    let s2 = state.settings.lock().unwrap().clone();
+    let s2 = state.snapshot().unwrap().settings.clone();
     let env_allow = |k: &str| match k {
         "SOCLENS_LOKI_URL" => Some("http://127.0.0.1:3100".into()),
         "SOCLENS_LOKI_ALLOW_LOOPBACK_HTTP" => Some("true".into()),
@@ -984,11 +1008,11 @@ async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_setting
     // 2. Analyst saves unrelated settings (`preferences.timezone` via `save_settings_inner`
     //    and `display_name` via `save_structured_settings_inner`) while mirroring runtime settings.
     set_role(&state, CallerRole::Analyst);
-    let analyst_settings = state.settings.lock().unwrap().clone();
-    let policy = state.policy.lock().unwrap().clone();
-    let mut prefs = state.preferences.lock().unwrap().clone();
+    let analyst_settings = state.snapshot().unwrap().settings.clone();
+    let policy = state.snapshot().unwrap().policy.clone();
+    let mut prefs = state.snapshot().unwrap().preferences.clone();
     prefs.timezone = "Europe/London".into();
-    let branding = state.branding.lock().unwrap().clone();
+    let branding = state.snapshot().unwrap().branding.clone();
     save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -1011,7 +1035,7 @@ async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_setting
 
     // Even an Admin saving unrelated timezone via `save_settings_inner` must not copy the DB row.
     set_role(&state, CallerRole::Admin);
-    let admin_settings = state.settings.lock().unwrap().clone();
+    let admin_settings = state.snapshot().unwrap().settings.clone();
     prefs.timezone = "UTC".into();
     save_settings_inner(
         &state,
@@ -1038,7 +1062,7 @@ async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_setting
         .await
         .unwrap();
     {
-        let s_del = state.settings.lock().unwrap().clone();
+        let s_del = state.snapshot().unwrap().settings.clone();
         assert!(!s_del.custom_fields.contains_key("loki_allow_loopback_http"));
         assert!(!resolve_loki_target_config(&s_del, &HashMap::new()).allow_loopback_http);
     }
@@ -1060,7 +1084,7 @@ async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_setting
         .await
         .unwrap();
     assert!(
-        !resolve_loki_target_config(&state.settings.lock().unwrap().clone(), &HashMap::new())
+        !resolve_loki_target_config(&state.snapshot().unwrap().settings.clone(), &HashMap::new())
             .allow_loopback_http
     );
 }

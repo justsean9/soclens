@@ -29,12 +29,24 @@ async fn setup_snow_state(prefix: &str) -> (TempDirGuard, AppState) {
     settings
         .custom_fields
         .insert("servicenow_default_category".into(), "security".into());
-    *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets
-        .into_iter()
-        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
-        .collect();
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.snow".into());
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets = secrets
+                .into_iter()
+                .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+                .collect();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.snow".into());
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -338,7 +350,10 @@ async fn negative_security_gates_deny_unconfirmed_sir_destructive_source_and_bad
     let mock = MockJsonTransport::new();
 
     // 1. Unverified "system" identity denied across all 3 commands.
-    st.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("system".into());
+    })
+    .unwrap();
     let (h_unauth, c_unauth, e_unauth) = (
         hydrate_servicenow_options_with_transport(&st, None, None, None, None, Some(&mock)).await,
         get_servicenow_catalog_item_with_transport(&st, CAT_HEX.into(), Some(&mock)).await,
@@ -351,7 +366,10 @@ async fn negative_security_gates_deny_unconfirmed_sir_destructive_source_and_bad
     );
     assert!(h_unauth.is_err() && c_unauth.is_err() && e_unauth.is_err());
 
-    st.preferences.lock().unwrap().manual_analyst_id = Some("analyst.snow".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("analyst.snow".into());
+    })
+    .unwrap();
 
     // 2. Unconfirmed sn_si_incident denied + audited "denied" BEFORE hitting SNOW.
     let mut sir_in = base_input("alert_okta_1", "sn_si_incident", "SIR Escalation");
@@ -420,7 +438,7 @@ async fn negative_security_gates_deny_unconfirmed_sir_destructive_source_and_bad
     assert!(h_bad.is_err() && c_bad.is_err() && mock.recorded_requests().is_empty());
 
     // LOW #8: dispatch_snow_create_action validates urgency/impact fail-closed.
-    let settings = st.settings.lock().unwrap().clone();
+    let settings = st.snapshot().unwrap().settings.clone();
     let secrets = st.effective_secrets_snapshot().unwrap();
     let conn = crate::commands::connectors_top25::build_servicenow_connector(&settings, &secrets);
     let sample = queue_repo::get_queue_item(&st.storage.pool, "alert_okta_1")

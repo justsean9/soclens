@@ -188,7 +188,7 @@ pub(crate) async fn dispatch_top25_writeback_with_transport(
     let actor = match resolve_verified_identity(state) {
         Ok(id) if !id.analyst_id.trim().is_empty() => id.analyst_id,
         _ => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     "unknown",
@@ -198,7 +198,10 @@ pub(crate) async fn dispatch_top25_writeback_with_transport(
                     "Blocked upstream writeback: verified analyst identity unavailable",
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Some((
                 false,
                 "Permission denied: analyst identity could not be verified.".into(),
@@ -312,7 +315,7 @@ pub(crate) async fn dispatch_top25_writeback_with_transport(
         _ => return None,
     };
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -328,7 +331,10 @@ pub(crate) async fn dispatch_top25_writeback_with_transport(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Some(outcome)
 }
 

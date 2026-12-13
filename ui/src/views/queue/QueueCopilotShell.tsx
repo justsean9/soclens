@@ -169,6 +169,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   }, [alert?.id, resolvedThreadId, activeThread?.tool_config, props.threadToolConfig, props.toolConfigRevision]);
 
   useEffect(() => {
+    if (!open) return;
     let cancelled = false;
     setModelProbeError("");
     void soclensApi.listAiModels(undefined, props.llmBaseUrl || undefined, false).then((cat) => {
@@ -177,7 +178,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
       if (!props.defaultProvider && cat.default_provider) setSelectedProvider(cat.default_provider);
     }).catch((err) => { if (!cancelled) setModelProbeError(String(err)); });
     return () => { cancelled = true; };
-  }, [props.defaultProvider, props.llmBaseUrl]);
+  }, [open, props.defaultProvider, props.llmBaseUrl]);
 
   const catalogProviders = modelsCatalog?.providers.map((p) => p.provider) ?? [];
   const providerList = useMemo(() => Array.from(new Set([...(catalogProviders.length ? catalogProviders : FALLBACK_PROVIDERS), ...Object.keys(props.providerStatus || {}), selectedProvider].filter(Boolean))), [catalogProviders, props.providerStatus, selectedProvider]);
@@ -186,7 +187,12 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
 
   const effectiveModelError = modelProbeError || selectedProvInfo?.error || "";
   const isProbing = Boolean(props.modelsLoading) || probingModels;
-  const fetchedTools = useAvailableTools(false);
+  const fetchedTools = useAvailableTools(
+    false,
+    undefined,
+    undefined,
+    Boolean(props.toolCatalog && props.toolCatalog.length > 0),
+  );
   const effectiveCatalog =
     props.toolCatalog && props.toolCatalog.length > 0 ? props.toolCatalog : fetchedTools;
   const totalTools = effectiveCatalog.length;

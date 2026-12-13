@@ -104,10 +104,10 @@ async fn cross_profile_isolation_and_save_settings_locked_overlay_enforced() {
     .await
     .unwrap();
     assert_eq!(
-        state.settings.lock().unwrap().splunk_base_url,
+        state.snapshot().unwrap().settings.splunk_base_url,
         "https://default.example.test:8089"
     );
-    assert_eq!(state.db_admin_rows.lock().unwrap().len(), 2);
+    assert_eq!(state.snapshot().unwrap().db_admin_rows.len(), 2);
     assert_eq!(
         state
             .effective_secrets_snapshot()
@@ -124,7 +124,7 @@ async fn cross_profile_isolation_and_save_settings_locked_overlay_enforced() {
     .await
     .unwrap();
     assert_eq!(
-        state.settings.lock().unwrap().splunk_base_url,
+        state.snapshot().unwrap().settings.splunk_base_url,
         "https://default.example.test:8089"
     );
 
@@ -150,14 +150,14 @@ async fn cross_profile_isolation_and_save_settings_locked_overlay_enforced() {
     rehydrate_settings_inner(&state, Some("default".into()))
         .await
         .unwrap();
-    let mut stale_settings = state.settings.lock().unwrap().clone();
+    let mut stale_settings = state.snapshot().unwrap().settings.clone();
     stale_settings.custom_fields.insert(
         "https_proxy".into(),
         "https://stale-proxy.example.test:8080".into(),
     );
-    let stale_policy = state.policy.lock().unwrap().clone();
-    let stale_prefs = state.preferences.lock().unwrap().clone();
-    let stale_branding = state.branding.lock().unwrap().clone();
+    let stale_policy = state.snapshot().unwrap().policy.clone();
+    let stale_prefs = state.snapshot().unwrap().preferences.clone();
+    let stale_branding = state.snapshot().unwrap().branding.clone();
 
     state
         .apply_pam_secrets_in_memory(HashMap::from([("s1_token".into(), "pam-stale-s1".into())]))
@@ -212,9 +212,9 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
     let dir1 = TempDir::new("poison_settings");
     let state1 = AppState::new_for_test(dir1.path().to_path_buf()).await;
     clear_rbac_overrides(&state1);
-    let settings_arc = state1.settings.clone();
+    let settings_arc = state1.runtime_snapshot.clone();
     let _ = std::thread::spawn(move || {
-        let _g = settings_arc.lock().unwrap();
+        let _g = settings_arc.write().unwrap();
         panic!("intentional poison");
     })
     .join();
@@ -262,9 +262,9 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
     )
     .await
     .unwrap();
-    let pam_arc = state2.pam_secrets.clone();
+    let pam_arc = state2.runtime_snapshot.clone();
     let _ = std::thread::spawn(move || {
-        let _g = pam_arc.lock().unwrap();
+        let _g = pam_arc.write().unwrap();
         panic!("intentional pam poison");
     })
     .join();
@@ -278,7 +278,7 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
     let dir3 = TempDir::new("dsn_strip_ci");
     let state3 = AppState::new_for_test(dir3.path().to_path_buf()).await;
     clear_rbac_overrides(&state3);
-    let mut dirty_settings = state3.settings.lock().unwrap().clone();
+    let mut dirty_settings = state3.snapshot().unwrap().settings.clone();
     dirty_settings.custom_fields.insert(
         "DB_DSN".into(),
         "postgres://u:secret@db.example.com:5432/soclens".into(),
@@ -292,9 +292,9 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
         "postgres://u:secret3@db.example.com:5432/soclens".into(),
     );
 
-    let policy3 = state3.policy.lock().unwrap().clone();
-    let prefs3 = state3.preferences.lock().unwrap().clone();
-    let branding3 = state3.branding.lock().unwrap().clone();
+    let policy3 = state3.snapshot().unwrap().policy.clone();
+    let prefs3 = state3.snapshot().unwrap().preferences.clone();
+    let branding3 = state3.snapshot().unwrap().branding.clone();
     let saved = save_settings_inner(
         &state3,
         SaveSettingsPayload {
@@ -309,16 +309,24 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
     .await
     .unwrap();
     assert!(saved.settings.custom_fields.is_empty());
-    assert!(state3.settings.lock().unwrap().custom_fields.is_empty());
+    assert!(state3.snapshot().unwrap().settings.custom_fields.is_empty());
 
-    state3.settings.lock().unwrap().custom_fields.insert(
-        "DB_DSN".into(),
-        "postgres://u:leak@db.example.com:5432/soclens".into(),
-    );
-    state3.settings.lock().unwrap().custom_fields.insert(
-        "POSTGRES_URL".into(),
-        "postgres://u:leak2@db.example.com:5432/soclens".into(),
-    );
+    state3
+        .update_snapshot(|snap| {
+            snap.settings.custom_fields.insert(
+                "DB_DSN".into(),
+                "postgres://u:leak@db.example.com:5432/soclens".into(),
+            );
+        })
+        .unwrap();
+    state3
+        .update_snapshot(|snap| {
+            snap.settings.custom_fields.insert(
+                "POSTGRES_URL".into(),
+                "postgres://u:leak2@db.example.com:5432/soclens".into(),
+            );
+        })
+        .unwrap();
     let bs = get_bootstrap_state_inner(&state3).await.unwrap();
     assert!(bs.settings.custom_fields.is_empty());
 }
@@ -336,9 +344,9 @@ async fn medium1_poisoned_mutex_fails_closed_without_partial_mutations() {
     )
     .unwrap();
 
-    let pam_arc = state.pam_secrets.clone();
+    let pam_arc = state.runtime_snapshot.clone();
     let _ = std::thread::spawn(move || {
-        let _g = pam_arc.lock().unwrap();
+        let _g = pam_arc.write().unwrap();
         panic!("intentional pam_secrets poison");
     })
     .join();
@@ -397,11 +405,13 @@ async fn medium1_poisoned_mutex_fails_closed_without_partial_mutations() {
         .is_none());
 
     // save_settings_inner must fail before writing vault.enc.json or local_preferences.json.
-    let mut dirty = state.settings.lock().unwrap().clone();
-    dirty.splunk_base_url = "https://should-not-save.example.test:8089".into();
-    let policy = state.policy.lock().unwrap().clone();
-    let preferences = state.preferences.lock().unwrap().clone();
-    let branding = state.branding.lock().unwrap().clone();
+    let dirty = soclens_core::ConnectorSettings {
+        splunk_base_url: "https://should-not-save.example.test:8089".into(),
+        ..Default::default()
+    };
+    let policy = Default::default();
+    let preferences = Default::default();
+    let branding = Default::default();
     assert!(save_settings_inner(
         &state,
         SaveSettingsPayload {
@@ -420,5 +430,11 @@ async fn medium1_poisoned_mutex_fails_closed_without_partial_mutations() {
     .is_err());
     assert!(!dir.path().join("vault.enc.json").exists());
     assert!(!dir.path().join("local_preferences.json").exists());
-    assert!(state.settings.lock().unwrap().splunk_base_url.is_empty());
+    assert!(state
+        .runtime_snapshot
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .splunk_base_url
+        .is_empty());
 }

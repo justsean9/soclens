@@ -42,10 +42,10 @@ fn set_role(state: &AppState, role: CallerRole) {
 
 fn snapshot_payload(state: &AppState) -> SaveSettingsPayload {
     SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     }
@@ -222,15 +222,17 @@ async fn non_admin_save_settings_blocks_privileged_keys_deletions_duplicates_and
     let dir = TempDir::new("priv_bypass");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
 
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields
-            .insert("splunk_es_tenant_field".into(), "corp_tenant".into());
-        s.custom_fields.insert("db_backend".into(), "sqlite".into());
-        s.custom_fields
-            .insert("protected_blocklist_cidrs".into(), "198.51.100.0/24".into());
-    }
-    let baseline = state.settings.lock().unwrap().clone();
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields
+                .insert("splunk_es_tenant_field".into(), "corp_tenant".into());
+            s.custom_fields.insert("db_backend".into(), "sqlite".into());
+            s.custom_fields
+                .insert("protected_blocklist_cidrs".into(), "198.51.100.0/24".into());
+        })
+        .unwrap();
+    let baseline = state.snapshot().unwrap().settings.clone();
     set_role(&state, CallerRole::Analyst);
 
     // 1. Adding or modifying privileged custom_fields keys (including case variants & non-secret "********").
@@ -280,7 +282,7 @@ async fn non_admin_save_settings_blocks_privileged_keys_deletions_duplicates_and
     assert_save_err(&state, sys_p, "cannot be impersonated", "system id").await;
 
     assert_eq!(
-        state.settings.lock().unwrap().custom_fields,
+        state.snapshot().unwrap().settings.custom_fields,
         baseline.custom_fields
     );
     assert!(denied_count(&state, "save_settings").await >= 17);
@@ -403,9 +405,9 @@ async fn save_settings_strips_dsn_case_insensitively_and_validates_grafana_insta
         assert_save_err(&state, p, expected_err, expected_err).await;
         assert!(!dir.path().join("vault.enc.json").exists());
         assert!(!state
-            .secrets
-            .lock()
+            .snapshot()
             .unwrap()
+            .secrets
             .contains_key("virustotal_api_key"));
     }
 
@@ -484,7 +486,11 @@ async fn non_admin_and_shared_mode_spoof_rejected_on_test_database_connection_wi
         rbac.db_role_is_admin = false;
         rbac.admin_analysts.insert("real_soc_admin".into());
     }
-    state.preferences.lock().unwrap().manual_analyst_id = Some("real_soc_admin".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("real_soc_admin".into());
+        })
+        .unwrap();
 
     let spoof_err =
         test_database_connection_with_state(&state, Some(explicit_dsn), Some("postgres".into()))

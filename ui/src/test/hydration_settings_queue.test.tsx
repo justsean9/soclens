@@ -489,7 +489,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
     await user.click(screen.getByText("Queue & Closeout"));
 
-    await user.click(screen.getByRole("button", { name: /Refresh Queue/i }));
+    await user.click(await screen.findByRole("button", { name: /Refresh Queue/i }));
     await waitFor(() => {
       expect(screen.getAllByText(/RF playbook rate-limited/i).length).toBeGreaterThan(0);
     });

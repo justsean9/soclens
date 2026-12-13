@@ -11,11 +11,10 @@ use uuid::Uuid;
 pub const LOCK_PROVIDER_FIELD_MAPPINGS_KEY: &str = "lock_provider_field_mappings";
 
 fn is_global_field_mapping_locked(state: &AppState) -> Result<bool, String> {
-    let rows = state
-        .db_admin_rows
-        .lock()
+    let snap = state
+        .snapshot()
         .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
-    Ok(rows.iter().any(|r| {
+    Ok(snap.db_admin_rows.iter().any(|r| {
         r.key
             .trim()
             .eq_ignore_ascii_case(LOCK_PROVIDER_FIELD_MAPPINGS_KEY)
@@ -74,7 +73,7 @@ pub async fn upsert_provider_field_mapping_inner(
             if !is_admin
                 && (global_locked || by_key.locked_for_analysts || by_id.locked_for_analysts)
             {
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -84,7 +83,10 @@ pub async fn upsert_provider_field_mapping_inner(
                         "Non-admin attempted to retarget a mapping onto an existing locked key.",
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 return Err(
                     "Permission denied: administrator privilege is required for locked field mappings."
                         .into(),
@@ -106,7 +108,7 @@ pub async fn upsert_provider_field_mapping_inner(
                 .as_ref()
                 .is_some_and(|e| e.locked_for_analysts))
     {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -116,7 +118,10 @@ pub async fn upsert_provider_field_mapping_inner(
                 "Non-admin attempted to create/modify a locked or admin-restricted field mapping.",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(
             "Permission denied: administrator privilege is required for locked field mappings."
                 .into(),
@@ -138,7 +143,7 @@ pub async fn upsert_provider_field_mapping_inner(
     .await
     .map_err(|e| format!("Failed to save provider field mapping: {e}"))?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -154,7 +159,10 @@ pub async fn upsert_provider_field_mapping_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     state.storage.emit_sync(
         "field_mappings_updated",
@@ -189,7 +197,7 @@ pub async fn delete_provider_field_mapping_inner(
     };
 
     if !is_admin && (global_locked || existing.locked_for_analysts) {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -199,7 +207,10 @@ pub async fn delete_provider_field_mapping_inner(
                 "Non-admin attempted to delete a locked or admin-restricted field mapping.",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(
             "Permission denied: administrator privilege is required to delete locked field mappings."
                 .into(),
@@ -212,7 +223,7 @@ pub async fn delete_provider_field_mapping_inner(
         .is_some();
 
     if deleted {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -222,7 +233,10 @@ pub async fn delete_provider_field_mapping_inner(
                 &format!("Deleted field mapping '{}'", existing.display_label),
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
 
         state.storage.emit_sync(
             "field_mappings_updated",
@@ -239,22 +253,28 @@ pub async fn delete_provider_field_mapping_inner(
 pub async fn list_provider_field_mappings(
     state: tauri::State<'_, AppState>,
     provider_id: Option<String>,
-) -> Result<Vec<ProviderFieldMapping>, String> {
-    list_provider_field_mappings_inner(&state, provider_id).await
+) -> Result<Vec<ProviderFieldMapping>, crate::ipc_error::IpcError> {
+    list_provider_field_mappings_inner(&state, provider_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn upsert_provider_field_mapping(
     state: tauri::State<'_, AppState>,
     input: UpsertProviderFieldMappingInput,
-) -> Result<ProviderFieldMapping, String> {
-    upsert_provider_field_mapping_inner(&state, input).await
+) -> Result<ProviderFieldMapping, crate::ipc_error::IpcError> {
+    upsert_provider_field_mapping_inner(&state, input)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn delete_provider_field_mapping(
     state: tauri::State<'_, AppState>,
     id: String,
-) -> Result<bool, String> {
-    delete_provider_field_mapping_inner(&state, &id).await
+) -> Result<bool, crate::ipc_error::IpcError> {
+    delete_provider_field_mapping_inner(&state, &id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

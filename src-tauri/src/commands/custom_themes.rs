@@ -468,7 +468,7 @@ pub async fn save_custom_theme_inner(
         MAX_PERSONAL_THEMES_BYTES,
     )
     .await?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -478,7 +478,10 @@ pub async fn save_custom_theme_inner(
             &format!("Saved personal custom theme '{}'", clean.name),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     list_custom_themes_inner(state).await
 }
 
@@ -500,7 +503,7 @@ pub async fn delete_custom_theme_inner(
         MAX_PERSONAL_THEMES_BYTES,
     )
     .await?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -510,7 +513,10 @@ pub async fn delete_custom_theme_inner(
             "Deleted personal custom theme",
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     list_custom_themes_inner(state).await
 }
 
@@ -535,7 +541,7 @@ pub async fn save_org_custom_theme_inner(
         MAX_ORG_THEMES_BYTES,
     )
     .await?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -545,7 +551,13 @@ pub async fn save_org_custom_theme_inner(
             &format!("Published org custom theme '{}'", clean.name),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    state
+        .storage
+        .emit_sync("custom_themes_updated", "theme", &clean.id, "default");
     list_custom_themes_inner(state).await
 }
 
@@ -566,7 +578,7 @@ pub async fn delete_org_custom_theme_inner(
         MAX_ORG_THEMES_BYTES,
     )
     .await?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -576,45 +588,61 @@ pub async fn delete_org_custom_theme_inner(
             "Deleted org custom theme",
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    state
+        .storage
+        .emit_sync("custom_themes_updated", "theme", &clean_id, "default");
     list_custom_themes_inner(state).await
 }
 
 #[tauri::command]
 pub async fn list_custom_themes(
     state: State<'_, AppState>,
-) -> Result<CustomThemesListResponse, String> {
-    list_custom_themes_inner(&state).await
+) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    list_custom_themes_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn save_custom_theme(
     state: State<'_, AppState>,
     theme: CustomThemeRecord,
-) -> Result<CustomThemesListResponse, String> {
-    save_custom_theme_inner(&state, theme).await
+) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    save_custom_theme_inner(&state, theme)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn delete_custom_theme(
     state: State<'_, AppState>,
     theme_id: String,
-) -> Result<CustomThemesListResponse, String> {
-    delete_custom_theme_inner(&state, theme_id).await
+) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    delete_custom_theme_inner(&state, theme_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn save_org_custom_theme(
     state: State<'_, AppState>,
     theme: CustomThemeRecord,
-) -> Result<CustomThemesListResponse, String> {
-    save_org_custom_theme_inner(&state, theme).await
+) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    save_org_custom_theme_inner(&state, theme)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn delete_org_custom_theme(
     state: State<'_, AppState>,
     theme_id: String,
-) -> Result<CustomThemesListResponse, String> {
-    delete_org_custom_theme_inner(&state, theme_id).await
+) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    delete_org_custom_theme_inner(&state, theme_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

@@ -395,10 +395,14 @@ async fn lookup_ioc_intel_blocks_private_obfuscated_ips_and_local_urls() {
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
 
     // Seed a dummy RF token to prove Recorded Future is never contacted on blocked indicators.
-    state.secrets.lock().unwrap().insert(
-        "rf_token".into(),
-        zeroize::Zeroizing::new("demo-rf-token-do-not-send".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "rf_token".into(),
+                zeroize::Zeroizing::new("demo-rf-token-do-not-send".into()),
+            );
+        })
+        .unwrap();
 
     for blocked_indicator in [
         "10.0.0.1",
@@ -501,14 +505,22 @@ async fn custom_providers_and_system_channel_group_thread_acls_enforced() {
     .await
     .unwrap();
 
-    state.preferences.lock().unwrap().manual_analyst_id = Some("alice".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("alice".into());
+        })
+        .unwrap();
     let alice_thread =
         create_alert_thread_inner(&state, "alert_demo_1".into(), "Alice Thread".into())
             .await
             .unwrap();
 
     // Switch to non-admin analyst Bob.
-    state.preferences.lock().unwrap().manual_analyst_id = Some("bob".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("bob".into());
+        })
+        .unwrap();
     set_role(&state, CallerRole::Analyst);
 
     assert!(save_custom_provider_inner(&state, cfg)
@@ -582,28 +594,34 @@ async fn http_proxy_and_ca_bundle_propagated_across_outbound_commands() {
 
     let dir = TempDir::new("http_opts_test");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://splunk.example.net:8089".into();
-        s.splunk_ca_bundle = "/nonexistent/fallback-ca.pem".into();
-        s.custom_fields
-            .insert("https_proxy".into(), "ftp://proxy.example.net:21".into());
-        let (ca, proxy) = resolve_connector_http_options(&s);
-        assert_eq!(ca.as_deref(), Some("/nonexistent/fallback-ca.pem"));
-        assert_eq!(proxy.as_deref(), Some("ftp://proxy.example.net:21"));
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.splunk_base_url = "https://splunk.example.net:8089".into();
+            s.splunk_ca_bundle = "/nonexistent/fallback-ca.pem".into();
+            s.custom_fields
+                .insert("https_proxy".into(), "ftp://proxy.example.net:21".into());
+            let (ca, proxy) = resolve_connector_http_options(s);
+            assert_eq!(ca.as_deref(), Some("/nonexistent/fallback-ca.pem"));
+            assert_eq!(proxy.as_deref(), Some("ftp://proxy.example.net:21"));
 
-        s.custom_fields
-            .insert("ca_bundle".into(), "/nonexistent/custom-ca.pem".into());
-        let (ca_override, _) = resolve_connector_http_options(&s);
-        assert_eq!(ca_override.as_deref(), Some("/nonexistent/custom-ca.pem"));
-        // Clear CA bundle so proxy scheme validation is exercised deterministically first.
-        s.custom_fields.remove("ca_bundle");
-        s.splunk_ca_bundle.clear();
-    }
-    state.secrets.lock().unwrap().insert(
-        "splunk_token".into(),
-        zeroize::Zeroizing::new("test-splunk-token".into()),
-    );
+            s.custom_fields
+                .insert("ca_bundle".into(), "/nonexistent/custom-ca.pem".into());
+            let (ca_override, _) = resolve_connector_http_options(s);
+            assert_eq!(ca_override.as_deref(), Some("/nonexistent/custom-ca.pem"));
+            // Clear CA bundle so proxy scheme validation is exercised deterministically first.
+            s.custom_fields.remove("ca_bundle");
+            s.splunk_ca_bundle.clear();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("test-splunk-token".into()),
+            );
+        })
+        .unwrap();
 
     // Both Copilot OAuth and Splunk dry-run must propagate `https_proxy` into the hardened
     // HTTP builder and fail closed on the unsupported scheme before opening any socket.
@@ -677,10 +695,14 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
     }
 
     // With a saved Akeyless token, sending to an unconfigured origin must fail closed before network.
-    state.secrets.lock().unwrap().insert(
-        "akeyless_token".into(),
-        zeroize::Zeroizing::new("p-saved-acc:".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "akeyless_token".into(),
+                zeroize::Zeroizing::new("p-saved-acc:".into()),
+            );
+        })
+        .unwrap();
 
     let origin_err = hydrate_pam_secrets_inner(
         &state,
@@ -753,11 +775,13 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
 
     // Finding #1 regression: `pam_provider == ""` / `"none"` with another provider's URL in `pam_url`
     // must NEVER whitelist that URL for Akeyless.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.pam_provider = String::new();
-        s.pam_url = "http://127.0.0.1:8087".into();
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.pam_provider = String::new();
+            s.pam_url = "http://127.0.0.1:8087".into();
+        })
+        .unwrap();
     assert!(hydrate_pam_secrets_inner(
         &state,
         PamProviderKind::Akeyless,
@@ -970,7 +994,11 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
     // wipe db_admin_rows, escalate RBAC, leak ciphertext, or allow overriding locked keys.
     for key_opt in [None, Some(AdminSettingsKey::generate())] {
         state.admin_settings_key = key_opt;
-        state.db_admin_rows.lock().unwrap().clear();
+        state
+            .update_snapshot(|snap| {
+                snap.db_admin_rows.clear();
+            })
+            .unwrap();
 
         let bs = get_bootstrap_state_inner(&state).await.unwrap();
         assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
@@ -1058,7 +1086,7 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
         .contains("Permission denied"));
 
     // 3. Rejected save_structured_settings targeting another profile must NOT mutate state.db_admin_rows.
-    let before_rows = state.db_admin_rows.lock().unwrap().len();
+    let before_rows = state.snapshot().unwrap().db_admin_rows.len();
     assert!(save_structured_settings_inner(
         &state,
         "other_profile".into(),
@@ -1071,7 +1099,7 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
     )
     .await
     .is_err());
-    assert_eq!(state.db_admin_rows.lock().unwrap().len(), before_rows);
+    assert_eq!(state.snapshot().unwrap().db_admin_rows.len(), before_rows);
 
     // 4. Poisoned state.db_admin_rows mutex MUST fail closed (never fall through to local admin).
     {
@@ -1080,7 +1108,7 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
         rbac.db_session_user = None;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = state.db_admin_rows.lock().unwrap();
+        let _guard = state.runtime_snapshot.write().unwrap();
         panic!("intentional poison for fail-closed RBAC test");
     }));
     assert!(is_caller_admin(&state).is_err());

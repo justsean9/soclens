@@ -26,27 +26,33 @@ const USER_ID: &str = "aabbccddeeff00112233445566778899";
 async fn snow_test_state() -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new("snow_cmd_tests");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields.insert(
-            "servicenow_instance_url".into(),
-            "https://api.service-now.example.com".into(),
-        );
-        s.custom_fields.insert(
-            "servicenow_web_portal_url".into(),
-            "https://portal.service-now.example.com".into(),
-        );
-        s.custom_fields
-            .insert("servicenow_auth_mode".into(), "basic".into());
-        s.custom_fields
-            .insert("servicenow_username".into(), "soc_bot".into());
-        s.custom_fields
-            .insert("servicenow_enabled".into(), "true".into());
-    }
-    state.secrets.lock().unwrap().insert(
-        "servicenow_password".into(),
-        zeroize::Zeroizing::new("mock-snow-pass-01".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields.insert(
+                "servicenow_instance_url".into(),
+                "https://api.service-now.example.com".into(),
+            );
+            s.custom_fields.insert(
+                "servicenow_web_portal_url".into(),
+                "https://portal.service-now.example.com".into(),
+            );
+            s.custom_fields
+                .insert("servicenow_auth_mode".into(), "basic".into());
+            s.custom_fields
+                .insert("servicenow_username".into(), "soc_bot".into());
+            s.custom_fields
+                .insert("servicenow_enabled".into(), "true".into());
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "servicenow_password".into(),
+                zeroize::Zeroizing::new("mock-snow-pass-01".into()),
+            );
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -194,11 +200,12 @@ async fn search_get_attachments_and_create_respect_portal_and_gates() {
 
     // SIR, change_request, omitted table when default is SIR, and comments fail closed without confirmation
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("servicenow_table".into(), "sn_si_incident".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("servicenow_table".into(), "sn_si_incident".into());
+        })
+        .unwrap();
     for input in [
         ServiceNowCreateInput {
             table: Some("sn_si_incident".into()),
@@ -276,11 +283,12 @@ async fn search_get_attachments_and_create_respect_portal_and_gates() {
 
     // Create with table: None when configured default is change_request also enforces confirmed_snow
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("servicenow_table".into(), "change_request".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("servicenow_table".into(), "change_request".into());
+        })
+        .unwrap();
     assert!(servicenow_create_record_with_transport(
         &state,
         ServiceNowCreateInput {
@@ -360,11 +368,12 @@ async fn update_record_enforces_effective_table_and_comments_gates() {
     // SIR / Change mutations (both state AND non-state fields) fail closed EVEN when input.table is None
     for default_tbl in ["sn_si_incident", "change_request"] {
         state
-            .settings
-            .lock()
-            .unwrap()
-            .custom_fields
-            .insert("servicenow_table".into(), default_tbl.into());
+            .update_snapshot(|snap| {
+                snap.settings
+                    .custom_fields
+                    .insert("servicenow_table".into(), default_tbl.into());
+            })
+            .unwrap();
         for inp in [
             ServiceNowUpdateInput {
                 table: None,
@@ -420,7 +429,11 @@ async fn update_record_enforces_effective_table_and_comments_gates() {
 #[tokio::test]
 async fn assign_to_me_fails_closed_on_substring_spoof_inactive_or_ambiguous_matches() {
     let (_dir, state) = snow_test_state().await;
-    state.preferences.lock().unwrap().manual_analyst_id = Some("alice.analyst@example.com".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("alice.analyst@example.com".into());
+        })
+        .unwrap();
     let actor = resolve_verified_identity(&state).unwrap().analyst_id;
     assert_eq!(actor, "alice.analyst@example.com");
     let actor_for_mock = actor.clone();
@@ -651,9 +664,17 @@ async fn all_six_servicenow_commands_fail_closed_on_invalid_or_reserved_identity
 
     for mode in ["reserved_system", "shared_empty"] {
         if mode == "reserved_system" {
-            state.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+            state
+                .update_snapshot(|snap| {
+                    snap.preferences.manual_analyst_id = Some("system".into());
+                })
+                .unwrap();
         } else {
-            state.preferences.lock().unwrap().manual_analyst_id = None;
+            state
+                .update_snapshot(|snap| {
+                    snap.preferences.manual_analyst_id = None;
+                })
+                .unwrap();
             let mut rbac = state.rbac.lock().unwrap();
             rbac.shared_db_mode = true;
             rbac.db_session_user = None;

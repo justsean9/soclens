@@ -119,7 +119,7 @@ async fn non_admin_blocked_from_profile_switch_and_multi_profile_import_and_veri
     );
 
     // 2. Rejected save targeting "other_profile" (2 rows vs default's 1 row) MUST NOT overwrite db_admin_rows.
-    assert_eq!(state.db_admin_rows.lock().unwrap().len(), 1);
+    assert_eq!(state.snapshot().unwrap().db_admin_rows.len(), 1);
     assert!(save_structured_settings_inner(
         &state,
         "other_profile".into(),
@@ -130,7 +130,7 @@ async fn non_admin_blocked_from_profile_switch_and_multi_profile_import_and_veri
     .await
     .unwrap_err()
     .contains("locked by administrator policy"));
-    assert_eq!(state.db_admin_rows.lock().unwrap().len(), 1);
+    assert_eq!(state.snapshot().unwrap().db_admin_rows.len(), 1);
 
     // 3. Multi-profile import hiding privileged keys in a non-active profile MUST be rejected for non-admin.
     let smuggle_json = dir.path().join("smuggle.json");
@@ -185,10 +185,10 @@ async fn non_admin_blocked_from_profile_switch_and_multi_profile_import_and_veri
             .unwrap_err()
             .contains("Permission denied")
     );
-    let mut bad_settings = state.settings.lock().unwrap().clone();
-    let cur_policy = state.policy.lock().unwrap().clone();
-    let cur_prefs = state.preferences.lock().unwrap().clone();
-    let cur_branding = state.branding.lock().unwrap().clone();
+    let mut bad_settings = state.snapshot().unwrap().settings.clone();
+    let cur_policy = state.snapshot().unwrap().policy.clone();
+    let cur_prefs = state.snapshot().unwrap().preferences.clone();
+    let cur_branding = state.snapshot().unwrap().branding.clone();
     bad_settings
         .custom_fields
         .insert("splunk_es_tenant_field".into(), "hijacked_field".into());
@@ -280,13 +280,21 @@ async fn external_db_revocation_immediately_enforced_across_require_admin_collab
         .contains("Permission denied"));
 
     // Restore stale cache between calls so each command proves its own refresh independently.
-    state.db_admin_rows.lock().unwrap()[0].value_text = "shared_admin".into();
+    state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows[0].value_text = "shared_admin".into();
+        })
+        .unwrap();
     assert!(delete_channel_inner(&state, "ch_sys_revoke".into())
         .await
         .unwrap_err()
         .contains("Administrator role is required"));
 
-    state.db_admin_rows.lock().unwrap()[0].value_text = "shared_admin".into();
+    state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows[0].value_text = "shared_admin".into();
+        })
+        .unwrap();
     let entry = add_knowledge_entry_inner(
         &state,
         "acme".into(),
@@ -312,17 +320,19 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     clear_rbac_overrides(&state);
 
     // 1. Lock s1_api_token empty & gemini_api_key encrypted, with preexisting local vault secrets in memory.
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "s1_token".into(),
-            zeroize::Zeroizing::new("local-vault-s1-secret".into()),
-        );
-        sec.insert(
-            "gemini_api_key".into(),
-            zeroize::Zeroizing::new("local-vault-gemini-secret".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "s1_token".into(),
+                zeroize::Zeroizing::new("local-vault-s1-secret".into()),
+            );
+            sec.insert(
+                "gemini_api_key".into(),
+                zeroize::Zeroizing::new("local-vault-gemini-secret".into()),
+            );
+        })
+        .unwrap();
     upsert_admin_controlled_setting_inner(
         &state,
         Some("default".into()),
@@ -346,18 +356,26 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     .await
     .unwrap();
     // Locked-empty s1_api_token must scrub local vault alias `s1_token`.
-    assert!(!state.secrets.lock().unwrap().contains_key("s1_token"));
+    assert!(!state.snapshot().unwrap().secrets.contains_key("s1_token"));
 
     // Missing AdminSettingsKey + rehydrate MUST scrub local vault `gemini_api_key` rather than keeping it live.
-    state.secrets.lock().unwrap().insert(
-        "gemini_api_key".into(),
-        zeroize::Zeroizing::new("local-vault-gemini-secret".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "gemini_api_key".into(),
+                zeroize::Zeroizing::new("local-vault-gemini-secret".into()),
+            );
+        })
+        .unwrap();
     state.admin_settings_key = None;
     rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
         .await
         .unwrap();
-    assert!(!state.secrets.lock().unwrap().contains_key("gemini_api_key"));
+    assert!(!state
+        .snapshot()
+        .unwrap()
+        .secrets
+        .contains_key("gemini_api_key"));
 
     // Alias clear_keys (`s1_token` when `s1_api_token` is locked) MUST be rejected for non-admin.
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
@@ -475,11 +493,11 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     );
 
     // 4. Underlying DB error MUST fail closed and preserve existing state.db_admin_rows (never wipe).
-    let cached_before = state.db_admin_rows.lock().unwrap().len();
+    let cached_before = state.snapshot().unwrap().db_admin_rows.len();
     assert!(cached_before > 0);
     if let DbPool::Sqlite(sq) = &state.storage.pool {
         sq.close().await;
     }
     assert!(refresh_active_db_admin_rows(&state).await.is_err());
-    assert_eq!(state.db_admin_rows.lock().unwrap().len(), cached_before);
+    assert_eq!(state.snapshot().unwrap().db_admin_rows.len(), cached_before);
 }

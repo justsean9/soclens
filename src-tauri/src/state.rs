@@ -32,7 +32,8 @@ use soclens_storage::admin_settings_repo::{
 use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -43,20 +44,54 @@ type EsSchemaCacheSlot = Option<(String, String, Instant, EsClosingSchema)>;
 type EsUsersCacheSlot = Option<(String, String, Instant, Vec<SplunkEsUser>)>;
 type SnowHydrationCacheMap = HashMap<String, (Instant, ServiceNowHydrationBundle)>;
 
+#[derive(Clone, Default)]
+pub struct RuntimeSnapshot {
+    pub policy: AIPolicyConfig,
+    pub preferences: AppPreferences,
+    pub branding: UiBranding,
+    pub settings: ConnectorSettings,
+    /// Persisted local/profile/db-admin secrets (never holds PAM-hydrated secrets).
+    pub secrets: HashMap<String, Zeroizing<String>>,
+    /// Strictly in-memory PAM-hydrated secrets (never persisted to disk; scrubbed on lock/exit).
+    pub pam_secrets: HashMap<String, Zeroizing<String>>,
+    pub secret_sources: HashMap<String, String>,
+    pub db_admin_rows: Vec<AdminControlledSettingRow>,
+    /// Pre-computed merged secrets (`secrets` overlaid with `pam_secrets`) for O(1) Arc reads.
+    pub effective_secrets: HashMap<String, String>,
+    /// Pre-computed merged secret source labels (`secret_sources` overlaid with `"pam"`).
+    pub effective_secret_sources: HashMap<String, String>,
+}
+
+impl RuntimeSnapshot {
+    pub fn recompute_effective(&mut self) {
+        let mut eff_sec: HashMap<String, String> = self
+            .secrets
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+            .collect();
+        let mut eff_src: HashMap<String, String> = self.secret_sources.clone();
+        for (k, v) in &self.pam_secrets {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                let key_lc = k.trim().to_ascii_lowercase();
+                if !key_lc.is_empty() {
+                    eff_sec.retain(|ok, _| !ok.trim().eq_ignore_ascii_case(&key_lc));
+                    eff_sec.insert(key_lc.clone(), trimmed.to_string());
+                    eff_src.retain(|ok, _| !ok.trim().eq_ignore_ascii_case(&key_lc));
+                    eff_src.insert(key_lc, "pam".to_string());
+                }
+            }
+        }
+        self.effective_secrets = eff_sec;
+        self.effective_secret_sources = eff_src;
+    }
+}
+
 pub struct AppState {
     pub workspace_dir: PathBuf,
     pub storage: StorageEngine,
     pub kill_switch: KillSwitchController,
-    pub policy: Arc<Mutex<AIPolicyConfig>>,
-    pub preferences: Arc<Mutex<AppPreferences>>,
-    pub branding: Arc<Mutex<UiBranding>>,
-    pub settings: Arc<Mutex<ConnectorSettings>>,
-    /// Persisted local/profile/db-admin secrets (never holds PAM-hydrated secrets).
-    pub secrets: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
-    /// Strictly in-memory PAM-hydrated secrets (never persisted to disk; scrubbed on lock/exit).
-    pub pam_secrets: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
-    pub secret_sources: Arc<Mutex<HashMap<String, String>>>,
-    pub db_admin_rows: Arc<Mutex<Vec<AdminControlledSettingRow>>>,
+    pub runtime_snapshot: Arc<RwLock<Arc<RuntimeSnapshot>>>,
     pub settings_store: Arc<Mutex<SettingsStore>>,
     pub settings_path: String,
     pub encryption_summary: Arc<Mutex<String>>,
@@ -68,6 +103,10 @@ pub struct AppState {
     pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
     pub es_users_cache: Arc<Mutex<EsUsersCacheSlot>>,
     pub snow_hydration_cache: Arc<Mutex<SnowHydrationCacheMap>>,
+    pub notification_cooldowns: Arc<Mutex<soclens_connectors::teams::NotificationCooldownTracker>>,
+    pub webhook_cooldowns: Arc<Mutex<soclens_connectors::webhooks::NotificationCooldownTracker>>,
+    pub tray_icon: Arc<Mutex<Option<tauri::tray::TrayIcon>>>,
+    pub entity_rebuild_pending: Arc<AtomicBool>,
     pub runtime_commit_gate: tokio::sync::Mutex<()>,
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
     pub custom_themes_gate: tokio::sync::Mutex<()>,
@@ -166,49 +205,37 @@ impl AppState {
         Ok(resolved)
     }
 
+    pub fn snapshot(&self) -> Result<Arc<RuntimeSnapshot>, String> {
+        self.runtime_snapshot
+            .read()
+            .map(|g| Arc::clone(&*g))
+            .map_err(|e| format!("Runtime snapshot lock poisoned: {e}"))
+    }
+
+    pub fn update_snapshot<R>(
+        &self,
+        f: impl FnOnce(&mut RuntimeSnapshot) -> R,
+    ) -> Result<R, String> {
+        let mut guard = self
+            .runtime_snapshot
+            .write()
+            .map_err(|e| format!("Runtime snapshot lock poisoned: {e}"))?;
+        let mut next = (**guard).clone();
+        let res = f(&mut next);
+        next.recompute_effective();
+        *guard = Arc::new(next);
+        Ok(res)
+    }
+
     /// Return merged runtime secrets combining local/DB-admin secrets overlaid with
     /// memory-only PAM secrets. Used strictly for in-memory connector/AI execution.
     pub fn effective_secrets_snapshot(&self) -> Result<HashMap<String, String>, String> {
-        let mut out: HashMap<String, String> = self
-            .secrets
-            .lock()
-            .map_err(|e| e.to_string())?
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
-            .collect();
-        let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
-        for (k, v) in pam.iter() {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                let key_lc = k.trim().to_ascii_lowercase();
-                if !key_lc.is_empty() {
-                    out.retain(|ok, _| !ok.trim().eq_ignore_ascii_case(&key_lc));
-                    out.insert(key_lc, trimmed.to_string());
-                }
-            }
-        }
-        Ok(out)
+        Ok(self.snapshot()?.effective_secrets.clone())
     }
 
     /// Return merged secret source labels including memory-only `"pam"` entries.
     pub fn effective_secret_sources_snapshot(&self) -> Result<HashMap<String, String>, String> {
-        // Canonical lock order: pam_secrets -> secret_sources (matches commit/PAM mutation paths).
-        let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
-        let mut out = self
-            .secret_sources
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        for (k, v) in pam.iter() {
-            if !v.trim().is_empty() {
-                let key_lc = k.trim().to_ascii_lowercase();
-                if !key_lc.is_empty() {
-                    out.retain(|ok, _| !ok.trim().eq_ignore_ascii_case(&key_lc));
-                    out.insert(key_lc, "pam".to_string());
-                }
-            }
-        }
-        Ok(out)
+        Ok(self.snapshot()?.effective_secret_sources.clone())
     }
 
     /// Overlay PAM-fetched secrets strictly into process memory (`pam_secrets`).
@@ -226,74 +253,63 @@ impl AppState {
         fetched: HashMap<String, String>,
         allow_locked_pam_refs: bool,
     ) -> Result<usize, String> {
-        let db_rows = self
-            .db_admin_rows
-            .lock()
-            .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?
-            .clone();
-        let mut blocked_keys: HashSet<String> = HashSet::new();
-        for row in db_rows.iter().filter(|r| r.locked_for_analysts) {
-            let key_lc = row.key.trim().to_ascii_lowercase();
-            if key_lc.is_empty() {
-                continue;
-            }
-            let is_active_pam =
-                soclens_storage::admin_crypto::is_pam_reference(row.value_text.trim());
-            if !allow_locked_pam_refs || !is_active_pam {
-                blocked_keys.insert(key_lc.clone());
-                for alias in crate::commands::rbac::secret_key_aliases(&key_lc) {
-                    blocked_keys.insert(alias.to_ascii_lowercase());
+        let count = self.update_snapshot(|snap| {
+            let mut blocked_keys: HashSet<String> = HashSet::new();
+            for row in snap.db_admin_rows.iter().filter(|r| r.locked_for_analysts) {
+                let key_lc = row.key.trim().to_ascii_lowercase();
+                if key_lc.is_empty() {
+                    continue;
+                }
+                let is_active_pam =
+                    soclens_storage::admin_crypto::is_pam_reference(row.value_text.trim());
+                if !allow_locked_pam_refs || !is_active_pam {
+                    blocked_keys.insert(key_lc.clone());
+                    for alias in crate::commands::rbac::secret_key_aliases(&key_lc) {
+                        blocked_keys.insert(alias.to_ascii_lowercase());
+                    }
                 }
             }
-        }
 
-        let mut pam_guard = self.pam_secrets.lock().map_err(|e| e.to_string())?;
-        let mut src_guard = self.secret_sources.lock().map_err(|e| e.to_string())?;
-        let mut count = 0usize;
-        for (k, v) in fetched {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key.is_empty() || val.is_empty() || has_pam_ref_prefix(&val) {
-                continue;
-            }
-            let mut targets = vec![key.clone()];
-            for alias in crate::commands::rbac::secret_key_aliases(&key) {
-                let alias_lc = alias.to_ascii_lowercase();
-                if !targets.contains(&alias_lc) {
-                    targets.push(alias_lc);
+            let mut count = 0usize;
+            for (k, v) in fetched {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().to_string();
+                if key.is_empty() || val.is_empty() || has_pam_ref_prefix(&val) {
+                    continue;
+                }
+                let mut targets = vec![key.clone()];
+                for alias in crate::commands::rbac::secret_key_aliases(&key) {
+                    let alias_lc = alias.to_ascii_lowercase();
+                    if !targets.contains(&alias_lc) {
+                        targets.push(alias_lc);
+                    }
+                }
+                if targets.iter().any(|t| blocked_keys.contains(t)) {
+                    continue;
+                }
+                count += 1;
+                for target in targets {
+                    snap.pam_secrets
+                        .retain(|pk, _| !pk.trim().eq_ignore_ascii_case(&target));
+                    snap.secret_sources
+                        .retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&target));
+                    snap.pam_secrets
+                        .insert(target.clone(), Zeroizing::new(val.clone()));
+                    snap.secret_sources.insert(target, "pam".to_string());
                 }
             }
-            if targets.iter().any(|t| blocked_keys.contains(t)) {
-                continue;
-            }
-            count += 1;
-            for target in targets {
-                pam_guard.retain(|pk, _| !pk.trim().eq_ignore_ascii_case(&target));
-                src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(&target));
-                pam_guard.insert(target.clone(), Zeroizing::new(val.clone()));
-                src_guard.insert(target, "pam".to_string());
-            }
-        }
-        drop(pam_guard);
-        drop(src_guard);
+            count
+        })?;
         self.invalidate_snow_hydration_cache();
         Ok(count)
     }
 
     /// Fail-closed scrub and clear of all memory-only PAM secrets.
     pub fn try_clear_pam_secrets(&self) -> Result<(), String> {
-        let mut pam = self
-            .pam_secrets
-            .lock()
-            .map_err(|_| "PAM secrets state unavailable.".to_string())?;
-        let mut src = self
-            .secret_sources
-            .lock()
-            .map_err(|_| "Secret sources state unavailable.".to_string())?;
-        pam.clear();
-        src.retain(|_, v| v != "pam");
-        drop(pam);
-        drop(src);
+        self.update_snapshot(|snap| {
+            snap.pam_secrets.clear();
+            snap.secret_sources.retain(|_, v| v != "pam");
+        })?;
         self.invalidate_snow_hydration_cache();
         Ok(())
     }
@@ -316,20 +332,13 @@ impl AppState {
                 targets.push(alias_lc);
             }
         }
-        let mut pam = self
-            .pam_secrets
-            .lock()
-            .map_err(|_| "PAM secrets state unavailable.".to_string())?;
-        let mut src = self
-            .secret_sources
-            .lock()
-            .map_err(|_| "Secret sources state unavailable.".to_string())?;
-        pam.retain(|pk, _| !targets.iter().any(|t| pk.trim().eq_ignore_ascii_case(t)));
-        src.retain(|sk, v| {
-            !(v == "pam" && targets.iter().any(|t| sk.trim().eq_ignore_ascii_case(t)))
-        });
-        drop(pam);
-        drop(src);
+        self.update_snapshot(|snap| {
+            snap.pam_secrets
+                .retain(|pk, _| !targets.iter().any(|t| pk.trim().eq_ignore_ascii_case(t)));
+            snap.secret_sources.retain(|sk, v| {
+                !(v == "pam" && targets.iter().any(|t| sk.trim().eq_ignore_ascii_case(t)))
+            });
+        })?;
         self.invalidate_snow_hydration_cache();
         Ok(())
     }
@@ -419,6 +428,28 @@ impl AppState {
         if let Ok(mut guard) = self.es_users_cache.lock() {
             *guard = None;
         }
+    }
+
+    /// Schedule a debounced background entity-map rebuild so interactive knowledge/static-context
+    /// writes return immediately without blocking on a full-corpus SQLite/Postgres rebuild.
+    pub fn schedule_entity_map_rebuild(&self) {
+        if self
+            .entity_rebuild_pending
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let pool = self.storage.pool.clone();
+        let pending = Arc::clone(&self.entity_rebuild_pending);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            pending.store(false, std::sync::atomic::Ordering::SeqCst);
+            if let Err(err) =
+                soclens_storage::entity_repo::rebuild_entity_map_from_storage(&pool).await
+            {
+                eprintln!("[soclens] Background entity map rebuild failed: {err}");
+            }
+        });
     }
 }
 
@@ -632,15 +663,12 @@ pub fn apply_profile_to_runtime(
 /// In shared DB mode, only authorized admins persist shared `connector_settings` to DB KV.
 pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String> {
     state.invalidate_es_schema_cache();
-    let db_rows = state
-        .db_admin_rows
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let mut kv_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let mut kv_prefs = state.preferences.lock().map_err(|e| e.to_string())?.clone();
+    let snap = state.snapshot()?;
+    let db_rows = &snap.db_admin_rows;
+    let mut kv_settings = snap.settings.clone();
+    let mut kv_prefs = snap.preferences.clone();
     let local_prefs = kv_prefs.clone();
-    redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), &db_rows, true);
+    redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), db_rows, true);
     let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
     save_local_preferences(&state.workspace_dir, &local_prefs)?;
 
@@ -828,18 +856,25 @@ impl AppState {
             }
         }
 
+        let mut snapshot = RuntimeSnapshot {
+            policy,
+            preferences,
+            branding,
+            settings,
+            secrets,
+            pam_secrets: HashMap::new(),
+            secret_sources,
+            db_admin_rows,
+            effective_secrets: HashMap::new(),
+            effective_secret_sources: HashMap::new(),
+        };
+        snapshot.recompute_effective();
+
         let app_state = Self {
             workspace_dir,
             storage,
             kill_switch: ks,
-            policy: Arc::new(Mutex::new(policy)),
-            preferences: Arc::new(Mutex::new(preferences)),
-            branding: Arc::new(Mutex::new(branding)),
-            settings: Arc::new(Mutex::new(settings)),
-            secrets: Arc::new(Mutex::new(secrets)),
-            pam_secrets: Arc::new(Mutex::new(HashMap::new())),
-            secret_sources: Arc::new(Mutex::new(secret_sources)),
-            db_admin_rows: Arc::new(Mutex::new(db_admin_rows)),
+            runtime_snapshot: Arc::new(RwLock::new(Arc::new(snapshot))),
             settings_store: Arc::new(Mutex::new(loaded_orig.store)),
             settings_path: loaded_orig.settings_path,
             encryption_summary: Arc::new(Mutex::new(loaded_orig.encryption_summary)),
@@ -851,6 +886,14 @@ impl AppState {
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
+            notification_cooldowns: Arc::new(Mutex::new(
+                soclens_connectors::teams::NotificationCooldownTracker::new(),
+            )),
+            webhook_cooldowns: Arc::new(Mutex::new(
+                soclens_connectors::webhooks::NotificationCooldownTracker::new(),
+            )),
+            tray_icon: Arc::new(Mutex::new(None)),
+            entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
@@ -879,14 +922,7 @@ impl AppState {
             workspace_dir: workspace_dir.clone(),
             storage,
             kill_switch: KillSwitchController::default(),
-            policy: Arc::new(Mutex::new(AIPolicyConfig::default())),
-            preferences: Arc::new(Mutex::new(AppPreferences::default())),
-            branding: Arc::new(Mutex::new(UiBranding::default())),
-            settings: Arc::new(Mutex::new(ConnectorSettings::default())),
-            secrets: Arc::new(Mutex::new(HashMap::new())),
-            pam_secrets: Arc::new(Mutex::new(HashMap::new())),
-            secret_sources: Arc::new(Mutex::new(HashMap::new())),
-            db_admin_rows: Arc::new(Mutex::new(Vec::new())),
+            runtime_snapshot: Arc::new(RwLock::new(Arc::new(RuntimeSnapshot::default()))),
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: workspace_dir.join("settings.json").to_string_lossy().into(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
@@ -898,6 +934,14 @@ impl AppState {
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
+            notification_cooldowns: Arc::new(Mutex::new(
+                soclens_connectors::teams::NotificationCooldownTracker::new(),
+            )),
+            webhook_cooldowns: Arc::new(Mutex::new(
+                soclens_connectors::webhooks::NotificationCooldownTracker::new(),
+            )),
+            tray_icon: Arc::new(Mutex::new(None)),
+            entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),

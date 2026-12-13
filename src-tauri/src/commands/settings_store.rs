@@ -124,7 +124,7 @@ pub async fn get_structured_settings_inner(
         DbPool::Sqlite(_) => "sqlite".to_string(),
     };
     let effective_settings_for_target = if target == store.active_profile {
-        state.settings.lock().map_err(|e| e.to_string())?.clone()
+        state.snapshot()?.settings.clone()
     } else {
         let mut eff_map = prof_map.clone();
         for row in &db_rows {
@@ -174,8 +174,10 @@ pub async fn get_structured_settings_inner(
 pub async fn get_structured_settings(
     state: State<'_, AppState>,
     profile: Option<String>,
-) -> Result<StructuredSettingsPayload, String> {
-    get_structured_settings_inner(&state, profile).await
+) -> Result<StructuredSettingsPayload, crate::ipc_error::IpcError> {
+    get_structured_settings_inner(&state, profile)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn save_structured_settings_inner(
@@ -218,13 +220,12 @@ pub async fn save_structured_settings_inner(
         );
         (active_name, active_map, existing, store.clone())
     };
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    {
-        let mut guard = state.db_admin_rows.lock().map_err(|e| e.to_string())?;
-        *guard = current_db_rows.clone();
-    }
+    state.update_snapshot(|snap| {
+        snap.db_admin_rows = current_db_rows.clone();
+    })?;
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
@@ -527,7 +528,7 @@ pub async fn save_structured_settings_inner(
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -540,8 +541,9 @@ pub async fn save_structured_settings_inner(
                 effective_cleared.len()
             ),
         ),
-    )
-    .await;
+    ).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     get_bootstrap_state_inner(state).await
 }
@@ -552,8 +554,10 @@ pub async fn save_structured_settings(
     profile: String,
     updates: HashMap<String, String>,
     clear_keys: Vec<String>,
-) -> Result<BootstrapState, String> {
-    save_structured_settings_inner(&state, profile, updates, clear_keys, true).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    save_structured_settings_inner(&state, profile, updates, clear_keys, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn switch_or_create_profile_inner(
@@ -584,12 +588,10 @@ pub async fn switch_or_create_profile_inner(
         (active_name, cur, tgt, store.clone())
     };
     ensure_not_system_identity(state, &actor, "switch_or_create_profile", &target_map).await?;
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, clean).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows.clone();
-    }
+    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
     let is_admin = is_caller_admin(state)?;
 
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
@@ -666,7 +668,7 @@ pub async fn switch_or_create_profile_inner(
     )
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -676,7 +678,10 @@ pub async fn switch_or_create_profile_inner(
             &format!("Switched active settings profile to `{clean}`"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     get_bootstrap_state_inner(state).await
 }
 
@@ -684,8 +689,10 @@ pub async fn switch_or_create_profile_inner(
 pub async fn switch_or_create_profile(
     state: State<'_, AppState>,
     profile: String,
-) -> Result<BootstrapState, String> {
-    switch_or_create_profile_inner(&state, profile, true).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    switch_or_create_profile_inner(&state, profile, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn import_settings_from_path_inner(
@@ -728,12 +735,10 @@ pub async fn import_settings_from_path_inner(
             canonicalize_profile_map(&store.profiles.get(&active).cloned().unwrap_or_default());
         (active, map, store.profiles.clone())
     };
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &current_profile_name, &active_profile).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows.clone();
-    }
+    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
     let is_admin = is_caller_admin(state)?;
 
     let _ = crate::commands::settings_validation::validate_settings_store_update(
@@ -857,7 +862,7 @@ pub async fn import_settings_from_path_inner(
     )
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -867,7 +872,10 @@ pub async fn import_settings_from_path_inner(
             "Imported settings profile from validated local path",
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     get_bootstrap_state_inner(state).await
 }
 
@@ -875,6 +883,8 @@ pub async fn import_settings_from_path_inner(
 pub async fn import_settings_from_path(
     state: State<'_, AppState>,
     path: String,
-) -> Result<BootstrapState, String> {
-    import_settings_from_path_inner(&state, path, true).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    import_settings_from_path_inner(&state, path, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

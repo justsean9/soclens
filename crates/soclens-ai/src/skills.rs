@@ -29,7 +29,7 @@ async fn record_fast_path_audit(
         "skill={tool_name} tenant={} summary={} input={preview}",
         params.tenant_id, summary
     ));
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &storage.pool,
         &ForensicAuditLog {
             id: format!("aud_{}", Uuid::new_v4().simple()),
@@ -44,7 +44,10 @@ async fn record_fast_path_audit(
             created_at: Utc::now(),
         },
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -92,7 +92,8 @@ pub(crate) async fn append_grafana_health_cards(
         return;
     }
 
-    for cfg in instances {
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, cfg) in instances.into_iter().enumerate() {
         let card_id = if cfg.instance_id == DEFAULT_INSTANCE_ID {
             "grafana".to_string()
         } else {
@@ -105,19 +106,32 @@ pub(crate) async fn append_grafana_health_cards(
         };
         let src = src_for(&cfg.instance_id);
         let has_creds = cfg.has_credentials();
-        let (ok, st, dt, er) = if !has_creds {
+        set.spawn(async move {
+            let (ok, st, dt, er) = if !has_creds {
+                (
+                    false,
+                    "unconfigured",
+                    "Grafana credentials unset".into(),
+                    String::new(),
+                )
+            } else {
+                probe_res(GrafanaClient::new(cfg).check_connection().await)
+            };
             (
-                false,
-                "unconfigured",
-                "Grafana credentials unset".into(),
-                String::new(),
+                idx,
+                health_card(&card_id, &label, has_creds, ok, st, dt, er, src),
             )
-        } else {
-            probe_res(GrafanaClient::new(cfg).check_connection().await)
-        };
-        cards.push(health_card(
-            &card_id, &label, has_creds, ok, st, dt, er, src,
-        ));
+        });
+    }
+    let mut results = Vec::with_capacity(set.len());
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            results.push(item);
+        }
+    }
+    results.sort_by_key(|(idx, _)| *idx);
+    for (_, card) in results {
+        cards.push(card);
     }
 }
 
@@ -137,7 +151,11 @@ pub(crate) async fn sync_grafana_connectors(
         .first()
         .map(String::as_str)
         .unwrap_or("tenant");
-    for cfg in resolve_grafana_instances(settings, secrets) {
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, cfg) in resolve_grafana_instances(settings, secrets)
+        .into_iter()
+        .enumerate()
+    {
         if cfg.base_url.trim().is_empty() || !cfg.has_credentials() {
             continue;
         }
@@ -146,9 +164,22 @@ pub(crate) async fn sync_grafana_connectors(
         } else {
             format!("grafana:{}", cfg.instance_id)
         };
-        let res = GrafanaClient::new(cfg)
-            .list_active_alerts("ws_default", tenant_fields, 50)
-            .await;
+        let tf = tenant_fields.to_vec();
+        set.spawn(async move {
+            let res = GrafanaClient::new(cfg)
+                .list_active_alerts("ws_default", &tf, 50)
+                .await;
+            (idx, src_name, res)
+        });
+    }
+    let mut fetched = Vec::with_capacity(set.len());
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            fetched.push(item);
+        }
+    }
+    fetched.sort_by_key(|(idx, _, _)| *idx);
+    for (_, src_name, res) in fetched {
         record_sync_batch(
             pool,
             &src_name,

@@ -1,20 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
-import { ChatDragGhost } from "../components/chat/ChatDragGhost";
-import { ChatGroupModal } from "../components/chat/ChatGroupModal";
-import { HuntDispatchModals } from "./chat/HuntDispatchModals";
 import { ChatModelPopover } from "../components/chat/ChatModelPopover";
-import { ChatShareModal } from "../components/chat/ChatShareModal";
-import {
-  ChatToolPickerModal,
-  DEFAULT_CHAT_TOOL_CONFIG,
-} from "../components/chat/ChatToolPickerModal";
+import { DEFAULT_CHAT_TOOL_CONFIG } from "../components/chat/ChatToolPickerModal";
 import { ChatToolsSummaryButton } from "../components/chat/ChatToolsSummaryButton";
 import { ChatComposer, ChatTimeline } from "../components/chat/DualChat";
-import {
-  KnowledgeContextPopover,
-  type TenantKnowledgeSummary,
-} from "../components/chat/KnowledgeContextPopover";
+import { KnowledgeContextPopover } from "../components/chat/KnowledgeContextPopover";
 import { TileDropOverlay } from "../components/chat/TileDropOverlay";
 import {
   computeTileGridLayout,
@@ -25,13 +15,13 @@ import {
 import { Button } from "../components/ui/button";
 import { useChatPointerDrag } from "../hooks/useChatPointerDrag";
 import { useChatTiling } from "../hooks/useChatTiling";
-import { useAvailableTools } from "../hooks/useAvailableTools";
+import { useFreeChatModelsAndKnowledge } from "../hooks/useFreeChatModelsAndKnowledge";
+import { soclensApi } from "../ipc/client";
+import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import {
   getEnabledNotificationPlatforms,
   resolveEnabledIntegrationSet,
 } from "../lib/integrationCapabilities";
-import { soclensApi } from "../ipc/client";
-import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { cn } from "../lib/utils";
 import {
   getChatDraft,
@@ -42,45 +32,20 @@ import {
   updateEphemeralUiState,
 } from "../lib/workspaceUiState";
 import type {
-  AiModelsCatalog,
   Channel,
   ChatGroup,
-  ChatMessage,
   ChatSendOptions,
   ChatToolConfig,
   FocusedQueueContext,
   FreeChatViewProps,
   LearningProposalCard,
   Persona,
-  SocLearningEntry,
 } from "../types";
 import { ChatTilePane } from "./chat/ChatTilePane";
+import { FreeChatModals, type ToolPickerTarget } from "./chat/FreeChatModals";
+import { downloadMarkdown, formatMessagesMarkdown } from "./chat/freeChatUtils";
 import { AUTO_SENTINEL, HuntHeaderBar } from "./chat/HuntHeaderBar";
 import { HuntSidebar } from "./chat/HuntSidebar";
-
-function formatMessagesMarkdown(title: string, msgs: ChatMessage[]): string {
-  const header = `# ${title}\n\n`;
-  const body = msgs
-    .map((m) => {
-      const who = m.role === "user" ? "Analyst" : m.author || "SOCLens AI";
-      const ts = m.created_at ? ` (${m.created_at})` : "";
-      return `## ${who}${ts}\n\n${m.content}\n`;
-    })
-    .join("\n---\n\n");
-  return header + (body || "_No messages yet._\n");
-}
-
-function downloadMarkdown(filename: string, content: string) {
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 export function FreeChatView({
   channels,
@@ -126,8 +91,6 @@ export function FreeChatView({
   onOpenView,
   onInspectRunInLogs,
 }: FreeChatViewProps) {
-  const fetchedTools = useAvailableTools(false);
-  const effectiveTools = availableToolsProp ?? fetchedTools;
   const enabledIntegSet = resolveEnabledIntegrationSet(enabledIntegrations, settings);
   const canNotifyFromHunt =
     enabledIntegrations === undefined || getEnabledNotificationPlatforms(enabledIntegSet).length > 0;
@@ -161,29 +124,48 @@ export function FreeChatView({
   const [draft, setDraft] = useState(() => getChatDraft(activeChannelKey));
   const prevSettingsProviderRef = useRef(settings.llm_provider);
 
-  const [modelsCatalog, setModelsCatalog] = useState<AiModelsCatalog | null>(null);
-  const [probingModels, setProbingModels] = useState(false);
-  const [modelProbeError, setModelProbeError] = useState("");
-  const [knowledgeEntries, setKnowledgeEntries] = useState<SocLearningEntry[]>([]);
-  const [knowledgeRefreshNonce, setKnowledgeRefreshNonce] = useState(0);
   const [learningOverrides, setLearningOverrides] = useState<Record<string, LearningProposalCard>>({});
-
-  const [toolConfigsByKey, setToolConfigsByKey] = useState<Record<string, ChatToolConfig>>({});
-  const [localToolConfigRevision, setLocalToolConfigRevision] = useState(0);
   const [localGroups, setLocalGroups] = useState<ChatGroup[]>(chatGroups);
-  const [toolPickerTarget, setToolPickerTarget] = useState<{
-    scopeType: "channel" | "queue";
-    scopeId: string;
-    subId: string;
-    title: string;
-    config?: ChatToolConfig;
-  } | null>(null);
+  const [toolPickerTarget, setToolPickerTarget] = useState<ToolPickerTarget | null>(null);
   const [shareModalChannel, setShareModalChannel] = useState<Channel | null>(null);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [groupModalChannel, setGroupModalChannel] = useState<Channel | null>(null);
   const [huntNotifyOpen, setHuntNotifyOpen] = useState(false);
   const [huntSfOpen, setHuntSfOpen] = useState(false);
   const [huntExportOpen, setHuntExportOpen] = useState(false);
+  const [dismissedProbeError, setDismissedProbeError] = useState("");
+
+  const {
+    effectiveTools,
+    modelsCatalog,
+    probingModels,
+    modelProbeError,
+    handleRefreshModels,
+    activeKnowledgeCount,
+    tenantSummaries,
+    mappedPct,
+    setKnowledgeRefreshNonce,
+    toolConfigsByKey,
+    setToolConfigsByKey,
+    localToolConfigRevision,
+    setLocalToolConfigRevision,
+  } = useFreeChatModelsAndKnowledge({
+    availableToolsProp,
+    llmProvider: settings.llm_provider,
+    llmBaseUrl: settings.llm_base_url,
+    provider,
+    setProvider,
+    activeThreadId: activeThread?.id,
+    activeChannelKey,
+    discoveredTenants,
+    pendingKnowledgeCount,
+    syncRevision,
+    toolConfigRevision,
+  });
+
+  useEffect(() => {
+    setDismissedProbeError("");
+  }, [modelProbeError]);
 
   const tiling = useChatTiling(
     channels,
@@ -192,14 +174,12 @@ export function FreeChatView({
     pendingTileTarget,
     onConsumePendingTile,
   );
-
   const totalGridSlotsRef = useRef(1);
 
   const pointerDrag = useChatPointerDrag({
     onDropOnGroup: async (item, groupId) => {
       if (item.kind !== "chat" || item.scopeType !== "channel") return;
-      const targetGroupId = groupId === "__ungrouped__" ? null : groupId;
-      await soclensApi.assignChannelGroup(item.scopeId, targetGroupId);
+      await soclensApi.assignChannelGroup(item.scopeId, groupId === "__ungrouped__" ? null : groupId);
       await onBootstrapRefresh?.();
     },
     onDropOnEmptySlot: (item, slotIndex) => {
@@ -207,12 +187,7 @@ export function FreeChatView({
         tiling.moveTileToSlot(item.paneId, slotIndex, totalGridSlotsRef.current);
       } else if (item.kind === "chat") {
         tiling.dropChatIntoEmptySlot(
-          {
-            scopeType: item.scopeType,
-            scopeId: item.scopeId,
-            subId: item.subId,
-            titleOverride: item.title,
-          },
+          { scopeType: item.scopeType, scopeId: item.scopeId, subId: item.subId, titleOverride: item.title },
           slotIndex,
           totalGridSlotsRef.current,
         );
@@ -220,15 +195,9 @@ export function FreeChatView({
     },
     onDropOnTile: (item, paneId, zone) => {
       if (item.kind !== "chat") return;
-      const resolvedTarget =
-        paneId === "__single__" ? tiling.tiledPanes[0]?.paneId ?? null : paneId;
+      const resolvedTarget = paneId === "__single__" ? tiling.tiledPanes[0]?.paneId ?? null : paneId;
       tiling.dropChatIntoTile(
-        {
-          scopeType: item.scopeType,
-          scopeId: item.scopeId,
-          subId: item.subId,
-          titleOverride: item.title,
-        },
+        { scopeType: item.scopeType, scopeId: item.scopeId, subId: item.subId, titleOverride: item.title },
         resolvedTarget,
         zone,
       );
@@ -239,13 +208,9 @@ export function FreeChatView({
   });
 
   const focusedPane = useMemo(
-    () =>
-      tiling.tiledPanes.find((p) => p.paneId === tiling.activePaneId) ??
-      tiling.tiledPanes[0] ??
-      null,
+    () => tiling.tiledPanes.find((p) => p.paneId === tiling.activePaneId) ?? tiling.tiledPanes[0] ?? null,
     [tiling.tiledPanes, tiling.activePaneId],
   );
-
   const focusedQueueContext = useMemo<FocusedQueueContext | null>(() => {
     if (!focusedPane || focusedPane.scopeType !== "queue" || !focusedPane.scopeId) return null;
     return {
@@ -255,52 +220,37 @@ export function FreeChatView({
     };
   }, [focusedPane]);
 
-  useEffect(() => {
-    onFocusedQueueContextChange?.(focusedQueueContext);
-  }, [focusedQueueContext, onFocusedQueueContextChange]);
-
+  useEffect(() => { onFocusedQueueContextChange?.(focusedQueueContext); }, [focusedQueueContext, onFocusedQueueContextChange]);
   useEffect(() => () => onFocusedQueueContextChange?.(null), [onFocusedQueueContextChange]);
-
+  useEffect(() => { setLocalGroups(chatGroups); }, [chatGroups]);
   useEffect(() => {
-    setLocalGroups(chatGroups);
-  }, [chatGroups]);
-
-  useEffect(() => {
-    function onResize() {
-      setViewportWidth(window.innerWidth);
-    }
+    const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-
   useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
+    const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
         setSidebarOpen((prev) => !prev);
       }
-    }
+    };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-
   useEffect(() => {
     if (settings.llm_provider && settings.llm_provider !== prevSettingsProviderRef.current) {
       prevSettingsProviderRef.current = settings.llm_provider;
       if (!savedChatRef.current.provider) setProvider(settings.llm_provider);
     }
   }, [settings.llm_provider]);
-
   useEffect(() => {
     if (!activePersona && savedChatRef.current.activePersonaId && personas.length > 0) {
       const found = personas.find((p) => p.id === savedChatRef.current.activePersonaId);
       if (found) setActivePersona(found);
     }
   }, [personas, activePersona]);
-
-  useEffect(() => {
-    setDraft(getChatDraft(activeChannelKey));
-  }, [activeChannelKey]);
+  useEffect(() => { setDraft(getChatDraft(activeChannelKey)); }, [activeChannelKey]);
 
   const chatSetupMountedRef = useRef(false);
   useEffect(() => {
@@ -309,124 +259,21 @@ export function FreeChatView({
       return;
     }
     saveWorkspaceUiStatePatch("chat", {
-      sidebarOpen,
-      sidebarWidth,
-      scope,
-      lookback,
-      stepsExpanded,
-      provider,
-      model,
-      reasoningEffort,
-      activePersonaId: activePersona?.id ?? null,
+      sidebarOpen, sidebarWidth, scope, lookback, stepsExpanded,
+      provider, model, reasoningEffort, activePersonaId: activePersona?.id ?? null,
     });
   }, [sidebarOpen, sidebarWidth, scope, lookback, stepsExpanded, provider, model, reasoningEffort, activePersona?.id]);
 
-  useEffect(() => {
-    updateEphemeralUiState({ chatSearch: search });
-  }, [search]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setModelProbeError("");
-    void soclensApi
-      .listAiModels(undefined, settings.llm_base_url || undefined, false)
-      .then((cat) => {
-        if (cancelled || !cat) return;
-        setModelsCatalog(cat);
-        if (!settings.llm_provider && cat.default_provider) {
-          setProvider(cat.default_provider);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setModelProbeError(String(err));
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [settings.llm_provider, settings.llm_base_url]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void soclensApi
-      .listKnowledge(undefined, undefined)
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) {
-          setKnowledgeEntries(list);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [pendingKnowledgeCount, syncRevision, knowledgeRefreshNonce]);
+  useEffect(() => { updateEphemeralUiState({ chatSearch: search }); }, [search]);
 
   const activeToolConfig =
     toolConfigsByKey[activeChannelKey] ?? activeThread?.tool_config ?? DEFAULT_CHAT_TOOL_CONFIG;
-
-  async function handleRefreshModels() {
-    setProbingModels(true);
-    setModelProbeError("");
-    try {
-      const cat = await soclensApi.listAiModels(
-        provider || undefined,
-        settings.llm_base_url || undefined,
-        true,
-      );
-      if (cat && typeof cat === "object") {
-        setModelsCatalog(cat);
-        const info = cat.providers?.find(
-          (p) => p.provider.toLowerCase() === provider.toLowerCase(),
-        );
-        if (info && !info.ok && info.error) {
-          setModelProbeError(info.error);
-        }
-      }
-    } catch (err) {
-      setModelProbeError(String(err));
-    } finally {
-      setProbingModels(false);
-    }
-  }
-
-  const { activeKnowledgeCount, tenantSummaries, mappedPct } = useMemo(() => {
-    let approved = 0;
-    let mapped = 0;
-    const byTenant = new Map<string, number>();
-    for (const dt of discoveredTenants) {
-      const tid = (dt.tenant_id || "").trim();
-      if (tid && tid.toLowerCase() !== "global" && !byTenant.has(tid)) {
-        byTenant.set(tid, 0);
-      }
-    }
-    for (const entry of knowledgeEntries) {
-      if (entry.status === "approved") approved += 1;
-      const tid = (entry.tenant_id || "").trim();
-      if (tid && tid.toLowerCase() !== "global") {
-        mapped += 1;
-        byTenant.set(tid, (byTenant.get(tid) ?? 0) + 1);
-      } else if (entry.tenant_scope === "global") {
-        mapped += 1;
-      }
-    }
-    const summaries: TenantKnowledgeSummary[] = Array.from(byTenant.entries())
-      .map(([tenantId, count]) => ({ tenantId, count }))
-      .sort((a, b) => b.count - a.count || a.tenantId.localeCompare(b.tenantId));
-    const pct = knowledgeEntries.length > 0 ? Math.round((mapped / knowledgeEntries.length) * 100) : 100;
-    return {
-      activeKnowledgeCount: approved,
-      tenantSummaries: summaries,
-      mappedPct: pct,
-    };
-  }, [knowledgeEntries, discoveredTenants]);
-
   const activeThreadRun = activeRuns.find(
     (r) => r.scope_type === "channel" && r.scope_id === (activeThread?.id ?? activeThreadId),
   );
   const latestStreamRunId =
     activeThreadRun?.run_id ??
-    liveStates.find((s) => s.kind === "stream" && s.run_id)?.run_id ??
+    liveStates.find((s) => (s.kind === "stream" || s.kind === "ai_stream") && s.run_id)?.run_id ??
     undefined;
 
   function buildSendOptions(cfg: ChatToolConfig = activeToolConfig): ChatSendOptions {
@@ -434,10 +281,7 @@ export function FreeChatView({
     return {
       providerOverride: provider || undefined,
       modelOverride: resolvedModel,
-      reasoningEffort:
-        reasoningEffort === AUTO_SENTINEL || reasoningEffort === "auto"
-          ? undefined
-          : reasoningEffort,
+      reasoningEffort: reasoningEffort === AUTO_SENTINEL || reasoningEffort === "auto" ? undefined : reasoningEffort,
       enableTools: cfg.tools_enabled,
       personaPrompt: activePersona?.system_prompt || undefined,
       toolConfig: cfg,
@@ -447,10 +291,7 @@ export function FreeChatView({
   function handleSendPrompt(rawPrompt: string) {
     const trimmed = rawPrompt.trim();
     if (!trimmed) return;
-    const finalPrompt =
-      lookback !== "-7d" && !trimmed.startsWith("/")
-        ? `[Sweep Window: ${lookback}] ${trimmed}`
-        : trimmed;
+    const finalPrompt = lookback !== "-7d" && !trimmed.startsWith("/") ? `[Sweep Window: ${lookback}] ${trimmed}` : trimmed;
     const opts = buildSendOptions();
     if (onSendScopedMessage && activeThread?.id) {
       void onSendScopedMessage("channel", activeThread.id, "default", finalPrompt, opts);
@@ -468,67 +309,40 @@ export function FreeChatView({
 
   async function handleToggleGroupCollapse(group: ChatGroup) {
     const nextCollapsed = !group.is_collapsed;
-    setLocalGroups((prev) =>
-      prev.map((g) => (g.id === group.id ? { ...g, is_collapsed: nextCollapsed } : g)),
-    );
+    setLocalGroups((prev) => prev.map((g) => (g.id === group.id ? { ...g, is_collapsed: nextCollapsed } : g)));
     try {
       await soclensApi.updateChatGroup(group.id, { isCollapsed: nextCollapsed });
       await onBootstrapRefresh?.();
-    } catch {
-      // keep optimistic toggle in mocked environments
-    }
+    } catch { /* keep optimistic toggle */ }
   }
 
   async function handleRenameChannel(channelId: string, name: string) {
     await soclensApi.renameChannel(channelId, name);
     await onBootstrapRefresh?.();
   }
-
   async function handleClearChannel(channelId: string) {
-    if (onClearThread) {
-      await onClearThread(channelId);
-    } else {
-      await soclensApi.clearChannelMessages(channelId);
-      await onBootstrapRefresh?.();
-    }
+    if (onClearThread) await onClearThread(channelId);
+    else { await soclensApi.clearChannelMessages(channelId); await onBootstrapRefresh?.(); }
   }
-
   async function handleDeleteChannel(channelId: string) {
-    if (onDeleteThread) {
-      await onDeleteThread(channelId);
-    } else {
-      await soclensApi.deleteChannel(channelId);
-      await onBootstrapRefresh?.();
-    }
+    if (onDeleteThread) await onDeleteThread(channelId);
+    else { await soclensApi.deleteChannel(channelId); await onBootstrapRefresh?.(); }
   }
-
   async function handleDuplicateChannel(channelId: string) {
-    if (onDuplicateThread) {
-      await onDuplicateThread(channelId);
-    } else {
-      await soclensApi.duplicateChannel(channelId);
-      await onBootstrapRefresh?.();
-    }
+    if (onDuplicateThread) await onDuplicateThread(channelId);
+    else { await soclensApi.duplicateChannel(channelId); await onBootstrapRefresh?.(); }
   }
-
   async function handlePinChannel(channelId: string, pinned: boolean) {
-    if (onPinThread) {
-      await onPinThread(channelId, pinned);
-    } else {
-      await soclensApi.setChannelPinned(channelId, pinned);
-      await onBootstrapRefresh?.();
-    }
+    if (onPinThread) await onPinThread(channelId, pinned);
+    else { await soclensApi.setChannelPinned(channelId, pinned); await onBootstrapRefresh?.(); }
   }
-
   async function handleExportChannelMarkdown(ch: Channel) {
     try {
       const msgs = await soclensApi.getChatMessages("channel", ch.id, "default");
       const md = formatMessagesMarkdown(ch.name, Array.isArray(msgs) ? msgs : []);
       const safeName = (ch.slug || ch.name || "chat").replace(/[^a-z0-9-_]+/gi, "-").toLowerCase();
       downloadMarkdown(`${safeName}.md`, md);
-    } catch {
-      // ignore export error
-    }
+    } catch { /* ignore */ }
   }
 
   const isMultiTile = tiling.tiledPanes.length > 1;
@@ -540,33 +354,9 @@ export function FreeChatView({
     [tiling.tiledPanes, totalGridSlots],
   );
   const openTileChannelIds = useMemo(
-    () =>
-      new Set(
-        tiling.tiledPanes
-          .filter((p) => p.scopeType === "channel" && p.scopeId)
-          .map((p) => p.scopeId),
-      ),
+    () => new Set(tiling.tiledPanes.filter((p) => p.scopeType === "channel" && p.scopeId).map((p) => p.scopeId)),
     [tiling.tiledPanes],
   );
-
-  useEffect(() => {
-    if (!activeThread?.id) return;
-    let cancelled = false;
-    void soclensApi
-      .getChatToolConfig("channel", activeThread.id, "default")
-      .then((cfg) => {
-        if (!cancelled && cfg && typeof cfg.tools_enabled === "boolean") {
-          setToolConfigsByKey((prev) => ({
-            ...prev,
-            [paneKey("channel", activeThread.id, "default")]: cfg,
-          }));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeThread?.id, toolConfigRevision]);
 
   const composerFooterLeft = (
     <div className="flex items-center gap-1.5">
@@ -576,14 +366,9 @@ export function FreeChatView({
         reasoningEffort={reasoningEffort === AUTO_SENTINEL ? "auto" : reasoningEffort}
         catalog={modelsCatalog}
         loading={probingModels}
-        onProviderChange={(nextProv) => {
-          setProvider(nextProv);
-          setModel(AUTO_SENTINEL);
-        }}
+        onProviderChange={(nextProv) => { setProvider(nextProv); setModel(AUTO_SENTINEL); }}
         onModelChange={(nextModel) => setModel(nextModel || AUTO_SENTINEL)}
-        onReasoningEffortChange={(nextEff) =>
-          setReasoningEffort(nextEff === "auto" ? AUTO_SENTINEL : nextEff)
-        }
+        onReasoningEffortChange={(nextEff) => setReasoningEffort(nextEff === "auto" ? AUTO_SENTINEL : nextEff)}
         onRefreshModels={() => void handleRefreshModels()}
       />
       {activeThread && (
@@ -592,17 +377,18 @@ export function FreeChatView({
           catalog={effectiveTools}
           onOpenPicker={() =>
             setToolPickerTarget({
-              scopeType: "channel",
-              scopeId: activeThread.id,
-              subId: "default",
-              title: activeThread.name,
-              config: activeToolConfig,
+              scopeType: "channel", scopeId: activeThread.id, subId: "default",
+              title: activeThread.name, config: activeToolConfig,
             })
           }
         />
       )}
     </div>
   );
+
+  const visibleProbeError = modelProbeError && modelProbeError !== dismissedProbeError ? modelProbeError : "";
+  const singleQueuePane = !isMultiTile && tiling.tiledPanes[0]?.scopeType === "queue" ? tiling.tiledPanes[0] : null;
+  const singleChannelMode = !isMultiTile && !singleQueuePane;
 
   return (
     <div data-testid="free-chat-view" className="relative flex h-full min-h-0 w-full overflow-hidden">
@@ -621,43 +407,20 @@ export function FreeChatView({
         onResizeWidth={setSidebarWidth}
         onScopeChange={setScope}
         onSearchChange={setSearch}
-        onSelectThread={(id) => {
-          tiling.sidebarSelectChannel(id);
-          if (isNarrowViewport) setSidebarOpen(false);
-        }}
-        onOpenInNewTile={(id) => {
-          tiling.openInNewTile("channel", id, "default");
-          if (isNarrowViewport) setSidebarOpen(false);
-        }}
+        onSelectThread={(id) => { tiling.sidebarSelectChannel(id); if (isNarrowViewport) setSidebarOpen(false); }}
+        onOpenInNewTile={(id) => { tiling.openInNewTile("channel", id, "default"); if (isNarrowViewport) setSidebarOpen(false); }}
         onNewThread={(gid) => void onNewThread(gid)}
         onRenameThread={handleRenameChannel}
-        onAutoNameThread={async (id) => {
-          await soclensApi.autoNameChat("channel", id, "default", true);
-          await onBootstrapRefresh?.();
-        }}
+        onAutoNameThread={async (id) => { await soclensApi.autoNameChat("channel", id, "default", true); await onBootstrapRefresh?.(); }}
         onPinThread={handlePinChannel}
-        onMoveChannelToGroup={async (id, gid) => {
-          await soclensApi.assignChannelGroup(id, gid);
-          await onBootstrapRefresh?.();
-        }}
+        onMoveChannelToGroup={async (id, gid) => { await soclensApi.assignChannelGroup(id, gid); await onBootstrapRefresh?.(); }}
         onOpenShareModal={(ch) => setShareModalChannel(ch)}
-        onOpenToolPicker={(ch) =>
-          setToolPickerTarget({
-            scopeType: "channel",
-            scopeId: ch.id,
-            subId: "default",
-            title: ch.name,
-            config: ch.tool_config,
-          })
-        }
+        onOpenToolPicker={(ch) => setToolPickerTarget({ scopeType: "channel", scopeId: ch.id, subId: "default", title: ch.name, config: ch.tool_config })}
         onDuplicateThread={handleDuplicateChannel}
         onExportMarkdown={handleExportChannelMarkdown}
         onClearThread={handleClearChannel}
         onDeleteThread={handleDeleteChannel}
-        onOpenGroupModal={(ch) => {
-          setGroupModalChannel(ch);
-          setGroupModalOpen(true);
-        }}
+        onOpenGroupModal={(ch) => { setGroupModalChannel(ch); setGroupModalOpen(true); }}
         onToggleGroupCollapse={(g) => void handleToggleGroupCollapse(g)}
         onRenameGroup={async (gid, name) => {
           await soclensApi.updateChatGroup(gid, { name });
@@ -676,11 +439,11 @@ export function FreeChatView({
       />
 
       <section
-        data-testid={!isMultiTile && tiling.tiledPanes[0]?.scopeType !== "queue" ? "chat-tile-pane" : undefined}
+        data-testid={singleChannelMode ? "chat-tile-pane" : undefined}
         className="relative flex min-w-0 flex-1 flex-col bg-background"
       >
         <HuntHeaderBar
-          testId={!isMultiTile && tiling.tiledPanes[0]?.scopeType !== "queue" ? "tile-header" : undefined}
+          testId={singleChannelMode ? "tile-header" : undefined}
           activeThread={activeThread}
           focusedQueueContext={focusedQueueContext}
           sidebarOpen={sidebarOpen}
@@ -698,15 +461,11 @@ export function FreeChatView({
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onReturnToQueue={onReturnToQueue}
           onRenameThread={handleRenameChannel}
-          onOpenShareModal={() => {
-            if (activeThread) setShareModalChannel(activeThread);
-          }}
+          onOpenShareModal={() => { if (activeThread) setShareModalChannel(activeThread); }}
           onToggleKnowledgePopover={() => setKnowledgeOpen((v) => !v)}
           onApplyLayoutPreset={tiling.applyLayoutPreset}
           onAddTilePane={tiling.addTilePane}
-          onRestoreFromMaximize={() =>
-            tiling.tiledPanes[0] && tiling.toggleMaximizePane(tiling.tiledPanes[0].paneId)
-          }
+          onRestoreFromMaximize={() => tiling.tiledPanes[0] && tiling.toggleMaximizePane(tiling.tiledPanes[0].paneId)}
           onToggleVisibility={onToggleVisibility}
           onLookbackChange={setLookback}
           onExpandSteps={() => setStepsExpanded(true)}
@@ -727,27 +486,16 @@ export function FreeChatView({
           tenantSummaries={tenantSummaries}
           onSelectTenantPill={(tid) =>
             setDraft((prev) =>
-              prev.trim()
-                ? `${prev.trim()} tenant=${tid}`
-                : `Investigate recent activity for tenant=${tid} across ${lookback}`,
+              prev.trim() ? `${prev.trim()} tenant=${tid}` : `Investigate recent activity for tenant=${tid} across ${lookback}`,
             )
           }
           onOpenKnowledge={() => onOpenView("knowledge")}
         />
 
-        {modelProbeError && (
-          <div
-            role="alert"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-destructive/50 bg-destructive-bg px-3 py-1 text-[11px] text-destructive-bright"
-          >
-            <span className="truncate">
-              AI model probe ({provider}): {modelProbeError}
-            </span>
-            <button
-              type="button"
-              onClick={() => setModelProbeError("")}
-              className="rounded px-1.5 py-0.5 text-[10px] hover:bg-destructive/20"
-            >
+        {visibleProbeError && (
+          <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-destructive/50 bg-destructive-bg px-3 py-1 text-[11px] text-destructive-bright">
+            <span className="truncate">AI model probe ({provider}): {visibleProbeError}</span>
+            <button type="button" onClick={() => setDismissedProbeError(visibleProbeError)} className="rounded px-1.5 py-0.5 text-[10px] hover:bg-destructive/20">
               Dismiss
             </button>
           </div>
@@ -760,10 +508,7 @@ export function FreeChatView({
               gridTemplateColumns: `repeat(${gridLayout.cols}, minmax(0, 1fr))`,
               gridAutoRows: gridLayout.stackedScroll ? "minmax(280px, 1fr)" : "minmax(0, 1fr)",
             }}
-            className={cn(
-              "grid min-h-0 w-full flex-1 gap-2 p-2",
-              gridLayout.stackedScroll ? "overflow-y-auto overflow-x-hidden" : "overflow-hidden",
-            )}
+            className={cn("grid min-h-0 w-full flex-1 gap-2 p-2", gridLayout.stackedScroll ? "overflow-y-auto overflow-x-hidden" : "overflow-hidden")}
           >
             {tiling.tiledPanes.map((pane) => {
               const slotIdx = paneSlots.get(pane.paneId) ?? 0;
@@ -799,16 +544,11 @@ export function FreeChatView({
                   onRenameChannel={handleRenameChannel}
                   onClearChannel={handleClearChannel}
                   onCreateNewForSlot={() => void handleCreateNewForSlot(pane.paneId)}
-                  onOpenToolPicker={(st, sid, sub, title, cfg) =>
-                    setToolPickerTarget({ scopeType: st, scopeId: sid, subId: sub, title, config: cfg })
-                  }
+                  onOpenToolPicker={(st, sid, sub, title, cfg) => setToolPickerTarget({ scopeType: st, scopeId: sid, subId: sub, title, config: cfg })}
                   onOpenShareModal={(ch) => setShareModalChannel(ch)}
                   onSendScopedMessage={async (st, sid, sub, prompt, opts) => {
-                    if (onSendScopedMessage) {
-                      await onSendScopedMessage(st, sid, sub, prompt, opts);
-                    } else {
-                      await onSendMessage(prompt, opts);
-                    }
+                    if (onSendScopedMessage) await onSendScopedMessage(st, sid, sub, prompt, opts);
+                    else await onSendMessage(prompt, opts);
                   }}
                   onScopedTyping={(st, sid, sub, active) => {
                     if (onScopedTyping) onScopedTyping(st, sid, sub, active);
@@ -831,30 +571,14 @@ export function FreeChatView({
                   style={slotToGridStyle(slotIdx, gridLayout.cols)}
                   className={cn(
                     "flex min-h-[240px] flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-4 text-center transition-all",
-                    isHovered
-                      ? "border-cyan-bright bg-cyan-500/15 ring-2 ring-cyan-400/60"
-                      : isDragging
-                        ? "border-accent-brand/50 bg-accent-brand/5"
-                        : "border-border/60 bg-deep/40",
+                    isHovered ? "border-cyan-bright bg-cyan-500/15 ring-2 ring-cyan-400/60" : isDragging ? "border-accent-brand/50 bg-accent-brand/5" : "border-border/60 bg-deep/40",
                   )}
                 >
                   <span className="text-xs font-medium text-muted-foreground">
-                    {isHovered
-                      ? pointerDrag.activeDrag?.item.kind === "tile"
-                        ? "Drop here to move tile"
-                        : "Drop here to open chat"
-                      : isDragging
-                        ? "Drop tile or chat here"
-                        : "Empty Tile Slot"}
+                    {isHovered ? (pointerDrag.activeDrag?.item.kind === "tile" ? "Drop here to move tile" : "Drop here to open chat") : isDragging ? "Drop tile or chat here" : "Empty Tile Slot"}
                   </span>
                   {!isDragging && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => tiling.addTilePane(slotIdx, totalGridSlots)}
-                      className="h-7 gap-1 text-[11px]"
-                    >
+                    <Button type="button" size="xs" variant="outline" onClick={() => tiling.addTilePane(slotIdx, totalGridSlots)} className="h-7 gap-1 text-[11px]">
                       <Plus className="h-3 w-3" />
                       Add Tile Here
                     </Button>
@@ -863,10 +587,10 @@ export function FreeChatView({
               );
             })}
           </div>
-        ) : tiling.tiledPanes[0]?.scopeType === "queue" ? (
+        ) : singleQueuePane ? (
           <div className="flex min-h-0 flex-1 p-2">
             <ChatTilePane
-              pane={tiling.tiledPanes[0]}
+              pane={singleQueuePane}
               paneCount={1}
               isActive
               channels={channels}
@@ -882,30 +606,18 @@ export function FreeChatView({
               availableTools={effectiveTools}
               syncRevision={syncRevision}
               toolConfigRevision={toolConfigRevision + localToolConfigRevision}
-              inlineError={
-                chatErrors[
-                  paneKey(
-                    tiling.tiledPanes[0].scopeType,
-                    tiling.tiledPanes[0].scopeId,
-                    tiling.tiledPanes[0].subId,
-                  )
-                ] ?? null
-              }
+              inlineError={chatErrors[paneKey(singleQueuePane.scopeType, singleQueuePane.scopeId, singleQueuePane.subId)] ?? null}
               onFocus={() => {}}
-              onClose={() => tiling.closeTilePane(tiling.tiledPanes[0].paneId)}
-              onMaximize={() => tiling.toggleMaximizePane(tiling.tiledPanes[0].paneId)}
-              onReplaceChat={(st, sid, sub) =>
-                tiling.replaceTileChat(tiling.tiledPanes[0].paneId, st, sid, sub)
-              }
+              onClose={() => tiling.closeTilePane(singleQueuePane.paneId)}
+              onMaximize={() => tiling.toggleMaximizePane(singleQueuePane.paneId)}
+              onReplaceChat={(st, sid, sub) => tiling.replaceTileChat(singleQueuePane.paneId, st, sid, sub)}
               activeDrag={pointerDrag.activeDrag}
               onStartPointerDrag={pointerDrag.startPointerDrag}
               onReturnToQueue={onReturnToQueue}
               onRenameChannel={handleRenameChannel}
               onClearChannel={handleClearChannel}
-              onCreateNewForSlot={() => void handleCreateNewForSlot(tiling.tiledPanes[0].paneId)}
-              onOpenToolPicker={(st, sid, sub, title, cfg) =>
-                setToolPickerTarget({ scopeType: st, scopeId: sid, subId: sub, title, config: cfg })
-              }
+              onCreateNewForSlot={() => void handleCreateNewForSlot(singleQueuePane.paneId)}
+              onOpenToolPicker={(st, sid, sub, title, cfg) => setToolPickerTarget({ scopeType: st, scopeId: sid, subId: sub, title, config: cfg })}
               onOpenShareModal={(ch) => setShareModalChannel(ch)}
               onSendScopedMessage={async (st, sid, sub, prompt, opts) => {
                 if (onSendScopedMessage) await onSendScopedMessage(st, sid, sub, prompt, opts);
@@ -927,29 +639,22 @@ export function FreeChatView({
             <TileDropOverlay
               visible={Boolean(
                 pointerDrag.activeDrag?.item.kind === "chat" &&
-                  pointerDrag.activeDrag.hoverTilePaneId ===
-                    (tiling.tiledPanes[0]?.paneId ?? "__single__") &&
+                  pointerDrag.activeDrag.hoverTilePaneId === (tiling.tiledPanes[0]?.paneId ?? "__single__") &&
                   pointerDrag.activeDrag.hoverTileZone,
               )}
               activeZone={
-                pointerDrag.activeDrag?.hoverTilePaneId ===
-                (tiling.tiledPanes[0]?.paneId ?? "__single__")
+                pointerDrag.activeDrag?.hoverTilePaneId === (tiling.tiledPanes[0]?.paneId ?? "__single__")
                   ? pointerDrag.activeDrag.hoverTileZone ?? null
                   : null
               }
             />
-
             <ChatTimeline
               testId="tile-timeline"
               centered
               messages={
                 channels.length === 0
                   ? []
-                  : messages.map((m) =>
-                      learningOverrides[m.id]
-                        ? { ...m, learning_proposal: learningOverrides[m.id] }
-                        : m,
-                    )
+                  : messages.map((m) => (learningOverrides[m.id] ? { ...m, learning_proposal: learningOverrides[m.id] } : m))
               }
               liveStates={channels.length === 0 ? [] : liveStates}
               showThinking={showThinking}
@@ -964,7 +669,6 @@ export function FreeChatView({
                 setKnowledgeRefreshNonce((v) => v + 1);
               }}
             />
-
             <ChatComposer
               testId="tile-composer"
               centered
@@ -975,10 +679,7 @@ export function FreeChatView({
               }
               disabled={killSwitchEngaged}
               draft={draft}
-              onDraftChange={(val) => {
-                setDraft(val);
-                setChatDraft(activeChannelKey, val);
-              }}
+              onDraftChange={(val) => { setDraft(val); setChatDraft(activeChannelKey, val); }}
               activeRunId={activeThreadRun?.run_id ?? null}
               onStopRun={onStopRun}
               onSend={handleSendPrompt}
@@ -987,83 +688,43 @@ export function FreeChatView({
               personas={personas}
               activePersona={activePersona}
               onSelectPersona={setActivePersona}
-              onClientSlashAction={async (cmd) => {
-                if (cmd === "/clear" && activeThread?.id) {
-                  await handleClearChannel(activeThread.id);
-                }
-              }}
+              onClientSlashAction={async (cmd) => { if (cmd === "/clear" && activeThread?.id) await handleClearChannel(activeThread.id); }}
               footerLeft={composerFooterLeft}
             />
           </div>
         )}
       </section>
 
-      <ChatToolPickerModal
-        open={Boolean(toolPickerTarget)}
-        onOpenChange={(o) => {
-          if (!o) setToolPickerTarget(null);
-        }}
-        scopeType={toolPickerTarget?.scopeType ?? "channel"}
-        scopeId={toolPickerTarget?.scopeId ?? ""}
-        subId={toolPickerTarget?.subId ?? "default"}
-        chatTitle={toolPickerTarget?.title ?? ""}
-        initialConfig={toolPickerTarget?.config}
-        catalog={effectiveTools}
-        onSaved={(saved) => {
-          if (!toolPickerTarget) return;
-          const k = paneKey(
-            toolPickerTarget.scopeType,
-            toolPickerTarget.scopeId,
-            toolPickerTarget.subId,
-          );
+      <FreeChatModals
+        toolPickerTarget={toolPickerTarget}
+        onCloseToolPicker={() => setToolPickerTarget(null)}
+        effectiveTools={effectiveTools}
+        onToolConfigSaved={(k, saved) => {
           setToolConfigsByKey((prev) => ({ ...prev, [k]: saved }));
           setLocalToolConfigRevision((v) => v + 1);
-          void onBootstrapRefresh?.();
         }}
-      />
-
-      <ChatShareModal
-        open={Boolean(shareModalChannel)}
-        onOpenChange={(o) => {
-          if (!o) setShareModalChannel(null);
-        }}
-        channel={shareModalChannel}
+        shareModalChannel={shareModalChannel}
+        onCloseShareModal={() => setShareModalChannel(null)}
         currentAnalystId={currentAnalystId}
-        onUpdated={() => void onBootstrapRefresh?.()}
-      />
-
-      <ChatGroupModal
-        open={groupModalOpen}
-        onOpenChange={setGroupModalOpen}
-        groups={localGroups}
-        targetChannel={groupModalChannel}
-        onChanged={async () => {
-          try {
-            const list = await soclensApi.listChatGroups();
-            if (Array.isArray(list)) setLocalGroups(list);
-          } catch {
-            // ignore
-          }
-          await onBootstrapRefresh?.();
-        }}
-      />
-      <ChatDragGhost activeDrag={pointerDrag.activeDrag} />
-
-      <HuntDispatchModals
+        groupModalOpen={groupModalOpen}
+        onGroupModalOpenChange={setGroupModalOpen}
+        localGroups={localGroups}
+        setLocalGroups={setLocalGroups}
+        groupModalChannel={groupModalChannel}
+        activeDrag={pointerDrag.activeDrag}
         activeThread={activeThread}
         messages={messages}
-        currentAnalystId={currentAnalystId}
         killSwitchEngaged={killSwitchEngaged}
         enabledIntegrations={enabledIntegrations}
         configuredSecrets={configuredSecrets}
         settings={settings}
-        notifyOpen={huntNotifyOpen}
-        onNotifyOpenChange={setHuntNotifyOpen}
-        sfOpen={huntSfOpen}
-        onSfOpenChange={setHuntSfOpen}
-        exportOpen={huntExportOpen}
-        onExportOpenChange={setHuntExportOpen}
-        onCompleted={() => void onBootstrapRefresh?.()}
+        huntNotifyOpen={huntNotifyOpen}
+        onHuntNotifyOpenChange={setHuntNotifyOpen}
+        huntSfOpen={huntSfOpen}
+        onHuntSfOpenChange={setHuntSfOpen}
+        huntExportOpen={huntExportOpen}
+        onHuntExportOpenChange={setHuntExportOpen}
+        onBootstrapRefresh={onBootstrapRefresh}
       />
     </div>
   );

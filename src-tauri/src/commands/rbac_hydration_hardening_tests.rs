@@ -52,17 +52,19 @@ async fn non_admin_save_settings_cannot_wipe_locked_sensitive_custom_field_or_re
     .unwrap();
 
     // Simulate stale pre-lock runtime state on a non-admin session.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://stale-splunk.example".into();
-        s.custom_fields
-            .insert("https_proxy".into(), "https://proxy.example:8443".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.splunk_base_url = "https://stale-splunk.example".into();
+            s.custom_fields
+                .insert("https_proxy".into(), "https://proxy.example:8443".into());
+        })
+        .unwrap();
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
-    let base_policy = state.policy.lock().unwrap().clone();
-    let base_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let base_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
 
     // 1. Omitting locked sensitive `https_proxy`, sending `""`, or changing it must be denied.
     for custom_fields in [
@@ -70,7 +72,7 @@ async fn non_admin_save_settings_cannot_wipe_locked_sensitive_custom_field_or_re
         HashMap::from([("https_proxy".into(), String::new())]),
         HashMap::from([("https_proxy".into(), "https://attacker.example:3128".into())]),
     ] {
-        let mut settings = state.settings.lock().unwrap().clone();
+        let mut settings = state.snapshot().unwrap().settings.clone();
         settings.custom_fields = custom_fields;
         let err = save_settings_inner(
             &state,
@@ -92,7 +94,7 @@ async fn non_admin_save_settings_cannot_wipe_locked_sensitive_custom_field_or_re
     }
 
     // 2. Masked `https_proxy` roundtrip succeeds and re-applies DB locks over stale pre-lock fields.
-    let mut masked_settings = state.settings.lock().unwrap().clone();
+    let mut masked_settings = state.snapshot().unwrap().settings.clone();
     masked_settings
         .custom_fields
         .insert("https_proxy".into(), "********".into());
@@ -110,7 +112,8 @@ async fn non_admin_save_settings_cannot_wipe_locked_sensitive_custom_field_or_re
     .await
     .unwrap();
 
-    let s = state.settings.lock().unwrap();
+    let _snap_s = state.snapshot().unwrap();
+    let s = &_snap_s.settings;
     assert_eq!(s.splunk_base_url, "https://locked-splunk.example");
     assert_eq!(
         s.custom_fields.get("https_proxy").map(String::as_str),
@@ -209,10 +212,11 @@ async fn pam_secrets_scrubbed_on_lock_transitions_and_blocked_for_non_admin_lock
     // Phase 2: When admin key is unavailable so sealed rows become undecryptable (`""`),
     // rehydration must scrub any lingering stale PAM aliases too.
     state
-        .pam_secrets
-        .lock()
-        .unwrap()
-        .insert("s1_api_token".into(), Zeroizing::new("stale-pam-s1".into()));
+        .update_snapshot(|snap| {
+            snap.pam_secrets
+                .insert("s1_api_token".into(), Zeroizing::new("stale-pam-s1".into()));
+        })
+        .unwrap();
     state.admin_settings_key = None;
     rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
         .await
@@ -343,10 +347,10 @@ async fn non_admin_cannot_smuggle_locked_sensitive_ca_bundle_via_custom_fields_a
 
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
-    let mut payload_settings = state.settings.lock().unwrap().clone();
-    let policy = state.policy.lock().unwrap().clone();
-    let preferences = state.preferences.lock().unwrap().clone();
-    let branding = state.branding.lock().unwrap().clone();
+    let mut payload_settings = state.snapshot().unwrap().settings.clone();
+    let policy = state.snapshot().unwrap().policy.clone();
+    let preferences = state.snapshot().unwrap().preferences.clone();
+    let branding = state.snapshot().unwrap().branding.clone();
     assert_eq!(payload_settings.splunk_ca_bundle, "/etc/ssl/corp-ca.pem");
     // 1a. Exact-value oracle probe on locked sensitive dedicated struct field fails closed.
     let oracle_err = save_settings_inner(
@@ -392,7 +396,8 @@ async fn non_admin_cannot_smuggle_locked_sensitive_ca_bundle_via_custom_fields_a
     );
 
     {
-        let s = state.settings.lock().unwrap();
+        let _snap_s = state.snapshot().unwrap();
+        let s = &_snap_s.settings;
         assert_eq!(s.splunk_ca_bundle, "/etc/ssl/corp-ca.pem");
         assert!(!s.custom_fields.contains_key("ca_bundle"));
         assert!(!s.custom_fields.contains_key("CA_BUNDLE"));
@@ -401,10 +406,10 @@ async fn non_admin_cannot_smuggle_locked_sensitive_ca_bundle_via_custom_fields_a
     // Even for admins, `save_settings_inner` must strip dedicated struct keys from `custom_fields`
     // so stale/shadow `ca_bundle` entries never shadow `splunk_ca_bundle` or pollute KV.
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
-    let mut admin_settings = state.settings.lock().unwrap().clone();
-    let admin_policy = state.policy.lock().unwrap().clone();
-    let admin_prefs = state.preferences.lock().unwrap().clone();
-    let admin_branding = state.branding.lock().unwrap().clone();
+    let mut admin_settings = state.snapshot().unwrap().settings.clone();
+    let admin_policy = state.snapshot().unwrap().policy.clone();
+    let admin_prefs = state.snapshot().unwrap().preferences.clone();
+    let admin_branding = state.snapshot().unwrap().branding.clone();
     admin_settings
         .custom_fields
         .insert("ca_bundle".into(), "/tmp/stale-shadow.pem".into());
@@ -425,7 +430,8 @@ async fn non_admin_cannot_smuggle_locked_sensitive_ca_bundle_via_custom_fields_a
     .await
     .unwrap();
 
-    let s = state.settings.lock().unwrap();
+    let _snap_s = state.snapshot().unwrap();
+    let s = &_snap_s.settings;
     assert!(!s.custom_fields.contains_key("ca_bundle"));
     assert_eq!(
         s.custom_fields.get("db_backend").map(String::as_str),
@@ -438,27 +444,35 @@ async fn hydrate_pam_secrets_refreshes_stale_db_admin_rows_before_origin_check()
     let dir = TempDirGuard::new("pam_stale_origin");
     let state = AppState::new_for_test(dir.0.clone()).await;
 
-    state.secrets.lock().unwrap().insert(
-        "vault_token".into(),
-        zeroize::Zeroizing::new("mock-vault-pam-tok".into()),
-    );
-    state.settings.lock().unwrap().pam_provider = "hashicorp_vault".into();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "vault_token".into(),
+                zeroize::Zeroizing::new("mock-vault-pam-tok".into()),
+            );
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.settings.pam_provider = "hashicorp_vault".into();
+        })
+        .unwrap();
 
     // Seed stale `db_admin_rows` cache allowing `https://stale-vault.example:8200`.
     state
-        .db_admin_rows
-        .lock()
-        .unwrap()
-        .push(AdminControlledSettingRow {
-            profile_name: "default".into(),
-            key: "vault_url".into(),
-            category: "secret_manager".into(),
-            value_text: "https://stale-vault.example:8200".into(),
-            is_sensitive: false,
-            locked_for_analysts: true,
-            updated_by: "admin".into(),
-            updated_at: 1.0,
-        });
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.push(AdminControlledSettingRow {
+                profile_name: "default".into(),
+                key: "vault_url".into(),
+                category: "secret_manager".into(),
+                value_text: "https://stale-vault.example:8200".into(),
+                is_sensitive: false,
+                locked_for_analysts: true,
+                updated_by: "admin".into(),
+                updated_at: 1.0,
+            });
+        })
+        .unwrap();
 
     // Meanwhile in DB, admin has locked `vault_url` empty (revoking the old endpoint).
     upsert_admin_controlled_setting(
@@ -490,9 +504,9 @@ async fn hydrate_pam_secrets_refreshes_stale_db_admin_rows_before_origin_check()
         "expected origin revocation rejection after fresh DB refresh, got: {err}"
     );
     let refreshed_url = state
-        .db_admin_rows
-        .lock()
+        .snapshot()
         .unwrap()
+        .db_admin_rows
         .iter()
         .find(|r| r.key == "vault_url")
         .map(|r| r.value_text.clone());

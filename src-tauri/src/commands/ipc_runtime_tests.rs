@@ -60,7 +60,16 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
         }),
     )
     .unwrap_err();
-    let save_msg = save_err.to_string().to_ascii_lowercase();
+    assert_eq!(
+        save_err.get("code").and_then(|v| v.as_str()),
+        Some("validation"),
+        "expected structured IpcError code=validation, got: {save_err}"
+    );
+    let save_msg = save_err
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     assert!(
         save_msg.contains("tls") || save_msg.contains("ssl") || save_msg.contains("validation"),
         "expected TLS/validation rejection after IPC deserialization, got: {save_err}"
@@ -115,48 +124,23 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
         "expected kill-switch rejection, got: {chat_err}"
     );
 
-    // 5. escalate_to_servicenow_and_close_source (34 camelCase params) deserializes & returns structured fail-closed result when not configured
+    // 5. escalate_to_servicenow_and_close_source (single SnowEscalateAndCloseInput struct) deserializes & returns structured fail-closed result when not configured
     let snow_res = invoke_ipc(
         &webview,
         "escalate_to_servicenow_and_close_source",
         json!({
-            "alertId": "alert_ipc_1",
-            "table": "incident",
-            "shortDescription": "IPC contract test",
-            "description": "Testing 34-param IPC deserialization",
-            "aiDescription": null,
-            "workNotes": null,
-            "accountSysId": null,
-            "contactSysId": null,
-            "callerSysId": null,
-            "requestedForSysId": null,
-            "productSysId": null,
-            "cmdbCiSysId": null,
-            "assignmentGroupSysId": null,
-            "assignedToSysId": null,
-            "category": null,
-            "subcategory": null,
-            "contactType": null,
-            "urgency": null,
-            "impact": null,
-            "catItemSysId": null,
-            "catalogVariables": null,
-            "extraFields": null,
-            "closeSource": false,
-            "sourceActionId": null,
-            "sourceStatus": null,
-            "sourceDisposition": null,
-            "confirmedSnow": false,
-            "confirmedSource": false,
-            "changeType": null,
-            "justification": null,
-            "backoutPlan": null,
-            "implementationPlan": null,
-            "testPlan": null,
-            "riskImpactAnalysis": null
+            "input": {
+                "alert_id": "alert_ipc_1",
+                "table": "incident",
+                "short_description": "IPC contract test",
+                "description": "Testing SnowEscalateAndCloseInput IPC deserialization",
+                "close_source": false,
+                "confirmed_snow": false,
+                "confirmed_source": false
+            }
         }),
     )
-    .expect("34-param IPC deserialization should succeed");
+    .expect("SnowEscalateAndCloseInput IPC deserialization should succeed");
     assert_eq!(snow_res["ok"], false);
     assert!(
         snow_res["message"]

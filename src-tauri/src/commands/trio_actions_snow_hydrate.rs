@@ -344,7 +344,7 @@ pub async fn hydrate_servicenow_options_cached_with_transport(
         None => None,
     };
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_servicenow_connector(&settings, &secrets);
     let eff_table = validated_table
@@ -420,7 +420,7 @@ pub async fn get_servicenow_catalog_item_with_transport(
 ) -> Result<ServiceNowCatalogItemDetailResult, String> {
     let _ = ensure_verified_identity(state)?;
     let clean_id = validate_snow_hex_sys_id(&cat_item_sys_id).map_err(|e| e.to_string())?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_servicenow_connector(&settings, &secrets);
     if !conn.config.has_credentials() || !connector_not_disabled(&settings, "servicenow_enabled") {
