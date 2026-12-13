@@ -229,7 +229,7 @@ export function computeKeyReadiness(bootstrap: BootstrapState): KeyReadinessSumm
     const tooltip =
       count > 0
         ? `${count} hydrated API key(s): ${parts.join(", ")}${suffix}${dbControlledCount > 0 ? ` • ${dbControlledCount} DB-managed setting(s)` : ""}`
-        : "No API keys hydrated yet — open Settings (Alt+3) or connect PostgreSQL";
+        : "No API keys hydrated yet — open Settings (Alt+5) or connect PostgreSQL";
     return {
       keysReady: count > 0,
       configuredSecretCount: count,
@@ -244,7 +244,7 @@ export function computeKeyReadiness(bootstrap: BootstrapState): KeyReadinessSumm
     configuredSecretCount: 0,
     dbControlledCount,
     hasConnectorKeys: false,
-    tooltip: "No API keys hydrated yet — open Settings (Alt+3) or connect PostgreSQL",
+    tooltip: "No API keys hydrated yet — open Settings (Alt+5) or connect PostgreSQL",
   };
 }
 

@@ -18,6 +18,7 @@ const COPYABLE_OBSERVABLE_RE =
 
 function isCopyableObservable(value: string): boolean {
   const trimmed = value.trim();
+  if (/^[a-z]\.[a-z0-9_-]+$/i.test(trimmed)) return false;
   return trimmed.length >= 3 && trimmed.length <= 128 && COPYABLE_OBSERVABLE_RE.test(trimmed);
 }
 

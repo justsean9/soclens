@@ -106,8 +106,8 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
         if (!mountedRef.current || seq !== listSeqRef.current) return;
         setSnowRecords(res.records ?? []);
         const records = res.records ?? [];
-        if (records.length > 0 && (!selectedSnowId || !records.some((r) => r.sys_id === selectedSnowId))) {
-          void selectSnowRecord(records[0]);
+        if (records.length > 0 && (!snowDetail || !selectedSnowId || !records.some((r) => r.sys_id === selectedSnowId))) {
+          void selectSnowRecord(records.find((r) => r.sys_id === selectedSnowId) ?? records[0]);
         }
       } else {
         const cases = await ticketingApi.searchSalesforceCases(
@@ -116,8 +116,8 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
         );
         if (!mountedRef.current || seq !== listSeqRef.current) return;
         setSfCases(cases);
-        if (cases.length > 0 && (!selectedSfId || !cases.some((c) => c.id === selectedSfId))) {
-          void selectSfCase(cases[0]);
+        if (cases.length > 0 && (!sfDetail || !selectedSfId || !cases.some((c) => c.id === selectedSfId))) {
+          void selectSfCase(cases.find((c) => c.id === selectedSfId) ?? cases[0]);
         }
       }
     } catch (err) {
