@@ -175,8 +175,14 @@ async fn pam_ref_in_db_admin_never_leaks_literally_into_runtime_secrets_and_show
     // Seed pre-existing local secrets to prove a pam:// admin row removes them instead of storing literal pam://.
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("jira_api_token".into(), "stale-local-secret".into());
-        sec.insert("llm_api_key".into(), "stale-llm-secret".into());
+        sec.insert(
+            "jira_api_token".into(),
+            zeroize::Zeroizing::new("stale-local-secret".into()),
+        );
+        sec.insert(
+            "llm_api_key".into(),
+            zeroize::Zeroizing::new("stale-llm-secret".into()),
+        );
     }
 
     upsert_admin_controlled_setting_inner(
@@ -287,11 +293,10 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
         ));
         rows.push(make_admin_row("akeyless_token", "p-admin-acc:admin-secret"));
     }
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("akeyless_token".into(), "p-admin-acc:admin-secret".into());
+    state.secrets.lock().unwrap().insert(
+        "akeyless_token".into(),
+        zeroize::Zeroizing::new("p-admin-acc:admin-secret".into()),
+    );
     state
         .settings_store
         .lock()

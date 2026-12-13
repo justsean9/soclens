@@ -608,6 +608,7 @@ impl RecordedFutureConnector {
 
     async fn finish_rf_json(res: reqwest::Response) -> Result<serde_json::Value, ConnectorError> {
         let status = res.status().as_u16();
+        crate::http_client::ensure_no_redirect_status(status, "Recorded Future")?;
         if status >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
@@ -625,6 +626,7 @@ impl RecordedFutureConnector {
         is_playbook: bool,
     ) -> Result<(), ConnectorError> {
         let code = res.status().as_u16();
+        crate::http_client::ensure_no_redirect_status(code, "Recorded Future mutation")?;
         if code >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
@@ -670,6 +672,7 @@ impl RecordedFutureConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        crate::http_client::ensure_no_redirect_status(status, "Recorded Future")?;
         if status < 400 {
             return Ok(format!("Recorded Future API connected ({base})"));
         }
@@ -680,7 +683,9 @@ impl RecordedFutureConnector {
                 .send()
                 .await
                 .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-            if fb.status().as_u16() < 400 {
+            let fb_status = fb.status().as_u16();
+            crate::http_client::ensure_no_redirect_status(fb_status, "Recorded Future v2")?;
+            if fb_status < 400 {
                 return Ok(format!("Recorded Future v2 API connected ({base})"));
             }
             let _ = Self::finish_rf_json(fb).await?;
@@ -993,18 +998,7 @@ impl RecordedFutureConnector {
         let (client, base) = self.prepare_client(15, ca_bundle, https_proxy)?;
         let aid = alert_id.trim();
         let encoded = validate_and_encode_path_segment(aid)?;
-        let raw_note = note.trim();
-        if raw_note.is_empty() || raw_note.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "Recorded Future note must be 1..=10,000 bytes.".into(),
-            ));
-        }
-        let clean_note = redact_secrets(raw_note);
-        if clean_note.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "Recorded Future note exceeds 10,000 byte limit.".into(),
-            ));
-        }
+        let clean_note = crate::splunk::notes::validate_alert_note_text(note)?;
         let res = if is_playbook {
             client
                 .put(format!("{base}/playbook-alert/common/{encoded}"))

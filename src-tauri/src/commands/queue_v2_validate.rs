@@ -6,6 +6,7 @@ use soclens_connectors::generic_ingest::{
 };
 use soclens_connectors::http_client::validate_public_https_url;
 use soclens_connectors::provider::builtin_provider_descriptors;
+use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::CustomProviderConfig;
 use std::collections::HashMap;
@@ -253,4 +254,41 @@ pub(crate) fn has_destructive_confirmation(extra_params: Option<&Value>) -> bool
         .and_then(|v| v.get("confirm_destructive"))
         .and_then(Value::as_bool)
         == Some(true)
+}
+
+pub(crate) fn validate_alert_note_text(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Validation error: note cannot be empty.".into());
+    }
+    if trimmed.chars().count() > 10_000 {
+        return Err("Validation error: note exceeds 10,000 characters.".into());
+    }
+    for ch in trimmed.chars() {
+        if ch == '\0' {
+            return Err("Validation error: note must not contain NUL bytes.".into());
+        }
+        if ch.is_control() && ch != '\n' && ch != '\r' && ch != '\t' {
+            return Err("Validation error: note contains disallowed control characters.".into());
+        }
+        if matches!(
+            ch,
+            '\u{200B}'..='\u{200D}'
+                | '\u{2060}'
+                | '\u{FEFF}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{E0000}'..='\u{E007F}'
+        ) {
+            return Err(
+                "Validation error: note contains disallowed invisible Unicode or BiDi characters."
+                    .into(),
+            );
+        }
+    }
+    let clean = redact_secrets(trimmed);
+    if clean.chars().count() > 10_000 {
+        return Err("Validation error: note exceeds 10,000 characters.".into());
+    }
+    Ok(clean)
 }

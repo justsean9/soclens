@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePersistentScroll } from "../../hooks/usePersistentScroll";
 import {
   ChevronDown,
@@ -115,6 +115,14 @@ export function HuntSidebar({
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
   const [groupDraft, setGroupDraft] = useState("");
   const scrollBind = usePersistentScroll("hunt-sidebar");
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
 
   if (!open) {
     return (
@@ -156,6 +164,7 @@ export function HuntSidebar({
 
   function startResize(e: React.MouseEvent) {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     draggingRef.current = true;
     const startX = e.clientX;
     const startW = width;
@@ -164,13 +173,17 @@ export function HuntSidebar({
       const clamped = Math.max(220, Math.min(380, startW + (ev.clientX - startX)));
       onResizeWidth(clamped);
     }
-    function onUp() {
+    function cleanupListeners() {
       draggingRef.current = false;
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanupListeners);
+      window.removeEventListener("pointercancel", cleanupListeners);
+      resizeCleanupRef.current = null;
     }
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanupListeners);
+    window.addEventListener("pointercancel", cleanupListeners);
+    resizeCleanupRef.current = cleanupListeners;
   }
 
   async function commitChannelRename(ch: Channel) {

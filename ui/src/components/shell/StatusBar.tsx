@@ -43,6 +43,57 @@ export interface StatusBarProps {
   onRefresh: () => void;
 }
 
+function LiveClock({
+  timezone,
+  onOpenTimezoneDialog,
+}: {
+  timezone: string;
+  onOpenTimezoneDialog: () => void;
+}) {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  let formattedTime = "";
+  let tzAbbr = timezone;
+  try {
+    formattedTime = now.toLocaleTimeString("en-US", {
+      timeZone: timezone === "local" ? undefined : timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone === "local" ? undefined : timezone,
+      timeZoneName: "short",
+    }).formatToParts(now);
+    tzAbbr = parts.find((p) => p.type === "timeZoneName")?.value ?? timezone;
+  } catch {
+    formattedTime = now.toLocaleTimeString("en-US", {
+      timeZone: "UTC",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    tzAbbr = "UTC";
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onOpenTimezoneDialog}
+      title="Active display timezone — click to configure"
+      className="sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-foreground transition-colors hover:bg-accent hover:text-bright"
+    >
+      <span>{formattedTime}</span>
+      <span className="text-muted-foreground">{tzAbbr}</span>
+    </button>
+  );
+}
+
 export function StatusBar({
   workspace,
   timezone,
@@ -64,16 +115,10 @@ export function StatusBar({
   onJumpToRun,
   onRefresh,
 }: StatusBarProps) {
-  const [now, setNow] = useState(() => new Date());
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
   const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
   const aiPopoverRef = useRef<HTMLDivElement | null>(null);
   const displayPopoverRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
-  }, []);
 
   useEffect(() => {
     if (activeRuns.length === 0) {
@@ -110,30 +155,6 @@ export function StatusBar({
       document.removeEventListener("keydown", onDocKey);
     };
   }, [aiPopoverOpen, displayPopoverOpen]);
-
-  let formattedTime = "";
-  let tzAbbr = timezone;
-  try {
-    formattedTime = now.toLocaleTimeString("en-US", {
-      timeZone: timezone === "local" ? undefined : timezone,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: timezone === "local" ? undefined : timezone,
-      timeZoneName: "short",
-    }).formatToParts(now);
-    tzAbbr = parts.find((p) => p.type === "timeZoneName")?.value ?? timezone;
-  } catch {
-    formattedTime = now.toLocaleTimeString("en-US", {
-      timeZone: "UTC",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    tzAbbr = "UTC";
-  }
 
   const keysLabel = keysConfigured
     ? configuredSecretsCount !== null && configuredSecretsCount !== undefined
@@ -225,15 +246,7 @@ export function StatusBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={onOpenTimezoneDialog}
-          title="Active display timezone — click to configure"
-          className="sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-foreground transition-colors hover:bg-accent hover:text-bright"
-        >
-          <span>{formattedTime}</span>
-          <span className="text-muted-foreground">{tzAbbr}</span>
-        </button>
+        <LiveClock timezone={timezone} onOpenTimezoneDialog={onOpenTimezoneDialog} />
 
         <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
 

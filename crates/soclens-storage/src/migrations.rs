@@ -369,6 +369,14 @@ const POST_ALTER_INDEX_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_provider_target ON containment_blocks (workspace_id, tenant_id, provider, target)",
     "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_rule_id ON containment_blocks (workspace_id, tenant_id, provider, external_rule_id)",
     "CREATE INDEX IF NOT EXISTS idx_containment_blocks_scope_expires ON containment_blocks (workspace_id, tenant_id, status, expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_messages_scope_created ON chat_messages (scope_type, scope_id, sub_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_queue_items_ws_occurred ON queue_items (workspace_id, occurred_at)",
+    "CREATE INDEX IF NOT EXISTS idx_queue_items_ws_tenant_status ON queue_items (workspace_id, tenant_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_queue_items_ws_fingerprint ON queue_items (workspace_id, fingerprint)",
+    "CREATE INDEX IF NOT EXISTS idx_channels_workspace ON channels (workspace_id)",
+    "CREATE INDEX IF NOT EXISTS idx_alert_triage_threads_alert ON alert_triage_threads (alert_id)",
+    "CREATE INDEX IF NOT EXISTS idx_soc_learnings_tenant_status_fp ON soc_learnings (tenant_id, status, fingerprint)",
+    "CREATE INDEX IF NOT EXISTS idx_forensic_audit_logs_created ON forensic_audit_logs (created_at)",
 ];
 
 const BACKFILL_STATEMENTS: &[&str] = &[

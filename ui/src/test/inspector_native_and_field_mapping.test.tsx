@@ -5,6 +5,7 @@ import { resetProviderFieldMappingsStore } from "../hooks/useProviderFieldMappin
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviders";
 import type { AlertQueueItem, ProviderDescriptor, ProviderFieldMapping } from "../types";
 import { AiTriageCloseoutCard } from "../views/queue/AiTriageCloseoutCard";
+import { QueueCloseoutDialog } from "../views/queue/QueueCloseoutDialog";
 import { SourceEvidenceCard } from "../views/queue/SourceEvidenceCard";
 
 const mockInvoke = vi.fn();
@@ -484,5 +485,97 @@ describe("Alert Inspector Native Layouts, Zero-Miss JSON & Shared Field Mappings
     );
     expect(screen.getByTestId("dynamic-fields-explorer")).toBeTruthy();
     unmountAdf();
+  });
+
+  it("renders Upstream Sync vs Local Only capability and per-note Synced/Local badges and keeps dialog open on failure", async () => {
+    const user = userEvent.setup();
+    const { rerender, unmount } = render(
+      <AiTriageCloseoutCard
+        alert={makeAlert({
+          id: "al-iris-1",
+          source: "dfir_iris",
+          external_id: "IRIS-42",
+          title: "IRIS Alert",
+          notes: [
+            {
+              id: "iris-c1",
+              text: "Upstream IRIS comment",
+              title: "",
+              author: "analyst-one",
+              created_at: NOW_ISO,
+              source: "dfir_iris",
+              kind: "comment",
+            },
+            {
+              id: "local_note_123",
+              text: "Local fallback note",
+              title: "",
+              author: "analyst-one",
+              created_at: NOW_ISO,
+              source: "local_soclens",
+              kind: "local_note",
+            },
+          ],
+        })}
+        similarAlerts={[]}
+        triaging={false}
+        onRunAiTriage={vi.fn(async () => {})}
+      />,
+    );
+
+    expect(screen.getByTestId("notes-capability-badge").textContent).toBe("Upstream Sync");
+    const syncBadges = screen.getAllByTestId("note-sync-badge").map((el) => el.textContent);
+    expect(syncBadges).toEqual(["Synced", "Local"]);
+
+    rerender(
+      <AiTriageCloseoutCard
+        alert={makeAlert({
+          id: "al-wazuh-1",
+          source: "wazuh",
+          external_id: "WZ-9",
+          title: "Wazuh Alert",
+          notes: [],
+        })}
+        similarAlerts={[]}
+        triaging={false}
+        onRunAiTriage={vi.fn(async () => {})}
+      />,
+    );
+    expect(screen.getByTestId("notes-capability-badge").textContent).toBe(
+      "Local Only (no upstream notes API)",
+    );
+    unmount();
+
+    const onOpenChange = vi.fn();
+    const onAddNoteOnly = vi.fn(async () => false);
+    render(
+      <QueueCloseoutDialog
+        open={true}
+        mode="note"
+        onModeChange={vi.fn()}
+        onOpenChange={onOpenChange}
+        alert={makeAlert({ id: "al-misp-1", source: "misp", external_id: "101", title: "MISP Event" })}
+        provider={getProvider("misp")}
+        closeoutNote="Failed sync note text"
+        onCloseoutNoteChange={vi.fn()}
+        selectedActionId="close_true_positive"
+        onSelectActionId={vi.fn()}
+        selectedDisposition="true_positive"
+        onSelectDisposition={vi.fn()}
+        selectedStatus="closed"
+        onSelectStatus={vi.fn()}
+        teachKnowledge={false}
+        onToggleTeachKnowledge={vi.fn()}
+        submitting={false}
+        onAddNoteOnly={onAddNoteOnly}
+        onRefineNote={vi.fn(async () => {})}
+        onApproveAndClose={vi.fn(async () => true)}
+      />,
+    );
+
+    expect(screen.getByTestId("dialog-notes-capability-badge").textContent).toBe("Upstream Sync");
+    await user.click(screen.getByRole("button", { name: /Add Note Only/i }));
+    expect(onAddNoteOnly).toHaveBeenCalledWith("Failed sync note text");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 });

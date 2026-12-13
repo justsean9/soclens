@@ -69,6 +69,18 @@ export function UserProfileSection({
   const [rfUser, setRfUser] = useState(
     settings.custom_fields?.rf_user_account ?? "",
   );
+  const [irisUser, setIrisUser] = useState(
+    settings.custom_fields?.dfir_iris_user ?? "",
+  );
+  const [openCtiUser, setOpenCtiUser] = useState(
+    settings.custom_fields?.opencti_user ?? "",
+  );
+  const [elasticUser, setElasticUser] = useState(
+    settings.custom_fields?.elastic_user ?? "",
+  );
+  const [mispUser, setMispUser] = useState(
+    settings.custom_fields?.misp_user ?? "",
+  );
   const [expiryDays, setExpiryDays] = useState(
     settings.custom_fields?.token_expiry_warning_days ?? "14",
   );
@@ -81,12 +93,20 @@ export function UserProfileSection({
     setDisplayName(settings.custom_fields?.display_name ?? "");
     setEsOwner(draft.splunk_es_user ?? settings.custom_fields?.splunk_es_user ?? "");
     setRfUser(settings.custom_fields?.rf_user_account ?? "");
+    setIrisUser(settings.custom_fields?.dfir_iris_user ?? "");
+    setOpenCtiUser(settings.custom_fields?.opencti_user ?? "");
+    setElasticUser(settings.custom_fields?.elastic_user ?? "");
+    setMispUser(settings.custom_fields?.misp_user ?? "");
     setExpiryDays(settings.custom_fields?.token_expiry_warning_days ?? "14");
   }, [
     draft.splunk_es_user,
     settings.custom_fields?.display_name,
     settings.custom_fields?.splunk_es_user,
     settings.custom_fields?.rf_user_account,
+    settings.custom_fields?.dfir_iris_user,
+    settings.custom_fields?.opencti_user,
+    settings.custom_fields?.elastic_user,
+    settings.custom_fields?.misp_user,
     settings.custom_fields?.token_expiry_warning_days,
   ]);
 
@@ -124,6 +144,10 @@ export function UserProfileSection({
         ["soclens_analyst_id", cleanAid],
         ["display_name", cleanDisp],
         ["rf_user_account", cleanRf],
+        ["dfir_iris_user", irisUser.trim()],
+        ["opencti_user", openCtiUser.trim()],
+        ["elastic_user", elasticUser.trim()],
+        ["misp_user", mispUser.trim()],
       ];
       if (!esUserLocked) {
         fieldPairs.push(["splunk_es_user", cleanEs]);
@@ -172,6 +196,10 @@ export function UserProfileSection({
           display_name: displayName.trim(),
           ...(esUserLocked ? {} : { splunk_es_user: esOwner.trim() }),
           rf_user_account: rfUser.trim(),
+          dfir_iris_user: irisUser.trim(),
+          opencti_user: openCtiUser.trim(),
+          elastic_user: elasticUser.trim(),
+          misp_user: mispUser.trim(),
           token_expiry_warning_days: expiryDays.trim() || "14",
         },
       };
@@ -287,6 +315,50 @@ export function UserProfileSection({
               value={rfUser}
               onChange={(e) => setRfUser(e.target.value)}
               placeholder="RF user ID (uhash:...) or email"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              DFIR-IRIS Assignee Override
+            </label>
+            <Input
+              value={irisUser}
+              onChange={(e) => setIrisUser(e.target.value)}
+              placeholder="IRIS login, email, or user ID"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              OpenCTI Assignee Override
+            </label>
+            <Input
+              value={openCtiUser}
+              onChange={(e) => setOpenCtiUser(e.target.value)}
+              placeholder="OpenCTI user name, email, or UUID"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              Elastic Security Assignee Override
+            </label>
+            <Input
+              value={elasticUser}
+              onChange={(e) => setElasticUser(e.target.value)}
+              placeholder="Kibana / Elastic username"
+              className="font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-semibold text-bright">
+              MISP Assignee Override
+            </label>
+            <Input
+              value={mispUser}
+              onChange={(e) => setMispUser(e.target.value)}
+              placeholder="MISP user email"
               className="font-mono"
             />
           </div>

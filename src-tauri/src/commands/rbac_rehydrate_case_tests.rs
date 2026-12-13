@@ -346,16 +346,15 @@ async fn case_canonicalization_across_db_hydration_structured_save_and_delete() 
             .lock()
             .unwrap()
             .get("splunk_token")
-            .map(String::as_str),
+            .map(|s| s.as_str()),
         Some("canary-tok-888")
     );
 
     // 2. Uppercase DB rows demote local admin, report locked=true, and scrub vault + PAM secrets.
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("s1_token".into(), "stale-vault-s1".into());
+    state.secrets.lock().unwrap().insert(
+        "s1_token".into(),
+        zeroize::Zeroizing::new("stale-vault-s1".into()),
+    );
     state
         .apply_pam_secrets_in_memory(HashMap::from([
             ("S1_TOKEN".into(), "pam-s1-stale".into()),

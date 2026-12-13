@@ -41,9 +41,9 @@ static UNTRUSTED_DELIMITER_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Strip case-insensitive prompt-injection delimiter tags before wrapping untrusted data.
+/// Strip invisible Unicode characters and case-insensitive prompt-injection delimiter tags before wrapping untrusted data.
 pub fn sanitize_untrusted_delimiters(input: &str) -> String {
-    let mut cur = input.to_string();
+    let mut cur = crate::prompt_safety::strip_invisible_for_scan(input);
     for _ in 0..3 {
         let next = UNTRUSTED_DELIMITER_RE
             .replace_all(&cur, "[stripped-delimiter]")
@@ -301,6 +301,17 @@ pub async fn run_alert_triage(
     alert_id: &str,
     force: bool,
 ) -> Result<AlertQueueItem, AiError> {
+    run_alert_triage_with_kill_switch(storage, llm_cfg, ai_policy, alert_id, force, None).await
+}
+
+pub async fn run_alert_triage_with_kill_switch(
+    storage: &StorageEngine,
+    llm_cfg: &TriageLlmConfig,
+    ai_policy: &AIPolicyConfig,
+    alert_id: &str,
+    force: bool,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+) -> Result<AlertQueueItem, AiError> {
     let alert = queue_repo::get_queue_item(&storage.pool, alert_id)
         .await?
         .ok_or_else(|| StorageError::NotFound(format!("Queue alert `{alert_id}` not found.")))?;
@@ -349,7 +360,8 @@ pub async fn run_alert_triage(
         &statics,
         &open_suggestions,
     );
-    let assessment = if !ai_policy.kill_switch_engaged {
+    let ks_engaged = ai_policy.kill_switch_engaged || kill_switch.is_some_and(|ks| ks.is_engaged());
+    let assessment = if !ks_engaged {
         match try_llm_triage(&alert, &learnings, &statics, &similar, &baseline, llm_cfg).await {
             Some(mut llm_res) => {
                 crate::triage_rules::apply_static_context_and_drift(
@@ -393,6 +405,27 @@ pub async fn refine_closeout_note(
     llm_cfg: Option<&TriageLlmConfig>,
     ai_policy: Option<&AIPolicyConfig>,
 ) -> String {
+    refine_closeout_note_with_kill_switch(
+        alert,
+        current_note,
+        style,
+        disposition,
+        llm_cfg,
+        ai_policy,
+        None,
+    )
+    .await
+}
+
+pub async fn refine_closeout_note_with_kill_switch(
+    alert: &AlertQueueItem,
+    current_note: &str,
+    style: &str,
+    disposition: &str,
+    llm_cfg: Option<&TriageLlmConfig>,
+    ai_policy: Option<&AIPolicyConfig>,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+) -> String {
     let clean_note = redact_secrets(current_note.trim());
     let norm_style = style.trim().to_ascii_lowercase();
     let eff_disp = if disposition.trim().is_empty() {
@@ -402,7 +435,8 @@ pub async fn refine_closeout_note(
     };
 
     if let Some(cfg) = llm_cfg {
-        let ks_on = ai_policy.is_some_and(|p| p.kill_switch_engaged);
+        let ks_on = ai_policy.is_some_and(|p| p.kill_switch_engaged)
+            || kill_switch.is_some_and(|ks| ks.is_engaged());
         if !ks_on {
             if let Some(refined) =
                 try_llm_refine_note(alert, &clean_note, &norm_style, eff_disp, cfg).await

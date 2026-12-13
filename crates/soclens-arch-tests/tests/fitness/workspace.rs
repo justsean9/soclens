@@ -51,7 +51,7 @@ fn zero_bare_reqwest_client_new_in_production_crates() {
             !client_new_re.is_match(&prod),
             "Forbidden bare reqwest::Client::new() found in {rel}"
         );
-        let is_central = rel == "crates/soclens-connectors/src/http_client.rs"
+        let is_central = rel == "crates/soclens-connectors/src/http_client/mod.rs"
             || rel == "crates/soclens-secrets/src/http.rs";
         if !is_central {
             assert!(
@@ -192,7 +192,7 @@ fn zero_hardcoded_host_home_paths() {
 fn outbound_http_clients_disable_redirects_and_enforce_tls() {
     let root = repo_root();
     for rel in [
-        "crates/soclens-connectors/src/http_client.rs",
+        "crates/soclens-connectors/src/http_client/mod.rs",
         "crates/soclens-secrets/src/http.rs",
     ] {
         let prod = strip_production_code(&std::fs::read_to_string(root.join(rel)).unwrap());

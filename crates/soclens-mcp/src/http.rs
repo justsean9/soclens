@@ -12,8 +12,11 @@ use soclens_connectors::http_client::{
     validate_outbound_url as shared_validate_outbound_url, HttpClientOptions,
 };
 use soclens_connectors::ConnectorError;
+use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Mutex, OnceLock};
 use url::Url;
 
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
@@ -29,7 +32,7 @@ pub enum HttpMethod {
 }
 
 /// Outbound HTTP request descriptor passed to an `HttpExecutor`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub url: String,
@@ -41,6 +44,29 @@ pub struct HttpRequest {
     pub https_proxy: Option<String>,
     pub timeout_secs: u64,
     pub max_response_bytes: usize,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_keys: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        let query_keys: Vec<&str> = self.query.iter().map(|(k, _)| k.as_str()).collect();
+        let form_keys: Vec<&str> = self.form.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("header_keys", &header_keys)
+            .field("query_keys", &query_keys)
+            .field("form_keys", &form_keys)
+            .field("verify_ssl", &self.verify_ssl)
+            .field("ca_bundle", &self.ca_bundle)
+            .field(
+                "https_proxy",
+                &self.https_proxy.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish()
+    }
 }
 
 /// Bounded HTTP response returned by an `HttpExecutor`.
@@ -100,17 +126,54 @@ pub fn validate_and_encode_path_segment(segment: &str) -> Result<String, McpErro
 #[derive(Debug, Default, Clone)]
 pub struct ReqwestExecutor;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct McpClientPoolKey {
+    verify_ssl: bool,
+    ca_bundle: Option<String>,
+    https_proxy: Option<String>,
+    timeout_secs: u64,
+    connect_timeout_secs: u64,
+}
+
+const MAX_POOLED_MCP_CLIENTS: usize = 16;
+
+fn mcp_client_pool() -> &'static Mutex<HashMap<McpClientPoolKey, Client>> {
+    static POOL: OnceLock<Mutex<HashMap<McpClientPoolKey, Client>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 impl ReqwestExecutor {
     fn build_client(req: &HttpRequest, scrubber: &SecretScrubber) -> Result<Client, McpError> {
+        let timeout_secs = req.timeout_secs.clamp(1, 120);
+        let connect_timeout_secs = req.timeout_secs.clamp(1, 10);
+        let key = McpClientPoolKey {
+            verify_ssl: req.verify_ssl,
+            ca_bundle: req.ca_bundle.clone(),
+            https_proxy: req.https_proxy.clone(),
+            timeout_secs,
+            connect_timeout_secs,
+        };
+        if let Ok(guard) = mcp_client_pool().lock() {
+            if let Some(cached) = guard.get(&key) {
+                return Ok(cached.clone());
+            }
+        }
         let opts = HttpClientOptions {
             verify_ssl: req.verify_ssl,
             ca_bundle_path: req.ca_bundle.as_deref(),
             https_proxy: req.https_proxy.as_deref(),
-            timeout_secs: req.timeout_secs.clamp(1, 120),
-            connect_timeout_secs: req.timeout_secs.clamp(1, 10),
+            timeout_secs,
+            connect_timeout_secs,
         };
-        build_http_client_with_options(&opts)
-            .map_err(|e| McpError::Config(scrubber.scrub(&e.to_string())))
+        let client = build_http_client_with_options(&opts)
+            .map_err(|e| McpError::Config(scrubber.scrub(&e.to_string())))?;
+        if let Ok(mut guard) = mcp_client_pool().lock() {
+            if guard.len() >= MAX_POOLED_MCP_CLIENTS {
+                guard.clear();
+            }
+            guard.insert(key, client.clone());
+        }
+        Ok(client)
     }
 }
 
@@ -210,5 +273,27 @@ mod tests {
         assert!(validate_and_encode_path_segment("../admin").is_err());
         assert!(validate_and_encode_path_segment("a/b").is_err());
         assert!(validate_and_encode_path_segment("").is_err());
+    }
+
+    #[test]
+    fn http_request_debug_redacts_secret_values() {
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            url: "https://splunk.example.com:8089/services/search".into(),
+            headers: vec![("Authorization".into(), "Bearer super-secret-tok".into())],
+            query: vec![("api_key".into(), "query-secret-val".into())],
+            form: vec![("password".into(), "form-secret-pass".into())],
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: Some("https://user:pass@proxy.example.com:8443".into()),
+            timeout_secs: 30,
+            max_response_bytes: 1024,
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("super-secret-tok"));
+        assert!(!dbg.contains("query-secret-val"));
+        assert!(!dbg.contains("form-secret-pass"));
+        assert!(!dbg.contains("user:pass"));
+        assert!(dbg.contains("Authorization"));
     }
 }

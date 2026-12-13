@@ -46,9 +46,17 @@ pub fn launch_verified_browser_url(raw_url: &str) -> Result<(), String> {
         "Unsupported platform for opening external browser URLs.",
     ));
 
-    spawn_res
-        .map(|_| ())
-        .map_err(|e| redact_secrets(&format!("Failed to launch browser for event link: {e}")))
+    match spawn_res {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(())
+        }
+        Err(e) => Err(redact_secrets(&format!(
+            "Failed to launch browser for event link: {e}"
+        ))),
+    }
 }
 
 pub async fn get_alert_event_url_inner(
@@ -209,6 +217,10 @@ mod tests {
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
+            settings_load_error: Arc::new(Mutex::new(None)),
+            runtime_commit_gate: tokio::sync::Mutex::new(()),
+            ui_prefs_gate: tokio::sync::Mutex::new(()),
+            custom_themes_gate: tokio::sync::Mutex::new(()),
         };
         (dir, state)
     }

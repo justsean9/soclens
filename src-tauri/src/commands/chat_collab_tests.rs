@@ -861,9 +861,18 @@ async fn disabled_integrations_block_dry_run_grafana_webhooks_writebacks_and_sen
         s.splunk_base_url = "https://splunk.example.com:8089".into();
         s.s1_base_url = "https://s1.example.com".into();
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("splunk_token".into(), "tok-splunk".into());
-        sec.insert("s1_api_token".into(), "tok-s1".into());
-        sec.insert("rf_api_token".into(), "tok-rf".into());
+        sec.insert(
+            "splunk_token".into(),
+            zeroize::Zeroizing::new("tok-splunk".into()),
+        );
+        sec.insert(
+            "s1_api_token".into(),
+            zeroize::Zeroizing::new("tok-s1".into()),
+        );
+        sec.insert(
+            "rf_api_token".into(),
+            zeroize::Zeroizing::new("tok-rf".into()),
+        );
     }
 
     // 1. dry_run_splunk_query fails closed when splunk_enabled=false.

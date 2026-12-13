@@ -140,9 +140,11 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
 /// Redact API keys, Bearer/Basic/SSWS/ApiKey/JWT tokens, Slack/Teams webhooks, Tenable X-ApiKeys,
 /// private keys, JSON secret pairs, and embedded URI credentials (`user:pass@` and `token@`).
 pub fn redact_secrets(input: &str) -> String {
-    let mut out = input.to_string();
+    let mut out = std::borrow::Cow::Borrowed(input);
     for (re, rep) in SECRET_PATTERNS.iter() {
-        out = re.replace_all(&out, *rep).to_string();
+        if let std::borrow::Cow::Owned(replaced) = re.replace_all(&out, *rep) {
+            out = std::borrow::Cow::Owned(replaced);
+        }
     }
     crate::settings_specs::redact_urls_in_text(&out)
 }

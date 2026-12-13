@@ -4,8 +4,8 @@ use crate::email_util::{
     split_mailbox,
 };
 use crate::http_client::{
-    build_http_client_with_timeout, read_bounded_text, validate_outbound_url, MAX_ERROR_BODY_BYTES,
-    MAX_PAYLOAD_BYTES,
+    build_http_client_with_options, ensure_no_redirect_status, read_bounded_text,
+    validate_outbound_url, HttpClientOptions, MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
 };
 use crate::provider::{
     compute_alert_fingerprint, parse_email_auth_headers, CloseoutWritebackResult,
@@ -38,6 +38,8 @@ pub struct KnowBe4Config {
     pub verify_ssl: bool,
     #[serde(default)]
     pub ca_bundle: Option<String>,
+    #[serde(default)]
+    pub https_proxy: Option<String>,
 }
 
 impl Default for KnowBe4Config {
@@ -49,6 +51,7 @@ impl Default for KnowBe4Config {
             kmsat_api_token: String::new(),
             verify_ssl: true,
             ca_bundle: None,
+            https_proxy: None,
         }
     }
 }
@@ -85,11 +88,13 @@ impl KnowBe4Connector {
         }
         let url = self.config.phisher_api_url.trim();
         validate_outbound_url(url)?;
-        let client = build_http_client_with_timeout(
-            self.config.verify_ssl,
-            self.config.ca_bundle.as_deref(),
+        let client = build_http_client_with_options(&HttpClientOptions {
+            verify_ssl: self.config.verify_ssl,
+            ca_bundle_path: self.config.ca_bundle.as_deref(),
+            https_proxy: self.config.https_proxy.as_deref(),
             timeout_secs,
-        )?;
+            connect_timeout_secs: timeout_secs.clamp(1, 10),
+        })?;
         let res = client
             .post(url)
             .bearer_auth(self.config.phisher_api_token.trim())
@@ -98,6 +103,7 @@ impl KnowBe4Connector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        ensure_no_redirect_status(status, "KnowBe4 PhishER")?;
         if status >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
@@ -146,11 +152,13 @@ impl KnowBe4Connector {
         if self.config.has_kmsat() {
             let base = self.config.kmsat_api_url.trim().trim_end_matches('/');
             validate_outbound_url(base)?;
-            let client = build_http_client_with_timeout(
-                self.config.verify_ssl,
-                self.config.ca_bundle.as_deref(),
-                10,
-            )?;
+            let client = build_http_client_with_options(&HttpClientOptions {
+                verify_ssl: self.config.verify_ssl,
+                ca_bundle_path: self.config.ca_bundle.as_deref(),
+                https_proxy: self.config.https_proxy.as_deref(),
+                timeout_secs: 10,
+                connect_timeout_secs: 10,
+            })?;
             let res = client
                 .get(format!("{base}/v1/account"))
                 .bearer_auth(self.config.kmsat_api_token.trim())
@@ -158,6 +166,7 @@ impl KnowBe4Connector {
                 .await
                 .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
             let status = res.status().as_u16();
+            ensure_no_redirect_status(status, "KnowBe4 KMSAT")?;
             if status >= 400 {
                 let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                     .await

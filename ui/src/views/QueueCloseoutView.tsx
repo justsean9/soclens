@@ -230,7 +230,22 @@ export function QueueCloseoutView(
     [customCloseButtons, selectedProvider],
   );
 
+  const mountedRef = useRef(true);
+  const notesSeqRef = useRef(0);
+  const pinnedChatSeqRef = useRef(0);
+  const splitCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      splitCleanupRef.current?.();
+      splitCleanupRef.current = null;
+    };
+  }, []);
+
   const loadAlertNotes = useCallback(async (alertId: string) => {
+    const seq = ++notesSeqRef.current;
     setNotesLoading(true);
     try {
       if (onFetchAlertNotes) {
@@ -238,10 +253,16 @@ export function QueueCloseoutView(
       } else {
         await soclensApi.fetchAlertNotes(alertId).catch(() => null);
       }
+    } catch (err) {
+      if (mountedRef.current && seq === notesSeqRef.current) {
+        onStatus?.(`Failed to load alert notes: ${String(err)}`);
+      }
     } finally {
-      setNotesLoading(false);
+      if (mountedRef.current && seq === notesSeqRef.current) {
+        setNotesLoading(false);
+      }
     }
-  }, [onFetchAlertNotes]);
+  }, [onFetchAlertNotes, onStatus]);
 
   useEffect(() => {
     if (!selectedAlert || !selectedProvider) { setSimilarAlerts([]); return; }
@@ -283,7 +304,9 @@ export function QueueCloseoutView(
 
     let cancelled = false;
     if (onFindSimilarAlerts) {
-      void onFindSimilarAlerts(selectedAlert.id).then((list) => { if (!cancelled) setSimilarAlerts(list); });
+      void onFindSimilarAlerts(selectedAlert.id)
+        .then((list) => { if (!cancelled && mountedRef.current) setSimilarAlerts(list); })
+        .catch((err) => { if (!cancelled && mountedRef.current) onStatus?.(`Failed to load similar alerts: ${String(err)}`); });
     } else {
       setSimilarAlerts(items.filter((o) => o.id !== selectedAlert.id && o.tenant_id === selectedAlert.tenant_id && o.source === selectedAlert.source).slice(0, 3));
     }
@@ -337,15 +360,21 @@ export function QueueCloseoutView(
   }, [isPinnedDifferent, copilotAlert?.id]);
 
   const refreshPinnedChat = useCallback(async (alertId: string, tid: string) => {
+    const seq = ++pinnedChatSeqRef.current;
     try {
       const [msgs, live] = await Promise.all([
         soclensApi.getChatMessages("queue", alertId, tid),
         soclensApi.getLiveChatStates("queue", alertId, tid),
       ]);
+      if (!mountedRef.current || seq !== pinnedChatSeqRef.current) return;
       setPinnedMessages(Array.isArray(msgs) ? msgs : []);
       setPinnedLiveStates(Array.isArray(live) ? live : []);
-    } catch { /* ignore */ }
-  }, []);
+    } catch (err) {
+      if (mountedRef.current && seq === pinnedChatSeqRef.current) {
+        onStatus?.(`Failed to refresh pinned chat: ${String(err)}`);
+      }
+    }
+  }, [onStatus]);
 
   useEffect(() => {
     if (!isPinnedDifferent || !copilotAlert) return;
@@ -514,15 +543,23 @@ export function QueueCloseoutView(
     else if (style === "shorten") setCloseoutNote((prev) => prev.split("\n").slice(0, 2).join(" ").slice(0, 240));
   }, [selectedAlert, onRefineCloseoutNote, closeoutNote, selectedDisposition]);
 
-  const handleAddNoteOnly = useCallback(async (noteText: string) => {
-    if (!selectedAlert || !selectedProvider || !noteText.trim()) return;
+  const handleAddNoteOnly = useCallback(async (noteText: string): Promise<boolean> => {
+    if (!selectedAlert || !selectedProvider || !noteText.trim()) return false;
     setAddingNote(true);
     try {
       const res = onAddAlertNote
         ? await onAddAlertNote(selectedAlert.id, noteText.trim())
         : await soclensApi.addAlertNote(selectedAlert.id, noteText.trim());
+      if (res && res.upstream_synced === false && /failed/i.test(res.upstream_message)) {
+        showToast(res.upstream_message, true);
+        return false;
+      }
       setCloseoutNote("");
       showToast(res?.upstream_message || `Added note to ${selectedAlert.external_id} in ${selectedProvider.display_name}`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      return false;
     } finally {
       setAddingNote(false);
     }
@@ -654,7 +691,9 @@ export function QueueCloseoutView(
         e.preventDefault();
         if (closeoutDialogOpen && closeoutDialogMode === "note") {
           if (closeoutNote.trim()) {
-            void handleAddNoteOnly(closeoutNote.trim()).then(() => setCloseoutDialogOpen(false));
+            void handleAddNoteOnly(closeoutNote.trim()).then((ok) => {
+              if (ok) setCloseoutDialogOpen(false);
+            });
           }
         } else {
           void handleApproveAndClose().then((ok) => {
@@ -745,7 +784,9 @@ export function QueueCloseoutView(
   }
 
   function startSplitResize(e: React.PointerEvent<HTMLDivElement>) {
-    e.preventDefault(); setDraggingSplit(true);
+    e.preventDefault();
+    splitCleanupRef.current?.();
+    setDraggingSplit(true);
     const totalW = workbenchRef.current?.getBoundingClientRect().width || window.innerWidth;
     const dockedPx = effectiveCopilotOpen && effectiveCopilotMode === "docked" && dockTab !== "chat" ? prefs.copilotDockWidth : 0;
     const availW = Math.max(760, totalW - dockedPx);
@@ -755,8 +796,17 @@ export function QueueCloseoutView(
       const inspPx = Math.max(440, Math.min(availW - 320, rect.right - dockedPx - ev.clientX));
       updatePrefs({ inspectorWidthPct: Math.round((inspPx / availW) * 100) });
     };
-    const onUp = () => { setDraggingSplit(false); window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
-    window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+    const cleanupSplit = () => {
+      setDraggingSplit(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanupSplit);
+      window.removeEventListener("pointercancel", cleanupSplit);
+      splitCleanupRef.current = null;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanupSplit);
+    window.addEventListener("pointercancel", cleanupSplit);
+    splitCleanupRef.current = cleanupSplit;
   }
 
   const checkedAlerts = useMemo(() => items.filter((i) => checkedIds.has(i.id)), [items, checkedIds]);
@@ -915,12 +965,31 @@ export function QueueCloseoutView(
         )}
 
         {selectedAlert && !inspectorExpanded && (
-          <div role="separator" aria-orientation="vertical" aria-label="Resize Alert Inspector"
-            data-dragging={draggingSplit ? "true" : undefined} onPointerDown={startSplitResize} className="sl-resize-gutter" />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Alert Inspector"
+            aria-valuenow={inspectorPct}
+            aria-valuemin={36}
+            aria-valuemax={68}
+            tabIndex={0}
+            data-dragging={draggingSplit ? "true" : undefined}
+            onPointerDown={startSplitResize}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                updatePrefs({ inspectorWidthPct: Math.min(68, inspectorPct + 2) });
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                updatePrefs({ inspectorWidthPct: Math.max(36, inspectorPct - 2) });
+              }
+            }}
+            className="sl-resize-gutter"
+          />
         )}
 
         {selectedAlert && selectedProvider && (
-          <div data-testid="queue-inspector-drawer" role="dialog" aria-label="Alert Details" style={{ width: inspectorStyleWidth }}
+          <aside data-testid="queue-inspector-drawer" role="region" aria-label="Alert Details" style={{ width: inspectorStyleWidth }}
             className={cn("min-w-[440px] shrink-0 overflow-hidden", inspectorExpanded ? "flex-1" : "max-w-[1800px]")}>
             <QueueInspectorSheet
               alert={selectedAlert} provider={selectedProvider} similarAlerts={similarAlerts}
@@ -964,7 +1033,7 @@ export function QueueCloseoutView(
               onCloseoutDialogOpenChange={setCloseoutDialogOpen}
               onCloseoutDialogModeChange={setCloseoutDialogMode}
             />
-          </div>
+          </aside>
         )}
 
         {(showDockedCopilot || showFloatingCopilot) && copilotAlert && (

@@ -21,7 +21,7 @@ use zeroize::Zeroize;
 
 const Q_ABOUT: &str = "query GetOpenCTIVersion { about { version } }";
 const Q_OBSERVABLES: &str = "query ObservablesQuery($first: Int, $after: ID, $search: String, $filters: FilterGroup) { stixCyberObservables(first: $first, after: $after, search: $search, filters: $filters) { edges { node { id standard_id entity_type observable_value created_at } } pageInfo { hasNextPage endCursor } } }";
-const Q_INCIDENTS: &str = "query IncidentsQuery($first: Int, $after: ID) { incidents(first: $first, after: $after, orderBy: created_at, orderMode: desc) { edges { node { id standard_id name description severity incident_type source confidence first_seen last_seen created_at updated_at objective objectLabel { value color } objectMarking { definition definition_type x_opencti_color } createdBy { name } objectAssignee { name } status { template { name } } externalReferences { edges { node { source_name url external_id } } } } } pageInfo { hasNextPage endCursor } } }";
+const Q_INCIDENTS: &str = "query IncidentsQuery($first: Int, $after: ID) { incidents(first: $first, after: $after, orderBy: created_at, orderMode: desc) { edges { node { id standard_id name description severity incident_type source confidence first_seen last_seen created_at updated_at objective objectLabel { value color } objectMarking { definition definition_type x_opencti_color } createdBy { name } objectAssignee { id name } notes(first: 20) { edges { node { id attribute_abstract content created createdBy { id name } } } } status { template { name } } externalReferences { edges { node { source_name url external_id } } } } } pageInfo { hasNextPage endCursor } } }";
 const M_NOTE_ADD: &str =
     "mutation AddNote($input: NoteAddInput!) { noteAdd(input: $input) { id standard_id content } }";
 
@@ -119,7 +119,7 @@ impl OpenCtiConnector {
         }
     }
 
-    async fn graphql_post(
+    pub(crate) async fn graphql_post(
         &self,
         query: &str,
         variables: Value,
@@ -423,9 +423,11 @@ pub fn parse_opencti_incident_to_alert(node: &Value, workspace_id: &str) -> Aler
         severity: severity.into(),
         status: "new".into(),
         disposition: "undetermined".into(),
+        assignee: crate::opencti_notes::parse_opencti_assignee(node),
         tenant_id: "global".into(),
         entities,
         summary,
+        notes: crate::opencti_notes::parse_opencti_notes_from_object(node),
         raw_json: redact_json_value(node),
         occurred_at: json_rfc3339_at(node, &["/created_at", "/created", "/updated_at"]),
         updated_at: Utc::now(),

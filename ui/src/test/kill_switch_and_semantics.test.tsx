@@ -606,7 +606,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
 
     // Inspector AiTriageCloseoutCard also renders BENIGN with dedicated benign tokens
     await user.click(within(table).getByText("Medium Authorized Vulnerability Scan"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     const heroBenign = within(dialog).getByText("BENIGN POSITIVE");
     expect(heroBenign.className).toContain("border-benign-border");
     expect(heroBenign.className).toContain("bg-benign-bg");

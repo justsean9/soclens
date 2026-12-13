@@ -47,7 +47,7 @@ export interface QueueInspectorSheetProps {
   onAddCustomCloseButton?: (btn: CustomCloseButton) => void;
   onDeleteCustomCloseButton?: (id: string) => void;
   onRefreshNotes?: () => Promise<void> | void;
-  onAddNoteOnly?: (note: string) => Promise<void>;
+  onAddNoteOnly?: (note: string) => Promise<boolean | void>;
   onDockTabChange: (tab: InspectorTab) => void;
   onToggleExpanded: () => void;
   onCloseDrawer: () => void;

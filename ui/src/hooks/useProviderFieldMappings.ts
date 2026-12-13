@@ -13,6 +13,8 @@ let loadedOnce = false;
 let inflightLoad: Promise<ProviderFieldMapping[]> | null = null;
 const listeners = new Set<Listener>();
 let syncListenerInstalled = false;
+let syncUnlisten: (() => void) | null = null;
+let syncListenerToken = 0;
 
 function notifyAll(next: ProviderFieldMapping[]) {
   cachedMappings = next;
@@ -25,7 +27,12 @@ export function resetProviderFieldMappingsStore() {
   cachedMappings = [];
   loadedOnce = false;
   inflightLoad = null;
+  syncListenerToken += 1;
   syncListenerInstalled = false;
+  if (syncUnlisten) {
+    syncUnlisten();
+    syncUnlisten = null;
+  }
   listeners.clear();
 }
 
@@ -53,13 +60,27 @@ export async function refreshProviderFieldMappings(): Promise<ProviderFieldMappi
 function ensureSyncSubscription() {
   if (syncListenerInstalled) return;
   syncListenerInstalled = true;
+  const token = ++syncListenerToken;
   void ipcListen<WorkspaceSyncEvent>("workspace:sync_event", (evt) => {
     if (evt?.event_type === "field_mappings_updated") {
       void refreshProviderFieldMappings();
     }
-  }).catch(() => {
-    syncListenerInstalled = false;
-  });
+  })
+    .then((unlisten) => {
+      if (token !== syncListenerToken || listeners.size === 0) {
+        unlisten();
+        if (token === syncListenerToken) {
+          syncListenerInstalled = false;
+        }
+        return;
+      }
+      syncUnlisten = unlisten;
+    })
+    .catch(() => {
+      if (token === syncListenerToken) {
+        syncListenerInstalled = false;
+      }
+    });
 }
 
 export function useProviderFieldMappings(providerId?: string) {
@@ -67,8 +88,8 @@ export function useProviderFieldMappings(providerId?: string) {
   const [loading, setLoading] = useState(!loadedOnce);
 
   useEffect(() => {
-    ensureSyncSubscription();
     listeners.add(setAllMappings);
+    ensureSyncSubscription();
     if (!loadedOnce) {
       setLoading(true);
       void refreshProviderFieldMappings().finally(() => setLoading(false));
@@ -78,6 +99,14 @@ export function useProviderFieldMappings(providerId?: string) {
     }
     return () => {
       listeners.delete(setAllMappings);
+      if (listeners.size === 0) {
+        syncListenerToken += 1;
+        syncListenerInstalled = false;
+        if (syncUnlisten) {
+          syncUnlisten();
+          syncUnlisten = null;
+        }
+      }
     };
   }, []);
 

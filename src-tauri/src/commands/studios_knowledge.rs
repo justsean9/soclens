@@ -84,6 +84,7 @@ pub async fn review_knowledge_item(
 
 #[tauri::command]
 pub async fn list_audit_logs(state: State<'_, AppState>) -> Result<Vec<ForensicAuditLog>, String> {
+    let _actor = require_admin(&state, "list_audit_logs").await?;
     audit_repo::list_audit_logs(&state.storage.pool, 200)
         .await
         .map_err(|e| e.to_string())

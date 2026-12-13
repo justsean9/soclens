@@ -15,8 +15,12 @@ import type {
   UiBranding,
   UserCredentialSummary,
 } from "../../types";
+import { IntegrationIdentityMappingsCard } from "./IntegrationIdentityMappingsCard";
+import {
+  extractProfileMappingValues,
+  INTEGRATION_PROFILE_MAPPINGS,
+} from "./integrationProfileMappings";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
-import { SplunkEsUserPicker } from "./SplunkEsUserPicker";
 
 export interface SectionSaveActions {
   save: () => Promise<boolean>;
@@ -78,28 +82,29 @@ export function ProfileIdentityPanel({
 }: ProfileIdentityPanelProps) {
   const esUserItem = settingItems.find((it) => it.key === "splunk_es_user");
   const esUserLocked = Boolean(esUserItem && isSettingLocked(esUserItem)) && !allowLocked;
-  const showSplunkOwner = !enabledIntegrations || enabledIntegrations.has("splunk");
-  const showRfUser = !enabledIntegrations || enabledIntegrations.has("recorded_future");
 
   const propAnalystId = preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "";
   const propDisplayName = settings.custom_fields?.display_name ?? "";
-  const propEsOwner = draft.splunk_es_user ?? settings.custom_fields?.splunk_es_user ?? "";
-  const propRfUser = settings.custom_fields?.rf_user_account ?? "";
+  const propAnalystEmail = settings.custom_fields?.analyst_email ?? "";
+  const propNoteSignature = settings.custom_fields?.note_signature ?? "";
   const propTimezone = preferences.timezone || "America/New_York";
+  const propMappings = extractProfileMappingValues(settings.custom_fields, draft.splunk_es_user);
 
   const [cleanBaseline, setCleanBaseline] = useState({
     analystId: propAnalystId,
     displayName: propDisplayName,
-    esOwner: propEsOwner,
-    rfUser: propRfUser,
+    analystEmail: propAnalystEmail,
+    noteSignature: propNoteSignature,
     timezone: propTimezone,
+    mappings: propMappings,
   });
 
   const [analystId, setAnalystId] = useState(propAnalystId);
   const [displayName, setDisplayName] = useState(propDisplayName);
-  const [esOwner, setEsOwner] = useState(propEsOwner);
-  const [rfUser, setRfUser] = useState(propRfUser);
+  const [analystEmail, setAnalystEmail] = useState(propAnalystEmail);
+  const [noteSignature, setNoteSignature] = useState(propNoteSignature);
   const [timezone, setTimezone] = useState(propTimezone);
+  const [mappingValues, setMappingValues] = useState<Record<string, string>>(propMappings);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -110,31 +115,40 @@ export function ProfileIdentityPanel({
     setCleanBaseline((prev) => ({ ...prev, analystId: propAnalystId, timezone: propTimezone }));
   }, [propAnalystId, propTimezone]);
 
+  const mappingsKey = JSON.stringify(propMappings);
   useEffect(() => {
+    const nextMappings = JSON.parse(mappingsKey) as Record<string, string>;
     setDisplayName(propDisplayName);
-    setEsOwner(propEsOwner);
-    setRfUser(propRfUser);
+    setAnalystEmail(propAnalystEmail);
+    setNoteSignature(propNoteSignature);
+    setMappingValues(nextMappings);
     setCleanBaseline((prev) => ({
       ...prev,
       displayName: propDisplayName,
-      esOwner: propEsOwner,
-      rfUser: propRfUser,
+      analystEmail: propAnalystEmail,
+      noteSignature: propNoteSignature,
+      mappings: nextMappings,
     }));
-  }, [propDisplayName, propEsOwner, propRfUser]);
+  }, [propDisplayName, propAnalystEmail, propNoteSignature, mappingsKey]);
 
+  const mappingsDirty = INTEGRATION_PROFILE_MAPPINGS.some(
+    (m) => (mappingValues[m.settingKey] ?? "") !== (cleanBaseline.mappings[m.settingKey] ?? ""),
+  );
   const isDirty =
     analystId !== cleanBaseline.analystId ||
     displayName !== cleanBaseline.displayName ||
-    esOwner !== cleanBaseline.esOwner ||
-    rfUser !== cleanBaseline.rfUser ||
-    timezone !== cleanBaseline.timezone;
+    analystEmail !== cleanBaseline.analystEmail ||
+    noteSignature !== cleanBaseline.noteSignature ||
+    timezone !== cleanBaseline.timezone ||
+    mappingsDirty;
 
   function handleDiscard() {
     setAnalystId(cleanBaseline.analystId);
     setDisplayName(cleanBaseline.displayName);
-    setEsOwner(cleanBaseline.esOwner);
-    setRfUser(cleanBaseline.rfUser);
+    setAnalystEmail(cleanBaseline.analystEmail);
+    setNoteSignature(cleanBaseline.noteSignature);
     setTimezone(cleanBaseline.timezone);
+    setMappingValues({ ...cleanBaseline.mappings });
     setErrorMsg(null);
     setSuccessMsg(null);
   }
@@ -168,23 +182,45 @@ export function ProfileIdentityPanel({
       const pairs: Array<readonly [string, string]> = [
         ["soclens_analyst_id", analystId.trim()],
         ["display_name", displayName.trim()],
-        ["rf_user_account", rfUser.trim()],
+        ["analyst_email", analystEmail.trim()],
+        ["note_signature", noteSignature.trim()],
         ["soclens_timezone", cleanTz],
       ];
-      if (!esUserLocked) {
-        pairs.push(["splunk_es_user", esOwner.trim()]);
+      const nextSavedMappings: Record<string, string> = {};
+      for (const m of INTEGRATION_PROFILE_MAPPINGS) {
+        if (m.settingKey === "splunk_es_user" && esUserLocked) {
+          nextSavedMappings[m.settingKey] = cleanBaseline.mappings[m.settingKey] ?? "";
+          continue;
+        }
+        const trimmed = (mappingValues[m.settingKey] ?? "").trim();
+        nextSavedMappings[m.settingKey] = trimmed;
+        const wasSet = Boolean(cleanBaseline.mappings[m.settingKey]);
+        if (trimmed || wasSet) {
+          pairs.push([m.settingKey, trimmed]);
+        }
       }
       for (const [k, v] of pairs) {
         if (v) updates[k] = v;
         else clears.push(k);
       }
+      const submittedMappings = { ...mappingValues };
       const next = await soclensApi.saveStructuredSettings(targetProfile, updates, clears);
       setCleanBaseline({
         analystId: analystId.trim(),
         displayName: displayName.trim(),
-        esOwner: esUserLocked ? cleanBaseline.esOwner : esOwner.trim(),
-        rfUser: rfUser.trim(),
+        analystEmail: analystEmail.trim(),
+        noteSignature: noteSignature.trim(),
         timezone: cleanTz,
+        mappings: nextSavedMappings,
+      });
+      setMappingValues((prev) => {
+        const updated = { ...prev };
+        for (const [k, trimmed] of Object.entries(nextSavedMappings)) {
+          if ((prev[k] ?? "") === (submittedMappings[k] ?? "")) {
+            updated[k] = trimmed;
+          }
+        }
+        return updated;
       });
       await onAppliedBootstrap(next, "Profile & identity preferences saved.");
       setSuccessMsg("Profile & identity preferences saved.");
@@ -261,38 +297,34 @@ export function ProfileIdentityPanel({
           />
         </div>
 
-        {showSplunkOwner && (
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">Splunk ES Default Owner</label>
-            <SplunkEsUserPicker
-              value={esOwner}
-              disabled={esUserLocked}
-              onChange={(v) => {
-                setEsOwner(v);
-                setSuccessMsg(null);
-              }}
-              onStatus={onStatus}
-            />
-            {esUserLocked && <p className="text-[11px] text-dim">Managed by Org Admin.</p>}
-          </div>
-        )}
+        <div className="space-y-1">
+          <label className="text-xs font-semibold text-bright">Analyst Email</label>
+          <Input
+            className="font-mono text-xs"
+            value={analystEmail}
+            onChange={(e) => {
+              setAnalystEmail(e.target.value);
+              setSuccessMsg(null);
+            }}
+            placeholder="analyst@example.com"
+          />
+          <p className="text-[11px] text-dim">
+            Used to auto-match your account in DFIR-IRIS &amp; OpenCTI when no override is set.
+          </p>
+        </div>
 
-        {showRfUser && (
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">
-              Recorded Future Fallback User
-            </label>
-            <Input
-              className="font-mono text-xs"
-              value={rfUser}
-              onChange={(e) => {
-                setRfUser(e.target.value);
-                setSuccessMsg(null);
-              }}
-              placeholder="uhash:... or analyst email"
-            />
-          </div>
-        )}
+        <div className="space-y-1">
+          <label className="text-xs font-semibold text-bright">Default Note Signature</label>
+          <Input
+            className="text-xs"
+            value={noteSignature}
+            onChange={(e) => {
+              setNoteSignature(e.target.value);
+              setSuccessMsg(null);
+            }}
+            placeholder="e.g. — Tier 2 SOC"
+          />
+        </div>
 
         <div className="space-y-1">
           <label className="text-xs font-semibold text-bright">Display Timezone</label>
@@ -314,6 +346,18 @@ export function ProfileIdentityPanel({
           </datalist>
         </div>
       </div>
+
+      <IntegrationIdentityMappingsCard
+        mappings={INTEGRATION_PROFILE_MAPPINGS}
+        values={mappingValues}
+        enabledIntegrations={enabledIntegrations}
+        esUserLocked={esUserLocked}
+        onChangeMapping={(key, value) => {
+          setMappingValues((prev) => ({ ...prev, [key]: value }));
+          setSuccessMsg(null);
+        }}
+        onStatus={onStatus}
+      />
 
       <div className="flex items-center justify-end gap-2 border-t border-border/40 pt-3">
         {isDirty && (

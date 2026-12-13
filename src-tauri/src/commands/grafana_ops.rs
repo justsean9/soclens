@@ -14,7 +14,7 @@ use soclens_core::{AlertQueueItem, ConnectorSettings};
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 
-fn pick_grafana_instance_for_alert(
+pub(crate) fn pick_grafana_instance_for_alert(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
     alert: &AlertQueueItem,

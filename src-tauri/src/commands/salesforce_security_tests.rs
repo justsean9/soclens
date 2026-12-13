@@ -203,7 +203,7 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
             .lock()
             .unwrap()
             .get("salesforce_access_token")
-            .map(String::as_str),
+            .map(|s| s.as_str()),
         Some("new-rotated-sf-tok-222222")
     );
     {

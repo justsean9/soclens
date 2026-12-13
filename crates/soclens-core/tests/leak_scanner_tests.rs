@@ -315,3 +315,65 @@ fn scan_diff_range_blocks_r100_symlink_rename_add_delete_plusplus_and_chained_sy
         "expected diff finding for 2-hop chained symlink, got: {diff_chained:?}"
     );
 }
+
+#[test]
+fn staged_scan_reads_index_blob_not_worktree_and_checks_exact_scanner_paths() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+
+    run_git(root, &["init", "-q"]);
+    run_git(root, &["config", "user.email", "ci@example.com"]);
+    run_git(root, &["config", "user.name", "CI"]);
+
+    let fake_key = ["sk-proj-", "abcdefghijklmnopqrstuvwxyz1234"].concat();
+    std::fs::write(
+        root.join("staged_secret.rs"),
+        format!("const K: &str = \"{fake_key}\";\n"),
+    )
+    .unwrap();
+    run_git(root, &["add", "staged_secret.rs"]);
+
+    // Overwrite working tree with clean content without re-staging.
+    std::fs::write(
+        root.join("staged_secret.rs"),
+        "const K: &str = \"clean\";\n",
+    )
+    .unwrap();
+
+    let staged = scan_repository(root, ScanMode::Staged).unwrap();
+    assert!(
+        staged.iter().any(|f| f.path == "staged_secret.rs"),
+        "expected staged scan to read index blob, not clean worktree; got: {staged:?}"
+    );
+
+    // Suffix-spoofed scanner path must NOT bypass secret scanning.
+    let mut spoofed = Vec::new();
+    soclens_core::leak_scanner::scan_text_content(
+        "crates/evil/src/leak_scanner.rs",
+        &fake_key,
+        &[],
+        &mut spoofed,
+    );
+    assert!(
+        !spoofed.is_empty(),
+        "suffix-spoofed leak_scanner.rs path must be scanned"
+    );
+
+    // Forbidden filenames: vault.enc.json (*.enc.json) and db_backend.json.
+    std::fs::write(root.join("vault.enc.json"), "{}").unwrap();
+    std::fs::write(root.join("db_backend.json"), "{}").unwrap();
+    run_git(root, &["add", "vault.enc.json", "db_backend.json"]);
+    let staged_forbidden = scan_repository(root, ScanMode::Staged).unwrap();
+    assert!(
+        staged_forbidden
+            .iter()
+            .any(|f| f.rule == "forbidden_sensitive_file" && f.path == "vault.enc.json"),
+        "expected vault.enc.json to be forbidden, got: {staged_forbidden:?}"
+    );
+    assert!(
+        staged_forbidden
+            .iter()
+            .any(|f| f.rule == "forbidden_sensitive_file" && f.path == "db_backend.json"),
+        "expected db_backend.json to be forbidden, got: {staged_forbidden:?}"
+    );
+}

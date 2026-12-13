@@ -6,6 +6,7 @@ import {
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { isLocalAlertNote, supportsUpstreamNotes } from "../../lib/alertProviders";
 import { cn } from "../../lib/utils";
 import type { AlertQueueItem, TriageReasoningStep } from "../../types";
 
@@ -80,6 +81,7 @@ export function AiTriageCloseoutCard({
   const confidence = isReady ? Math.max(0, Math.min(100, Math.round(triage.confidence))) : 0;
   const vStyle = verdictStyle(isReady ? triage.verdict : undefined);
   const syncedNotes = alert.notes ?? [];
+  const hasUpstreamNotes = supportsUpstreamNotes(alert.source);
   const matchedMemoryCount = triage?.matched_memory_ids?.length ?? 0;
   const reasoningSteps = triage?.reasoning_steps ?? [];
 
@@ -211,9 +213,18 @@ export function AiTriageCloseoutCard({
       {/* Synced Upstream Notes & Comments History */}
       <div data-testid="synced-notes-section" className="sl-card space-y-1.5 rounded-lg bg-surface/85 p-2.5 shadow-sm">
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-bright">
-            <StickyNote className="h-3.5 w-3.5 text-cyan-bright" />Synced Notes &amp; Comments ({syncedNotes.length})
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-bright">
+              <StickyNote className="h-3.5 w-3.5 text-cyan-bright" />Synced Notes &amp; Comments ({syncedNotes.length})
+            </span>
+            <Badge
+              variant={hasUpstreamNotes ? "cyan" : "meta"}
+              className="px-1.5 py-0 text-[9.5px]"
+              data-testid="notes-capability-badge"
+            >
+              {hasUpstreamNotes ? "Upstream Sync" : "Local Only (no upstream notes API)"}
+            </Badge>
+          </div>
           <div className="flex items-center gap-1">
             {onOpenAddNote && (
               <Button
@@ -238,12 +249,21 @@ export function AiTriageCloseoutCard({
         {syncedNotes.length === 0 ? (
           <div className="text-[11px] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>
         ) : (
-          <div className="sl-scroll-thin max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
-            {syncedNotes.map((n, idx) => (
+          <div className="sl-scroll-thin max-h-72 space-y-1.5 overflow-y-auto pr-0.5">
+            {syncedNotes.map((n, idx) => {
+              const isLocal = isLocalAlertNote(n);
+              return (
               <div key={n.id || `${n.created_at}-${idx}`} className="rounded border border-border/60 bg-card/80 px-2.5 py-1.5 text-[11px]">
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-dim">
                   <span className="font-semibold text-foreground">{n.author || "analyst"}</span>
                   <span className="flex items-center gap-1.5">
+                    <Badge
+                      variant={isLocal ? "meta" : "ok"}
+                      className="px-1 py-0 text-[9px]"
+                      data-testid="note-sync-badge"
+                    >
+                      {isLocal ? "Local" : "Synced"}
+                    </Badge>
                     {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[9px]">{n.kind}</Badge>}
                     <span title={n.created_at}>{formatAgeShort(n.created_at) || n.created_at}</span>
                   </span>
@@ -251,7 +271,8 @@ export function AiTriageCloseoutCard({
                 {n.title && <div className="mt-0.5 font-semibold text-bright">{n.title}</div>}
                 <div className="mt-0.5 whitespace-pre-wrap break-words text-muted-foreground">{n.text}</div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

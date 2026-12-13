@@ -275,6 +275,36 @@ pub async fn rename_alert_thread_inner(
     thread_id: String,
     title: String,
 ) -> Result<AlertTriageThread, String> {
+    let actor = resolve_actor(state)?;
+    let is_admin = refresh_and_is_caller_admin(state).await?;
+    let existing = queue_repo::get_triage_thread(&state.storage.pool, &thread_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Not found: Triage thread `{thread_id}` not found."))?;
+    let owner = existing.created_by.trim();
+    let is_protected = existing.id.ends_with("_primary") || owner.eq_ignore_ascii_case("system");
+    let authorized = if is_protected {
+        is_admin
+    } else {
+        is_admin || (!owner.is_empty() && owner.eq_ignore_ascii_case(actor.trim()))
+    };
+    if !authorized {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "rename_alert_thread",
+                &thread_id,
+                "denied",
+                "Unauthorized attempt to rename alert triage thread",
+            ),
+        )
+        .await;
+        return Err(
+            "Permission denied: only the thread creator or an administrator may rename this triage thread."
+                .into(),
+        );
+    }
     let updated = queue_repo::rename_triage_thread(&state.storage.pool, &thread_id, &title)
         .await
         .map_err(|e| e.to_string())?;
@@ -329,6 +359,14 @@ pub async fn auto_name_chat_inner(
         let title = generate_chat_title(&prompt);
         let slug = slugify_title(&title);
         if force_rename {
+            let is_admin = refresh_and_is_caller_admin(state).await?;
+            let owner = ch.owner.trim();
+            if !is_admin && (owner.is_empty() || !owner.eq_ignore_ascii_case(actor.trim())) {
+                return Err(
+                    "Permission denied: only the channel owner or an administrator may force-rename this channel."
+                        .into(),
+                );
+            }
             ch.name = title.clone();
             ch.slug = slug;
             ch.auto_named = true;
@@ -367,6 +405,14 @@ pub async fn auto_name_chat_inner(
         };
         let title = generate_chat_title(&prompt);
         if force_rename {
+            let is_admin = refresh_and_is_caller_admin(state).await?;
+            let owner = thr.created_by.trim();
+            if !is_admin && (owner.is_empty() || !owner.eq_ignore_ascii_case(actor.trim())) {
+                return Err(
+                    "Permission denied: only the thread creator or an administrator may force-rename this triage thread."
+                        .into(),
+                );
+            }
             queue_repo::force_auto_update_triage_thread_name(&state.storage.pool, &sub_id, &title)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -670,6 +716,14 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
             "Permission denied: only the thread creator or an administrator may delete this triage thread."
                 .into(),
         );
+    }
+    for run in state.kill_switch.list_active_runs() {
+        if run.scope_type == "queue"
+            && run.scope_id == existing.alert_id
+            && run.sub_id == existing.id
+        {
+            let _ = state.kill_switch.cancel_run(&run.run_id);
+        }
     }
     let deleted = queue_repo::delete_triage_thread(&state.storage.pool, &thread_id)
         .await

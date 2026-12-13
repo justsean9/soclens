@@ -6,7 +6,9 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::AppPreferences;
 use soclens_secrets::fs_secure::write_private_atomic;
 use soclens_secrets::local_vault::{
-    get_or_create_os_keyring_master_key, load_from_os_keyring_zeroizing, store_in_os_keyring,
+    get_or_create_os_keyring_master_key, get_or_create_os_keyring_master_key_async,
+    load_from_os_keyring_zeroizing, load_from_os_keyring_zeroizing_async, store_in_os_keyring,
+    store_in_os_keyring_async,
 };
 use soclens_storage::{AdminSettingsKey, DbPool};
 use std::collections::HashMap;
@@ -168,14 +170,46 @@ pub fn sync_db_backend_file(
     write_db_backend_kind(workspace_dir, "sqlite")
 }
 
+pub async fn sync_db_backend_file_async(
+    workspace_dir: PathBuf,
+    profile_map: HashMap<String, String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || sync_db_backend_file(&workspace_dir, &profile_map))
+        .await
+        .map_err(|e| format!("DB backend sync task failed: {e}"))?
+}
+
 pub fn load_db_dsn_from_keyring() -> Option<Zeroizing<String>> {
     load_from_os_keyring_zeroizing(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT)
         .filter(|u| !u.trim().is_empty() && u.trim() != "********")
 }
 
+pub async fn load_db_dsn_from_keyring_async() -> Option<Zeroizing<String>> {
+    load_from_os_keyring_zeroizing_async(
+        VAULT_KEYRING_SERVICE.to_string(),
+        DB_DSN_KEYRING_ACCOUNT.to_string(),
+    )
+    .await
+    .ok()
+    .flatten()
+    .filter(|u| !u.trim().is_empty() && u.trim() != "********")
+}
+
 pub fn store_db_dsn_in_keyring(dsn: &str) {
     if !dsn.trim().is_empty() {
         let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT, dsn.trim());
+    }
+}
+
+pub async fn store_db_dsn_in_keyring_async(dsn: Zeroizing<String>) {
+    let trimmed = dsn.trim().to_string();
+    if !trimmed.is_empty() {
+        let _ = store_in_os_keyring_async(
+            VAULT_KEYRING_SERVICE.to_string(),
+            DB_DSN_KEYRING_ACCOUNT.to_string(),
+            Zeroizing::new(trimmed),
+        )
+        .await;
     }
 }
 
@@ -218,8 +252,47 @@ pub fn resolve_candidate_vault_key_for_new_vault(
         })
 }
 
+pub async fn resolve_candidate_vault_key_for_new_vault_async(
+    explicit_passphrase: Option<String>,
+    cached_key: Option<Zeroizing<String>>,
+) -> Result<(Zeroizing<String>, bool), String> {
+    if let Some(raw) = explicit_passphrase
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok((Zeroizing::new(raw.to_string()), true));
+    }
+
+    if let Some(cached) = cached_key.filter(|k| !k.trim().is_empty()) {
+        return Ok((cached, false));
+    }
+
+    get_or_create_os_keyring_master_key_async(
+        VAULT_KEYRING_SERVICE.to_string(),
+        VAULT_KEYRING_ACCOUNT.to_string(),
+    )
+    .await
+    .map(|k| (k, false))
+    .map_err(|e| {
+        format!(
+            "OS keyring is unavailable ({}); provide an explicit master passphrase to encrypt secrets.",
+            redact_secrets(&e.to_string())
+        )
+    })
+}
+
 pub fn persist_vault_master_key_to_keyring(pass: &Zeroizing<String>) {
     let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT, pass);
+}
+
+pub async fn persist_vault_master_key_to_keyring_async(pass: Zeroizing<String>) {
+    let _ = store_in_os_keyring_async(
+        VAULT_KEYRING_SERVICE.to_string(),
+        VAULT_KEYRING_ACCOUNT.to_string(),
+        pass,
+    )
+    .await;
 }
 
 /// Fail-closed vault master key resolution for writing encrypted vault secrets.
@@ -242,6 +315,18 @@ pub fn resolve_vault_master_key_for_write(
     Ok(pass)
 }
 
+pub async fn resolve_vault_master_key_for_write_async(
+    explicit_passphrase: Option<String>,
+    cached_key: Option<Zeroizing<String>>,
+) -> Result<Zeroizing<String>, String> {
+    let (pass, persist) =
+        resolve_candidate_vault_key_for_new_vault_async(explicit_passphrase, cached_key).await?;
+    if persist {
+        persist_vault_master_key_to_keyring_async(pass.clone()).await;
+    }
+    Ok(pass)
+}
+
 /// Non-creating vault master key lookup for reading an existing `vault.enc.json`.
 pub fn resolve_vault_master_key_for_read(
     cached_key: Option<&Zeroizing<String>>,
@@ -251,6 +336,29 @@ pub fn resolve_vault_master_key_for_read(
     }
     load_from_os_keyring_zeroizing(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT)
         .filter(|k| !k.trim().is_empty())
+}
+
+pub async fn resolve_vault_master_key_for_read_async(
+    cached_key: Option<Zeroizing<String>>,
+) -> Option<Zeroizing<String>> {
+    if let Some(cached) = cached_key.filter(|k| !k.trim().is_empty()) {
+        return Some(cached);
+    }
+    load_from_os_keyring_zeroizing_async(
+        VAULT_KEYRING_SERVICE.to_string(),
+        VAULT_KEYRING_ACCOUNT.to_string(),
+    )
+    .await
+    .ok()
+    .flatten()
+    .filter(|k| !k.trim().is_empty())
+}
+
+pub async fn load_or_provision_admin_settings_key_async() -> Option<AdminSettingsKey> {
+    tokio::task::spawn_blocking(load_or_provision_admin_settings_key)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Load or provision `AdminSettingsKey` from `SOCLENS_ADMIN_SETTINGS_KEY` or OS keyring.

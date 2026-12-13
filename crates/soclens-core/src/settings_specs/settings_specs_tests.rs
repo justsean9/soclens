@@ -521,12 +521,41 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
     for key in [
         "rf_user_account",
         "display_name",
+        "analyst_email",
+        "note_signature",
+        "dfir_iris_user",
+        "opencti_user",
+        "elastic_user",
+        "misp_user",
+        "s1_user",
+        "grafana_user",
         "token_expiry_warning_days",
         "s1_token",
         "rf_token",
         "  RF_USER_ACCOUNT  ",
+        "profile_user_wazuh",
+        "profile_user_jira_cloud",
+        "profile_user_servicenow",
+        "  PROFILE_USER_CROWDSTRIKE  ",
     ] {
+        assert!(
+            is_personal_profile_mapping_key(key),
+            "expected {key:?} to be personal profile mapping key"
+        );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_PERSONAL);
+    }
+    for bad_key in [
+        "profile_user_",
+        "profile_user_unknown_tool",
+        "profile_user_splunk_admin",
+        "profile_user_../etc",
+        "profile_user_wazuh\u{200B}",
+    ] {
+        assert!(
+            !is_personal_profile_mapping_key(bad_key),
+            "expected {bad_key:?} to fail closed"
+        );
+        assert_eq!(setting_scope_for_key(bad_key), SETTING_SCOPE_ADMIN);
     }
     assert_eq!(
         setting_scope_for_key("  RF_LLM_MODEL  "),

@@ -491,24 +491,32 @@ pub async fn mark_expired_containment_blocks(
     now: DateTime<Utc>,
 ) -> Result<u64, StorageError> {
     let (ws, tn) = require_scope(workspace_id, tenant_id)?;
-    const BATCH: i64 = 500;
-    let mut updated = 0u64;
-    loop {
-        let due = list_due_expired_containment_blocks(pool, ws, tn, now, BATCH).await?;
-        if due.is_empty() {
-            break;
-        }
-        let batch_len = due.len();
-        let mut batch_updated = 0u64;
-        for row in due {
-            if update_containment_block_status(pool, ws, tn, &row.id, "expired").await? {
-                batch_updated += 1;
-            }
-        }
-        updated += batch_updated;
-        if batch_updated == 0 || (batch_len as i64) < BATCH {
-            break;
-        }
-    }
-    Ok(updated)
+    let now_s = format_utc(now);
+    let affected = match pool {
+        DbPool::Sqlite(sq) => sqlx::query(
+            "UPDATE containment_blocks
+             SET status = 'expired'
+             WHERE workspace_id = ?1 AND tenant_id = ?2
+               AND status = 'active' AND expires_at IS NOT NULL AND expires_at <> '' AND expires_at <= ?3",
+        )
+        .bind(ws)
+        .bind(tn)
+        .bind(&now_s)
+        .execute(sq)
+        .await?
+        .rows_affected(),
+        DbPool::Postgres(pg) => sqlx::query(
+            "UPDATE containment_blocks
+             SET status = 'expired'
+             WHERE workspace_id = $1 AND tenant_id = $2
+               AND status = 'active' AND expires_at IS NOT NULL AND expires_at <> '' AND expires_at <= $3",
+        )
+        .bind(ws)
+        .bind(tn)
+        .bind(&now_s)
+        .execute(pg)
+        .await?
+        .rows_affected(),
+    };
+    Ok(affected)
 }

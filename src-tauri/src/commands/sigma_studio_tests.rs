@@ -292,7 +292,10 @@ async fn sigma_validate_live_and_targets_with_mock_transport() {
     }
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("splunk_token".into(), "mock-splunk-tok".into());
+        sec.insert(
+            "splunk_token".into(),
+            zeroize::Zeroizing::new("mock-splunk-tok".into()),
+        );
     }
 
     let splunk_mock = MockJsonTransport::new();
@@ -454,8 +457,14 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
     }
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("splunk_token".into(), "mock-sp-secret-0001".into());
-        sec.insert("grafana_api_token".into(), "glsa_mock_graf_0001".into());
+        sec.insert(
+            "splunk_token".into(),
+            zeroize::Zeroizing::new("mock-sp-secret-0001".into()),
+        );
+        sec.insert(
+            "grafana_api_token".into(),
+            zeroize::Zeroizing::new("glsa_mock_graf_0001".into()),
+        );
     }
     let loki_ok = MockResponse::json(
         200,
@@ -624,11 +633,10 @@ async fn ui_pipelines_e2e_transpile_to_live_rbac_key_and_ca_precedence() {
         s.custom_fields
             .insert("loki_allow_loopback_http".into(), "true".into());
     }
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("splunk_token".into(), "mock-sp-tok-e2e".into());
+    state.secrets.lock().unwrap().insert(
+        "splunk_token".into(),
+        zeroize::Zeroizing::new("mock-sp-tok-e2e".into()),
+    );
 
     let spl_q = sigma_transpile_inner(
         &state,

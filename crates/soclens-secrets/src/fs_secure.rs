@@ -15,6 +15,13 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), SecretError> {
     if dir.as_os_str().is_empty() {
         return Ok(());
     }
+    if dir == Path::new("/") || dir == std::env::temp_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Refusing to set private permissions on root or system temp directory",
+        )
+        .into());
+    }
 
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
@@ -122,6 +129,12 @@ pub fn write_private_atomic(path: &Path, contents: &[u8]) -> Result<(), SecretEr
         }
 
         fs::rename(&tmp_path, path)?;
+        #[cfg(unix)]
+        {
+            if let Ok(dir_file) = fs::File::open(parent) {
+                let _ = dir_file.sync_all();
+            }
+        }
         Ok(())
     })();
 
@@ -266,6 +279,14 @@ mod tests {
         let err = write_private_atomic(&link_path, b"overwrite").unwrap_err();
         assert!(err.to_string().contains("symlink"));
         assert_eq!(fs::read(&real_target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn refuses_root_and_system_temp_dir() {
+        let root_err = ensure_private_dir(Path::new("/")).unwrap_err();
+        assert!(root_err.to_string().contains("root") || root_err.to_string().contains("temp"));
+        let tmp_err = ensure_private_dir(&std::env::temp_dir()).unwrap_err();
+        assert!(tmp_err.to_string().contains("root") || tmp_err.to_string().contains("temp"));
     }
 
     #[test]

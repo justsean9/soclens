@@ -324,3 +324,26 @@ export function persistQueueUiPrefs(prefs: QueueUiPrefs): void {
     /* ignore storage errors */
   }
 }
+
+const UPSTREAM_NOTES_SOURCES = new Set([
+  "splunk_es",
+  "sentinel_one",
+  "recorded_future",
+  "dfir_iris",
+  "opencti",
+  "elastic_security",
+  "misp",
+  "grafana",
+]);
+
+export function supportsUpstreamNotes(source?: string | null): boolean {
+  return UPSTREAM_NOTES_SOURCES.has((source ?? "").trim().toLowerCase());
+}
+
+export function isLocalAlertNote(note: { id?: string; source?: string; kind?: string }): boolean {
+  return (
+    note.source === "local_soclens" ||
+    note.kind === "local_note" ||
+    Boolean(note.id && note.id.startsWith("local_note_"))
+  );
+}

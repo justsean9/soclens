@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 #[test]
 fn enforces_https_for_remote_and_allows_loopback_http() {

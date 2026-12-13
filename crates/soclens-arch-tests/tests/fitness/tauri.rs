@@ -591,7 +591,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
 fn zero_banned_reqwest_constructors_outside_central_builders() {
     let root = repo_root();
     let allowed_paths = [
-        "crates/soclens-connectors/src/http_client.rs",
+        "crates/soclens-connectors/src/http_client/mod.rs",
         "crates/soclens-secrets/src/http.rs",
     ];
     for path in production_rs_files(&root) {

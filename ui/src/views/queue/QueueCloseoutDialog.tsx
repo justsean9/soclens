@@ -16,6 +16,7 @@ import { Textarea } from "../../components/ui/textarea";
 import {
   isAlertClosed, isStatusClosed, matchProviderDispositionValue, matchProviderStatusValue,
   QUICK_CLOSEOUT_SNIPPETS, resolveDispositionDisplayLabel, resolveStatusDisplayLabel,
+  supportsUpstreamNotes,
 } from "../../lib/alertProviders";
 import { cn } from "../../lib/utils";
 import type {
@@ -51,7 +52,7 @@ export interface QueueCloseoutDialogProps {
   customCloseButtons?: CustomCloseButton[];
   onAddCustomCloseButton?: (btn: CustomCloseButton) => void;
   onDeleteCustomCloseButton?: (id: string) => void;
-  onAddNoteOnly?: (note: string) => Promise<void>;
+  onAddNoteOnly?: (note: string) => Promise<boolean | void>;
   onRefineNote: (style: RefineStyle) => Promise<void>;
   onApproveAndClose: (confirmedDestructive: boolean) => Promise<boolean | void>;
 }
@@ -95,6 +96,7 @@ export function QueueCloseoutDialog({
   const isReady = triage?.status === "ready";
   const confidence = isReady ? Math.max(0, Math.min(100, Math.round(triage.confidence))) : 0;
   const isClosed = isAlertClosed(alert, provider);
+  const hasUpstreamNotes = supportsUpstreamNotes(alert.source);
   const statusDisplayLabel = resolveStatusDisplayLabel(alert, provider);
   const dispositionDisplayLabel = resolveDispositionDisplayLabel(alert, provider);
 
@@ -163,6 +165,15 @@ export function QueueCloseoutDialog({
               <Badge variant="outline" className="font-mono text-[10px]">
                 {provider.short_badge}
               </Badge>
+              {mode === "note" && (
+                <Badge
+                  variant={hasUpstreamNotes ? "cyan" : "meta"}
+                  className="text-[10px]"
+                  data-testid="dialog-notes-capability-badge"
+                >
+                  {hasUpstreamNotes ? "Upstream Sync" : "Local Only (no upstream notes API)"}
+                </Badge>
+              )}
               {isClosed && (
                 <Badge variant="ok" className="text-[10px]" data-testid="closed-status-badge">
                   {statusDisplayLabel}
@@ -508,8 +519,8 @@ export function QueueCloseoutDialog({
               size="sm"
               disabled={addingNote || !closeoutNote.trim()}
               onClick={async () => {
-                await onAddNoteOnly(closeoutNote.trim());
-                onOpenChange(false);
+                const ok = await onAddNoteOnly(closeoutNote.trim());
+                if (ok !== false) onOpenChange(false);
               }}
             >
               {addingNote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageSquarePlus className="h-3.5 w-3.5" />}

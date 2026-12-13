@@ -299,13 +299,16 @@ async fn opensearch_siem_auto_detectors_findings_ack_and_security() {
             return ok(r#"{"cluster_name":"os-sec","version":{"number":"2.19.8"}}"#);
         }
         if m == HttpMethod::Post && u.ends_with("/_plugins/_security_analytics/detectors/_search") {
-            return ok(r#"{"hits":{"hits":[{"_id":"det-win-01","_source":{"detector":{"name":"Win Sigma","detector_type":"windows","enabled":true,"last_update_time":1749211200000}}}]}}"#);
+            return ok(r#"{"hits":{"hits":[{"_id":"det-win-01","_source":{"detector":{"name":"Win Sigma","detector_type":"windows","enabled":true,"last_update_time":1749211200000}}},{"_id":"Pr7FbaIBDODyfMDVOGWZ","_source":{"name":"hellpot-detector","detector_type":"network","enabled":true,"last_update_time":1749211200000}}]}}"#);
         }
         if m == HttpMethod::Get && u.ends_with("/findings/_search?size=25") {
             return ok(r#"{"total_findings":1,"findings":[{"id":"find-1","index":"win-2026","timestamp":1749211200000,"related_doc_ids":["doc-1"],"queries":[{"name":"Suspicious PowerShell","tags":["high"]}]}]}"#);
         }
         if m == HttpMethod::Get && u.contains("/alerts?detector_id=det-win-01") {
             return ok(r#"{"total_alerts":1,"alerts":[{"id":"os-alert-1","detector_id":"det-win-01","trigger_name":"High Trigger","state":"ACTIVE","severity":"1","start_time":1749211200000,"finding_ids":["find-1"]}]}"#);
+        }
+        if m == HttpMethod::Get && u.contains("/alerts?detector_id=Pr7FbaIBDODyfMDVOGWZ") {
+            return ok(r#"{"total_alerts":0,"alerts":[]}"#);
         }
         if m == HttpMethod::Get && u.contains("/alerts?detectorType=windows") {
             return ok(r#"{"total_alerts":1,"alerts":[{"id":"os-alert-2","detector_id":"det-win-01","trigger_name":"Win Trigger","state":"ACTIVE","severity":"2","start_time":1749211200000,"finding_ids":[]}]}"#);
@@ -320,7 +323,10 @@ async fn opensearch_siem_auto_detectors_findings_ack_and_security() {
     let st = c.check_connection_with_transport(&mock).await.unwrap();
     assert!(st.contains("2.19.8"));
     let d = c.list_detectors_with_transport(&mock).await.unwrap();
-    assert_eq!(d.len(), 1);
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0].id, "det-win-01");
+    assert_eq!(d[1].id, "Pr7FbaIBDODyfMDVOGWZ");
+    assert_eq!(d[1].name, "hellpot-detector");
     let f = c.list_findings_with_transport(25, &mock).await.unwrap();
     assert_eq!(f[0].rule_names, vec!["Suspicious PowerShell"]);
 

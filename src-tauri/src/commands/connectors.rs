@@ -342,9 +342,11 @@ pub async fn sync_connectors_detailed_inner(
                     (idx, notes)
                 });
             }
-            while let Some(Ok((idx, Some(notes)))) = set.join_next().await {
-                if !notes.is_empty() {
-                    chunk[idx].notes = notes;
+            while let Some(res) = set.join_next().await {
+                if let Ok((idx, Some(notes))) = res {
+                    if !notes.is_empty() {
+                        chunk[idx].notes = notes;
+                    }
                 }
             }
         }

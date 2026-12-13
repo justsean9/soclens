@@ -73,6 +73,7 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
             return Err("Validation error: preferred_light_theme exceeds length bound.".into());
         }
     }
+    let _prefs_guard = state.ui_prefs_gate.lock().await;
     let existing = get_ui_prefs_inner(state).await.unwrap_or_else(|_| {
         serde_json::json!({
             "analyst_theme": "default",
@@ -167,6 +168,7 @@ pub async fn save_queue_ui_prefs_inner(
     if serialized_incoming.len() > MAX_UI_PREFS_BYTES {
         return Err("Validation error: queue_prefs payload exceeds 64 KiB limit.".into());
     }
+    let _prefs_guard = state.ui_prefs_gate.lock().await;
     let existing = get_ui_prefs_inner(state).await?;
     let mut root = existing.as_object().cloned().unwrap_or_default();
     let mut merged_queue = root
@@ -213,6 +215,7 @@ pub async fn save_workspace_ui_state_inner(
     if serialized_incoming.len() > MAX_UI_PREFS_BYTES {
         return Err("Validation error: workspace_ui_state payload exceeds 64 KiB limit.".into());
     }
+    let _prefs_guard = state.ui_prefs_gate.lock().await;
     let existing = get_ui_prefs_inner(state).await?;
     let mut root = existing.as_object().cloned().unwrap_or_default();
     let mut merged_ws = root

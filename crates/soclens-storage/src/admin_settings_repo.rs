@@ -355,6 +355,7 @@ pub async fn upsert_admin_controlled_setting_with_key(
 
     match pool {
         DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
             sqlx::query(
                 "INSERT INTO admin_controlled_settings
                     (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
@@ -375,7 +376,7 @@ pub async fn upsert_admin_controlled_setting_with_key(
             .bind(i32::from(eff_locked))
             .bind(&actor)
             .bind(now)
-            .execute(sq)
+            .execute(&mut *tx)
             .await?;
             sqlx::query(
                 "DELETE FROM admin_controlled_settings
@@ -383,10 +384,12 @@ pub async fn upsert_admin_controlled_setting_with_key(
             )
             .bind(&prof)
             .bind(&clean_key)
-            .execute(sq)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
         }
         DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
             sqlx::query(
                 "INSERT INTO public.admin_controlled_settings
                     (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
@@ -407,7 +410,7 @@ pub async fn upsert_admin_controlled_setting_with_key(
             .bind(eff_locked)
             .bind(&actor)
             .bind(now)
-            .execute(pg)
+            .execute(&mut *tx)
             .await?;
             sqlx::query(
                 "DELETE FROM public.admin_controlled_settings
@@ -415,8 +418,9 @@ pub async fn upsert_admin_controlled_setting_with_key(
             )
             .bind(&prof)
             .bind(&clean_key)
-            .execute(pg)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
         }
     }
 

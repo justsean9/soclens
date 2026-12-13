@@ -19,7 +19,7 @@ export const caseExportApi = {
     fallbackTitle?: string;
     fallbackSummary?: string;
   }): Promise<CaseExportOutput> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       const ext =
         args.format === "markdown"
           ? "md"
@@ -65,6 +65,9 @@ export const caseExportApi = {
         content,
         redaction_count: 0,
       };
+    }
+    if (!hasTauri()) {
+      throw new Error("SOCLens desktop runtime is required.");
     }
     return ipcInvoke<CaseExportOutput>("export_investigation_bundle", {
       scopeType: args.scopeType,

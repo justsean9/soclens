@@ -12,6 +12,7 @@ pub mod instances;
 pub mod mock_fixture;
 pub mod models;
 mod normalize;
+pub mod notes;
 pub mod query_guard;
 pub mod writeback;
 

@@ -136,24 +136,44 @@ pub async fn upsert_provider_field_mapping(
     pool: &DbPool,
     mapping: &ProviderFieldMapping,
 ) -> Result<ProviderFieldMapping, StorageError> {
+    upsert_provider_field_mapping_with_unlock(pool, mapping, false).await
+}
+
+pub async fn upsert_provider_field_mapping_with_unlock(
+    pool: &DbPool,
+    mapping: &ProviderFieldMapping,
+    allow_unlock: bool,
+) -> Result<ProviderFieldMapping, StorageError> {
     let pid = mapping.provider_id.trim().to_ascii_lowercase();
     let fp_lc = mapping.field_path.trim().to_ascii_lowercase();
     let locked_int: i32 = if mapping.locked_for_analysts { 1 } else { 0 };
+    let allow_unlock_int: i32 = if allow_unlock { 1 } else { 0 };
     let created_s = mapping.created_at.to_rfc3339();
     let updated_s = mapping.updated_at.to_rfc3339();
 
-    if get_provider_field_mapping_by_id(pool, &mapping.id)
-        .await?
-        .is_some()
-    {
-        match pool {
-            DbPool::Sqlite(sq) => {
+    match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin().await?;
+            let existing = sqlx::query(
+                "SELECT locked_for_analysts FROM provider_field_mappings WHERE id = ?1",
+            )
+            .bind(&mapping.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = existing {
+                let is_locked: i32 = row.try_get("locked_for_analysts")?;
+                if is_locked != 0 && !mapping.locked_for_analysts && !allow_unlock {
+                    return Err(StorageError::Forbidden(format!(
+                        "Provider field mapping `{}` is locked for analysts",
+                        mapping.id
+                    )));
+                }
                 sqlx::query(
                     "UPDATE provider_field_mappings
                      SET provider_id = ?2, field_path = ?3, field_path_lc = ?4, display_label = ?5,
                          target_section = ?6, semantic_type = ?7, description = ?8,
                          locked_for_analysts = ?9, updated_by = ?10, updated_at = ?11
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND (locked_for_analysts = 0 OR ?9 = 1 OR ?12 = 1)",
                 )
                 .bind(&mapping.id)
                 .bind(&pid)
@@ -166,16 +186,40 @@ pub async fn upsert_provider_field_mapping(
                 .bind(locked_int)
                 .bind(&mapping.updated_by)
                 .bind(&updated_s)
-                .execute(sq)
+                .bind(allow_unlock_int)
+                .execute(&mut *tx)
                 .await?;
+                tx.commit().await?;
+                return get_provider_field_mapping_by_id(pool, &mapping.id)
+                    .await?
+                    .ok_or_else(|| {
+                        StorageError::NotFound("Updated provider field mapping missing".into())
+                    });
             }
-            DbPool::Postgres(pg) => {
+            tx.commit().await?;
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            let existing = sqlx::query(
+                "SELECT locked_for_analysts FROM provider_field_mappings WHERE id = $1 FOR UPDATE",
+            )
+            .bind(&mapping.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = existing {
+                let is_locked: i32 = row.try_get("locked_for_analysts")?;
+                if is_locked != 0 && !mapping.locked_for_analysts && !allow_unlock {
+                    return Err(StorageError::Forbidden(format!(
+                        "Provider field mapping `{}` is locked for analysts",
+                        mapping.id
+                    )));
+                }
                 sqlx::query(
                     "UPDATE provider_field_mappings
                      SET provider_id = $2, field_path = $3, field_path_lc = $4, display_label = $5,
                          target_section = $6, semantic_type = $7, description = $8,
                          locked_for_analysts = $9, updated_by = $10, updated_at = $11
-                     WHERE id = $1",
+                     WHERE id = $1 AND (locked_for_analysts = 0 OR $9 = 1 OR $12 = 1)",
                 )
                 .bind(&mapping.id)
                 .bind(&pid)
@@ -188,15 +232,18 @@ pub async fn upsert_provider_field_mapping(
                 .bind(locked_int)
                 .bind(&mapping.updated_by)
                 .bind(&updated_s)
-                .execute(pg)
+                .bind(allow_unlock_int)
+                .execute(&mut *tx)
                 .await?;
+                tx.commit().await?;
+                return get_provider_field_mapping_by_id(pool, &mapping.id)
+                    .await?
+                    .ok_or_else(|| {
+                        StorageError::NotFound("Updated provider field mapping missing".into())
+                    });
             }
+            tx.commit().await?;
         }
-        return get_provider_field_mapping_by_id(pool, &mapping.id)
-            .await?
-            .ok_or_else(|| {
-                StorageError::NotFound("Updated provider field mapping missing".into())
-            });
     }
 
     match pool {
@@ -215,7 +262,7 @@ pub async fn upsert_provider_field_mapping(
                     locked_for_analysts = excluded.locked_for_analysts,
                     updated_by = excluded.updated_by,
                     updated_at = excluded.updated_at
-                 WHERE provider_field_mappings.locked_for_analysts = 0 OR excluded.locked_for_analysts = 1",
+                 WHERE provider_field_mappings.locked_for_analysts = 0 OR excluded.locked_for_analysts = 1 OR ?14 = 1",
             )
             .bind(&mapping.id)
             .bind(&pid)
@@ -230,6 +277,7 @@ pub async fn upsert_provider_field_mapping(
             .bind(&mapping.updated_by)
             .bind(&created_s)
             .bind(&updated_s)
+            .bind(allow_unlock_int)
             .execute(sq)
             .await?;
         }
@@ -248,7 +296,7 @@ pub async fn upsert_provider_field_mapping(
                     locked_for_analysts = EXCLUDED.locked_for_analysts,
                     updated_by = EXCLUDED.updated_by,
                     updated_at = EXCLUDED.updated_at
-                 WHERE provider_field_mappings.locked_for_analysts = 0 OR EXCLUDED.locked_for_analysts = 1",
+                 WHERE provider_field_mappings.locked_for_analysts = 0 OR EXCLUDED.locked_for_analysts = 1 OR $14 = 1",
             )
             .bind(&mapping.id)
             .bind(&pid)
@@ -263,6 +311,7 @@ pub async fn upsert_provider_field_mapping(
             .bind(&mapping.updated_by)
             .bind(&created_s)
             .bind(&updated_s)
+            .bind(allow_unlock_int)
             .execute(pg)
             .await?;
         }

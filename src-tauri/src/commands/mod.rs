@@ -20,6 +20,8 @@ pub(crate) mod grafana_ops;
 pub(crate) mod grafana_store;
 pub(crate) mod grafana_sync;
 pub mod notifications;
+pub(crate) mod platform_notes;
+pub(crate) mod platform_owner;
 pub mod queue_event_link;
 pub mod queue_v2;
 pub(crate) mod queue_v2_ops;

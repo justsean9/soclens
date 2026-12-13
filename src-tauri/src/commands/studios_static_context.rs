@@ -76,16 +76,15 @@ pub async fn upsert_static_context_inner(
     entry: StaticContextEntry,
 ) -> Result<StaticContextEntry, String> {
     let actor = require_admin(state, "upsert_static_context").await?;
-    let clean = normalize_static_entry(entry).map_err(|e| {
-        let msg = redact_secrets(&e.to_string());
-        if msg.to_ascii_lowercase().contains("prompt-injection") {
-            let pool = state.storage.pool.clone();
-            let actor_clone = actor.clone();
-            tokio::spawn(async move {
+    let clean = match normalize_static_entry(entry) {
+        Ok(clean) => clean,
+        Err(e) => {
+            let msg = redact_secrets(&e.to_string());
+            if msg.to_ascii_lowercase().contains("prompt-injection") {
                 let _ = audit_repo::append_audit_log(
-                    &pool,
+                    &state.storage.pool,
                     &redacted_audit_log(
-                        &actor_clone,
+                        &actor,
                         "static_context_injection_blocked",
                         "soc_static_context",
                         "blocked",
@@ -93,10 +92,10 @@ pub async fn upsert_static_context_inner(
                     ),
                 )
                 .await;
-            });
+            }
+            return Err(msg);
         }
-        msg
-    })?;
+    };
     static_context_repo::upsert_static_context(&state.storage.pool, &clean)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;

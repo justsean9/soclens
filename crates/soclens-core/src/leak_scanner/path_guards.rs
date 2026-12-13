@@ -8,6 +8,8 @@ const FORBIDDEN_FILENAMES: &[&str] = &[
     ".settings.key",
     ".soclens_settings.key",
     "settings.json",
+    "vault.enc.json",
+    "db_backend.json",
     ".env",
     "brands.csv",
     "watchlist.csv",
@@ -16,7 +18,16 @@ const FORBIDDEN_FILENAMES: &[&str] = &[
 const ALLOWED_ENV_TEMPLATES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
 const FORBIDDEN_SUFFIXES: &[&str] = &[
-    ".key", ".pem", ".p12", ".pfx", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3",
+    ".key",
+    ".pem",
+    ".p12",
+    ".pfx",
+    ".db",
+    ".db-wal",
+    ".db-shm",
+    ".sqlite",
+    ".sqlite3",
+    ".enc.json",
 ];
 
 const FORBIDDEN_DIR_SEGMENTS: &[&[&str]] = &[

@@ -227,23 +227,36 @@ pub(crate) async fn execute_external_tool(
                 return not_configured_out("Recorded Future", "URL or token required");
             };
             let lim = arg_limit(args, 15);
+            let q = arg_str(args, "query");
             if tool_name == "rf_search_alerts" {
-                rf_alerts_out(
-                    "Recorded Future alert(s)",
-                    c.fetch_alerts_with_http_options("ws_default", lim, ca_bundle, https_proxy)
-                        .await,
-                )
+                let res = c
+                    .fetch_alerts_with_http_options("ws_default", lim, ca_bundle, https_proxy)
+                    .await
+                    .map(|items| {
+                        super::tenant_filter::filter_rf_alerts_for_tenant(
+                            items,
+                            &params.tenant_id,
+                            &q,
+                        )
+                    });
+                rf_alerts_out("Recorded Future alert(s)", res)
             } else {
-                rf_alerts_out(
-                    "RF playbook alert(s)",
-                    c.fetch_playbook_alerts_with_http_options(
+                let res = c
+                    .fetch_playbook_alerts_with_http_options(
                         "ws_default",
                         lim,
                         ca_bundle,
                         https_proxy,
                     )
-                    .await,
-                )
+                    .await
+                    .map(|items| {
+                        super::tenant_filter::filter_rf_alerts_for_tenant(
+                            items,
+                            &params.tenant_id,
+                            &q,
+                        )
+                    });
+                rf_alerts_out("RF playbook alert(s)", res)
             }
         }
         "splunk_search" | "splunk_list_indexes" => {

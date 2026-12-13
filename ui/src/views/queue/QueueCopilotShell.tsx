@@ -254,24 +254,34 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     };
   }
 
+  const pointerCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      pointerCleanupRef.current?.();
+      pointerCleanupRef.current = null;
+    };
+  }, []);
+
   function handleDragPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (mode !== "floating" || expanded || e.button !== 0 || (e.target as HTMLElement | null)?.closest("button, input, select, textarea, a, [role='button']")) return;
     e.preventDefault();
+    pointerCleanupRef.current?.();
     const { vw, vh, zoom } = getScaledViewport(uiZoom);
     const [startX, startY, startRect] = [e.clientX, e.clientY, clampFloatingRect(liveRectRef.current, vw, vh)];
     setDraggingFloating(true);
-    bindPointerSession(
+    pointerCleanupRef.current = bindPointerSession(
       (ev) => { const next = clampFloatingRect({ ...startRect, x: startRect.x + (ev.clientX - startX) / zoom, y: startRect.y + (ev.clientY - startY) / zoom }, vw, vh); liveRectRef.current = next; setLiveRect(next); },
-      () => { setDraggingFloating(false); props.onChangeFloatingRect(liveRectRef.current); },
+      () => { pointerCleanupRef.current = null; setDraggingFloating(false); props.onChangeFloatingRect(liveRectRef.current); },
     );
   }
 
   function handleFloatingResizePointerDown(edge: ResizeEdge, e: React.PointerEvent) {
     if (mode !== "floating" || expanded || e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
+    pointerCleanupRef.current?.();
     const { vw, vh, zoom } = getScaledViewport(uiZoom);
     const [startX, startY, startRect] = [e.clientX, e.clientY, clampFloatingRect(liveRectRef.current, vw, vh)];
-    bindPointerSession((ev) => {
+    pointerCleanupRef.current = bindPointerSession((ev) => {
       const [dx, dy] = [(ev.clientX - startX) / zoom, (ev.clientY - startY) / zoom];
       let { x, y, width, height } = startRect;
       if (edge === "se") { width = Math.max(MIN_FLOATING_WIDTH, startRect.width + dx); height = Math.max(MIN_FLOATING_HEIGHT, startRect.height + dy); }
@@ -279,18 +289,19 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
       else { const right = startRect.x + startRect.width; x = Math.max(FLOATING_MARGIN, Math.min(right - MIN_FLOATING_WIDTH, startRect.x + dx)); width = right - x; if (edge === "sw") height = Math.max(MIN_FLOATING_HEIGHT, startRect.height + dy); }
       const next = clampFloatingRect({ x, y, width, height }, vw, vh);
       liveRectRef.current = next; setLiveRect(next);
-    }, () => props.onChangeFloatingRect(liveRectRef.current));
+    }, () => { pointerCleanupRef.current = null; props.onChangeFloatingRect(liveRectRef.current); });
   }
 
   function handleDockResizePointerDown(e: React.PointerEvent) {
     if (mode !== "docked" || e.button !== 0) return;
     e.preventDefault();
+    pointerCleanupRef.current?.();
     const { zoom } = getScaledViewport(uiZoom);
     const [startX, startWidth] = [e.clientX, liveDockedWidthRef.current];
     setResizingDock(true);
-    bindPointerSession(
+    pointerCleanupRef.current = bindPointerSession(
       (ev) => { const next = clampDockedWidth(startWidth - (ev.clientX - startX) / zoom); liveDockedWidthRef.current = next; setLiveDockedWidth(next); },
-      () => { setResizingDock(false); props.onChangeDockedWidth(liveDockedWidthRef.current); },
+      () => { pointerCleanupRef.current = null; setResizingDock(false); props.onChangeDockedWidth(liveDockedWidthRef.current); },
     );
   }
 

@@ -206,8 +206,7 @@ impl OpenSearchSiemConnector {
     }
 
     pub async fn list_detectors_with_transport(&self, tx: Tx<'_>) -> Res<Vec<OpenSearchDetector>> {
-        let q = json!({"nested": {"path": "detector", "query": {"match_all": {}}}});
-        let dsl = json!({"from": 0, "size": 50, "query": q});
+        let dsl = json!({"from": 0, "size": 50, "query": {"match_all": {}}});
         let p = "/_plugins/_security_analytics/detectors/_search";
         let b = self.send(tx, HttpMethod::Post, p, Some(dsl)).await?;
         let hits = b
@@ -365,7 +364,10 @@ fn or_def(s: String, d: &str) -> String {
 
 fn parse_detector(h: &Value) -> Option<OpenSearchDetector> {
     let id = h.get("_id").and_then(Value::as_str)?.trim().into();
-    let d = h.pointer("/_source/detector").unwrap_or(h);
+    let d = h
+        .pointer("/_source/detector")
+        .or_else(|| h.get("_source"))
+        .unwrap_or(h);
     Some(OpenSearchDetector {
         id,
         name: redact_secrets(&s_at(d, "name")),

@@ -29,8 +29,8 @@ use soclens_connectors::salesforce::{
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
-use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
-use soclens_secrets::settings_store::save_settings_store;
+use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
+use soclens_secrets::settings_store::save_settings_store_async;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroize;
@@ -912,7 +912,13 @@ pub async fn save_salesforce_instances_inner(
             .await;
             return Err(msg);
         };
-        let raw_vault = match load_encrypted_secrets(&vault_path, &pass, "ws_default") {
+        let raw_vault = match load_encrypted_secrets_async(
+            vault_path.clone(),
+            pass.clone(),
+            "ws_default".to_string(),
+        )
+        .await
+        {
             Ok(v) => v,
             Err(e) => {
                 let msg = redact_secrets(&format!(
@@ -945,7 +951,14 @@ pub async fn save_salesforce_instances_inner(
             rv.zeroize();
         }
         if vault_map.0.len() != before_len {
-            if let Err(e) = save_encrypted_secrets(&vault_path, &pass, "ws_default", &vault_map.0) {
+            if let Err(e) = save_encrypted_secrets_async(
+                vault_path,
+                pass,
+                "ws_default".to_string(),
+                vault_map.0.clone(),
+            )
+            .await
+            {
                 let msg = redact_secrets(&format!(
                     "Failed to prune cleared/rotated Salesforce secrets from encrypted vault: {e}"
                 ));
@@ -963,21 +976,29 @@ pub async fn save_salesforce_instances_inner(
         }
     }
 
-    let (active_map, new_summary) = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+    let next_store = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let mut next_store = store.clone();
         next_store
             .profiles
             .insert(target_profile.clone(), candidate.clone());
         next_store.active_profile = target_profile.clone();
-        let summary = if persist_settings_file {
-            Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
-        *store = next_store;
-        (candidate, summary)
+        next_store
     };
+    let new_summary = if persist_settings_file {
+        Some(
+            save_settings_store_async(next_store.clone())
+                .await
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        *store = next_store;
+    }
+    let active_map = candidate;
     if let Some(summary) = new_summary {
         if let Ok(mut es) = state.encryption_summary.lock() {
             *es = summary;

@@ -433,3 +433,62 @@ fn percent_encoded_nested_urls_redact_userinfo_and_tokens() {
         already_encoded_redacted
     );
 }
+
+#[test]
+fn streaming_redactor_holds_across_double_whitespace_and_crlf_boundaries() {
+    let jwt = [
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0.",
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    ]
+    .concat();
+    let pad = "a".repeat(520);
+
+    // 1. Double space after Bearer: target_split lands right after the second space
+    //    ("prefix Bearer  " is 15 bytes; total = 15 + jwt.len() + 520; tail = 512)
+    //    If we push a chunk where `len - 512` lands right after `"Bearer  "`,
+    //    the old rsplit-based split would emit `"prefix Bearer  "` and leak the JWT in the next chunk.
+    let mut r1 = StreamingSecretRedactor::new(512);
+    let prefix1 = "prefix Bearer  ";
+    let tail_pad1 = "x".repeat(512 - jwt.len());
+    let chunk1 = format!("{prefix1}{jwt}{tail_pad1}");
+    let out1_a = r1.push(&chunk1);
+    let out1_b = r1.push(&pad);
+    let out1_c = r1.finish();
+    let full1 = format!("{out1_a}{out1_b}{out1_c}");
+    assert!(
+        !full1.contains(&jwt),
+        "double-space Bearer leaked JWT: {full1}"
+    );
+
+    // 2. Double space after JSON colon: `"api_key":  "<secret>"`
+    let mut r2 = StreamingSecretRedactor::new(512);
+    let secret = "super_secret_value_123456";
+    let prefix2 = "{\"api_key\":  \"";
+    let suffix2 = format!("{secret}\"}}");
+    let tail_pad2 = "y".repeat(512 - suffix2.len());
+    let chunk2 = format!("{prefix2}{suffix2}{tail_pad2}");
+    let out2_a = r2.push(&chunk2);
+    let out2_b = r2.push(&pad);
+    let out2_c = r2.finish();
+    let full2 = format!("{out2_a}{out2_b}{out2_c}");
+    assert!(
+        !full2.contains(secret),
+        "double-space JSON secret leaked: {full2}"
+    );
+
+    // 3. CRLF between Authorization: and Bearer <tok>
+    let mut r3 = StreamingSecretRedactor::new(512);
+    let prefix3 = "Authorization:\r\n";
+    let suffix3 = format!("Bearer {jwt}");
+    let tail_pad3 = "z".repeat(512 - suffix3.len());
+    let chunk3 = format!("{prefix3}{suffix3}{tail_pad3}");
+    let out3_a = r3.push(&chunk3);
+    let out3_b = r3.push(&pad);
+    let out3_c = r3.finish();
+    let full3 = format!("{out3_a}{out3_b}{out3_c}");
+    assert!(
+        !full3.contains(&jwt),
+        "CRLF Authorization Bearer leaked JWT: {full3}"
+    );
+}

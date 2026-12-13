@@ -133,6 +133,7 @@ impl SplunkConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        crate::http_client::ensure_no_redirect_status(status, "Splunk server info")?;
         if status >= 400 {
             let detail = redact_secrets(
                 &read_bounded_text(res, MAX_ERROR_BODY_BYTES)
@@ -286,6 +287,7 @@ impl SplunkConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        crate::http_client::ensure_no_redirect_status(status, "Splunk search")?;
         if status >= 400 {
             let detail = redact_secrets(
                 &read_bounded_text(res, MAX_ERROR_BODY_BYTES)
