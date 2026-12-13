@@ -172,6 +172,7 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
         onRefreshBootstrap={vi.fn(async () => {})}
         onStatus={vi.fn()}
         onOpenView={vi.fn()}
+        onUseInThreatHunt={vi.fn(async () => {})}
       />,
     );
 
@@ -195,8 +196,9 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     expect(await screen.findByTestId("entity-map-tab")).toBeTruthy();
     expect(await screen.findByTestId("entity-row-srv-backup-14.corp.example")).toBeTruthy();
 
-    // Clean Noise & Deduplicate
-    await user.click(screen.getByRole("button", { name: /Clean Noise & Deduplicate/i }));
+    // Clean Noise & Deduplicate via Utilities menu
+    await user.click(screen.getByTestId("kb-utilities-menu-btn"));
+    await user.click(screen.getByRole("menuitem", { name: /Clean Noise & Deduplicate/i }));
     expect(await screen.findByTestId("consolidation-banner")).toBeTruthy();
 
     // Attack graph classifies .exe processes, service accounts, and change tickets accurately (never as domain)
@@ -235,6 +237,7 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
         onRefreshBootstrap={vi.fn(async () => {})}
         onStatus={vi.fn()}
         onOpenView={vi.fn()}
+        onUseInThreatHunt={vi.fn(async () => {})}
       />,
     );
 
@@ -311,6 +314,7 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
         onRefreshBootstrap={vi.fn(async () => {})}
         onStatus={vi.fn()}
         onOpenView={vi.fn()}
+        onUseInThreatHunt={vi.fn(async () => {})}
       />,
     );
 
@@ -346,5 +350,62 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     } as unknown as AlertQueueItem;
     expect(resolveStatusDisplayLabel(closedAlert, null)).toBe("closed");
     expect(resolveDispositionDisplayLabel(closedAlert, null)).toBe("true positive");
+  });
+
+  it("shows AI Lessons stats only on library tab, deduplicates categories, and unifies terminology", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_knowledge") return SAMPLE_ENTRIES;
+      if (cmd === "list_discovered_tenants") return SAMPLE_TENANTS;
+      if (cmd === "list_knowledge_entities") return [];
+      return [];
+    });
+
+    render(
+      <KnowledgeView
+        policy={BASE_POLICY}
+        discoveredTenants={SAMPLE_TENANTS}
+        isAdmin={true}
+        timezone="UTC"
+        onUpdatePolicy={vi.fn(async () => {})}
+        onRefreshBootstrap={vi.fn(async () => {})}
+        onStatus={vi.fn()}
+        onOpenView={vi.fn()}
+        onUseInThreatHunt={vi.fn(async () => {})}
+      />,
+    );
+
+    await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
+
+    // 1st tab is AI Lessons and stats are visible
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[0].textContent).toMatch(/AI Lessons/i);
+    expect(screen.getByTestId("ai-lessons-stats")).toBeInTheDocument();
+
+    // Inspector tabs have no numbered prefixes and button has no trailing arrow
+    expect(screen.getByRole("tab", { name: /^Lesson Editor & Guard$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^AI Retrieval Simulator$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Environment Map$/i })).toBeInTheDocument();
+    const huntBtn = screen.getByRole("button", { name: /Use in AI Threat Hunt/i });
+    expect(huntBtn.textContent).not.toContain("→");
+
+    // Switching to Tenant Overview hides AI Lessons stats and shows unified CTA + meta badge for 0 static refs
+    await user.click(screen.getByRole("tab", { name: /Tenant Overview/i }));
+    expect(screen.queryByTestId("ai-lessons-stats")).toBeNull();
+    const tenantTab = await screen.findByTestId("tenant-overview-tab");
+    expect(tenantTab.className).toContain("items-start");
+    expect(within(tenantTab).getAllByRole("button", { name: /Teach Lesson/i }).length).toBeGreaterThan(0);
+    expect(within(tenantTab).queryByRole("button", { name: /Teach Rule/i })).toBeNull();
+
+    // Open Teach Lesson modal and verify deduplicated category dropdown + accessible form labels
+    await user.click(screen.getAllByRole("button", { name: /^Teach Lesson$/i })[0]);
+    const dialog = await screen.findByRole("dialog");
+    const categorySelect = within(dialog).getByLabelText("Lesson Category") as HTMLSelectElement;
+    const fpOptions = Array.from(categorySelect.options).filter(
+      (opt) => opt.text === "False-Positive Baseline",
+    );
+    expect(fpOptions).toHaveLength(1);
+    expect(within(dialog).getByLabelText(/Lesson Title/i)).toHaveAttribute("aria-required", "true");
+    expect(within(dialog).getByLabelText(/Factual Lesson/i)).toHaveAttribute("aria-required", "true");
   });
 });

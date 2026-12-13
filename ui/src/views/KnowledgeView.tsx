@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Building2,
+  ChevronDown,
   Database,
   Download,
   Library,
+  MoreHorizontal,
   Network,
   Plus,
   RefreshCw,
@@ -104,6 +106,26 @@ export function KnowledgeView({
     updateEphemeralUiState({ knowledgeSearch: searchQuery });
   }, [searchQuery]);
   const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
+  const [utilityMenuOpen, setUtilityMenuOpen] = useState(false);
+  const utilityMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!utilityMenuOpen) return;
+    function handleOutside(e: MouseEvent) {
+      if (utilityMenuRef.current && !utilityMenuRef.current.contains(e.target as Node)) {
+        setUtilityMenuOpen(false);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") setUtilityMenuOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [utilityMenuOpen]);
   const [teachOpen, setTeachOpen] = useState(false);
   const [teachPrefill, setTeachPrefill] = useState<{
     tenant?: string;
@@ -356,54 +378,98 @@ export function KnowledgeView({
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="xs"
-            variant="ok"
+            variant="default"
             onClick={() => {
               setTeachPrefill({});
               setTeachOpen(true);
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            Teach / New Lesson
+            Teach Lesson
           </Button>
           <Button size="xs" variant="outline" onClick={() => setPolicyDrawerOpen(true)}>
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Learning Policy
           </Button>
-          {isAdmin && (
+          <div className="relative" ref={utilityMenuRef}>
             <Button
               size="xs"
               variant="outline"
-              disabled={consolidating}
-              onClick={() => void handleConsolidateNoise()}
+              aria-haspopup="menu"
+              aria-expanded={utilityMenuOpen}
+              aria-label="Knowledge maintenance utilities"
+              data-testid="kb-utilities-menu-btn"
+              onClick={() => setUtilityMenuOpen((prev) => !prev)}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              {consolidating ? "Cleaning..." : "Clean Noise & Deduplicate"}
+              <MoreHorizontal className="h-3.5 w-3.5" />
+              Utilities
+              <ChevronDown className="h-3 w-3 opacity-70" />
             </Button>
-          )}
-          {isAdmin && (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={rebuildingMap}
-              onClick={() => void handleRebuildEntityMap()}
-            >
-              <Network className="h-3.5 w-3.5" />
-              {rebuildingMap ? "Rebuilding..." : "Rebuild Entity Map"}
-            </Button>
-          )}
-          <Button size="xs" variant="outline" onClick={handleExportJson} disabled={filtered.length === 0}>
-            <Download className="h-3.5 w-3.5" />
-            Export
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            title="Reload SOC Knowledge entries from storage"
-            onClick={() => void refresh()}
-            disabled={loading}
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-          </Button>
+            {utilityMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Knowledge maintenance utilities"
+                className="absolute right-0 top-full z-30 mt-1 w-56 rounded-md border border-border-strong bg-popover p-1 shadow-lg"
+              >
+                {isAdmin && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={consolidating}
+                    onClick={() => {
+                      setUtilityMenuOpen(false);
+                      void handleConsolidateNoise();
+                    }}
+                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    {consolidating ? "Cleaning..." : "Clean Noise & Deduplicate"}
+                  </button>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={rebuildingMap}
+                    onClick={() => {
+                      setUtilityMenuOpen(false);
+                      void handleRebuildEntityMap();
+                    }}
+                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright disabled:opacity-50"
+                  >
+                    <Network className="h-3.5 w-3.5 shrink-0" />
+                    {rebuildingMap ? "Rebuilding..." : "Rebuild Entity Map"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={filtered.length === 0}
+                  onClick={() => {
+                    setUtilityMenuOpen(false);
+                    handleExportJson();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={loading}
+                  onClick={() => {
+                    setUtilityMenuOpen(false);
+                    void refresh();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright disabled:opacity-50"
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5 shrink-0", loading && "animate-spin")} />
+                  Reload
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -431,13 +497,13 @@ export function KnowledgeView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TabsList>
-            <TabsTrigger value="static" className="gap-1.5">
-              <Database className="h-3.5 w-3.5" />
-              Static Reference ({staticEntries.length})
-            </TabsTrigger>
             <TabsTrigger value="library" className="gap-1.5">
               <Library className="h-3.5 w-3.5" />
               AI Lessons ({entries.length})
+            </TabsTrigger>
+            <TabsTrigger value="static" className="gap-1.5">
+              <Database className="h-3.5 w-3.5" />
+              Static Reference ({staticEntries.length})
             </TabsTrigger>
             <TabsTrigger value="entities" className="gap-1.5">
               <Network className="h-3.5 w-3.5" />
@@ -454,13 +520,15 @@ export function KnowledgeView({
             </TabsTrigger>
           </TabsList>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span>{counts.approved} approved</span>
-            <span>·</span>
-            <span>{counts.pending} pending</span>
-            <span>·</span>
-            <span className="font-mono">{prefixChars}/2,500 chars</span>
-          </div>
+          {activeTab === "library" && (
+            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground" data-testid="ai-lessons-stats">
+              <span>{counts.approved} approved</span>
+              <span>·</span>
+              <span>{counts.pending} pending</span>
+              <span>·</span>
+              <span className="font-mono">{prefixChars}/2,500 chars</span>
+            </div>
+          )}
         </div>
 
         <TabsContent value="static" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
