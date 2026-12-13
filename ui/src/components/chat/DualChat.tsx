@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -152,6 +152,182 @@ function UnifiedTraceAccordion({
   );
 }
 
+interface MessageRowProps {
+  m: ChatMessage;
+  compact: boolean;
+  showThinking: boolean;
+  showTools: boolean;
+  showMatchedFindings: boolean;
+  stepsExpanded: boolean;
+  defaultOpen: boolean;
+  isCopied: boolean;
+  appliedMode: "replace" | "append" | null;
+  onCopy: (id: string, content: string) => void;
+  onFindingClick?: (finding: string) => void;
+  onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
+  onUseMessageAsCloseout?: (text: string, mode: "replace" | "append") => void;
+  onAppliedCloseout: (id: string, mode: "replace" | "append") => void;
+}
+
+const DualChatMessageRow = memo(function DualChatMessageRow({
+  m,
+  compact,
+  showThinking,
+  showTools,
+  showMatchedFindings,
+  stepsExpanded,
+  defaultOpen,
+  isCopied,
+  appliedMode,
+  onCopy,
+  onFindingClick,
+  onLearningProposalResolved,
+  onUseMessageAsCloseout,
+  onAppliedCloseout,
+}: MessageRowProps) {
+  const isUser = m.role === "user";
+  const trimmed = m.content.trim();
+  const isErrorMsg =
+    !isUser &&
+    (trimmed.startsWith("**AI Error") ||
+      trimmed.startsWith("Provider error:") ||
+      trimmed.length === 0);
+  const displayContent =
+    !isUser && trimmed.length === 0
+      ? "**AI Error:** No response text was returned for this turn. Check Expanded Logs or resend."
+      : m.content;
+
+  if (isUser) {
+    return (
+      <div
+        className={cn(
+          "ml-auto w-fit max-w-[85%] min-w-0 rounded-2xl rounded-br-sm border border-primary-border/35 bg-accent-active/70 shadow-sm",
+          compact ? "px-3 py-2" : "px-4 py-2.5",
+        )}
+      >
+        <div className="mb-1 flex items-center justify-end gap-2 text-[10.5px]">
+          <span className="truncate font-semibold text-bright">{m.author}</span>
+          <span className="shrink-0 font-mono text-[10px] text-dim">
+            {new Date(m.created_at).toLocaleTimeString()}
+          </span>
+        </div>
+        <div className="min-w-0 break-words">
+          <ChatMarkdown content={displayContent} />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <article
+      className={cn(
+        "group min-w-0 max-w-full",
+        isErrorMsg && "rounded-r-lg border-l-2 border-rose-500/70 bg-rose-950/15 py-2 pl-3.5 pr-2",
+      )}
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={cn(
+              "truncate font-semibold",
+              isErrorMsg ? "text-rose-300" : "text-accent-bright",
+            )}
+          >
+            {m.author}
+          </span>
+          {isErrorMsg && (
+            <Badge variant="destructive" className="gap-1 text-[9.5px]">
+              <AlertTriangle className="h-2.5 w-2.5" />
+              Error
+            </Badge>
+          )}
+          <span className="shrink-0 font-mono text-[10px] text-dim">
+            {new Date(m.created_at).toLocaleTimeString()}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="Copy message"
+          onClick={() => onCopy(m.id, displayContent)}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
+        >
+          {isCopied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
+          {isCopied ? "Copied" : "Copy"}
+        </button>
+      </div>
+
+      <UnifiedTraceAccordion
+        key={`trace-${m.id}-${String(stepsExpanded)}`}
+        thinking={showThinking ? m.thinking_steps : []}
+        tools={showTools ? m.tool_calls : []}
+        defaultOpen={defaultOpen}
+      />
+
+      {showMatchedFindings && m.matched_findings.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-ok/35 bg-ok-bg/70 px-2.5 py-1.5">
+          <span className="text-[10.5px] font-semibold text-ok-bright">
+            Matched Findings ({m.matched_findings.length}):
+          </span>
+          {m.matched_findings.map((finding, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => onFindingClick?.(finding)}
+              className="rounded border border-ok/40 bg-deep/80 px-1.5 py-0.5 font-mono text-[10px] text-ok-bright transition-colors hover:border-ok hover:bg-deep"
+            >
+              {finding}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="min-w-0 break-words">
+        <ChatMarkdown content={displayContent} />
+      </div>
+      {m.sigma_card && <SigmaInlineCard card={m.sigma_card} />}
+      {m.learning_proposal && (
+        <LearningProposalCardView
+          messageId={m.id}
+          card={m.learning_proposal}
+          onResolved={(updated) => onLearningProposalResolved?.(m.id, updated)}
+        />
+      )}
+      {onUseMessageAsCloseout && !isErrorMsg && trimmed.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onUseMessageAsCloseout(displayContent, "replace");
+              onAppliedCloseout(m.id, "replace");
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok-bg/60 px-2 py-0.5 text-[10.5px] font-medium text-ok-bright transition-colors hover:border-ok hover:bg-ok-bg"
+            title="Replace the Inspector closeout note with this AI response"
+          >
+            {appliedMode === "replace" ? <Check className="h-3 w-3" /> : <FileCheck2 className="h-3 w-3" />}
+            <span>{appliedMode === "replace" ? "Applied to Closeout" : "Use as Closeout"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUseMessageAsCloseout(displayContent, "append");
+              onAppliedCloseout(m.id, "append");
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-border-strong/70 bg-card/80 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:border-accent-brand/60 hover:bg-accent hover:text-bright"
+            title="Append this AI response to the Inspector closeout note"
+          >
+            {appliedMode === "append" ? (
+              <Check className="h-3 w-3 text-ok-bright" />
+            ) : (
+              <FilePlus2 className="h-3 w-3" />
+            )}
+            <span>{appliedMode === "append" ? "Appended" : "Append to Note"}</span>
+          </button>
+        </div>
+      )}
+    </article>
+  );
+});
+
 export function ChatTimeline({
   messages,
   liveStates,
@@ -227,185 +403,38 @@ export function ChatTimeline({
             </div>
           )}
 
-          {messages.map((m) => {
-            const isUser = m.role === "user";
-            const trimmed = m.content.trim();
-            const isErrorMsg =
-              !isUser &&
-              (trimmed.startsWith("**AI Error") ||
-                trimmed.startsWith("Provider error:") ||
-                trimmed.length === 0);
-            const displayContent =
-              !isUser && trimmed.length === 0
-                ? "**AI Error:** No response text was returned for this turn. Check Expanded Logs or resend."
-                : m.content;
-
-            if (isUser) {
-              return (
-                <div
-                  key={m.id}
-                  className={cn(
-                    "ml-auto w-fit max-w-[85%] min-w-0 rounded-2xl rounded-br-sm border border-primary-border/35 bg-accent-active/70 shadow-sm",
-                    compact ? "px-3 py-2" : "px-4 py-2.5",
-                  )}
-                >
-                  <div className="mb-1 flex items-center justify-end gap-2 text-[10.5px]">
-                    <span className="truncate font-semibold text-bright">{m.author}</span>
-                    <span className="shrink-0 font-mono text-[10px] text-dim">
-                      {new Date(m.created_at).toLocaleTimeString()}
-                    </span>
-                  </div>
-                  <div className="min-w-0 break-words">
-                    <ChatMarkdown content={displayContent} />
-                  </div>
-                </div>
-              );
-            }
-
-            return (
-              <article
-                key={m.id}
-                className={cn(
-                  "group min-w-0 max-w-full",
-                  isErrorMsg && "rounded-r-lg border-l-2 border-rose-500/70 bg-rose-950/15 py-2 pl-3.5 pr-2",
-                )}
-              >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={cn(
-                        "truncate font-semibold",
-                        isErrorMsg ? "text-rose-300" : "text-accent-bright",
-                      )}
-                    >
-                      {m.author}
-                    </span>
-                    {isErrorMsg && (
-                      <Badge variant="destructive" className="gap-1 text-[9.5px]">
-                        <AlertTriangle className="h-2.5 w-2.5" />
-                        Error
-                      </Badge>
-                    )}
-                    <span className="shrink-0 font-mono text-[10px] text-dim">
-                      {new Date(m.created_at).toLocaleTimeString()}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Copy message"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(displayContent);
-                      setCopiedId(m.id);
-                      setTimeout(() => setCopiedId((prev) => (prev === m.id ? null : prev)), 1200);
-                    }}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
-                  >
-                    {copiedId === m.id ? (
-                      <Check className="h-3 w-3 text-ok-bright" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    {copiedId === m.id ? "Copied" : "Copy"}
-                  </button>
-                </div>
-
-                <UnifiedTraceAccordion
-                  key={`trace-${m.id}-${String(stepsExpanded)}`}
-                  thinking={showThinking ? m.thinking_steps : []}
-                  tools={showTools ? m.tool_calls : []}
-                  defaultOpen={defaultOpen}
-                />
-
-                {showMatchedFindings && m.matched_findings.length > 0 && (
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-ok/35 bg-ok-bg/70 px-2.5 py-1.5">
-                    <span className="text-[10.5px] font-semibold text-ok-bright">
-                      Matched Findings ({m.matched_findings.length}):
-                    </span>
-                    {m.matched_findings.map((finding, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => onFindingClick?.(finding)}
-                        className="rounded border border-ok/40 bg-deep/80 px-1.5 py-0.5 font-mono text-[10px] text-ok-bright transition-colors hover:border-ok hover:bg-deep"
-                      >
-                        {finding}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="min-w-0 break-words">
-                  <ChatMarkdown content={displayContent} />
-                </div>
-                {m.sigma_card && <SigmaInlineCard card={m.sigma_card} />}
-                {m.learning_proposal && (
-                  <LearningProposalCardView
-                    messageId={m.id}
-                    card={m.learning_proposal}
-                    onResolved={(updated) => onLearningProposalResolved?.(m.id, updated)}
-                  />
-                )}
-                {onUseMessageAsCloseout && !isErrorMsg && trimmed.length > 0 && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUseMessageAsCloseout(displayContent, "replace");
-                        setAppliedCloseout({ id: m.id, mode: "replace" });
-                        setTimeout(
-                          () =>
-                            setAppliedCloseout((prev) =>
-                              prev?.id === m.id && prev.mode === "replace" ? null : prev,
-                            ),
-                          1400,
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok-bg/60 px-2 py-0.5 text-[10.5px] font-medium text-ok-bright transition-colors hover:border-ok hover:bg-ok-bg"
-                      title="Replace the Inspector closeout note with this AI response"
-                    >
-                      {appliedCloseout?.id === m.id && appliedCloseout.mode === "replace" ? (
-                        <Check className="h-3 w-3" />
-                      ) : (
-                        <FileCheck2 className="h-3 w-3" />
-                      )}
-                      <span>
-                        {appliedCloseout?.id === m.id && appliedCloseout.mode === "replace"
-                          ? "Applied to Closeout"
-                          : "Use as Closeout"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUseMessageAsCloseout(displayContent, "append");
-                        setAppliedCloseout({ id: m.id, mode: "append" });
-                        setTimeout(
-                          () =>
-                            setAppliedCloseout((prev) =>
-                              prev?.id === m.id && prev.mode === "append" ? null : prev,
-                            ),
-                          1400,
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-border-strong/70 bg-card/80 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:border-accent-brand/60 hover:bg-accent hover:text-bright"
-                      title="Append this AI response to the Inspector closeout note"
-                    >
-                      {appliedCloseout?.id === m.id && appliedCloseout.mode === "append" ? (
-                        <Check className="h-3 w-3 text-ok-bright" />
-                      ) : (
-                        <FilePlus2 className="h-3 w-3" />
-                      )}
-                      <span>
-                        {appliedCloseout?.id === m.id && appliedCloseout.mode === "append"
-                          ? "Appended"
-                          : "Append to Note"}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </article>
-            );
-          })}
+          {messages.map((m) => (
+            <DualChatMessageRow
+              key={m.id}
+              m={m}
+              compact={compact}
+              showThinking={showThinking}
+              showTools={showTools}
+              showMatchedFindings={showMatchedFindings}
+              stepsExpanded={Boolean(stepsExpanded)}
+              defaultOpen={defaultOpen}
+              isCopied={copiedId === m.id}
+              appliedMode={appliedCloseout?.id === m.id ? appliedCloseout.mode : null}
+              onCopy={(id, content) => {
+                void navigator.clipboard?.writeText(content);
+                setCopiedId(id);
+                setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200);
+              }}
+              onFindingClick={onFindingClick}
+              onLearningProposalResolved={onLearningProposalResolved}
+              onUseMessageAsCloseout={onUseMessageAsCloseout}
+              onAppliedCloseout={(id, mode) => {
+                setAppliedCloseout({ id, mode });
+                setTimeout(
+                  () =>
+                    setAppliedCloseout((prev) =>
+                      prev?.id === id && prev.mode === mode ? null : prev,
+                    ),
+                  1400,
+                );
+              }}
+            />
+          ))}
 
           {streams.map((st) => {
             const matchedRun = activeRuns.find(
@@ -565,12 +594,33 @@ export function ChatComposer({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [text]);
 
+  const lastTypingRef = useRef(false);
+  const lastTypingHeartbeatRef = useRef(0);
+
+  const emitTyping = useCallback(
+    (nextTyping: boolean) => {
+      if (!onTyping) return;
+      const now = Date.now();
+      if (nextTyping !== lastTypingRef.current) {
+        lastTypingRef.current = nextTyping;
+        lastTypingHeartbeatRef.current = nextTyping ? now : 0;
+        onTyping(nextTyping);
+        return;
+      }
+      if (nextTyping && now - lastTypingHeartbeatRef.current >= 2500) {
+        lastTypingHeartbeatRef.current = now;
+        onTyping(true);
+      }
+    },
+    [onTyping],
+  );
+
   const updateText = (val: string, nextCursor?: number) => {
     setMenuDismissed(false);
     if (draft !== undefined) onDraftChange?.(val);
     else setInternalText(val);
     if (nextCursor !== undefined) setCursorPos(nextCursor);
-    onTyping?.(val.trim().length > 0);
+    emitTyping(val.trim().length > 0);
   };
 
   const applySkill = (skill: ChatSkillDefinition) => {

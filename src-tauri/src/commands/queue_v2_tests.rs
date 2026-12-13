@@ -591,11 +591,10 @@ async fn destructive_action_confirmation_and_bulk_downgrade_guards() {
             .insert("checkpoint_email_client_id".into(), "cid-test".into());
         s.custom_fields
             .insert("checkpoint_email_enabled".into(), "true".into());
-        state
-            .secrets
-            .lock()
-            .unwrap()
-            .insert("checkpoint_email_client_secret".into(), "sec-test".into());
+        state.secrets.lock().unwrap().insert(
+            "checkpoint_email_client_secret".into(),
+            zeroize::Zeroizing::new("sec-test".into()),
+        );
     }
     let bulk = bulk_closeout_alerts_inner(
         &state,
@@ -648,7 +647,10 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
     let dir = TempDirGuard::new("qv2_health");
     let state = AppState::new_for_test(dir.0.clone()).await;
     *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets;
+    *state.secrets.lock().unwrap() = secrets
+        .into_iter()
+        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+        .collect();
     let health = test_connector_health_mode_inner(&state, false)
         .await
         .unwrap();
@@ -807,11 +809,10 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
     {
         let mut s = state.settings.lock().unwrap();
         s.splunk_base_url = "https://splunk.example.test:8089".into();
-        state
-            .secrets
-            .lock()
-            .unwrap()
-            .insert("splunk_token".into(), "demo-splunk-tok".into());
+        state.secrets.lock().unwrap().insert(
+            "splunk_token".into(),
+            zeroize::Zeroizing::new("demo-splunk-tok".into()),
+        );
     }
     let schema = parse_reviewstatuses_payload(
         &serde_json::json!({

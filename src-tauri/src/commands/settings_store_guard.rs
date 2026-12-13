@@ -5,7 +5,8 @@ use crate::commands::rbac::{
     is_privileged_setting_key, is_secret_store_key, policy_key_aliases, redacted_audit_log,
 };
 use crate::hydration::{
-    apply_effective_to_runtime, build_effective_profile, scrub_stale_pam_secrets_from_effective,
+    apply_effective_to_runtime_zeroizing, build_effective_profile,
+    scrub_stale_pam_secrets_from_effective,
 };
 use crate::state::{
     persist_runtime_settings_kv, sync_db_backend_file, validate_postgres_dsn, AppState,
@@ -1069,7 +1070,7 @@ pub(crate) async fn apply_profile_runtime_and_sync(
         state.preferences.lock(),
         state.policy.lock(),
     ) {
-        Some(apply_effective_to_runtime(
+        Some(apply_effective_to_runtime_zeroizing(
             active_map,
             db_rows,
             cleared_keys,

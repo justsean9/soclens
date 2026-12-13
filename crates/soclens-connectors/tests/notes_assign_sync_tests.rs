@@ -658,3 +658,403 @@ fn validate_alert_note_text_blocks_nul_control_invisible_and_bidi() {
     let ok = validate_alert_note_text("Line 1\nLine\t2").unwrap();
     assert_eq!(ok, "Line 1\nLine\t2");
 }
+
+#[tokio::test]
+async fn elastic_add_note_extracts_comment_from_case_comments_collection() {
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cases/_find"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "cases": [{ "id": "case-99", "tags": ["soclens", "alert:sig-1"] }],
+            "total": 1,
+            "page": 1,
+            "per_page": 50
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/cases/case-99/comments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "case-99",
+            "title": "SOCLens Alert sig-1",
+            "comments": [
+                {
+                    "id": "c-old",
+                    "comment": "Older note",
+                    "created_at": "2026-12-13T10:00:00Z",
+                    "created_by": { "username": "bob" }
+                },
+                {
+                    "id": "c-new-42",
+                    "comment": "Extracted comment",
+                    "created_at": "2026-12-13T12:10:00Z",
+                    "created_by": { "username": "alice" }
+                }
+            ]
+        })))
+        .mount(&srv)
+        .await;
+
+    let mut cfg = ElasticSecurityConfig::default();
+    cfg.kibana_url = srv.uri();
+    cfg.api_key = "ekey".into();
+    let conn = ElasticSecurityConnector::new(cfg);
+
+    let added = conn
+        .add_alert_note("sig-1", "Extracted comment")
+        .await
+        .unwrap();
+    assert_eq!(added.id, "c-new-42");
+    assert_eq!(added.author, "alice");
+    assert_eq!(added.created_at, "2026-12-13T12:10:00Z");
+}
+
+#[tokio::test]
+async fn elastic_find_cases_queries_alert_tag_only_and_paginates() {
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cases/_find"))
+        .and(query_param("tags", "alert:sig-page"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "cases": [{ "id": "case-p1", "tags": ["alert:sig-page"] }],
+            "total": 2,
+            "page": 1,
+            "per_page": 1
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/cases/_find"))
+        .and(query_param("tags", "alert:sig-page"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "cases": [{ "id": "case-p2", "tags": ["alert:sig-page"] }],
+            "total": 2,
+            "page": 2,
+            "per_page": 1
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/cases/case-p1/comments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": "c1", "comment": "Note p1", "created_at": "2026-12-13T10:00:00Z" }
+        ])))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/cases/case-p2/comments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": "c2", "comment": "Note p2", "created_at": "2026-12-13T10:01:00Z" }
+        ])))
+        .mount(&srv)
+        .await;
+
+    let mut cfg = ElasticSecurityConfig::default();
+    cfg.kibana_url = srv.uri();
+    cfg.api_key = "ekey".into();
+    let conn = ElasticSecurityConnector::new(cfg);
+
+    let notes = conn.list_alert_notes("sig-page").await.unwrap();
+    assert_eq!(notes.len(), 2);
+}
+
+#[tokio::test]
+async fn elastic_assign_resolves_profile_uid_and_checks_updated_failures() {
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/security/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "username": "alice",
+            "profile_uid": "u_profile_alice_1234567890",
+            "roles": ["admin"]
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/detection_engine/signals/assignees"))
+        .and(body_partial_json(json!({
+            "ids": ["sig-ok"],
+            "assignees": { "add": ["u_profile_alice_1234567890"], "remove": [] }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "updated": 1,
+            "failures": []
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/detection_engine/signals/assignees"))
+        .and(body_partial_json(json!({ "ids": ["sig-fail"] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "updated": 0,
+            "failures": [{ "id": "sig-fail", "error": "conflict" }]
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/detection_engine/signals/assignees"))
+        .and(body_partial_json(json!({ "ids": ["sig-zero"] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "updated": 0,
+            "failures": []
+        })))
+        .mount(&srv)
+        .await;
+
+    let mut cfg = ElasticSecurityConfig::default();
+    cfg.kibana_url = srv.uri();
+    cfg.api_key = "ekey".into();
+    let conn = ElasticSecurityConnector::new(cfg);
+
+    let ok = conn
+        .assign_alert_owner("sig-ok", None, "alice")
+        .await
+        .unwrap();
+    assert!(ok.synced);
+
+    assert!(conn
+        .assign_alert_owner("sig-fail", None, "alice")
+        .await
+        .is_err());
+
+    let zero = conn
+        .assign_alert_owner("sig-zero", None, "alice")
+        .await
+        .unwrap();
+    assert!(!zero.synced);
+}
+
+#[tokio::test]
+async fn grafana_list_notes_sends_alert_tag_query_param() {
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/annotations"))
+        .and(query_param("tags", "soclens"))
+        .and(query_param("tags", "alert:fp-99"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": 10, "text": "Targeted note", "time": 1797156000000i64, "tags": ["soclens", "alert:fp-99"] }
+        ])))
+        .mount(&srv)
+        .await;
+
+    let mut cfg = GrafanaConfig::default();
+    cfg.base_url = srv.uri();
+    cfg.auth_mode = GrafanaAuthMode::Bearer;
+    cfg.api_token = "glsa_test_token".into();
+    let wb = GrafanaQueueWriteback::new(cfg);
+
+    let notes = wb.list_alert_notes("fp-99").await.unwrap();
+    assert_eq!(notes.len(), 1);
+}
+
+#[tokio::test]
+async fn splunk_bulk_update_success_false_falls_back_to_classic_es() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/n-1/notes",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": false,
+            "message": "Investigation not found"
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/services/notable_update"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "success": true })))
+        .mount(&srv)
+        .await;
+
+    let conn = SplunkConnector {
+        base_url: srv.uri(),
+        token: "tok".into(),
+        ..Default::default()
+    };
+    let note = conn
+        .add_note_only_with_http_options("n-1", "Fallback note", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(note.source, "splunk_es");
+}
+
+#[tokio::test]
+async fn splunk_mc_notes_empty_200_does_not_suppress_classic_es_spl_fallback() {
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/n-2/notes",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/storage/collections/data/mc_notes",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/storage/collections/data/incident_review",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/DA-ESS-ThreatIntelligence/storage/collections/data/incident_review",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/servicesNS/nobody/SplunkEnterpriseSecuritySuite/search/jobs/oneshot"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [{ "rule_id": "n-2", "comment": "Classic ES SPL note", "user": "admin", "time": 1797156600 }]
+        })))
+        .mount(&srv)
+        .await;
+
+    let conn = SplunkConnector {
+        base_url: srv.uri(),
+        token: "tok".into(),
+        ..Default::default()
+    };
+    let notes = conn
+        .list_notes_for_notable_with_http_options("n-2", None, None)
+        .await
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "Classic ES SPL note");
+}
+
+#[tokio::test]
+async fn opencti_assign_replaces_old_assignee_and_paginates_users() {
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("GetOpenCTIUsers"))
+        .and(body_string_contains("\"after\":null"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "users": {
+                    "edges": [{ "node": { "id": "u-1", "name": "First", "user_email": "first@example.com" } }],
+                    "pageInfo": { "hasNextPage": true, "endCursor": "cur-1" }
+                }
+            }
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("GetOpenCTIUsers"))
+        .and(body_string_contains("\"after\":\"cur-1\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "users": {
+                    "edges": [{ "node": { "id": "22222222-2222-2222-2222-222222222222", "name": "Deep User", "user_email": "deep@example.com" } }],
+                    "pageInfo": { "hasNextPage": false, "endCursor": "cur-2" }
+                }
+            }
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("ObjectAssignees"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "stixCoreObject": { "objectAssignee": [{ "id": "old-u-1" }] } }
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("relationDelete"))
+        .and(body_string_contains("old-u-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "stixCoreObjectEdit": { "relationDelete": { "id": "inc-1" } } }
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("StixRefRelationshipAddInput"))
+        .and(body_string_contains("22222222-2222-2222-2222-222222222222"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "stixCoreObjectEdit": { "relationAdd": { "id": "rel-2", "relationship_type": "object-assignee" } } }
+        })))
+        .mount(&srv)
+        .await;
+
+    let mut cfg = OpenCtiConfig::default();
+    cfg.base_url = srv.uri();
+    cfg.api_token = "octi-tok".into();
+    let conn = OpenCtiConnector::new(cfg);
+
+    let res = conn
+        .assign_object_owner("inc-1", "deep@example.com")
+        .await
+        .unwrap();
+    assert!(res.synced);
+}
+
+#[tokio::test]
+async fn misp_assign_replaces_old_assignee_tags_and_checks_saved_false() {
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/events/view/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "Event": {
+                "id": "77",
+                "Tag": [
+                    { "name": "soclens:assignee:old@example.com" },
+                    { "name": "tlp:amber" }
+                ]
+            }
+        })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/events/removeTag"))
+        .and(body_partial_json(
+            json!({ "event": "77", "tag": "soclens:assignee:old@example.com" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "saved": true })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tags/add"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Tag": { "id": "11" } })))
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/events/addTag"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "saved": false,
+            "errors": "Tag rejected by MISP policy"
+        })))
+        .mount(&srv)
+        .await;
+
+    let mut cfg = MispConfig::default();
+    cfg.base_url = srv.uri();
+    cfg.api_key = "misp-raw-key".into();
+    let conn = MispConnector::new(cfg);
+
+    let err = conn
+        .assign_event_owner("77", "new@example.com")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ConnectorError::Upstream { .. }));
+}

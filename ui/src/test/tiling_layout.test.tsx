@@ -371,7 +371,7 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     });
     await user.click(screen.getByText("Encoded PowerShell Staging"));
 
-    const sheet = await screen.findByRole("dialog", { name: "Alert Details" });
+    const sheet = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(sheet).getByRole("tab", { name: "AI Chat" }));
     // Controls start collapsed by default; expand to inspect Investigation Mode & dropdowns
     expect(within(sheet).queryByLabelText("Queue AI Provider")).toBeNull();

@@ -102,11 +102,10 @@ async fn non_admin_cannot_use_db_admin_pam_token_as_confused_deputy_or_leak_secr
             "pam-s1-tok".into(),
         )]))
         .unwrap();
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("s1_token".into(), "pam-s1-tok".into());
+    state.secrets.lock().unwrap().insert(
+        "s1_token".into(),
+        zeroize::Zeroizing::new("pam-s1-tok".into()),
+    );
     state
         .secret_sources
         .lock()

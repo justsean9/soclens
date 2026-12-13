@@ -438,11 +438,10 @@ async fn hydrate_pam_secrets_refreshes_stale_db_admin_rows_before_origin_check()
     let dir = TempDirGuard::new("pam_stale_origin");
     let state = AppState::new_for_test(dir.0.clone()).await;
 
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("vault_token".into(), "mock-vault-pam-tok".into());
+    state.secrets.lock().unwrap().insert(
+        "vault_token".into(),
+        zeroize::Zeroizing::new("mock-vault-pam-tok".into()),
+    );
     state.settings.lock().unwrap().pam_provider = "hashicorp_vault".into();
 
     // Seed stale `db_admin_rows` cache allowing `https://stale-vault.example:8200`.

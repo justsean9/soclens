@@ -299,7 +299,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Already Closed Lateral Scan Notable"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // Closeout & Notes MUST NOT be popped up by default
     expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
@@ -334,7 +334,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByTestId("dock-close-out-btn"));
     const closeDialog = await screen.findByTestId("queue-closeout-dialog");
 
@@ -377,7 +377,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("fetch_alert_notes", { alertId: "alert_cp_1" });
@@ -429,7 +429,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    await screen.findByRole("dialog", { name: "Alert Details" });
+    await screen.findByRole("region", { name: "Alert Details" });
 
     // Open & pin Copilot to Check Point alert, then switch to Splunk ES alert
     await user.click(screen.getByRole("button", { name: /Open AI/i }));
@@ -437,7 +437,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await user.click(within(floating).getByRole("button", { name: /^Pin$/i }));
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
 
     // Clicking AI Chat unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
@@ -536,7 +536,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     // Destructive safety gate on Check Point Restore
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByTestId("dock-close-out-btn"));
     const closeDialog = await screen.findByTestId("queue-closeout-dialog");
     const approveBtn = within(closeDialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i });
@@ -570,7 +570,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     await user.click(topbarBackBtn);
     await screen.findByText("Unified Security Queue");
-    const restoredDialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const restoredDialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(within(restoredDialog).getByRole("heading", { name: "URGENT: Q4 Vendor Wire Instructions" })).toBeInTheDocument();
   });
 
@@ -579,7 +579,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // Row 1 utility button: Link to Event
     const linkBtn = within(dialog).getByRole("button", { name: /Link to Event in Splunk ES/i });
@@ -604,7 +604,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // Open floating Copilot first
     await user.click(within(dialog).getByRole("button", { name: /^Copilot$/i }));
@@ -643,7 +643,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     // Start AI triage on Alert A (alert_es_1)
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("button", { name: /Run AI Triage/i }));
 
     expect(within(dialog).getByRole("button", { name: /Triaging\.\.\./i })).toBeDisabled();
@@ -715,7 +715,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // 1. Success path: updates inspector Owner button immediately to returned Splunk ES owner
     await user.click(within(dialog).getByRole("button", { name: /Assign to Self/i }));
@@ -812,7 +812,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     // 4. Opening alert shows compact Action Dock (not popped up by default); hotkeys (/, e) work cleanly
     await user.click(within(leftPane).getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(leftPane.contains(dialog)).toBe(false);
     const stickyFooter = within(dialog).getByTestId("sticky-closeout-footer");
     expect(within(stickyFooter).getByTestId("dock-close-out-btn")).toBeInTheDocument();

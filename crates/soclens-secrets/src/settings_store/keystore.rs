@@ -6,13 +6,16 @@ use super::crypto::wrap_dek_with_kek;
 use super::{
     KeystoreFallbackPolicy, CIPHER_GCM_SIV, DEFAULT_KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE_NAME,
 };
-use crate::fs_secure::write_private_atomic;
+use crate::fs_secure::ensure_private_dir;
 use crate::SecretError;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rand::rngs::OsRng;
 use rand::Rng;
 use serde_json::{Map, Value};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -195,48 +198,65 @@ pub(crate) fn fetch_kek_from_local_keyfile(
     Ok(bytes)
 }
 
+fn read_local_kek_file(keyfile: &Path) -> Result<(String, Zeroizing<Vec<u8>>), SecretError> {
+    let raw = fs::read_to_string(keyfile)
+        .map_err(|e| SecretError::Crypto(format!("Failed to read local keyfile: {e}")))?;
+    let raw = Zeroizing::new(raw);
+    let parsed: Value = serde_json::from_str(raw.as_str()).map_err(|e| {
+        SecretError::Crypto(format!(
+            "Corrupt local keyfile JSON (refusing overwrite): {e}"
+        ))
+    })?;
+    let keys_obj = parsed
+        .get("keys")
+        .and_then(Value::as_object)
+        .ok_or_else(|| SecretError::Crypto("Corrupt local keyfile missing 'keys' object".into()))?;
+    let active = parsed
+        .get("active_key_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            SecretError::Crypto("Corrupt local keyfile missing 'active_key_id'".into())
+        })?;
+    validate_key_id(active)?;
+    let b64 = keys_obj
+        .get(active)
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            SecretError::Crypto("Local keyfile active_key_id not found in keys".into())
+        })?;
+    let bytes = Zeroizing::new(
+        STANDARD
+            .decode(b64.trim())
+            .map_err(|e| SecretError::Crypto(format!("Invalid local keyfile base64 KEK: {e}")))?,
+    );
+    if bytes.len() != 32 {
+        return Err(SecretError::Crypto(
+            "Invalid local keyfile KEK length (expected 32 bytes)".into(),
+        ));
+    }
+    Ok((active.to_string(), bytes))
+}
+
 pub(crate) fn get_or_create_local_kek(
     keyfile: &Path,
 ) -> Result<(String, Zeroizing<Vec<u8>>), SecretError> {
     if keyfile.exists() {
-        let raw = fs::read_to_string(keyfile)
-            .map_err(|e| SecretError::Crypto(format!("Failed to read local keyfile: {e}")))?;
-        let raw = Zeroizing::new(raw);
-        let parsed: Value = serde_json::from_str(raw.as_str()).map_err(|e| {
-            SecretError::Crypto(format!(
-                "Corrupt local keyfile JSON (refusing overwrite): {e}"
-            ))
-        })?;
-        let keys_obj = parsed
-            .get("keys")
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                SecretError::Crypto("Corrupt local keyfile missing 'keys' object".into())
-            })?;
-        let active = parsed
-            .get("active_key_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                SecretError::Crypto("Corrupt local keyfile missing 'active_key_id'".into())
-            })?;
-        validate_key_id(active)?;
-        let b64 = keys_obj
-            .get(active)
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                SecretError::Crypto("Local keyfile active_key_id not found in keys".into())
-            })?;
-        let bytes =
-            Zeroizing::new(STANDARD.decode(b64.trim()).map_err(|e| {
-                SecretError::Crypto(format!("Invalid local keyfile base64 KEK: {e}"))
-            })?);
-        if bytes.len() != 32 {
+        return read_local_kek_file(keyfile);
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(keyfile) {
+        if meta.file_type().is_symlink() {
             return Err(SecretError::Crypto(
-                "Invalid local keyfile KEK length (expected 32 bytes)".into(),
+                "Refusing to use symlink at local keyfile path".into(),
             ));
         }
-        return Ok((active.to_string(), bytes));
     }
+
+    let parent = match keyfile.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    ensure_private_dir(parent)?;
 
     let mut existing_keys = Map::new();
 
@@ -269,8 +289,49 @@ pub(crate) fn get_or_create_local_kek(
     let serialized = Zeroizing::new(
         serde_json::to_string_pretty(&payload).map_err(|e| SecretError::Crypto(e.to_string()))?,
     );
-    write_private_atomic(keyfile, serialized.as_bytes())?;
-    Ok((key_id, kek))
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(0o600);
+    }
+
+    match opts.open(keyfile) {
+        Ok(mut file) => {
+            let write_res = (|| -> Result<(), SecretError> {
+                file.write_all(serialized.as_bytes())?;
+                file.flush()?;
+                file.sync_all()?;
+                #[cfg(unix)]
+                {
+                    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                }
+                Ok(())
+            })();
+            if let Err(e) = write_res {
+                let _ = fs::remove_file(keyfile);
+                return Err(e);
+            }
+            Ok((key_id, kek))
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            // Another concurrent caller created the keyfile first; wait briefly if it is
+            // still flushing its initial payload, then read and return the existing KEK.
+            for attempt in 0..10 {
+                match read_local_kek_file(keyfile) {
+                    Ok(existing) => return Ok(existing),
+                    Err(read_err) if attempt < 9 => {
+                        let _ = read_err;
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(read_err) => return Err(read_err),
+                }
+            }
+            read_local_kek_file(keyfile)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn env_explicitly_requests_local_keyfile() -> bool {

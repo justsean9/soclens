@@ -5,14 +5,18 @@ use crate::hydration::{
 };
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
-    format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
-    local_preferences_path, persist_vault_master_key_to_keyring, read_db_backend_kind,
-    resolve_candidate_vault_key_for_new_vault, resolve_vault_master_key_for_read,
-    resolve_vault_master_key_for_write, save_local_preferences, store_db_dsn_in_keyring,
-    sync_db_backend_file, validate_postgres_dsn, write_db_backend_kind, DbBackendFile,
+    format_postgres_connection_error, load_db_dsn_from_keyring, load_db_dsn_from_keyring_async,
+    load_local_preferences, local_preferences_path, persist_vault_master_key_to_keyring,
+    persist_vault_master_key_to_keyring_async, read_db_backend_kind,
+    resolve_candidate_vault_key_for_new_vault, resolve_candidate_vault_key_for_new_vault_async,
+    resolve_vault_master_key_for_read, resolve_vault_master_key_for_read_async,
+    resolve_vault_master_key_for_write, resolve_vault_master_key_for_write_async,
+    save_local_preferences, store_db_dsn_in_keyring, store_db_dsn_in_keyring_async,
+    sync_db_backend_file, sync_db_backend_file_async, validate_postgres_dsn, write_db_backend_kind,
+    DbBackendFile,
 };
 use crate::state_persistence::{
-    load_or_provision_admin_settings_key, probe_postgres_session_identity,
+    load_or_provision_admin_settings_key_async, probe_postgres_session_identity,
 };
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::servicenow::ServiceNowHydrationBundle;
@@ -20,8 +24,8 @@ use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
-use soclens_secrets::local_vault::load_encrypted_secrets;
-use soclens_secrets::settings_store::{load_settings_store, SettingsStore};
+use soclens_secrets::local_vault::load_encrypted_secrets_zeroizing_async;
+use soclens_secrets::settings_store::{load_settings_store_async, SettingsStore};
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
@@ -48,7 +52,7 @@ pub struct AppState {
     pub branding: Arc<Mutex<UiBranding>>,
     pub settings: Arc<Mutex<ConnectorSettings>>,
     /// Persisted local/profile/db-admin secrets (never holds PAM-hydrated secrets).
-    pub secrets: Arc<Mutex<HashMap<String, String>>>,
+    pub secrets: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
     /// Strictly in-memory PAM-hydrated secrets (never persisted to disk; scrubbed on lock/exit).
     pub pam_secrets: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
     pub secret_sources: Arc<Mutex<HashMap<String, String>>>,
@@ -56,6 +60,7 @@ pub struct AppState {
     pub settings_store: Arc<Mutex<SettingsStore>>,
     pub settings_path: String,
     pub encryption_summary: Arc<Mutex<String>>,
+    pub settings_load_error: Arc<Mutex<Option<String>>>,
     pub vault_master_key: Arc<Mutex<Option<Zeroizing<String>>>>,
     pub admin_settings_key: Option<AdminSettingsKey>,
     pub rbac: Arc<Mutex<RbacContext>>,
@@ -63,6 +68,9 @@ pub struct AppState {
     pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
     pub es_users_cache: Arc<Mutex<EsUsersCacheSlot>>,
     pub snow_hydration_cache: Arc<Mutex<SnowHydrationCacheMap>>,
+    pub runtime_commit_gate: tokio::sync::Mutex<()>,
+    pub ui_prefs_gate: tokio::sync::Mutex<()>,
+    pub custom_themes_gate: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -82,6 +90,11 @@ impl AppState {
         resolve_vault_master_key_for_read(cached.as_ref())
     }
 
+    pub async fn vault_master_key_for_read_async(&self) -> Option<Zeroizing<String>> {
+        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
+        resolve_vault_master_key_for_read_async(cached).await
+    }
+
     pub fn peek_vault_master_key_for_new_vault(
         &self,
         explicit_passphrase: Option<&str>,
@@ -94,9 +107,34 @@ impl AppState {
         resolve_candidate_vault_key_for_new_vault(explicit_passphrase, cached.as_ref())
     }
 
+    pub async fn peek_vault_master_key_for_new_vault_async(
+        &self,
+        explicit_passphrase: Option<String>,
+    ) -> Result<(Zeroizing<String>, bool), String> {
+        let cached = self
+            .vault_master_key
+            .lock()
+            .map_err(|_| "Vault key state unavailable.".to_string())?
+            .clone();
+        resolve_candidate_vault_key_for_new_vault_async(explicit_passphrase, cached).await
+    }
+
     pub fn commit_vault_master_key(&self, pass: &Zeroizing<String>, persist_keyring: bool) {
         if persist_keyring {
             persist_vault_master_key_to_keyring(pass);
+        }
+        if let Ok(mut guard) = self.vault_master_key.lock() {
+            *guard = Some(pass.clone());
+        }
+    }
+
+    pub async fn commit_vault_master_key_async(
+        &self,
+        pass: &Zeroizing<String>,
+        persist_keyring: bool,
+    ) {
+        if persist_keyring {
+            persist_vault_master_key_to_keyring_async(pass.clone()).await;
         }
         if let Ok(mut guard) = self.vault_master_key.lock() {
             *guard = Some(pass.clone());
@@ -115,10 +153,29 @@ impl AppState {
         Ok(resolved)
     }
 
+    pub async fn resolve_vault_master_key_for_write_async(
+        &self,
+        explicit_passphrase: Option<String>,
+    ) -> Result<Zeroizing<String>, String> {
+        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
+        let resolved =
+            resolve_vault_master_key_for_write_async(explicit_passphrase, cached).await?;
+        if let Ok(mut guard) = self.vault_master_key.lock() {
+            *guard = Some(resolved.clone());
+        }
+        Ok(resolved)
+    }
+
     /// Return merged runtime secrets combining local/DB-admin secrets overlaid with
     /// memory-only PAM secrets. Used strictly for in-memory connector/AI execution.
     pub fn effective_secrets_snapshot(&self) -> Result<HashMap<String, String>, String> {
-        let mut out = self.secrets.lock().map_err(|e| e.to_string())?.clone();
+        let mut out: HashMap<String, String> = self
+            .secrets
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+            .collect();
         let pam = self.pam_secrets.lock().map_err(|e| e.to_string())?;
         for (k, v) in pam.iter() {
             let trimmed = v.trim();
@@ -612,7 +669,15 @@ impl AppState {
         let workspace_dir = base.join("soclens").join("workspace");
         ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
 
-        let loaded_orig = load_settings_store(None);
+        let loaded_orig = load_settings_store_async(None)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(ref err) = loaded_orig.load_error {
+            eprintln!(
+                "[soclens] Settings store locked/corrupt (refusing silent overwrite): {}",
+                soclens_core::redaction::redact_secrets(err)
+            );
+        }
         let active_prof_map = loaded_orig
             .store
             .profiles
@@ -628,10 +693,13 @@ impl AppState {
 
         // Read PostgreSQL DSN exclusively from encrypted settings store or OS keyring.
         let pg_url = if wants_postgres {
-            crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
+            match crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
                 .filter(|s| *s != "********")
                 .map(|s| Zeroizing::new(s.to_string()))
-                .or_else(load_db_dsn_from_keyring)
+            {
+                Some(dsn) => Some(dsn),
+                None => load_db_dsn_from_keyring_async().await,
+            }
         } else {
             None
         };
@@ -695,27 +763,30 @@ impl AppState {
         let ks = KillSwitchController::default();
         ks.set_engaged(policy.kill_switch_engaged);
 
-        let vault_key = resolve_vault_master_key_for_read(None);
-        let mut secrets = match vault_key.as_ref() {
-            Some(pass) => {
-                load_encrypted_secrets(&workspace_dir.join("vault.enc.json"), pass, "ws_default")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|(k, v)| {
-                        let key_lc = k.trim().to_ascii_lowercase();
-                        let val = v.trim();
-                        (!key_lc.is_empty() && !val.is_empty()).then(|| (key_lc, val.to_string()))
-                    })
-                    .collect()
-            }
+        let vault_key = resolve_vault_master_key_for_read_async(None).await;
+        let mut secrets_plain: HashMap<String, String> = match vault_key.as_ref() {
+            Some(pass) => load_encrypted_secrets_zeroizing_async(
+                workspace_dir.join("vault.enc.json"),
+                pass.clone(),
+                "ws_default".to_string(),
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let key_lc = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                (!key_lc.is_empty() && !val.is_empty()).then(|| (key_lc, val.to_string()))
+            })
+            .collect(),
             None => HashMap::new(),
         };
-        let mut secret_sources: HashMap<String, String> = secrets
+        let mut secret_sources: HashMap<String, String> = secrets_plain
             .keys()
             .map(|k| (k.clone(), "vault".to_string()))
             .collect();
 
-        let admin_settings_key = load_or_provision_admin_settings_key();
+        let admin_settings_key = load_or_provision_admin_settings_key_async().await;
         let db_admin_rows = load_effective_admin_rows_for_policy(
             &storage.pool,
             Some(&loaded_orig.store.active_profile),
@@ -733,12 +804,17 @@ impl AppState {
                 &db_admin_rows,
                 &[],
                 &mut settings,
-                &mut secrets,
+                &mut secrets_plain,
                 &mut secret_sources,
                 &mut preferences,
                 &mut policy,
             );
         }
+
+        let secrets: HashMap<String, Zeroizing<String>> = secrets_plain
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
 
         if !db_admin_rows.is_empty() && (!is_postgres || db_role_is_admin) {
             let mut kv_settings = settings.clone();
@@ -767,6 +843,7 @@ impl AppState {
             settings_store: Arc::new(Mutex::new(loaded_orig.store)),
             settings_path: loaded_orig.settings_path,
             encryption_summary: Arc::new(Mutex::new(loaded_orig.encryption_summary)),
+            settings_load_error: Arc::new(Mutex::new(loaded_orig.load_error)),
             vault_master_key: Arc::new(Mutex::new(vault_key)),
             admin_settings_key,
             rbac: Arc::new(Mutex::new(rbac)),
@@ -774,8 +851,10 @@ impl AppState {
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
+            runtime_commit_gate: tokio::sync::Mutex::new(()),
+            ui_prefs_gate: tokio::sync::Mutex::new(()),
+            custom_themes_gate: tokio::sync::Mutex::new(()),
         };
-        let _ = crate::pam_auto::resolve_pam_references_in_memory(&app_state).await;
         Ok(app_state)
     }
 }
@@ -811,6 +890,7 @@ impl AppState {
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: workspace_dir.join("settings.json").to_string_lossy().into(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
+            settings_load_error: Arc::new(Mutex::new(None)),
             vault_master_key: Arc::new(Mutex::new(Some(ephemeral_vault_key))),
             admin_settings_key: Some(ephemeral_admin_key),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
@@ -818,6 +898,9 @@ impl AppState {
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
+            runtime_commit_gate: tokio::sync::Mutex::new(()),
+            ui_prefs_gate: tokio::sync::Mutex::new(()),
+            custom_themes_gate: tokio::sync::Mutex::new(()),
         }
     }
 }

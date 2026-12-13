@@ -395,11 +395,10 @@ async fn lookup_ioc_intel_blocks_private_obfuscated_ips_and_local_urls() {
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
 
     // Seed a dummy RF token to prove Recorded Future is never contacted on blocked indicators.
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("rf_token".into(), "demo-rf-token-do-not-send".into());
+    state.secrets.lock().unwrap().insert(
+        "rf_token".into(),
+        zeroize::Zeroizing::new("demo-rf-token-do-not-send".into()),
+    );
 
     for blocked_indicator in [
         "10.0.0.1",
@@ -601,11 +600,10 @@ async fn http_proxy_and_ca_bundle_propagated_across_outbound_commands() {
         s.custom_fields.remove("ca_bundle");
         s.splunk_ca_bundle.clear();
     }
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("splunk_token".into(), "test-splunk-token".into());
+    state.secrets.lock().unwrap().insert(
+        "splunk_token".into(),
+        zeroize::Zeroizing::new("test-splunk-token".into()),
+    );
 
     // Both Copilot OAuth and Splunk dry-run must propagate `https_proxy` into the hardened
     // HTTP builder and fail closed on the unsupported scheme before opening any socket.
@@ -679,11 +677,10 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
     }
 
     // With a saved Akeyless token, sending to an unconfigured origin must fail closed before network.
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("akeyless_token".into(), "p-saved-acc:".into());
+    state.secrets.lock().unwrap().insert(
+        "akeyless_token".into(),
+        zeroize::Zeroizing::new("p-saved-acc:".into()),
+    );
 
     let origin_err = hydrate_pam_secrets_inner(
         &state,

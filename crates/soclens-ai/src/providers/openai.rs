@@ -1,6 +1,8 @@
 use super::openai_sse::{redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder};
 use super::streams::read_bounded_body;
-use super::{LlmStreamRequest, NativeToolExecutor, StreamDelta, ToolLoopGuard, ToolLoopPolicy};
+use super::{
+    LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopGuard, ToolLoopPolicy,
+};
 use crate::provider_helpers::extract_provider_error;
 use crate::tool_exec::convert_declarations_to_openai_tools;
 use crate::AiError;
@@ -196,9 +198,9 @@ pub fn build_openai_assistant_tool_call_message(
     })
 }
 
-fn push_tool_rejection(
+async fn push_tool_rejection(
     messages: &mut Vec<serde_json::Value>,
-    delta_tx: &mpsc::UnboundedSender<StreamDelta>,
+    delta_tx: &StreamDeltaTx,
     tool_call_id: &str,
     tool_name: &str,
     status: &str,
@@ -208,12 +210,14 @@ fn push_tool_rejection(
     let clean_name = redact_secrets(tool_name);
     let clean_id = redact_secrets(tool_call_id);
     let clean_reason = redact_secrets(reason);
-    let _ = delta_tx.send(StreamDelta::GuardRejection(ToolTrace {
-        tool_name: clean_name,
-        summary: clean_reason.clone(),
-        status: status.to_string(),
-        duration_ms: 0,
-    }));
+    delta_tx
+        .send(StreamDelta::GuardRejection(ToolTrace {
+            tool_name: clean_name,
+            summary: clean_reason.clone(),
+            status: status.to_string(),
+            duration_ms: 0,
+        }))
+        .await;
     let payload = serde_json::json!({ "error": clean_reason, "instruction": instruction });
     messages.push(serde_json::json!({
         "role": "tool",
@@ -246,6 +250,28 @@ pub async fn dispatch_openai_tool_calls(
     exec: &NativeToolExecutor,
     loop_guard: &mut ToolLoopGuard,
 ) -> bool {
+    let tx = StreamDeltaTx::Unbounded(delta_tx.clone());
+    dispatch_openai_tool_calls_tx(
+        pending_calls,
+        turn_text,
+        active_tools,
+        messages,
+        &tx,
+        exec,
+        loop_guard,
+    )
+    .await
+}
+
+async fn dispatch_openai_tool_calls_tx(
+    pending_calls: Vec<AccumulatedToolCall>,
+    turn_text: &str,
+    active_tools: &[serde_json::Value],
+    messages: &mut Vec<serde_json::Value>,
+    delta_tx: &StreamDeltaTx,
+    exec: &NativeToolExecutor,
+    loop_guard: &mut ToolLoopGuard,
+) -> bool {
     let allowed_names = extract_allowed_tool_names(active_tools);
     if allowed_names.is_empty() || pending_calls.is_empty() {
         return false;
@@ -271,7 +297,8 @@ pub async fn dispatch_openai_tool_calls(
                 "blocked",
                 "Circuit breaker already tripped for this turn; remaining tool calls halted.",
                 "Stop invoking tools and summarize your findings with existing evidence.",
-            );
+            )
+            .await;
             continue;
         }
         if tc.name.trim().is_empty() {
@@ -290,7 +317,8 @@ pub async fn dispatch_openai_tool_calls(
                 "error",
                 "OpenAI-compatible model emitted a tool call with an empty function name.",
                 "Call a valid declared tool or summarize with existing evidence.",
-            );
+            )
+            .await;
             continue;
         }
         let norm_name = tc.name.trim().to_ascii_lowercase();
@@ -310,7 +338,8 @@ pub async fn dispatch_openai_tool_calls(
                 "blocked",
                 &format!("Tool `{safe_name}` is not in the active declared tool set."),
                 "Use ONLY declared read-only tools or summarize with existing evidence.",
-            );
+            )
+            .await;
             continue;
         }
 
@@ -332,17 +361,20 @@ pub async fn dispatch_openai_tool_calls(
                     "error",
                     &err_msg,
                     "Provide valid JSON object arguments or summarize with existing evidence.",
-                );
+                )
+                .await;
                 continue;
             }
         };
 
         if let Err(reason) = loop_guard.check_before_call(&norm_name, &args) {
             breaker_tripped = true;
-            let _ = delta_tx.send(StreamDelta::Thinking(format!(
-                "{}\n",
-                redact_secrets(&reason)
-            )));
+            delta_tx
+                .send(StreamDelta::Thinking(format!(
+                    "{}\n",
+                    redact_secrets(&reason)
+                )))
+                .await;
             push_tool_rejection(
                 messages,
                 delta_tx,
@@ -351,27 +383,34 @@ pub async fn dispatch_openai_tool_calls(
                 "blocked",
                 &reason,
                 "Stop invoking this tool and summarize your findings with existing evidence.",
-            );
+            )
+            .await;
             continue;
         }
 
-        let _ = delta_tx.send(StreamDelta::Thinking(format!(
-            "Executing tool `{safe_name}`...\n"
-        )));
+        delta_tx
+            .send(StreamDelta::Thinking(format!(
+                "Executing tool `{safe_name}`...\n"
+            )))
+            .await;
         let t0 = Instant::now();
         let out = exec(norm_name.clone(), args).await;
         loop_guard.record_outcome(&norm_name, &out.status);
-        let _ = delta_tx.send(StreamDelta::ToolTrace(ToolTrace {
-            tool_name: safe_name,
-            summary: redact_secrets(&out.summary),
-            status: out.status.clone(),
-            duration_ms: t0.elapsed().as_millis() as u64,
-        }));
+        delta_tx
+            .send(StreamDelta::ToolTrace(ToolTrace {
+                tool_name: safe_name,
+                summary: redact_secrets(&out.summary),
+                status: out.status.clone(),
+                duration_ms: t0.elapsed().as_millis() as u64,
+            }))
+            .await;
         for mf in out.matched_findings {
-            let _ = delta_tx.send(StreamDelta::MatchedFinding(redact_secrets(&mf)));
+            delta_tx
+                .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
+                .await;
         }
         if let Some(card) = out.sigma_card {
-            let _ = delta_tx.send(StreamDelta::SigmaCard(card));
+            delta_tx.send(StreamDelta::SigmaCard(card)).await;
         }
         messages.push(serde_json::json!({
             "role": "tool",
@@ -385,7 +424,7 @@ pub async fn dispatch_openai_tool_calls(
 pub(super) async fn stream_openai_compat_with_tools(
     client: &reqwest::Client,
     req: &LlmStreamRequest,
-    delta_tx: mpsc::UnboundedSender<StreamDelta>,
+    delta_tx: StreamDeltaTx,
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
@@ -450,11 +489,11 @@ pub(super) async fn stream_openai_compat_with_tools(
         let mut decoder = OpenAiSseStreamDecoder::default();
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-            if decoder.push_chunk(&bytes, &delta_tx)? {
+            if decoder.push_chunk_tx(&bytes, &delta_tx).await? {
                 break;
             }
         }
-        decoder.finish(&delta_tx)?;
+        decoder.finish_tx(&delta_tx).await?;
         if decoder.emitted_text {
             emitted_text = true;
         }
@@ -467,7 +506,7 @@ pub(super) async fn stream_openai_compat_with_tools(
         };
 
         let pending_calls = decoder.assembler.into_sorted_calls(turn_idx);
-        let breaker_tripped = dispatch_openai_tool_calls(
+        let breaker_tripped = dispatch_openai_tool_calls_tx(
             pending_calls,
             &decoder.turn_text,
             &active_tools,

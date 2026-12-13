@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { cn } from "../../lib/utils";
 
@@ -422,7 +422,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
   );
 }
 
-export function ChatMarkdown({ content }: { content: string }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ content }: { content: string }) {
   const nodes: React.ReactNode[] = [];
   const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;
@@ -468,4 +468,4 @@ export function ChatMarkdown({ content }: { content: string }) {
   }
 
   return <div className="space-y-2">{nodes}</div>;
-}
+});

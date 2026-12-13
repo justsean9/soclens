@@ -4,7 +4,7 @@ use super::{
 };
 use crate::naming::{generate_chat_title, slugify_title};
 use crate::providers::{
-    stream_llm_completion_with_policy, NativeToolExecutor, StreamDelta, ToolLoopPolicy,
+    stream_llm_completion_with_policy_bounded, NativeToolExecutor, StreamDelta, ToolLoopPolicy,
 };
 use crate::skills::{
     build_skill_system_augmentation, execute_fast_path_skill, parse_persona_mention,
@@ -123,6 +123,16 @@ pub(super) async fn maybe_auto_name_chat(
                     storage.emit_sync("thread_updated", "queue", &params.scope_id, &params.sub_id);
                 }
             }
+        }
+    }
+}
+
+struct AbortOnDrop(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
         }
     }
 }
@@ -367,10 +377,11 @@ pub(super) async fn run_inner_turn(
                 None
             };
 
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let handle = tokio::spawn(async move {
-                stream_llm_completion_with_policy(&req, tx, tool_exec_opt, loop_policy).await
-            });
+            let (tx, mut rx) = mpsc::channel(256);
+            let mut handle_guard = AbortOnDrop(Some(tokio::spawn(async move {
+                stream_llm_completion_with_policy_bounded(&req, tx, tool_exec_opt, loop_policy)
+                    .await
+            })));
             let mut redactor = StreamingSecretRedactor::default();
             let mut thinking_redactor = StreamingSecretRedactor::default();
             let mut last_flush = Instant::now();
@@ -382,7 +393,9 @@ pub(super) async fn run_inner_turn(
             loop {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        handle.abort();
+                        if let Some(handle) = handle_guard.0.take() {
+                            handle.abort();
+                        }
                         return Err(AiError::Cancelled);
                     }
                     maybe_delta = rx.recv() => {
@@ -456,7 +469,7 @@ pub(super) async fn run_inner_turn(
             {
                 content_buf.push_str(&content_tail);
             }
-            let stream_err = match handle.await {
+            let stream_err = match handle_guard.0.take().expect("join handle present").await {
                 Ok(Ok(())) => None,
                 Ok(Err(e)) => Some(e.to_string()),
                 Err(join_err) => Some(format!("AI worker task failed: {join_err}")),

@@ -269,8 +269,14 @@ async fn tauri_command_inner_handlers_end_to_end() {
         s.llm_provider = "gemini".into();
         s.splunk_base_url = "https://splunk.example.org:8089".into();
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("gemini_api_key".into(), "demo-gemini-key".into());
-        sec.insert("splunk_token".into(), "demo-splunk-tok".into());
+        sec.insert(
+            "gemini_api_key".into(),
+            zeroize::Zeroizing::new("demo-gemini-key".into()),
+        );
+        sec.insert(
+            "splunk_token".into(),
+            zeroize::Zeroizing::new("demo-splunk-tok".into()),
+        );
     }
     let health = test_connector_health_inner(&state).await.unwrap();
     assert_eq!(health.len(), 6);
@@ -401,7 +407,10 @@ async fn real_command_handlers_structured_settings_db_fallback_and_send_chat() {
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("vault_only_secret".into(), "preserved-vault-secret".into());
+        sec.insert(
+            "vault_only_secret".into(),
+            zeroize::Zeroizing::new("preserved-vault-secret".into()),
+        );
     }
 
     let err = save_structured_settings_inner(
@@ -445,7 +454,7 @@ async fn real_command_handlers_structured_settings_db_fallback_and_send_chat() {
             .lock()
             .unwrap()
             .get("vault_only_secret")
-            .map(String::as_str),
+            .map(|s| s.as_str()),
         Some("preserved-vault-secret")
     );
 
@@ -507,8 +516,14 @@ async fn save_structured_settings_ignores_untouched_empty_draft_secrets_and_clea
 
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("splunk_token".into(), "pam-splunk-tok".into());
-        sec.insert("gemini_api_key".into(), "vault-gemini-tok".into());
+        sec.insert(
+            "splunk_token".into(),
+            zeroize::Zeroizing::new("pam-splunk-tok".into()),
+        );
+        sec.insert(
+            "gemini_api_key".into(),
+            zeroize::Zeroizing::new("vault-gemini-tok".into()),
+        );
     }
 
     save_structured_settings_inner(
@@ -527,11 +542,11 @@ async fn save_structured_settings_ignores_untouched_empty_draft_secrets_and_clea
     {
         let sec = state.secrets.lock().unwrap();
         assert_eq!(
-            sec.get("splunk_token").map(String::as_str),
+            sec.get("splunk_token").map(|s| s.as_str()),
             Some("pam-splunk-tok")
         );
         assert_eq!(
-            sec.get("gemini_api_key").map(String::as_str),
+            sec.get("gemini_api_key").map(|s| s.as_str()),
             Some("vault-gemini-tok")
         );
     }

@@ -846,11 +846,10 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
     s.custom_fields
         .insert("salesforce_auth_mode".into(), "bearer_token".into());
     *state.settings.lock().unwrap() = s;
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("salesforce_access_token".into(), "tok-comment-deny".into());
+    state.secrets.lock().unwrap().insert(
+        "salesforce_access_token".into(),
+        zeroize::Zeroizing::new("tok-comment-deny".into()),
+    );
 
     let tx = MockJsonTransport::new();
     tx.enqueue(

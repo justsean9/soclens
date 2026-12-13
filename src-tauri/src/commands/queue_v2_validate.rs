@@ -261,7 +261,7 @@ pub(crate) fn validate_alert_note_text(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Validation error: note cannot be empty.".into());
     }
-    if trimmed.len() > 10_000 {
+    if trimmed.chars().count() > 10_000 {
         return Err("Validation error: note exceeds 10,000 characters.".into());
     }
     for ch in trimmed.chars() {
@@ -287,7 +287,7 @@ pub(crate) fn validate_alert_note_text(raw: &str) -> Result<String, String> {
         }
     }
     let clean = redact_secrets(trimmed);
-    if clean.len() > 10_000 {
+    if clean.chars().count() > 10_000 {
         return Err("Validation error: note exceeds 10,000 characters.".into());
     }
     Ok(clean)

@@ -276,11 +276,10 @@ mod tests {
         {
             let mut s = state.settings.lock().unwrap();
             s.splunk_base_url = "https://splunk.example.com:8089".into();
-            state
-                .secrets
-                .lock()
-                .unwrap()
-                .insert("splunk_token".into(), "demo-tok".into());
+            state.secrets.lock().unwrap().insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("demo-tok".into()),
+            );
         }
         state.set_cached_es_users(
             "https://splunk.example.com:8089",
@@ -337,11 +336,10 @@ mod tests {
         {
             let mut s = state.settings.lock().unwrap();
             s.splunk_base_url = "https://splunk.example.com:8089".into();
-            state
-                .secrets
-                .lock()
-                .unwrap()
-                .insert("splunk_token".into(), "demo-tok".into());
+            state.secrets.lock().unwrap().insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("demo-tok".into()),
+            );
         }
         let close_err = execute_provider_action_inner(
             &state,

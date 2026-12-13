@@ -62,7 +62,7 @@ pub(crate) fn is_invisible_or_unsafe_control(c: char) -> bool {
     ) || (c.is_control() && !c.is_whitespace())
 }
 
-fn strip_invisible_for_scan(input: &str) -> String {
+pub(crate) fn strip_invisible_for_scan(input: &str) -> String {
     input
         .chars()
         .filter(|c| !is_invisible_or_unsafe_control(*c))

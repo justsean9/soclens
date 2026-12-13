@@ -453,6 +453,7 @@ pub async fn save_custom_theme_inner(
     let actor = resolve_verified_identity(state)?.analyst_id;
     let clean = validate_custom_theme(&theme, "personal")?;
     let key = personal_themes_kv_key(state)?;
+    let _themes_guard = state.custom_themes_gate.lock().await;
     let mut list = load_themes_by_key(state, &key).await?;
     if let Some(pos) = list.iter().position(|t| t.id == clean.id) {
         list[pos] = clean.clone();
@@ -488,6 +489,7 @@ pub async fn delete_custom_theme_inner(
     let actor = resolve_verified_identity(state)?.analyst_id;
     let clean_id = validate_theme_id(&theme_id)?;
     let key = personal_themes_kv_key(state)?;
+    let _themes_guard = state.custom_themes_gate.lock().await;
     let mut list = load_themes_by_key(state, &key).await?;
     list.retain(|t| t.id != clean_id);
     save_themes_by_key(
@@ -518,6 +520,7 @@ pub async fn save_org_custom_theme_inner(
 ) -> Result<CustomThemesListResponse, String> {
     let actor = require_admin(state, "save_org_custom_theme").await?;
     let clean = validate_custom_theme(&theme, "org")?;
+    let _themes_guard = state.custom_themes_gate.lock().await;
     let mut list = load_themes_by_key(state, ORG_THEMES_KV_KEY).await?;
     if let Some(pos) = list.iter().position(|t| t.id == clean.id) {
         list[pos] = clean.clone();
@@ -552,6 +555,7 @@ pub async fn delete_org_custom_theme_inner(
 ) -> Result<CustomThemesListResponse, String> {
     let actor = require_admin(state, "delete_org_custom_theme").await?;
     let clean_id = validate_theme_id(&theme_id)?;
+    let _themes_guard = state.custom_themes_gate.lock().await;
     let mut list = load_themes_by_key(state, ORG_THEMES_KV_KEY).await?;
     list.retain(|t| t.id != clean_id);
     save_themes_by_key(

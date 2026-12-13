@@ -17,10 +17,13 @@ use soclens_core::AlertNote;
 use uuid::Uuid;
 
 const Q_USERS: &str =
-    "query GetOpenCTIUsers { users(first: 100) { edges { node { id name user_email } } } }";
+    "query GetOpenCTIUsers($first: Int, $after: ID, $search: String) { users(first: $first, after: $after, search: $search) { edges { node { id name user_email } } pageInfo { hasNextPage endCursor } } }";
 const Q_OBJECT_NOTES: &str = "query ObjectNotes($id: String!) { stixCoreObject(id: $id) { notes(first: 50) { edges { node { id attribute_abstract content created createdBy { id name } } } } } }";
+const Q_OBJECT_ASSIGNEES: &str =
+    "query ObjectAssignees($id: String!) { stixCoreObject(id: $id) { objectAssignee { id } } }";
 const M_NOTE_ADD_FULL: &str = "mutation AddNote($input: NoteAddInput!) { noteAdd(input: $input) { id standard_id attribute_abstract content created createdBy { id name } } }";
 const M_ASSIGN_OWNER: &str = "mutation AssignObjectOwner($id: ID!, $input: StixRefRelationshipAddInput!) { stixCoreObjectEdit(id: $id) { relationAdd(input: $input) { id relationship_type } } }";
+const M_REMOVE_OWNER: &str = "mutation RemoveObjectOwner($id: ID!, $toId: StixRef!, $relationship_type: String!) { stixCoreObjectEdit(id: $id) { relationDelete(toId: $toId, relationship_type: $relationship_type) { id } } }";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OpenCtiUser {
@@ -81,25 +84,56 @@ impl OpenCtiConnector {
         &self,
         transport: &dyn HttpJsonTransport,
     ) -> Result<Vec<OpenCtiUser>, ConnectorError> {
-        let body = self.graphql_post(Q_USERS, json!({}), transport).await?;
-        let edges = body
-            .pointer("/data/users/edges")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+        self.query_users_paginated(None, transport).await
+    }
+
+    async fn query_users_paginated(
+        &self,
+        search: Option<&str>,
+        transport: &dyn HttpJsonTransport,
+    ) -> Result<Vec<OpenCtiUser>, ConnectorError> {
         let mut users = Vec::new();
-        for edge in edges {
-            let Some(node) = edge.get("node") else {
-                continue;
-            };
-            let id = json_str_at(node, &["/id"]);
-            if id.is_empty() {
-                continue;
-            }
-            users.push(OpenCtiUser {
-                id,
-                name: redact_secrets(&json_str_at(node, &["/name"])),
-                user_email: redact_secrets(&json_str_at(node, &["/user_email"])),
+        let mut after: Option<String> = None;
+        let max_pages = 20;
+        for _ in 0..max_pages {
+            let vars = json!({
+                "first": 100,
+                "after": after,
+                "search": search,
             });
+            let body = self.graphql_post(Q_USERS, vars, transport).await?;
+            let edges = body
+                .pointer("/data/users/edges")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            for edge in edges {
+                let Some(node) = edge.get("node") else {
+                    continue;
+                };
+                let id = json_str_at(node, &["/id"]);
+                if id.is_empty() {
+                    continue;
+                }
+                users.push(OpenCtiUser {
+                    id,
+                    name: redact_secrets(&json_str_at(node, &["/name"])),
+                    user_email: redact_secrets(&json_str_at(node, &["/user_email"])),
+                });
+            }
+            let has_next = body
+                .pointer("/data/users/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let end_cursor = body
+                .pointer("/data/users/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if !has_next || end_cursor.is_none() || end_cursor == after {
+                break;
+            }
+            after = end_cursor;
         }
         Ok(users)
     }
@@ -181,20 +215,51 @@ impl OpenCtiConnector {
         let user_id = if Uuid::parse_str(&clean_owner).is_ok() {
             clean_owner.clone()
         } else {
-            let users = self.list_users_with_transport(transport).await?;
-            users
-                .into_iter()
-                .find(|u| {
-                    u.name.eq_ignore_ascii_case(&clean_owner)
-                        || u.user_email.eq_ignore_ascii_case(&clean_owner)
-                        || u.id.eq_ignore_ascii_case(&clean_owner)
-                })
-                .map(|u| u.id)
-                .ok_or_else(|| ConnectorError::Upstream {
+            let mut users = self
+                .query_users_paginated(Some(&clean_owner), transport)
+                .await?;
+            let find_match = |list: &[OpenCtiUser]| {
+                list.iter()
+                    .find(|u| {
+                        u.name.eq_ignore_ascii_case(&clean_owner)
+                            || u.user_email.eq_ignore_ascii_case(&clean_owner)
+                            || u.id.eq_ignore_ascii_case(&clean_owner)
+                    })
+                    .map(|u| u.id.clone())
+            };
+            let matched = find_match(&users);
+            if let Some(uid) = matched {
+                uid
+            } else {
+                users = self.query_users_paginated(None, transport).await?;
+                find_match(&users).ok_or_else(|| ConnectorError::Upstream {
                     status: 404,
                     detail: redact_secrets(&format!("OpenCTI user '{clean_owner}' not found.")),
                 })?
+            }
         };
+        if let Ok(existing_body) = self
+            .graphql_post(Q_OBJECT_ASSIGNEES, json!({ "id": clean_id }), transport)
+            .await
+        {
+            if let Some(arr) = existing_body
+                .pointer("/data/stixCoreObject/objectAssignee")
+                .and_then(Value::as_array)
+            {
+                for entry in arr {
+                    let old_id = json_str_at(entry, &["/id"]);
+                    if !old_id.is_empty() && old_id != user_id {
+                        let del_vars = json!({
+                            "id": clean_id,
+                            "toId": old_id,
+                            "relationship_type": "object-assignee"
+                        });
+                        self.graphql_post(M_REMOVE_OWNER, del_vars, transport)
+                            .await?;
+                    }
+                }
+            }
+        }
         let vars = json!({
             "id": clean_id,
             "input": {

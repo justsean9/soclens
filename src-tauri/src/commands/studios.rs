@@ -593,9 +593,11 @@ fn lookup_saved_pam_token(
         return Ok(from_pam);
     }
     let sec = state.secrets.lock().map_err(|e| e.to_string())?;
-    Ok(crate::state_persistence::lookup_ci(&sec, secret_key)
-        .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
-        .map(|s| Zeroizing::new(s.to_string())))
+    Ok(
+        crate::state_persistence::lookup_ci_zeroizing(&sec, secret_key)
+            .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
+            .map(|s| Zeroizing::new(s.to_string())),
+    )
 }
 
 fn is_pam_token_admin_controlled(state: &AppState, secret_key: &str) -> Result<bool, String> {

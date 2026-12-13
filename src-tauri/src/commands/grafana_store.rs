@@ -25,7 +25,8 @@ use soclens_connectors::http_client::validate_and_encode_path_segment;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
-use soclens_secrets::settings_store::save_settings_store;
+use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
+use soclens_secrets::settings_store::save_settings_store_async;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroize;
@@ -229,7 +230,7 @@ pub async fn save_grafana_instances_inner(
         let active_map = canonicalize_profile_map(
             &store
                 .profiles
-                .get(&store.active_profile)
+                .get(&active_name)
                 .cloned()
                 .unwrap_or_default(),
         );
@@ -465,21 +466,29 @@ pub async fn save_grafana_instances_inner(
     }
     let db_changed = map_db_config_changed(&active_profile_map, &candidate);
 
-    let (active_map, new_summary) = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+    let next_store = {
+        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let mut next_store = store.clone();
         next_store
             .profiles
             .insert(target_profile.clone(), candidate.clone());
         next_store.active_profile = target_profile.clone();
-        let summary = if persist_settings_file {
-            Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
-        *store = next_store;
-        (candidate, summary)
+        next_store
     };
+    let new_summary = if persist_settings_file {
+        Some(
+            save_settings_store_async(next_store.clone())
+                .await
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        *store = next_store;
+    }
+    let active_map = candidate;
 
     if let Some(summary) = new_summary {
         if let Ok(mut es) = state.encryption_summary.lock() {
@@ -488,6 +497,51 @@ pub async fn save_grafana_instances_inner(
     }
     for cleared in &effective_cleared {
         state.remove_pam_secret_key(cleared);
+    }
+    let has_cleared_secrets = effective_cleared
+        .iter()
+        .any(|k| crate::commands::rbac::is_secret_store_key(k));
+    let vault_path = state.workspace_dir.join("vault.enc.json");
+    if has_cleared_secrets && vault_path.is_file() {
+        let pass = state
+            .vault_master_key_for_read_async()
+            .await
+            .ok_or_else(|| {
+                "Vault is locked; unlock vault before clearing Grafana secrets.".to_string()
+            })?;
+        let mut raw_vault = load_encrypted_secrets_async(
+            vault_path.clone(),
+            pass.clone(),
+            "ws_default".to_string(),
+        )
+        .await
+        .map_err(|e| redact_secrets(&format!("Failed to load vault for secret pruning: {e}")))?;
+        let cleared_lc: HashSet<String> = effective_cleared
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .collect();
+        let before_len = raw_vault.len();
+        let mut removed_vals = Vec::new();
+        raw_vault.retain(|k, v| {
+            if cleared_lc.contains(&k.trim().to_ascii_lowercase()) {
+                removed_vals.push(std::mem::take(v));
+                false
+            } else {
+                true
+            }
+        });
+        for mut rv in removed_vals {
+            rv.zeroize();
+        }
+        if raw_vault.len() != before_len {
+            save_encrypted_secrets_async(vault_path, pass, "ws_default".to_string(), raw_vault)
+                .await
+                .map_err(|e| {
+                    redact_secrets(&format!(
+                        "Failed to prune cleared Grafana secrets from vault: {e}"
+                    ))
+                })?;
+        }
     }
     apply_profile_runtime_and_sync(
         state,

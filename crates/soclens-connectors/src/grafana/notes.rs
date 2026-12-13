@@ -80,7 +80,12 @@ impl GrafanaQueueWriteback {
         let clean_ext = sanitize_alert_tag_id(external_id)?;
         let alert_tag = format!("alert:{clean_ext}");
         let base = self.config.normalized_base_url()?;
-        let url = format!("{base}/api/annotations?tags=soclens&limit=100");
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("tags", "soclens")
+            .append_pair("tags", &alert_tag)
+            .append_pair("limit", "100")
+            .finish();
+        let url = format!("{base}/api/annotations?{query}");
         let mut req = TransportRequest::new(HttpMethod::Get, url)
             .header("Authorization", build_auth_header(&self.config)?)
             .header("Accept", "application/json");

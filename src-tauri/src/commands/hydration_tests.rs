@@ -232,7 +232,7 @@ async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
     {
         let sec = state.secrets.lock().unwrap();
         assert_eq!(
-            sec.get("splunk_token").map(String::as_str),
+            sec.get("splunk_token").map(|s| s.as_str()),
             Some("demo-splunk-bearer-secret-9999")
         );
     }

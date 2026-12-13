@@ -3,6 +3,7 @@ import {
   DEFAULT_THEME_STRUCTURE,
   ELEVATION_SHADOW_VARS,
   FONT_PRESET_STACKS,
+  isSafeCssColorValue,
   RADIUS_SCALE_VARS,
   type ThemeCategory,
   type ThemeDefinition,
@@ -157,8 +158,8 @@ export function applyThemeDefinition(theme: ThemeDefinition): void {
 
   if (theme.scope !== "builtin" || theme.id !== "default") {
     for (const [k, v] of Object.entries(theme.tokens)) {
-      if (ALLOWED_THEME_TOKEN_KEYS.has(k) || k.startsWith("--")) {
-        root.style.setProperty(k, v);
+      if (ALLOWED_THEME_TOKEN_KEYS.has(k) && typeof v === "string" && isSafeCssColorValue(v)) {
+        root.style.setProperty(k, v.trim());
       }
     }
   }

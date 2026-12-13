@@ -201,9 +201,18 @@ pub async fn execute_loki_labels(
             query_params.push(("start".into(), s_ns.to_string()));
         }
         (None, Some(e)) => {
+            let lookback_mins = optional_u64_arg(args, "lookback_minutes")?
+                .unwrap_or(60)
+                .clamp(1, 7 * 24 * 60) as i64;
+            let s = e.saturating_sub(lookback_mins * 60);
+            let s_ns = s
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| GuardError::QueryBlocked("Loki label start overflow.".into()))?;
             let e_ns = e
                 .checked_mul(1_000_000_000)
                 .ok_or_else(|| GuardError::QueryBlocked("Loki label end overflow.".into()))?;
+            validate_loki_window(s_ns, e_ns, DEFAULT_LOKI_LIMIT)?;
+            query_params.push(("start".into(), s_ns.to_string()));
             query_params.push(("end".into(), e_ns.to_string()));
         }
         (None, None) => {}

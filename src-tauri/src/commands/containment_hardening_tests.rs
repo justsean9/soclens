@@ -21,7 +21,10 @@ async fn setup_state(prefix: &str) -> (TempDirGuard, AppState) {
     let state = AppState::new_for_test(dir.0.clone()).await;
     let (settings, secrets, _) = hydrate_top25();
     *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets;
+    *state.secrets.lock().unwrap() = secrets
+        .into_iter()
+        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+        .collect();
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.sec".into());
     (dir, state)
 }

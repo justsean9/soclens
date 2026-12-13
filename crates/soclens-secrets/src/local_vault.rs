@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub const VAULT_FORMAT_VERSION: u8 = 4;
@@ -324,6 +324,107 @@ pub fn load_encrypted_secrets(
     );
 
     serde_json::from_slice(plaintext.as_slice()).map_err(|_| SecretError::LockedOrInvalidKey)
+}
+
+pub fn load_encrypted_secrets_zeroizing(
+    path: &Path,
+    passphrase: &str,
+    workspace_id: &str,
+) -> Result<HashMap<String, Zeroizing<String>>, SecretError> {
+    let mut plain = load_encrypted_secrets(path, passphrase, workspace_id)?;
+    let out = plain.drain().map(|(k, v)| (k, Zeroizing::new(v))).collect();
+    Ok(out)
+}
+
+pub async fn store_in_os_keyring_async(
+    service: String,
+    account: String,
+    secret: Zeroizing<String>,
+) -> Result<(), SecretError> {
+    tokio::task::spawn_blocking(move || store_in_os_keyring(&service, &account, &secret))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
+}
+
+pub async fn load_from_os_keyring_async(
+    service: String,
+    account: String,
+) -> Result<Option<String>, SecretError> {
+    tokio::task::spawn_blocking(move || load_from_os_keyring(&service, &account))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))
+}
+
+pub async fn load_from_os_keyring_zeroizing_async(
+    service: String,
+    account: String,
+) -> Result<Option<Zeroizing<String>>, SecretError> {
+    tokio::task::spawn_blocking(move || load_from_os_keyring_zeroizing(&service, &account))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))
+}
+
+pub async fn get_or_create_os_keyring_master_key_async(
+    service: String,
+    account: String,
+) -> Result<Zeroizing<String>, SecretError> {
+    tokio::task::spawn_blocking(move || get_or_create_os_keyring_master_key(&service, &account))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
+}
+
+pub async fn save_encrypted_secrets_async(
+    path: PathBuf,
+    passphrase: Zeroizing<String>,
+    workspace_id: String,
+    secrets: HashMap<String, String>,
+) -> Result<(), SecretError> {
+    tokio::task::spawn_blocking(move || {
+        save_encrypted_secrets(&path, &passphrase, &workspace_id, &secrets)
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Vault encrypt task failed: {e}")))?
+}
+
+pub async fn save_encrypted_secrets_zeroizing_async(
+    path: PathBuf,
+    passphrase: Zeroizing<String>,
+    workspace_id: String,
+    secrets: HashMap<String, Zeroizing<String>>,
+) -> Result<(), SecretError> {
+    tokio::task::spawn_blocking(move || {
+        let plain: HashMap<String, String> = secrets
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+            .collect();
+        let res = save_encrypted_secrets(&path, &passphrase, &workspace_id, &plain);
+        drop(plain);
+        res
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Vault encrypt task failed: {e}")))?
+}
+
+pub async fn load_encrypted_secrets_async(
+    path: PathBuf,
+    passphrase: Zeroizing<String>,
+    workspace_id: String,
+) -> Result<HashMap<String, String>, SecretError> {
+    tokio::task::spawn_blocking(move || load_encrypted_secrets(&path, &passphrase, &workspace_id))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Vault decrypt task failed: {e}")))?
+}
+
+pub async fn load_encrypted_secrets_zeroizing_async(
+    path: PathBuf,
+    passphrase: Zeroizing<String>,
+    workspace_id: String,
+) -> Result<HashMap<String, Zeroizing<String>>, SecretError> {
+    tokio::task::spawn_blocking(move || {
+        load_encrypted_secrets_zeroizing(&path, &passphrase, &workspace_id)
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Vault decrypt task failed: {e}")))?
 }
 
 #[cfg(test)]

@@ -193,9 +193,49 @@ impl MispConnector {
     ) -> Result<CloseoutWritebackResult, ConnectorError> {
         let (base, key) = self.base_and_raw_key()?;
         let clean_id = event_id.trim();
-        let _ = validate_and_encode_path_segment(clean_id)?;
+        let enc = validate_and_encode_path_segment(clean_id)?;
         let clean_owner = validate_splunk_owner(owner)?;
         let tag_name = format!("{ASSIGNEE_TAG_PREFIX}{clean_owner}");
+
+        // Remove any prior managed `soclens:assignee:` tags while preserving unrelated tags.
+        let view_req = TransportRequest::get(format!("{base}/events/view/{enc}"))
+            .header("Authorization", key.clone())
+            .header("Accept", "application/json");
+        if let Ok(ev_body) = self.exec_json(tx, view_req).await {
+            let ev = ev_body.get("Event").unwrap_or(&ev_body);
+            for tag in ev
+                .get("Tag")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let existing = s_at(tag, "/name");
+                if existing.starts_with(ASSIGNEE_TAG_PREFIX) && existing != tag_name {
+                    let mut rm_req = TransportRequest::post(format!("{base}/events/removeTag"))
+                        .header("Authorization", key.clone())
+                        .header("Accept", "application/json")
+                        .header("Content-Type", "application/json");
+                    rm_req.body = Some(TransportBody::Json(json!({
+                        "event": clean_id,
+                        "tag": existing
+                    })));
+                    let rm_resp = self.exec_json(tx, rm_req).await?;
+                    if rm_resp.get("saved").and_then(Value::as_bool) == Some(false) {
+                        let detail = rm_resp
+                            .get("errors")
+                            .or_else(|| rm_resp.get("message"))
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "MISP removeTag returned saved=false".into());
+                        return Err(ConnectorError::Upstream {
+                            status: 400,
+                            detail: self.scrub(&format!(
+                                "Failed to remove previous MISP assignee tag: {detail}"
+                            )),
+                        });
+                    }
+                }
+            }
+        }
 
         // Create tag first so MISP's /events/addTag does not reject an unseen tag.
         let mut tag_req = TransportRequest::post(format!("{base}/tags/add"))
@@ -216,7 +256,19 @@ impl MispConnector {
             "event": clean_id,
             "tag": tag_name
         })));
-        self.exec_json(tx, add_req).await?;
+        let add_resp = self.exec_json(tx, add_req).await?;
+        if add_resp.get("saved").and_then(Value::as_bool) == Some(false) {
+            let detail = add_resp
+                .get("errors")
+                .or_else(|| add_resp.get("message"))
+                .or_else(|| add_resp.get("name"))
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "MISP addTag returned saved=false".into());
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: self.scrub(&format!("MISP addTag failed: {detail}")),
+            });
+        }
         Ok(CloseoutWritebackResult {
             synced: true,
             message: self.scrub(&format!(

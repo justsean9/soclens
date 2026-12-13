@@ -340,8 +340,14 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
         s.custom_fields
             .insert("xmatters_enabled".into(), "true".into());
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("xmatters_api_key".into(), "mock-xm-key".into());
-        sec.insert("xmatters_api_secret".into(), "mock-xm-sec".into());
+        sec.insert(
+            "xmatters_api_key".into(),
+            zeroize::Zeroizing::new("mock-xm-key".into()),
+        );
+        sec.insert(
+            "xmatters_api_secret".into(),
+            zeroize::Zeroizing::new("mock-xm-sec".into()),
+        );
     }
     let recips = list_xmatters_recipients_with_transport(&state, Some("SOC".into()), Some(&mock))
         .await
@@ -806,7 +812,7 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
             .lock()
             .unwrap()
             .get("webhook_target_pub-free_auth_token")
-            .map(String::as_str),
+            .map(|s| s.as_str()),
         Some("vault-free-tok-01")
     );
 

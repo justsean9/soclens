@@ -21,12 +21,12 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 soclens-core = { path = "../soclens-core" }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
 url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true }
 wiremock = "0.6"
 
 [lints]

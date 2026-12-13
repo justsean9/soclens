@@ -41,7 +41,7 @@ export function getScaledViewport(uiZoom?: number): { vw: number; vh: number; zo
   return { vw: window.innerWidth / zoom, vh: window.innerHeight / zoom, zoom };
 }
 
-export function bindPointerSession(onMove: (ev: PointerEvent) => void, onDone: () => void): void {
+export function bindPointerSession(onMove: (ev: PointerEvent) => void, onDone: () => void): () => void {
   const finish = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", finish);
@@ -51,6 +51,11 @@ export function bindPointerSession(onMove: (ev: PointerEvent) => void, onDone: (
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", finish);
   window.addEventListener("pointercancel", finish);
+  return () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+  };
 }
 
 export function clampFloatingRect(rect: QueueFloatingRect, viewportW: number, viewportH: number): QueueFloatingRect {
