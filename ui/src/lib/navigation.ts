@@ -93,3 +93,12 @@ export const VIEW_SHORTCUT_KEYS: Record<string, ViewId> = {
   "5": "knowledge",
   "6": "tools",
 };
+
+export const VIEW_TITLES: Record<ViewId, string> = {
+  "free-chat": "AI Threat Hunt",
+  "queue-chat": "Queue & Closeout",
+  settings: "Settings",
+  logs: "Expanded Logs",
+  knowledge: "Knowledge",
+  tools: "Tools",
+};

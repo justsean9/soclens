@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { FolderPlus, Pencil, Trash2 } from "lucide-react";
+import { isImeComposing } from "../../lib/keyboard";
 import { soclensApi } from "../../ipc/client";
 import type { Channel, ChatGroup } from "../../types";
 import { Badge } from "../ui/badge";
@@ -130,12 +131,12 @@ export function ChatGroupModal({
 
         {targetChannel && (
           <div className="space-y-2 rounded-md border border-border bg-deep p-3">
-            <label className="text-[0.6875rem] font-semibold text-bright">
+            <label htmlFor="cgm-assign-group" className="text-[0.6875rem] font-semibold text-bright">
               Assign Chat to Group
             </label>
             <div className="flex items-center gap-2">
               <select
-                aria-label="Assign Channel Group"
+                id="cgm-assign-group"
                 value={selectedGroupId}
                 onChange={(e) => setSelectedGroupId(e.target.value)}
                 className="h-8 flex-1 rounded border border-input bg-card px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
@@ -161,15 +162,19 @@ export function ChatGroupModal({
         )}
 
         <div className="space-y-2 rounded-md border border-border bg-deep p-3">
-          <div className="text-[0.6875rem] font-semibold text-bright">Create New Group</div>
+          <label htmlFor="cgm-create-group" className="block text-[0.6875rem] font-semibold text-bright">
+            Create New Group
+          </label>
           <div className="flex gap-1.5">
             <Input
+              id="cgm-create-group"
               value={name}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  void handleCreateGroup();
+                  if (!busy && name.trim()) void handleCreateGroup();
                 }
               }}
               placeholder="Group name (e.g. Ransomware Hunt)..."
@@ -208,8 +213,21 @@ export function ChatGroupModal({
                 {editingGroupId === g.id ? (
                   <div className="flex flex-1 items-center gap-1.5">
                     <Input
+                      aria-label={`Rename group ${g.name}`}
+                      autoFocus
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (isImeComposing(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (!busy) void handleRenameGroup(g.id);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEditingGroupId(null);
+                        }
+                      }}
                       className="h-6 flex-1 text-xs"
                     />
                     <Button
@@ -242,6 +260,7 @@ export function ChatGroupModal({
                         type="button"
                         size="icon"
                         variant="ghost"
+                        disabled={busy}
                         aria-label={`Rename group ${g.name}`}
                         className="h-6 w-6"
                         onClick={() => {
@@ -249,7 +268,7 @@ export function ChatGroupModal({
                           setEditName(g.name);
                         }}
                       >
-                        <Pencil className="h-3 w-3" />
+                        <Pencil className="h-3 w-3" aria-hidden="true" />
                       </Button>
                       <Button
                         type="button"
@@ -260,7 +279,7 @@ export function ChatGroupModal({
                         disabled={busy}
                         onClick={() => void handleDeleteGroup(g.id)}
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
                       </Button>
                     </div>
                   </>
@@ -271,7 +290,7 @@ export function ChatGroupModal({
         </div>
 
         {error && (
-          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
+          <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}

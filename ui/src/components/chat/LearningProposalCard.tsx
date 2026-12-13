@@ -33,6 +33,7 @@ export function LearningProposalCardView({
 }: LearningProposalCardViewProps) {
   const [cardState, setCardState] = useState<LearningProposalCard>(card);
   const [draftItems, setDraftItems] = useState<ProposedLearningItem[]>(card.items);
+  const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,9 +41,11 @@ export function LearningProposalCardView({
   useEffect(() => {
     setCardState(card);
     setDraftItems(card.items);
+    setTagDrafts({});
     setEditingId(null);
     setError(null);
-  }, [messageId, card.status, card]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messageId, card.status]);
 
   const isProposed = cardState.status === "proposed";
   const selectedItems = draftItems.filter((item) => item.selected);
@@ -189,15 +192,17 @@ export function LearningProposalCardView({
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     aria-label={`Tags for ${item.title}`}
-                    value={item.tags.join(", ")}
+                    value={tagDrafts[item.proposal_id] ?? item.tags.join(", ")}
                     onChange={(e) =>
-                      updateItem(item.proposal_id, {
-                        tags: e.target.value
-                          .split(",")
-                          .map((t) => t.trim())
-                          .filter(Boolean),
-                      })
+                      setTagDrafts((prev) => ({ ...prev, [item.proposal_id]: e.target.value }))
                     }
+                    onBlur={() => {
+                      const raw = tagDrafts[item.proposal_id];
+                      if (raw === undefined) return;
+                      updateItem(item.proposal_id, {
+                        tags: raw.split(",").map((t) => t.trim()).filter(Boolean),
+                      });
+                    }}
                     placeholder="tag1, tag2"
                     className="h-7 flex-1 font-mono text-[0.6875rem]"
                   />
@@ -205,7 +210,15 @@ export function LearningProposalCardView({
                     type="button"
                     size="xs"
                     variant="secondary"
-                    onClick={() => setEditingId(null)}
+                    onClick={() => {
+                      const raw = tagDrafts[item.proposal_id];
+                      if (raw !== undefined) {
+                        updateItem(item.proposal_id, {
+                          tags: raw.split(",").map((t) => t.trim()).filter(Boolean),
+                        });
+                      }
+                      setEditingId(null);
+                    }}
                   >
                     <Check className="h-3 w-3" />
                     Done
@@ -251,9 +264,9 @@ export function LearningProposalCardView({
                     )}
                     {item.tags.length > 0 && (
                       <div className="mt-1.5 flex flex-wrap gap-1">
-                        {item.tags.map((tag) => (
+                        {item.tags.map((tag, tIdx) => (
                           <span
-                            key={tag}
+                            key={`${tag}-${tIdx}`}
                             className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim"
                           >
                             #{tag}
@@ -283,7 +296,7 @@ export function LearningProposalCardView({
       </div>
 
       {error && (
-        <div className="mt-2 rounded border border-rose-500/50 bg-rose-950/30 px-2.5 py-1.5 text-[0.6875rem] text-rose-300">
+        <div role="alert" className="mt-2 rounded border border-destructive/50 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
           {error}
         </div>
       )}

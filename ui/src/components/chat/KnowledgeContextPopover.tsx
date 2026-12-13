@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { BookOpen, ExternalLink, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -28,26 +29,53 @@ export function KnowledgeContextPopover({
   onSelectTenantPill,
   onOpenKnowledge,
 }: KnowledgeContextPopoverProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
+
+  const visibleSummaries = tenantSummaries.slice(0, 10);
+  const remainingCount = Math.max(0, tenantSummaries.length - visibleSummaries.length);
 
   return (
     <div
+      ref={panelRef}
       role="dialog"
       aria-label="Knowledge & Tenant Context"
-      className="sl-popover absolute right-3 top-11 z-40 w-80 max-w-[calc(100vw-24px)] rounded-lg border border-border-strong bg-popover p-3 text-popover-foreground shadow-xl"
+      className="sl-popover sl-scroll-thin absolute right-3 top-11 z-40 max-h-[70vh] w-80 max-w-[calc(100vw-24px)] overflow-y-auto rounded-lg border border-border-strong bg-popover p-3 text-popover-foreground shadow-xl"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-bright">
-          <BookOpen className="h-3.5 w-3.5 text-cyan-bright" />
+          <BookOpen className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
           <span>Knowledge &amp; Tenant Context</span>
         </div>
         <button
           type="button"
           aria-label="Close Knowledge Context"
           onClick={onClose}
-          className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-bright"
+          className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-bright"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
 
@@ -76,7 +104,7 @@ export function KnowledgeContextPopover({
           </div>
         ) : (
           <div className="flex flex-wrap gap-1">
-            {tenantSummaries.slice(0, 10).map((t) => (
+            {visibleSummaries.map((t) => (
               <button
                 key={t.tenantId}
                 type="button"
@@ -84,11 +112,16 @@ export function KnowledgeContextPopover({
                   onSelectTenantPill(t.tenantId);
                   onClose();
                 }}
-                className="rounded border border-cyan/40 bg-cyan-bg px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright transition-colors hover:bg-cyan/25"
+                className="min-h-[24px] rounded border border-cyan/40 bg-cyan-bg px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright transition-colors hover:bg-cyan/25"
               >
                 {t.tenantId} ({t.count})
               </button>
             ))}
+            {remainingCount > 0 && (
+              <span className="inline-flex items-center px-1.5 py-0.5 text-[0.625rem] text-dim">
+                +{remainingCount} more
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -107,7 +140,7 @@ export function KnowledgeContextPopover({
           }}
         >
           Open Knowledge View
-          <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </Button>
       </div>
     </div>

@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { DEFAULT_CHAT_SKILLS, detectActiveTrigger } from "../../lib/chatSkills";
+import { copyTextSafely } from "../../lib/clipboard";
+import { isImeComposing } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import type {
   ActiveRunInfo,
@@ -75,12 +77,16 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
               ))}
             </TabsList>
             <Button
+              type="button"
               variant="cyan"
               size="xs"
               onClick={() => {
-                void navigator.clipboard?.writeText(map[tab]);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
+                void copyTextSafely(map[tab]).then((ok) => {
+                  if (ok) {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1200);
+                  }
+                });
               }}
             >
               {copied ? "Copied" : "Copy"}
@@ -110,6 +116,15 @@ function UnifiedTraceAccordion({
   defaultOpen: boolean;
   isStreaming?: boolean;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const userToggledRef = useRef(false);
+
+  useEffect(() => {
+    if (!userToggledRef.current) {
+      setOpen(defaultOpen);
+    }
+  }, [defaultOpen]);
+
   if (thinking.length === 0 && tools.length === 0) return null;
 
   const parts: string[] = [];
@@ -118,12 +133,19 @@ function UnifiedTraceAccordion({
 
   return (
     <details
-      open={defaultOpen}
+      open={open}
+      onToggle={(e) => {
+        const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+        if (nextOpen !== open) {
+          userToggledRef.current = true;
+          setOpen(nextOpen);
+        }
+      }}
       className="group/trace mb-2 rounded-lg border border-border/70 bg-deep/75 px-2.5 py-1.5 text-[0.6875rem]"
     >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground hover:text-bright">
-        <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/trace:rotate-90" />
-        <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" />
+        <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/trace:rotate-90" aria-hidden="true" />
+        <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" aria-hidden="true" />
         <span>{parts.join(" · ")}</span>
       </summary>
       <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
@@ -267,7 +289,7 @@ export function ChatTimeline({
                 key={m.id}
                 className={cn(
                   "group min-w-0 max-w-full",
-                  isErrorMsg && "rounded-r-lg border-l-2 border-rose-500/70 bg-rose-950/15 py-2 pl-3.5 pr-2",
+                  isErrorMsg && "rounded-r-lg border-l-2 border-destructive/70 bg-destructive-bg/50 py-2 pl-3.5 pr-2",
                 )}
               >
                 <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
@@ -275,14 +297,14 @@ export function ChatTimeline({
                     <span
                       className={cn(
                         "truncate font-semibold",
-                        isErrorMsg ? "text-rose-300" : "text-accent-bright",
+                        isErrorMsg ? "text-destructive-bright" : "text-accent-bright",
                       )}
                     >
                       {m.author}
                     </span>
                     {isErrorMsg && (
                       <Badge variant="destructive" className="gap-1 text-[0.59375rem]">
-                        <AlertTriangle className="h-2.5 w-2.5" />
+                        <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
                         Error
                       </Badge>
                     )}
@@ -294,11 +316,14 @@ export function ChatTimeline({
                     type="button"
                     aria-label="Copy message"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(displayContent);
-                      setCopiedId(m.id);
-                      setTimeout(() => setCopiedId((prev) => (prev === m.id ? null : prev)), 1200);
+                      void copyTextSafely(displayContent).then((ok) => {
+                        if (ok) {
+                          setCopiedId(m.id);
+                          window.setTimeout(() => setCopiedId((prev) => (prev === m.id ? null : prev)), 1200);
+                        }
+                      });
                     }}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.625rem] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
+                    className="inline-flex min-h-[24px] items-center gap-1 rounded px-1.5 py-0.5 text-[0.625rem] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
                   >
                     {copiedId === m.id ? (
                       <Check className="h-3 w-3 text-ok-bright" />
@@ -427,12 +452,13 @@ export function ChatTimeline({
                   </div>
                   {runId && onStopRun && (
                     <Button
+                      type="button"
                       variant="destructive"
                       size="xs"
                       className="sl-btn-danger min-h-[24px] shrink-0"
-                      onClick={() => void onStopRun(runId)}
+                      onClick={() => void Promise.resolve(onStopRun(runId)).catch(() => {})}
                     >
-                      <Square className="h-2.5 w-2.5 fill-current" />
+                      <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                       Stop
                     </Button>
                   )}
@@ -461,11 +487,11 @@ export function ChatTimeline({
           {inlineError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/25 p-3 text-xs text-rose-200"
+              className="flex items-start gap-2 rounded-xl border border-destructive/45 bg-destructive-bg p-3 text-xs text-destructive-bright"
             >
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive-bright" aria-hidden="true" />
               <div className="min-w-0 flex-1 break-words">
-                <div className="font-semibold text-rose-300">Chat Request Failed</div>
+                <div className="font-semibold text-destructive-bright">Chat Request Failed</div>
                 <div className="mt-0.5 text-[0.6875rem]">{inlineError}</div>
               </div>
             </div>
@@ -660,7 +686,7 @@ export function ChatComposer({
           onClose={() => setMenuDismissed(true)}
         />
 
-        <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80">
+        <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80 focus-within:ring-2 focus-within:ring-ring/40">
           {activePersona && (
             <div className="flex items-center gap-1.5 border-b border-border/60 px-3 py-1.5 text-[0.6875rem]">
               <span className="text-dim">Persona:</span>
@@ -670,9 +696,9 @@ export function ChatComposer({
                   type="button"
                   aria-label="Clear active persona"
                   onClick={() => onSelectPersona?.(null)}
-                  className="ml-0.5 hover:text-bright"
+                  className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-accent hover:text-bright"
                 >
-                  <X className="h-2.5 w-2.5" />
+                  <X className="h-3 w-3" aria-hidden="true" />
                 </button>
               </span>
             </div>
@@ -680,6 +706,10 @@ export function ChatComposer({
 
           <textarea
             ref={textareaRef}
+            aria-label="Message composer"
+            role="combobox"
+            aria-expanded={menuOpen}
+            aria-autocomplete="list"
             rows={1}
             value={text}
             disabled={disabled}
@@ -687,6 +717,7 @@ export function ChatComposer({
             onChange={(e) => updateText(e.target.value, e.target.selectionStart ?? e.target.value.length)}
             onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (menuOpen && menuItems.count > 0) {
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
@@ -730,19 +761,21 @@ export function ChatComposer({
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <button
                 type="button"
+                disabled={disabled}
                 aria-label="Insert slash skill"
                 onClick={() => insertTriggerPrefix("/")}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-40"
               >
-                <Slash className="h-3.5 w-3.5" />
+                <Slash className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"
+                disabled={disabled}
                 aria-label="Mention persona"
                 onClick={() => insertTriggerPrefix("@")}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-40"
               >
-                <AtSign className="h-3.5 w-3.5" />
+                <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               {footerLeft}
             </div>
@@ -755,20 +788,21 @@ export function ChatComposer({
                   variant="destructive"
                   size="xs"
                   className="sl-btn-danger min-h-[26px] shrink-0"
-                  onClick={() => void onStopRun(activeRunId)}
+                  onClick={() => void Promise.resolve(onStopRun(activeRunId)).catch(() => {})}
                 >
-                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                   Stop
                 </Button>
               )}
               <Button
                 type="button"
                 size="xs"
+                aria-label="Send"
                 className="sl-btn-primary min-h-[26px] shrink-0 rounded-lg px-2.5"
                 disabled={disabled || !text.trim()}
                 onClick={submit}
               >
-                <Send className="h-3 w-3" />
+                <Send className="h-3 w-3" aria-hidden="true" />
                 {!compact && <span>Send</span>}
               </Button>
             </div>

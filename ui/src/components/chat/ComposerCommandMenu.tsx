@@ -90,34 +90,38 @@ export function ComposerCommandMenu({
 
   return (
     <div
-      role="listbox"
-      aria-label={kind === "/" ? "SOC Skills Menu" : "Persona Mention Menu"}
       className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 overflow-hidden rounded-xl border border-border-strong bg-card shadow-2xl"
     >
       <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1.5 text-[0.65625rem] text-muted-foreground">
         <span className="flex items-center gap-1.5 font-semibold text-bright">
           {kind === "/" ? (
             <>
-              <Terminal className="h-3 w-3 text-cyan-bright" />
+              <Terminal className="h-3 w-3 text-cyan-bright" aria-hidden="true" />
               SOC Skills & Commands
             </>
           ) : (
             <>
-              <AtSign className="h-3 w-3 text-accent-bright" />
+              <AtSign className="h-3 w-3 text-accent-bright" aria-hidden="true" />
               Call Analyst Persona
             </>
           )}
         </span>
         <button
           type="button"
+          aria-label="Close command menu"
           onClick={onClose}
-          className="rounded px-1.5 py-0.5 text-[0.625rem] text-dim hover:bg-accent hover:text-bright"
+          className="min-h-[24px] rounded px-1.5 py-0.5 text-[0.625rem] text-dim hover:bg-accent hover:text-bright"
         >
           Esc
         </button>
       </div>
 
-      <div ref={listRef} className="max-h-60 overflow-y-auto p-1.5">
+      <div
+        ref={listRef}
+        role="listbox"
+        aria-label={kind === "/" ? "SOC Skills Menu" : "Persona Mention Menu"}
+        className="max-h-60 overflow-y-auto p-1.5"
+      >
         {count === 0 ? (
           <div className="px-3 py-4 text-center text-xs text-dim">
             No matching {kind === "/" ? "skills" : "personas"} for &ldquo;{query}&rdquo;
@@ -143,6 +147,7 @@ export function ComposerCommandMenu({
                       e.preventDefault();
                       onSelectSkill(skill);
                     }}
+                    onClick={() => onSelectSkill(skill)}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors",
                       isSelected
@@ -189,6 +194,7 @@ export function ComposerCommandMenu({
                     e.preventDefault();
                     onSelectPersona(persona);
                   }}
+                  onClick={() => onSelectPersona(persona)}
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors",
                     isSelected

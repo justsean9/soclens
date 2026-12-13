@@ -291,10 +291,13 @@ export function FreeChatView({
     }
   }, [settings.llm_provider]);
 
+  const personaRestoredRef = useRef(false);
   useEffect(() => {
+    if (personaRestoredRef.current) return;
     if (!activePersona && savedChatRef.current.activePersonaId && personas.length > 0) {
       const found = personas.find((p) => p.id === savedChatRef.current.activePersonaId);
       if (found) setActivePersona(found);
+      personaRestoredRef.current = true;
     }
   }, [personas, activePersona]);
 
@@ -430,12 +433,16 @@ export function FreeChatView({
     undefined;
 
   function buildSendOptions(cfg: ChatToolConfig = activeToolConfig): ChatSendOptions {
-    const resolvedModel = model === AUTO_SENTINEL || !model ? undefined : model;
+    const resolvedModel =
+      !model || model === AUTO_SENTINEL || model === "default" ? undefined : model;
     return {
       providerOverride: provider || undefined,
       modelOverride: resolvedModel,
       reasoningEffort:
-        reasoningEffort === AUTO_SENTINEL || reasoningEffort === "auto"
+        !reasoningEffort ||
+        reasoningEffort === AUTO_SENTINEL ||
+        reasoningEffort === "auto" ||
+        reasoningEffort === "default"
           ? undefined
           : reasoningEffort,
       enableTools: cfg.tools_enabled,
@@ -568,12 +575,17 @@ export function FreeChatView({
     };
   }, [activeThread?.id, toolConfigRevision]);
 
+  const tileModel = model === AUTO_SENTINEL || model === "default" ? "" : model;
+  const tileEffort =
+    reasoningEffort === AUTO_SENTINEL || reasoningEffort === "default" ? "" : reasoningEffort;
+
   const composerFooterLeft = (
     <div className="flex items-center gap-1.5">
       <ChatModelPopover
+        align="left"
         provider={provider}
-        model={model === AUTO_SENTINEL ? "" : model}
-        reasoningEffort={reasoningEffort === AUTO_SENTINEL ? "auto" : reasoningEffort}
+        model={tileModel}
+        reasoningEffort={tileEffort || "auto"}
         catalog={modelsCatalog}
         loading={probingModels}
         onProviderChange={(nextProv) => {
@@ -780,6 +792,8 @@ export function FreeChatView({
                   stepsExpanded={stepsExpanded}
                   killSwitchEngaged={killSwitchEngaged}
                   defaultProvider={provider}
+                  defaultModel={tileModel}
+                  defaultReasoningEffort={tileEffort}
                   personas={personas}
                   chatSkills={chatSkills}
                   activeRuns={activeRuns}
@@ -832,7 +846,7 @@ export function FreeChatView({
                   className={cn(
                     "flex min-h-[240px] flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-4 text-center transition-all",
                     isHovered
-                      ? "border-cyan-bright bg-cyan-500/15 ring-2 ring-cyan-400/60"
+                      ? "border-cyan-bright bg-cyan-bg ring-2 ring-cyan-bright/60"
                       : isDragging
                         ? "border-accent-brand/50 bg-accent-brand/5"
                         : "border-border/60 bg-deep/40",
@@ -876,6 +890,8 @@ export function FreeChatView({
               stepsExpanded={stepsExpanded}
               killSwitchEngaged={killSwitchEngaged}
               defaultProvider={provider}
+              defaultModel={tileModel}
+              defaultReasoningEffort={tileEffort}
               personas={personas}
               chatSkills={chatSkills}
               activeRuns={activeRuns}
@@ -986,7 +1002,10 @@ export function FreeChatView({
               skills={chatSkills}
               personas={personas}
               activePersona={activePersona}
-              onSelectPersona={setActivePersona}
+              onSelectPersona={(p) => {
+                setActivePersona(p);
+                savedChatRef.current.activePersonaId = p?.id ?? null;
+              }}
               onClientSlashAction={async (cmd) => {
                 if (cmd === "/clear" && activeThread?.id) {
                   await handleClearChannel(activeThread.id);
@@ -1034,7 +1053,10 @@ export function FreeChatView({
 
       <ChatGroupModal
         open={groupModalOpen}
-        onOpenChange={setGroupModalOpen}
+        onOpenChange={(o) => {
+          setGroupModalOpen(o);
+          if (!o) setGroupModalChannel(null);
+        }}
         groups={localGroups}
         targetChannel={groupModalChannel}
         onChanged={async () => {

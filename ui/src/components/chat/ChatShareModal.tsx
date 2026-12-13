@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Lock, Plus, Users, UsersRound, X } from "lucide-react";
+import { isImeComposing } from "../../lib/keyboard";
+import { cn } from "../../lib/utils";
 import { soclensApi } from "../../ipc/client";
 import type { Channel, ShareScope } from "../../types";
 import { Badge } from "../ui/badge";
@@ -131,9 +133,13 @@ export function ChatShareModal({
           </div>
         )}
 
-        <div className="space-y-2">
+        <fieldset className="space-y-2" disabled={!canEdit}>
+          <legend className="sr-only">Share scope</legend>
           <label
-            className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border bg-deep p-2.5 hover:bg-accent/40"
+            className={cn(
+              "flex items-start gap-2.5 rounded-md border border-border bg-deep p-2.5",
+              canEdit ? "cursor-pointer hover:bg-accent/40" : "opacity-75",
+            )}
           >
             <input
               type="radio"
@@ -200,16 +206,18 @@ export function ChatShareModal({
               </div>
             </div>
           </label>
-        </div>
+        </fieldset>
 
         {scope === "users" && (
           <div className="space-y-2 rounded-md border border-border bg-deep p-3">
             <div className="flex gap-1.5">
               <Input
+                aria-label="Add recipient analyst ID"
                 value={newAnalyst}
                 disabled={!canEdit}
                 onChange={(e) => setNewAnalyst(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     addRecipient(newAnalyst);
@@ -258,9 +266,9 @@ export function ChatShareModal({
                         type="button"
                         aria-label={`Remove ${r}`}
                         onClick={() => removeRecipient(r)}
-                        className="hover:text-bright"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-accent hover:text-bright"
                       >
-                        <X className="h-2.5 w-2.5" />
+                        <X className="h-3 w-3" aria-hidden="true" />
                       </button>
                     )}
                   </Badge>
@@ -271,7 +279,7 @@ export function ChatShareModal({
         )}
 
         {error && (
-          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
+          <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}

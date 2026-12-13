@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -25,6 +25,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
+import { isImeComposing } from "../../lib/keyboard";
 import type { Channel, FocusedQueueContext, TileLayoutPreset, ViewId } from "../../types";
 
 export const MANUAL_MODEL_SENTINEL = "__manual__";
@@ -105,6 +106,38 @@ export function HuntHeaderBar({
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
+  const viewMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const viewMenuId = useId();
+  const thinkingSwitchId = useId();
+  const toolsSwitchId = useId();
+  const findingsSwitchId = useId();
+
+  useEffect(() => {
+    if (!viewMenuOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setViewMenuOpen(false);
+        viewMenuBtnRef.current?.focus();
+      }
+    }
+    function onMouseDown(e: MouseEvent) {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !viewMenuRef.current?.contains(target) &&
+        !viewMenuBtnRef.current?.contains(target)
+      ) {
+        setViewMenuOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [viewMenuOpen]);
 
   const shareScope = resolveChannelShareScope(activeThread);
 
@@ -167,6 +200,7 @@ export function HuntHeaderBar({
               autoFocus
               onChange={(e) => setRenameDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void commitRename();
@@ -268,6 +302,7 @@ export function HuntHeaderBar({
                 key={preset}
                 type="button"
                 aria-label={`Tile Layout ${preset}`}
+                aria-pressed={active}
                 onClick={() => onApplyLayoutPreset(preset)}
                 className={
                   active
@@ -311,6 +346,7 @@ export function HuntHeaderBar({
             type="button"
             variant="outline"
             size="xs"
+            aria-label="Send Notification"
             className="h-7 gap-1"
             onClick={onOpenDispatchNotification}
             title="Send redacted hunt summary to Teams, Slack, xMatters, or Webhook"
@@ -326,6 +362,7 @@ export function HuntHeaderBar({
             type="button"
             variant="outline"
             size="xs"
+            aria-label="Create Salesforce Case"
             className="h-7 gap-1"
             onClick={onOpenCreateSalesforceCase}
             title="Create Salesforce Service Cloud Case from this Hunt"
@@ -341,6 +378,7 @@ export function HuntHeaderBar({
             type="button"
             variant="outline"
             size="xs"
+            aria-label="Export Evidence"
             className="h-7 gap-1"
             onClick={onOpenExportEvidence}
             title="Export redacted Evidence Brief (Markdown / OCSF / STIX 2.1)"
@@ -370,10 +408,14 @@ export function HuntHeaderBar({
 
         <div className="relative">
           <Button
+            ref={viewMenuBtnRef}
             type="button"
             variant={viewMenuOpen ? "default" : "outline"}
             size="xs"
             aria-label="Chat View Options"
+            aria-haspopup="dialog"
+            aria-expanded={viewMenuOpen}
+            aria-controls={viewMenuOpen ? viewMenuId : undefined}
             className="h-7 gap-1"
             onClick={() => setViewMenuOpen((v) => !v)}
           >
@@ -383,6 +425,8 @@ export function HuntHeaderBar({
 
           {viewMenuOpen && (
             <div
+              ref={viewMenuRef}
+              id={viewMenuId}
               role="dialog"
               aria-label="Execution Visibility & View Options"
               className="sl-popover absolute right-0 top-8 z-40 w-72 space-y-2.5 rounded-lg border border-border-strong bg-popover p-3 text-xs text-popover-foreground shadow-xl"
@@ -392,35 +436,47 @@ export function HuntHeaderBar({
                 <button
                   type="button"
                   aria-label="Close View Options"
-                  onClick={() => setViewMenuOpen(false)}
-                  className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-bright"
+                  onClick={() => {
+                    setViewMenuOpen(false);
+                    viewMenuBtnRef.current?.focus();
+                  }}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-bright"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
 
               <div className="space-y-1.5 text-[0.6875rem]">
-                <label className="flex cursor-pointer items-center justify-between gap-2">
-                  <span>Show Thinking Steps</span>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={thinkingSwitchId} className="cursor-pointer">
+                    Show Thinking Steps
+                  </label>
                   <Switch
+                    id={thinkingSwitchId}
                     checked={showThinking}
                     onCheckedChange={(v) => onToggleVisibility("show_thinking", v)}
                   />
-                </label>
-                <label className="flex cursor-pointer items-center justify-between gap-2">
-                  <span>Show All Tool Usage</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={toolsSwitchId} className="cursor-pointer">
+                    Show All Tool Usage
+                  </label>
                   <Switch
+                    id={toolsSwitchId}
                     checked={showTools}
                     onCheckedChange={(v) => onToggleVisibility("show_tools", v)}
                   />
-                </label>
-                <label className="flex cursor-pointer items-center justify-between gap-2">
-                  <span>Show Matched Findings</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={findingsSwitchId} className="cursor-pointer">
+                    Show Matched Findings
+                  </label>
                   <Switch
+                    id={findingsSwitchId}
                     checked={showMatchedFindings}
                     onCheckedChange={(v) => onToggleVisibility("show_matched_findings", v)}
                   />
-                </label>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[0.6875rem]">

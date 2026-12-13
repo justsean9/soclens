@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePersistentScroll } from "../../hooks/usePersistentScroll";
 import {
   ChevronDown,
@@ -31,6 +31,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import type { ActivePointerDrag, PointerDragItem } from "../../hooks/useChatPointerDrag";
+import { isImeComposing } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import type { ActiveRunInfo, Channel, ChatGroup } from "../../types";
 
@@ -85,6 +86,7 @@ export function HuntSidebar({
   scope,
   search,
   activeRuns,
+  onCloseSidebar,
   onResizeWidth,
   onScopeChange,
   onSearchChange,
@@ -109,7 +111,23 @@ export function HuntSidebar({
   onStartPointerDrag,
 }: HuntSidebarProps) {
   const draggingRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
   const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !isNarrowViewport || !onCloseSidebar) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onCloseSidebar?.();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, isNarrowViewport, onCloseSidebar]);
   const [renamingChannelId, setRenamingChannelId] = useState<string | null>(null);
   const [channelDraft, setChannelDraft] = useState("");
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
@@ -168,7 +186,10 @@ export function HuntSidebar({
       draggingRef.current = false;
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      cleanupDragRef.current = null;
     }
+    cleanupDragRef.current?.();
+    cleanupDragRef.current = onUp;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   }
@@ -406,6 +427,7 @@ export function HuntSidebar({
             onChange={(e) => setChannelDraft(e.target.value)}
             onBlur={() => void commitChannelRename(ch)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void commitChannelRename(ch);
@@ -427,7 +449,7 @@ export function HuntSidebar({
                 onSelectThread(ch.id);
               }
             }}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {isRunning && (
               <span
@@ -471,7 +493,7 @@ export function HuntSidebar({
             const rect = e.currentTarget.getBoundingClientRect();
             setContextTarget({ kind: "channel", channel: ch, x: rect.right, y: rect.bottom });
           }}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-dim opacity-0 transition-opacity hover:bg-bar hover:text-bright group-hover:opacity-100"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-dim opacity-0 transition-opacity hover:bg-bar hover:text-bright focus-visible:opacity-100 group-hover:opacity-100"
         >
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
@@ -480,7 +502,15 @@ export function HuntSidebar({
   }
 
   return (
-    <aside
+    <>
+      {isNarrowViewport && onCloseSidebar && (
+        <div
+          aria-hidden="true"
+          onClick={onCloseSidebar}
+          className="fixed inset-0 z-20 bg-black/50"
+        />
+      )}
+      <aside
       data-testid="hunt-sidebar"
       style={isNarrowViewport ? undefined : { width: `${width}px` }}
       className={cn(
@@ -557,7 +587,7 @@ export function HuntSidebar({
               data-drop-group-id={group.id}
               className={cn(
                 "space-y-0.5 rounded-md p-0.5 transition-colors",
-                isDropTarget && "bg-cyan-500/10 ring-2 ring-cyan-400/70",
+                isDropTarget && "bg-cyan-bg ring-2 ring-cyan-bright/70",
               )}
             >
               <div
@@ -575,6 +605,7 @@ export function HuntSidebar({
                     onChange={(e) => setGroupDraft(e.target.value)}
                     onBlur={() => void commitGroupRename(group)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         void commitGroupRename(group);
@@ -588,6 +619,7 @@ export function HuntSidebar({
                 ) : (
                   <button
                     type="button"
+                    aria-expanded={!group.is_collapsed}
                     onClick={() => onToggleGroupCollapse(group)}
                     className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-bright"
                   >
@@ -605,7 +637,7 @@ export function HuntSidebar({
                   aria-label={`New chat in ${group.name}`}
                   title={`New chat in ${group.name}`}
                   onClick={() => onNewThread(group.id)}
-                  className="rounded p-0.5 text-dim hover:bg-accent hover:text-bright"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-dim hover:bg-accent hover:text-bright"
                 >
                   <Plus className="h-3 w-3" />
                 </button>
@@ -631,7 +663,7 @@ export function HuntSidebar({
             className={cn(
               "space-y-0.5 rounded-md p-0.5 transition-colors",
               activeDrag?.hoverGroupId === "__ungrouped__" &&
-                "bg-cyan-500/10 ring-2 ring-cyan-400/70",
+                "bg-cyan-bg ring-2 ring-cyan-bright/70",
             )}
           >
             {chatGroups.length > 0 && (
@@ -653,10 +685,30 @@ export function HuntSidebar({
       {!isNarrowViewport && (
         <div
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label="Resize Chat Sidebar"
+          aria-valuenow={width}
+          aria-valuemin={220}
+          aria-valuemax={380}
           onMouseDown={startResize}
-          className="absolute inset-y-0 right-0 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-accent-brand/60"
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 48 : 16;
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              onResizeWidth(Math.max(220, width - step));
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              onResizeWidth(Math.min(380, width + step));
+            } else if (e.key === "Home") {
+              e.preventDefault();
+              onResizeWidth(220);
+            } else if (e.key === "End") {
+              e.preventDefault();
+              onResizeWidth(380);
+            }
+          }}
+          className="absolute inset-y-0 right-0 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-accent-brand/60 focus-visible:bg-accent-brand focus-visible:outline-none"
         />
       )}
 
@@ -668,5 +720,6 @@ export function HuntSidebar({
         onClose={() => setContextTarget(null)}
       />
     </aside>
+    </>
   );
 }

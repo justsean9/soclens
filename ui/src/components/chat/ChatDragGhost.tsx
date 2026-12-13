@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { Columns2, FolderInput, GripVertical, MessageSquare } from "lucide-react";
 import type { ActivePointerDrag } from "../../hooks/useChatPointerDrag";
 import type { TileDropZone } from "./TileDropOverlay";
@@ -14,7 +15,12 @@ const ZONE_HINT: Record<TileDropZone, string> = {
 };
 
 export function ChatDragGhost({ activeDrag }: ChatDragGhostProps) {
-  if (!activeDrag) return null;
+  if (!activeDrag || typeof document === "undefined") return null;
+
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const clampedLeft = Math.min(Math.max(8, activeDrag.clientX + 14), Math.max(8, vw - 270));
+  const clampedTop = Math.min(Math.max(8, activeDrag.clientY + 14), Math.max(8, vh - 64));
 
   let hint =
     activeDrag.item.kind === "tile"
@@ -36,24 +42,24 @@ export function ChatDragGhost({ activeDrag }: ChatDragGhostProps) {
     hasTarget = true;
   }
 
-  return (
+  return createPortal(
     <div
       aria-hidden="true"
       style={{
-        left: activeDrag.clientX + 14,
-        top: activeDrag.clientY + 14,
+        left: clampedLeft,
+        top: clampedTop,
       }}
       className="pointer-events-none fixed z-50 flex max-w-[260px] items-center gap-2 rounded-xl border border-accent-brand/70 bg-card/95 px-3 py-1.5 text-xs shadow-2xl backdrop-blur-md"
     >
-      <GripVertical className="h-3.5 w-3.5 shrink-0 text-accent-bright" />
+      <GripVertical className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
       {activeDrag.hoverGroupId ? (
-        <FolderInput className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
+        <FolderInput className="h-3.5 w-3.5 shrink-0 text-cyan-bright" aria-hidden="true" />
       ) : activeDrag.item.kind === "tile" ||
         activeDrag.hoverTilePaneId ||
         activeDrag.hoverEmptySlot !== null ? (
-        <Columns2 className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
+        <Columns2 className="h-3.5 w-3.5 shrink-0 text-cyan-bright" aria-hidden="true" />
       ) : (
-        <MessageSquare className="h-3.5 w-3.5 shrink-0 text-accent-bright" />
+        <MessageSquare className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
       )}
       <div className="min-w-0 flex-1">
         <div className="truncate font-semibold text-bright">{activeDrag.item.title}</div>
@@ -67,6 +73,7 @@ export function ChatDragGhost({ activeDrag }: ChatDragGhostProps) {
           {hint}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

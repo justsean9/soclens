@@ -79,20 +79,24 @@ export function ChatToolsSummaryButton({
 }: ChatToolsSummaryButtonProps) {
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [dismissedWhileHovered, setDismissedWhileHovered] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const summary = useMemo(() => summarizeToolSuites(config, catalog), [config, catalog]);
-  const popoverVisible = pinnedOpen || hovered;
+  const popoverVisible = pinnedOpen || (hovered && !dismissedWhileHovered);
 
   useEffect(() => {
-    if (!pinnedOpen) return;
+    if (!popoverVisible) return;
     const handlePointerDown = (e: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setPinnedOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPinnedOpen(false);
+      if (e.key === "Escape") {
+        setPinnedOpen(false);
+        setDismissedWhileHovered(true);
+      }
     };
     window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
@@ -100,7 +104,7 @@ export function ChatToolsSummaryButton({
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [pinnedOpen]);
+  }, [popoverVisible]);
 
   const suiteLabel = summary.activeSuites === 1 ? "Suite" : "Suites";
   const buttonText =
@@ -114,8 +118,14 @@ export function ChatToolsSummaryButton({
     <div
       ref={rootRef}
       className="relative inline-flex items-center"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => {
+        setDismissedWhileHovered(false);
+        setHovered(true);
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        setDismissedWhileHovered(false);
+      }}
     >
       <div
         className={cn(
@@ -136,18 +146,21 @@ export function ChatToolsSummaryButton({
           title="Configure enabled SOC tool suites for this chat"
           className="inline-flex h-full items-center gap-1.5 px-2 text-[0.6875rem] font-medium transition-colors hover:bg-accent/60 hover:text-bright"
         >
-          <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" />
+          <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" aria-hidden="true" />
           <span className="whitespace-nowrap">{buttonText}</span>
         </button>
         <button
           type="button"
           aria-label="Preview Tool Suites"
           aria-expanded={popoverVisible}
-          onClick={() => setPinnedOpen((v) => !v)}
+          onClick={() => {
+            setDismissedWhileHovered(false);
+            setPinnedOpen((v) => !v);
+          }}
           title="Preview enabled tool suites"
-          className="inline-flex h-full items-center justify-center border-l border-border/60 px-1 text-dim transition-colors hover:bg-accent/60 hover:text-bright"
+          className="inline-flex h-full min-w-[24px] items-center justify-center border-l border-border/60 px-1 text-dim transition-colors hover:bg-accent/60 hover:text-bright"
         >
-          <ChevronDown className="h-3 w-3" />
+          <ChevronDown className="h-3 w-3" aria-hidden="true" />
         </button>
       </div>
 
@@ -155,7 +168,7 @@ export function ChatToolsSummaryButton({
         <div
           role="region"
           aria-label="Enabled Tool Suites"
-          className="sl-popover absolute bottom-full left-0 z-50 mb-2 w-72 rounded-xl border border-border-strong bg-popover p-3 text-xs text-popover-foreground shadow-2xl"
+          className="sl-popover absolute bottom-full left-0 z-50 mb-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-border-strong bg-popover p-3 text-xs text-popover-foreground shadow-2xl"
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-semibold text-bright">

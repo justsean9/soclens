@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   GripVertical,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Pencil,
   Plus,
   Share2,
@@ -28,6 +29,7 @@ import { Input } from "../../components/ui/input";
 import type { ActivePointerDrag, PointerDragItem } from "../../hooks/useChatPointerDrag";
 import { soclensApi } from "../../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../../lib/chatSkills";
+import { isImeComposing } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import { getEphemeralUiState, setChatDraft } from "../../lib/workspaceUiState";
 import type {
@@ -54,6 +56,8 @@ interface ChatTilePaneProps {
   stepsExpanded: boolean;
   killSwitchEngaged: boolean;
   defaultProvider: string;
+  defaultModel?: string;
+  defaultReasoningEffort?: string;
   personas: Persona[];
   chatSkills?: ChatSkillDefinition[];
   activeRuns: ActiveRunInfo[];
@@ -109,6 +113,8 @@ export function ChatTilePane({
   stepsExpanded,
   killSwitchEngaged,
   defaultProvider,
+  defaultModel,
+  defaultReasoningEffort,
   personas,
   chatSkills = DEFAULT_CHAT_SKILLS,
   activeRuns,
@@ -146,6 +152,15 @@ export function ChatTilePane({
   const [headerMenuPos, setHeaderMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
+  const [loadingPane, setLoadingPane] = useState(false);
+  const [paneError, setPaneError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const channel =
     pane.scopeType === "channel" ? channels.find((c) => c.id === pane.scopeId) : undefined;
@@ -163,12 +178,15 @@ export function ChatTilePane({
 
   const loadPaneData = useCallback(async () => {
     if (!pane.scopeId) return;
+    setLoadingPane(true);
+    setPaneError(null);
     try {
       const [msgs, live, cfg] = await Promise.all([
         soclensApi.getChatMessages(pane.scopeType, pane.scopeId, pane.subId),
         soclensApi.getLiveChatStates(pane.scopeType, pane.scopeId, pane.subId),
         soclensApi.getChatToolConfig(pane.scopeType, pane.scopeId, pane.subId).catch(() => null),
       ]);
+      if (!mountedRef.current) return;
       setMessagesByKey((prev) => ({
         ...prev,
         [key]: Array.isArray(msgs) ? msgs : [],
@@ -180,8 +198,12 @@ export function ChatTilePane({
       if (cfg && typeof cfg.tools_enabled === "boolean") {
         setToolCfgByKey((prev) => ({ ...prev, [key]: cfg }));
       }
-    } catch {
-      // ignore offline mock error
+    } catch (err) {
+      if (mountedRef.current) {
+        setPaneError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) setLoadingPane(false);
     }
   }, [key, pane.scopeType, pane.scopeId, pane.subId]);
 
@@ -201,6 +223,8 @@ export function ChatTilePane({
     if (!pane.scopeId) return;
     const opts: ChatSendOptions = {
       providerOverride: defaultProvider || undefined,
+      modelOverride: defaultModel || undefined,
+      reasoningEffort: defaultReasoningEffort || undefined,
       enableTools: toolConfig.tools_enabled,
       toolConfig,
       personaPrompt: activePersona?.system_prompt || undefined,
@@ -298,8 +322,9 @@ export function ChatTilePane({
       data-drop-swap-pane-id={pane.paneId}
       style={gridStyle}
       onMouseDown={onFocus}
+      onFocusCapture={onFocus}
       className={cn(
-        "relative flex min-h-[240px] min-w-0 flex-col overflow-hidden rounded-lg border bg-card",
+        "relative flex min-h-[240px] w-full min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card",
         isActive ? "border-accent-brand ring-1 ring-accent-brand/40" : "border-border",
         isSwapTarget && "ring-2 ring-cyan-bright",
       )}
@@ -339,6 +364,7 @@ export function ChatTilePane({
             onChange={(e) => setRenameDraft(e.target.value)}
             onBlur={() => void commitRename()}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void commitRename();
@@ -438,8 +464,8 @@ export function ChatTilePane({
             type="button"
             size="icon"
             variant="ghost"
-            aria-label={`Maximize ${title}`}
-            title="Maximize pane"
+            aria-label={paneCount <= 1 ? `Restore Tiles from ${title}` : `Maximize ${title}`}
+            title={paneCount <= 1 ? "Restore Tiles" : "Maximize pane"}
             className="h-6 w-6 shrink-0"
             onClick={(e) => {
               e.stopPropagation();
@@ -451,6 +477,22 @@ export function ChatTilePane({
             ) : (
               <Maximize2 className="h-3 w-3" />
             )}
+          </Button>
+
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label={`Tile menu for ${title}`}
+            title="Tile actions"
+            className="h-6 w-6 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              setHeaderMenuPos({ x: rect.right, y: rect.bottom });
+            }}
+          >
+            <MoreHorizontal className="h-3 w-3" />
           </Button>
 
           {(paneCount > 1 || pane.scopeType === "queue") && (
@@ -490,6 +532,25 @@ export function ChatTilePane({
             New Chat
           </Button>
         </div>
+      ) : loadingPane && messages.length === 0 ? (
+        <div
+          data-testid="tile-timeline"
+          role="status"
+          className="flex min-h-0 flex-1 items-center justify-center bg-deep p-3 text-xs text-muted-foreground"
+        >
+          Loading chat messages...
+        </div>
+      ) : paneError && messages.length === 0 ? (
+        <div
+          data-testid="tile-timeline"
+          role="alert"
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 bg-deep p-3 text-center text-xs text-destructive-bright"
+        >
+          <div>{paneError}</div>
+          <Button type="button" size="xs" variant="outline" onClick={() => void loadPaneData()}>
+            Retry
+          </Button>
+        </div>
       ) : (
         <ChatTimeline
           testId="tile-timeline"
@@ -502,7 +563,7 @@ export function ChatTilePane({
           activeRuns={activeRuns}
           onStopRun={onStopRun}
           stepsExpanded={stepsExpanded}
-          inlineError={inlineError}
+          inlineError={inlineError ?? paneError}
           onLearningProposalResolved={(messageId, updated) => {
             setMessagesByKey((prev) => ({
               ...prev,
@@ -540,9 +601,13 @@ export function ChatTilePane({
         activePersona={activePersona}
         onSelectPersona={setActivePersona}
         onClientSlashAction={async (cmd) => {
-          if (cmd === "/clear" && channel && onClearChannel) {
-            await onClearChannel(channel.id);
-            await loadPaneData();
+          if (cmd === "/clear") {
+            if (channel && onClearChannel) {
+              await onClearChannel(channel.id);
+              await loadPaneData();
+            } else if (pane.scopeType === "queue" && pane.scopeId) {
+              setMessagesByKey((prev) => ({ ...prev, [key]: [] }));
+            }
           }
         }}
       />

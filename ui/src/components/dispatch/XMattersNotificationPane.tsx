@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -32,17 +32,27 @@ export function XMattersNotificationPane({
 }: XMattersNotificationPaneProps) {
   const [onCall, setOnCall] = useState<XMattersOnCallResult | null>(null);
   const [loadingOnCall, setLoadingOnCall] = useState(false);
+  const mountedRef = useRef(true);
+  const targetInputId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function refreshOnCall(group?: string) {
     setLoadingOnCall(true);
     try {
       const res = await soclensApi.getXMattersOnCall(group?.trim() || undefined);
+      if (!mountedRef.current) return;
       setOnCall(res);
       if (res?.group && !xmTarget) onChangeXmTarget(res.group);
     } catch {
       /* best effort */
     } finally {
-      setLoadingOnCall(false);
+      if (mountedRef.current) setLoadingOnCall(false);
     }
   }
 
@@ -57,10 +67,13 @@ export function XMattersNotificationPane({
   return (
     <div className="space-y-2.5" data-testid="xmatters-notification-pane">
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="space-y-1 text-xs">
-          <span className="font-medium text-muted-foreground">On-Call / Group Target</span>
+        <div className="space-y-1 text-xs">
+          <label htmlFor={targetInputId} className="block font-medium text-muted-foreground">
+            On-Call / Group Target
+          </label>
           <div className="flex items-center gap-1.5">
             <Input
+              id={targetInputId}
               aria-label="xMatters Target Group"
               value={xmTarget}
               onChange={(e) => onChangeXmTarget(e.target.value)}
@@ -70,6 +83,7 @@ export function XMattersNotificationPane({
               type="button"
               size="sm"
               variant="outline"
+              aria-label="Refresh active xMatters on-call roster"
               disabled={loadingOnCall}
               onClick={() => void refreshOnCall(xmTarget)}
               title="Refresh active xMatters on-call roster"
@@ -77,14 +91,18 @@ export function XMattersNotificationPane({
               <RefreshCw className={loadingOnCall ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
             </Button>
           </div>
-        </label>
-        <label className="space-y-1 text-xs">
-          <span className="font-medium text-muted-foreground">Hydrated Roster</span>
-          <Select value={xmTarget || "__none__"} onValueChange={onChangeXmTarget}>
+        </div>
+        <div className="space-y-1 text-xs">
+          <span className="block font-medium text-muted-foreground">Hydrated Roster</span>
+          <Select
+            value={xmTarget || "__none__"}
+            onValueChange={(v) => onChangeXmTarget(v === "__none__" ? "" : v)}
+          >
             <SelectTrigger aria-label="Hydrated xMatters Roster">
               <SelectValue placeholder="Select hydrated recipient" />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="__none__">Select hydrated recipient...</SelectItem>
               {xmRecipients.length === 0 ? (
                 <SelectItem value="soc-tier2-oncall">soc-tier2-oncall</SelectItem>
               ) : (
@@ -96,7 +114,7 @@ export function XMattersNotificationPane({
               )}
             </SelectContent>
           </Select>
-        </label>
+        </div>
       </div>
 
       <div data-testid="xmatters-oncall-roster" className="rounded-md border border-border bg-deep/75 p-2.5 text-xs">

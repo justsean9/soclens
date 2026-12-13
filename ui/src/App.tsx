@@ -12,6 +12,7 @@ import { getInitialShellUiState, resolveInitialView, useE2eCaptureDataset, useSh
 import { ipcListen, soclensApi } from "./ipc/client";
 import {
   resolveNavigationForRole,
+  VIEW_TITLES,
   type NavigationTarget,
   type SettingsSectionId,
   type ToolsTabId,
@@ -37,14 +38,11 @@ import type {
 } from "./types";
 import { ForensicLogsView } from "./views/ForensicLogsView";
 import { FreeChatView } from "./views/FreeChatView";
+import { isErrorBannerMessage } from "./lib/utils";
 import { KnowledgeView } from "./views/KnowledgeView";
 import { QueueCloseoutView } from "./views/QueueCloseoutView";
 import { SettingsView } from "./views/SettingsView";
 import { ToolsView } from "./views/ToolsView";
-
-function isErrorBannerMessage(msg: string): boolean {
-  return /^(failed|error|could not|invalid|cannot)\b/i.test(msg.trim()) || /\b(failed|error):/i.test(msg);
-}
 
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
@@ -127,19 +125,8 @@ export function App() {
     selectedAlertIdRef.current = selectedAlert?.id ?? "";
     activeQueueThreadRef.current = activeQueueThreadId;
     isAdminRef.current = bootstrap?.is_admin === true;
+    document.title = `${VIEW_TITLES[activeView]} — SOCLens`;
   }, [activeView, activeChannelId, focusedQueueContext, selectedAlert?.id, activeQueueThreadId, bootstrap?.is_admin]);
-
-  useEffect(() => {
-    const titles: Record<ViewId, string> = {
-      "free-chat": "AI Threat Hunt",
-      "queue-chat": "Queue & Closeout",
-      settings: "Settings",
-      logs: "Expanded Logs",
-      knowledge: "Knowledge",
-      tools: "Tools",
-    };
-    document.title = `${titles[activeView]} — SOCLens`;
-  }, [activeView]);
 
   const loadPendingKnowledge = useCallback(async () => {
     try {
@@ -840,15 +827,7 @@ export function App() {
       )}
 
       {statusBanner && (
-        <div
-          role="status"
-          aria-live={isErrorBannerMessage(statusBanner) ? "assertive" : "polite"}
-          className={
-            isErrorBannerMessage(statusBanner)
-              ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright"
-              : "flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground"
-          }
-        >
+        <div role="status" aria-live={isErrorBannerMessage(statusBanner) ? "assertive" : "polite"} className={isErrorBannerMessage(statusBanner) ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright" : "flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground"}>
           <span>{statusBanner}</span>
           <Button variant="ghost" size="xs" onClick={() => setStatusBanner("")}>Dismiss</Button>
         </div>
