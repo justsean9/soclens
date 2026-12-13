@@ -314,8 +314,14 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     // 1. Lock s1_api_token empty & gemini_api_key encrypted, with preexisting local vault secrets in memory.
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("s1_token".into(), "local-vault-s1-secret".into());
-        sec.insert("gemini_api_key".into(), "local-vault-gemini-secret".into());
+        sec.insert(
+            "s1_token".into(),
+            zeroize::Zeroizing::new("local-vault-s1-secret".into()),
+        );
+        sec.insert(
+            "gemini_api_key".into(),
+            zeroize::Zeroizing::new("local-vault-gemini-secret".into()),
+        );
     }
     upsert_admin_controlled_setting_inner(
         &state,
@@ -343,11 +349,10 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     assert!(!state.secrets.lock().unwrap().contains_key("s1_token"));
 
     // Missing AdminSettingsKey + rehydrate MUST scrub local vault `gemini_api_key` rather than keeping it live.
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("gemini_api_key".into(), "local-vault-gemini-secret".into());
+    state.secrets.lock().unwrap().insert(
+        "gemini_api_key".into(),
+        zeroize::Zeroizing::new("local-vault-gemini-secret".into()),
+    );
     state.admin_settings_key = None;
     rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
         .await

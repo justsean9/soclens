@@ -679,6 +679,38 @@ pub fn apply_effective_to_runtime(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn apply_effective_to_runtime_zeroizing(
+    local_profile: &HashMap<String, String>,
+    db_admin_rows: &[AdminControlledSettingRow],
+    cleared_keys: &[String],
+    settings: &mut ConnectorSettings,
+    secrets: &mut HashMap<String, zeroize::Zeroizing<String>>,
+    secret_sources: &mut HashMap<String, String>,
+    prefs: &mut AppPreferences,
+    policy: &mut AIPolicyConfig,
+) -> EffectiveProfileView {
+    let mut sec_plain: HashMap<String, String> = secrets
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+        .collect();
+    let eff = apply_effective_to_runtime(
+        local_profile,
+        db_admin_rows,
+        cleared_keys,
+        settings,
+        &mut sec_plain,
+        secret_sources,
+        prefs,
+        policy,
+    );
+    *secrets = sec_plain
+        .into_iter()
+        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+        .collect();
+    eff
+}
+
 fn is_salesforce_named_subfield_key(kl: &str) -> bool {
     matches!(
         kl,

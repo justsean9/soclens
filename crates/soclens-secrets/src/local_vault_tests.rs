@@ -183,3 +183,38 @@ fn generates_distinct_non_zero_salts_and_nonces_and_rejects_tamper() {
         );
     }
 }
+
+#[tokio::test]
+async fn async_vault_roundtrip_and_zeroizing_load() {
+    let dir = TempDir::new().unwrap();
+    let vault_path = dir.path().join("vault.enc.json");
+    let entries = HashMap::from([("SPLUNK_TOKEN".into(), "tok-12345".into())]);
+    save_encrypted_secrets_async(
+        vault_path.clone(),
+        Zeroizing::new("strong-async-pass".into()),
+        "ws_default".into(),
+        entries.clone(),
+    )
+    .await
+    .unwrap();
+
+    let loaded = load_encrypted_secrets_zeroizing_async(
+        vault_path.clone(),
+        Zeroizing::new("strong-async-pass".into()),
+        "ws_default".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        loaded.get("SPLUNK_TOKEN").map(|z| z.as_str()),
+        Some("tok-12345")
+    );
+
+    assert!(load_encrypted_secrets_async(
+        vault_path,
+        Zeroizing::new("wrong-pass".into()),
+        "ws_default".into(),
+    )
+    .await
+    .is_err());
+}

@@ -89,15 +89,15 @@ async fn non_admin_cannot_bypass_locked_secret_aliases_via_structured_settings_o
 
     let sec = state.secrets.lock().unwrap();
     assert_eq!(
-        sec.get("s1_token").map(String::as_str),
+        sec.get("s1_token").map(|s| s.as_str()),
         Some("locked-s1-secret")
     );
     assert_eq!(
-        sec.get("rf_token").map(String::as_str),
+        sec.get("rf_token").map(|s| s.as_str()),
         Some("locked-rf-secret")
     );
     assert_eq!(
-        sec.get("llm_api_key").map(String::as_str),
+        sec.get("llm_api_key").map(|s| s.as_str()),
         Some("locked-llm-secret")
     );
 }
@@ -106,11 +106,10 @@ async fn non_admin_cannot_bypass_locked_secret_aliases_via_structured_settings_o
 async fn import_and_profile_switch_reject_secondary_system_id_and_strip_masked_placeholders() {
     let dir = TempDirGuard::new("import_sys");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("splunk_token".into(), "real-splunk-secret".into());
+    state.secrets.lock().unwrap().insert(
+        "splunk_token".into(),
+        zeroize::Zeroizing::new("real-splunk-secret".into()),
+    );
 
     // 1. Secondary profile containing `soclens_analyst_id = "System"` must fail import cleanly.
     let sys_import_path = dir.0.join("sys_secondary.json");
@@ -161,7 +160,7 @@ async fn import_and_profile_switch_reject_secondary_system_id_and_strip_masked_p
             .lock()
             .unwrap()
             .get("splunk_token")
-            .map(String::as_str),
+            .map(|s| s.as_str()),
         Some("real-splunk-secret")
     );
     assert!(!bs.settings.custom_fields.contains_key("splunk_app"));
@@ -422,12 +421,30 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
     // Inject stale local vault secrets across both canonical spec keys & runtime aliases.
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("rf_llm_api_key".into(), "stale-vault-rf-llm".into());
-        sec.insert("llm_api_key".into(), "stale-vault-alias-llm".into());
-        sec.insert("rf_token".into(), "stale-vault-rf".into());
-        sec.insert("rf_api_token".into(), "stale-vault-rf-api".into());
-        sec.insert("s1_token".into(), "stale-vault-s1".into());
-        sec.insert("s1_api_token".into(), "stale-vault-s1-api".into());
+        sec.insert(
+            "rf_llm_api_key".into(),
+            zeroize::Zeroizing::new("stale-vault-rf-llm".into()),
+        );
+        sec.insert(
+            "llm_api_key".into(),
+            zeroize::Zeroizing::new("stale-vault-alias-llm".into()),
+        );
+        sec.insert(
+            "rf_token".into(),
+            zeroize::Zeroizing::new("stale-vault-rf".into()),
+        );
+        sec.insert(
+            "rf_api_token".into(),
+            zeroize::Zeroizing::new("stale-vault-rf-api".into()),
+        );
+        sec.insert(
+            "s1_token".into(),
+            zeroize::Zeroizing::new("stale-vault-s1".into()),
+        );
+        sec.insert(
+            "s1_api_token".into(),
+            zeroize::Zeroizing::new("stale-vault-s1-api".into()),
+        );
     }
     {
         let mut src = state.secret_sources.lock().unwrap();
@@ -444,13 +461,20 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
 
     {
         let sec = state.secrets.lock().unwrap();
-        assert_eq!(resolve_llm_api_key("openai", &sec), "org-locked-llm-key");
+        let sec_plain: HashMap<String, String> = sec
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+            .collect();
         assert_eq!(
-            sec.get("rf_llm_api_key").map(String::as_str),
+            resolve_llm_api_key("openai", &sec_plain),
+            "org-locked-llm-key"
+        );
+        assert_eq!(
+            sec.get("rf_llm_api_key").map(|s| s.as_str()),
             Some("org-locked-llm-key")
         );
         assert_eq!(
-            sec.get("llm_api_key").map(String::as_str),
+            sec.get("llm_api_key").map(|s| s.as_str()),
             Some("org-locked-llm-key")
         );
         assert!(!sec.contains_key("rf_token") && !sec.contains_key("rf_api_token"));
@@ -468,9 +492,18 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
     // any stale local/vault aliases must be scrubbed rather than revived or used.
     {
         let mut sec = state.secrets.lock().unwrap();
-        sec.insert("rf_llm_api_key".into(), "stale-vault-rf-llm".into());
-        sec.insert("s1_token".into(), "stale-vault-s1".into());
-        sec.insert("s1_api_token".into(), "stale-vault-s1-api".into());
+        sec.insert(
+            "rf_llm_api_key".into(),
+            zeroize::Zeroizing::new("stale-vault-rf-llm".into()),
+        );
+        sec.insert(
+            "s1_token".into(),
+            zeroize::Zeroizing::new("stale-vault-s1".into()),
+        );
+        sec.insert(
+            "s1_api_token".into(),
+            zeroize::Zeroizing::new("stale-vault-s1-api".into()),
+        );
         let mut src = state.secret_sources.lock().unwrap();
         src.insert("s1_api_token".into(), "vault".into());
     }
@@ -480,7 +513,11 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
         .unwrap();
 
     let sec = state.secrets.lock().unwrap();
-    assert!(resolve_llm_api_key("openai", &sec).is_empty());
+    let sec_plain: HashMap<String, String> = sec
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+        .collect();
+    assert!(resolve_llm_api_key("openai", &sec_plain).is_empty());
     assert!(!sec.contains_key("s1_token") && !sec.contains_key("s1_api_token"));
     drop(sec);
 

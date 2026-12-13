@@ -67,6 +67,33 @@ pub struct LoadedSettingsResult {
     pub store: SettingsStore,
     pub settings_path: String,
     pub encryption_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
+}
+
+impl LoadedSettingsResult {
+    pub(crate) fn from_load_result(
+        path: &Path,
+        res: Result<(SettingsStore, String), SecretError>,
+    ) -> Self {
+        match res {
+            Ok((store, summary)) => Self {
+                store,
+                settings_path: path.to_string_lossy().to_string(),
+                encryption_summary: summary,
+                load_error: None,
+            },
+            Err(e) => {
+                let err_msg = e.to_string();
+                Self {
+                    store: SettingsStore::default(),
+                    settings_path: path.to_string_lossy().to_string(),
+                    encryption_summary: format!("Locked/Error: {err_msg}"),
+                    load_error: Some(err_msg),
+                }
+            }
+        }
+    }
 }
 
 pub fn default_settings_path() -> PathBuf {
@@ -145,8 +172,8 @@ pub(crate) fn load_settings_from_path_with_provider(
             "Not created yet (AES-256-GCM-SIV on first save)".into(),
         ));
     }
-    let raw_text = fs::read_to_string(path)?;
-    let parsed: Value = serde_json::from_str(&raw_text)
+    let raw_text = Zeroizing::new(fs::read_to_string(path)?);
+    let parsed: Value = serde_json::from_str(raw_text.as_str())
         .map_err(|e| SecretError::Crypto(format!("Invalid settings JSON: {e}")))?;
 
     if parsed.get("encrypted").and_then(Value::as_bool) == Some(true)
@@ -256,20 +283,81 @@ fn normalize_store_json(val: &Value) -> SettingsStore {
 pub fn load_settings_store(passphrase: Option<&str>) -> LoadedSettingsResult {
     let primary = default_settings_path();
     let keyfile = default_local_keyfile_path();
-    let (store, summary) = load_settings_from_path(&primary, &keyfile, passphrase)
-        .unwrap_or_else(|e| (SettingsStore::default(), format!("Locked/Error: {e}")));
+    let res = load_settings_from_path(&primary, &keyfile, passphrase);
+    LoadedSettingsResult::from_load_result(&primary, res)
+}
 
-    LoadedSettingsResult {
+pub fn try_load_settings_store(
+    passphrase: Option<&str>,
+) -> Result<LoadedSettingsResult, SecretError> {
+    let primary = default_settings_path();
+    let keyfile = default_local_keyfile_path();
+    let (store, summary) = load_settings_from_path(&primary, &keyfile, passphrase)?;
+    Ok(LoadedSettingsResult {
         store,
         settings_path: primary.to_string_lossy().to_string(),
         encryption_summary: summary,
-    }
+        load_error: None,
+    })
+}
+
+pub async fn load_settings_store_async(
+    passphrase: Option<Zeroizing<String>>,
+) -> Result<LoadedSettingsResult, SecretError> {
+    tokio::task::spawn_blocking(move || {
+        load_settings_store(passphrase.as_deref().map(|s| s.as_str()))
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Settings load task failed: {e}")))
+}
+
+pub async fn try_load_settings_store_async(
+    passphrase: Option<Zeroizing<String>>,
+) -> Result<LoadedSettingsResult, SecretError> {
+    tokio::task::spawn_blocking(move || {
+        try_load_settings_store(passphrase.as_deref().map(|s| s.as_str()))
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Settings load task failed: {e}")))?
+}
+
+pub async fn load_settings_from_path_async(
+    path: PathBuf,
+    keyfile_path: PathBuf,
+    passphrase: Option<Zeroizing<String>>,
+) -> Result<(SettingsStore, String), SecretError> {
+    tokio::task::spawn_blocking(move || {
+        load_settings_from_path(
+            &path,
+            &keyfile_path,
+            passphrase.as_deref().map(|s| s.as_str()),
+        )
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Settings load task failed: {e}")))?
 }
 
 pub fn save_settings_store(store: &SettingsStore) -> Result<String, SecretError> {
     let path = default_settings_path();
     let keyfile = default_local_keyfile_path();
     save_settings_to_path(store, &path, &keyfile, KeystoreFallbackPolicy::FailClosed)
+}
+
+pub async fn save_settings_store_async(store: SettingsStore) -> Result<String, SecretError> {
+    tokio::task::spawn_blocking(move || save_settings_store(&store))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Settings save task failed: {e}")))?
+}
+
+pub async fn save_settings_to_path_async(
+    store: SettingsStore,
+    path: PathBuf,
+    keyfile: PathBuf,
+    policy: KeystoreFallbackPolicy,
+) -> Result<String, SecretError> {
+    tokio::task::spawn_blocking(move || save_settings_to_path(&store, &path, &keyfile, policy))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Settings save task failed: {e}")))?
 }
 
 pub fn save_settings_to_path(
@@ -387,7 +475,8 @@ fn write_encrypted_envelope(
         "nonce": STANDARD.encode(nonce),
         "ciphertext": STANDARD.encode(ciphertext),
     });
-    let serialized =
-        serde_json::to_string_pretty(&envelope).map_err(|e| SecretError::Crypto(e.to_string()))?;
+    let serialized = Zeroizing::new(
+        serde_json::to_string_pretty(&envelope).map_err(|e| SecretError::Crypto(e.to_string()))?,
+    );
     write_private_atomic(path, serialized.as_bytes())
 }

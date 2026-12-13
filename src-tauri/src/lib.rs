@@ -235,8 +235,35 @@ pub fn run() {
 
             let sync_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(evt) = rx.recv().await {
-                    let _ = sync_handle.emit("workspace:sync_event", evt);
+                loop {
+                    match rx.recv().await {
+                        Ok(evt) => {
+                            let _ = sync_handle.emit("workspace:sync_event", evt);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!(
+                                "[soclens] workspace:sync_event lagged by {skipped} event(s); emitting resync"
+                            );
+                            let _ = sync_handle.emit(
+                                "workspace:sync_event",
+                                soclens_storage::WorkspaceSyncEvent {
+                                    event_type: "resync".into(),
+                                    scope_type: "workspace".into(),
+                                    scope_id: "default".into(),
+                                    sub_id: "default".into(),
+                                    timestamp: chrono::Utc::now(),
+                                },
+                            );
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
+            let pam_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(state) = pam_handle.try_state::<AppState>() {
+                    let _ = crate::pam_auto::resolve_pam_references_in_memory(&state).await;
                 }
             });
 

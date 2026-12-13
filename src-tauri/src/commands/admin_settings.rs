@@ -21,7 +21,7 @@ use crate::hydration_commit::{
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::settings_specs::validate_verify_ssl_setting_value;
 use soclens_core::{AdminControlledSettingItem, BootstrapState};
-use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path};
+use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path_async};
 use soclens_storage::admin_crypto::is_pam_reference;
 use soclens_storage::admin_settings_repo::load_effective_admin_rows_for_policy;
 use soclens_storage::{admin_settings_repo, audit_repo};
@@ -284,7 +284,11 @@ pub async fn rehydrate_settings_inner(
     let settings_file = Path::new(&state.settings_path);
     let loaded_file = if settings_file.is_file() {
         let keyfile = default_local_keyfile_path();
-        Some(load_settings_from_path(settings_file, &keyfile, None).map_err(|e| e.to_string())?)
+        Some(
+            load_settings_from_path_async(settings_file.to_path_buf(), keyfile, None)
+                .await
+                .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };

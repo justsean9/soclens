@@ -39,16 +39,26 @@ pub async fn export_investigation_bundle_inner(
                     body: n.text.clone(),
                 })
                 .collect();
-            if let Ok(msgs) =
-                get_chat_messages_inner(state, "queue".into(), clean_id.clone(), "default".into())
-                    .await
-            {
-                for m in msgs.into_iter().take(30) {
-                    notes.push(CaseExportNote {
-                        author: m.author,
-                        timestamp: m.created_at.to_rfc3339(),
-                        body: m.content,
-                    });
+            let threads = queue_repo::list_triage_threads(&state.storage.pool, &clean_id)
+                .await
+                .unwrap_or_default();
+            let thread_ids: Vec<String> = if threads.is_empty() {
+                vec!["default".to_string()]
+            } else {
+                threads.into_iter().map(|t| t.id).collect()
+            };
+            for thread_id in thread_ids {
+                if let Ok(msgs) =
+                    get_chat_messages_inner(state, "queue".into(), clean_id.clone(), thread_id)
+                        .await
+                {
+                    for m in msgs.into_iter().take(30) {
+                        notes.push(CaseExportNote {
+                            author: m.author,
+                            timestamp: m.created_at.to_rfc3339(),
+                            body: m.content,
+                        });
+                    }
                 }
             }
             let summary = alert

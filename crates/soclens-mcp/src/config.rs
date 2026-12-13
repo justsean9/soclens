@@ -153,7 +153,7 @@ struct FileConfig {
     prometheus: Option<FileHttpDatasourceConfig>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct FileSplunkConfig {
     url: Option<String>,
@@ -169,7 +169,28 @@ struct FileSplunkConfig {
     max_response_bytes: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+impl fmt::Debug for FileSplunkConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileSplunkConfig")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("app", &self.app)
+            .field("verify_ssl", &self.verify_ssl)
+            .field("ca_bundle", &self.ca_bundle)
+            .field(
+                "https_proxy",
+                &self.https_proxy.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_rows", &self.max_rows)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish()
+    }
+}
+
+#[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct FileHttpDatasourceConfig {
     url: Option<String>,
@@ -184,6 +205,28 @@ struct FileHttpDatasourceConfig {
     timeout_secs: Option<u64>,
     max_rows: Option<usize>,
     max_response_bytes: Option<usize>,
+}
+
+impl fmt::Debug for FileHttpDatasourceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileHttpDatasourceConfig")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("tenant_id", &self.tenant_id)
+            .field("verify_ssl", &self.verify_ssl)
+            .field("ca_bundle", &self.ca_bundle)
+            .field(
+                "https_proxy",
+                &self.https_proxy.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_rows", &self.max_rows)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish()
+    }
 }
 
 struct GlobalEnvOverrides {
@@ -597,5 +640,32 @@ mod tests {
         assert!(!clean.contains(raw_b64.as_str()));
         assert!(!clean.contains(&runtime_pass));
         assert!(clean.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn file_configs_redact_secrets_in_debug() {
+        let sp = FileSplunkConfig {
+            url: Some("https://splunk.example.com".into()),
+            token: Some("secret-splunk-tok".into()),
+            password: Some("secret-splunk-pw".into()),
+            https_proxy: Some("https://u:p@proxy.example.com".into()),
+            ..Default::default()
+        };
+        let sp_dbg = format!("{sp:?}");
+        assert!(!sp_dbg.contains("secret-splunk-tok"));
+        assert!(!sp_dbg.contains("secret-splunk-pw"));
+        assert!(!sp_dbg.contains("u:p@"));
+
+        let ds = FileHttpDatasourceConfig {
+            url: Some("https://loki.example.com".into()),
+            token: Some("secret-ds-tok".into()),
+            api_key: Some("secret-ds-key".into()),
+            password: Some("secret-ds-pw".into()),
+            ..Default::default()
+        };
+        let ds_dbg = format!("{ds:?}");
+        assert!(!ds_dbg.contains("secret-ds-tok"));
+        assert!(!ds_dbg.contains("secret-ds-key"));
+        assert!(!ds_dbg.contains("secret-ds-pw"));
     }
 }

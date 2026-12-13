@@ -8,12 +8,13 @@ use crate::hydration::{
 };
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
-    load_local_preferences, save_local_preferences, sync_db_backend_file, AppState,
+    load_local_preferences, save_local_preferences, sync_db_backend_file_async, AppState,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
-use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_secrets::local_vault::{load_encrypted_secrets, load_encrypted_secrets_async};
 use soclens_secrets::settings_store::{
-    default_local_keyfile_path, load_settings_from_path, save_settings_store, SettingsStore,
+    default_local_keyfile_path, load_settings_from_path_async, save_settings_store_async,
+    SettingsStore,
 };
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
@@ -21,6 +22,7 @@ use soclens_storage::admin_settings_repo::{
 use soclens_storage::{audit_repo, DbPool, StorageEngine};
 use std::collections::HashMap;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 pub(crate) struct RuntimeCommitInputs<'a> {
     pub local_profile: &'a HashMap<String, String>,
@@ -36,6 +38,35 @@ pub(crate) struct RuntimeCommitInputs<'a> {
     pub persist_kv: bool,
     pub persist_settings_file: bool,
     pub sync_db_backend: Option<(&'a Path, &'a HashMap<String, String>)>,
+}
+
+pub(crate) async fn resolve_vault_baseline_async(
+    state: &AppState,
+) -> Result<Option<HashMap<String, String>>, String> {
+    let Some(pass) = state.vault_master_key_for_read_async().await else {
+        return Ok(None);
+    };
+    let vault_path = state.workspace_dir.join("vault.enc.json");
+    if !vault_path.is_file() {
+        return Ok(None);
+    }
+    let raw = load_encrypted_secrets_async(vault_path, pass, "ws_default".to_string())
+        .await
+        .map_err(|e| format!("Failed to load local vault secrets: {e}"))?;
+    let mut out = HashMap::new();
+    for (k, v) in raw {
+        let trim_k = k.trim();
+        let key_lc = trim_k.to_ascii_lowercase();
+        let val = v.trim();
+        if !key_lc.is_empty()
+            && !val.is_empty()
+            && !has_pam_ref_prefix(val)
+            && (!out.contains_key(&key_lc) || trim_k == key_lc.as_str())
+        {
+            out.insert(key_lc, val.to_string());
+        }
+    }
+    Ok(Some(out))
 }
 
 pub(crate) fn resolve_vault_baseline(
@@ -116,7 +147,17 @@ pub(crate) async fn commit_profile_runtime_state(
     state: &AppState,
     inputs: RuntimeCommitInputs<'_>,
 ) -> Result<EffectiveProfileView, String> {
+    let _commit_guard = state.runtime_commit_gate.lock().await;
     let apply_kill_switch = inputs.kv_policy.is_some();
+    if inputs.persist_settings_file && inputs.new_store.is_none() {
+        if let Ok(err_g) = state.settings_load_error.lock() {
+            if let Some(ref load_err) = *err_g {
+                return Err(format!(
+                    "Settings store is locked or corrupt ({load_err}); refusing to overwrite with defaults."
+                ));
+            }
+        }
+    }
     let (
         eff,
         next_store,
@@ -157,7 +198,10 @@ pub(crate) async fn commit_profile_runtime_state(
         let mut next_pol = inputs.kv_policy.unwrap_or_else(|| pol_g.clone());
         let mut next_pref = inputs.kv_prefs.unwrap_or_else(|| pref_g.clone());
         let mut next_set = set_g.clone();
-        let mut next_sec = sec_g.clone();
+        let mut next_sec: HashMap<String, String> = sec_g
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+            .collect();
         let mut next_pam = pam_g.clone();
         let mut next_src = src_g.clone();
 
@@ -188,12 +232,16 @@ pub(crate) async fn commit_profile_runtime_state(
         persist_kv_snapshot(state, &next_set, &next_pref, inputs.db_rows).await?;
     }
     let saved_summary = if inputs.persist_settings_file {
-        Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
+        Some(
+            save_settings_store_async(next_store.clone())
+                .await
+                .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };
     if let Some((dir, map)) = inputs.sync_db_backend {
-        sync_db_backend_file(dir, map)?;
+        sync_db_backend_file_async(dir.to_path_buf(), map.clone()).await?;
     }
 
     {
@@ -224,11 +272,16 @@ pub(crate) async fn commit_profile_runtime_state(
         *pref_g = next_pref;
         *db_g = inputs.db_rows.to_vec();
         *set_g = next_set;
-        *sec_g = next_sec;
+        *sec_g = next_sec
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
         *pam_g = next_pam;
         *src_g = next_src;
         if apply_kill_switch {
             state.kill_switch.set_engaged(pol_g.kill_switch_engaged);
+        } else {
+            pol_g.kill_switch_engaged = state.kill_switch.is_engaged();
         }
     }
     state.invalidate_es_schema_cache();
@@ -292,7 +345,8 @@ pub(crate) async fn rehydrate_state_from_storage_with_cleared_impl(
             if settings_file.is_file() {
                 let keyfile = default_local_keyfile_path();
                 loaded_pair = Some(
-                    load_settings_from_path(settings_file, &keyfile, None)
+                    load_settings_from_path_async(settings_file.to_path_buf(), keyfile, None)
+                        .await
                         .map_err(|e| e.to_string())?,
                 );
             }
@@ -315,7 +369,7 @@ pub(crate) async fn rehydrate_state_from_storage_with_cleared_impl(
         (new_store_opt, enc_opt, target, map)
     };
 
-    let vault_baseline = resolve_vault_baseline(state)?;
+    let vault_baseline = resolve_vault_baseline_async(state).await?;
     let admin_key = state.admin_key_clone();
     let db_rows = load_effective_admin_rows_for_policy(
         &storage.pool,

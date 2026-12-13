@@ -268,6 +268,9 @@ pub async fn run_alert_ai_triage_inner(
     force: Option<bool>,
 ) -> Result<AlertQueueItem, String> {
     let actor = resolve_actor(state)?;
+    if state.kill_switch.is_engaged() {
+        return Err("AI Kill Switch is engaged; alert AI triage is disabled.".into());
+    }
     let (llm_cfg, policy) = triage_context(state)?;
     let updated = ai_run_alert_triage(
         &state.storage,
@@ -317,6 +320,10 @@ pub async fn refine_closeout_note_inner(
     style: String,
     disposition: String,
 ) -> Result<String, String> {
+    let _actor = resolve_actor(state)?;
+    if state.kill_switch.is_engaged() {
+        return Err("AI Kill Switch is engaged; closeout note refinement is disabled.".into());
+    }
     let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
         .await
         .map_err(|e| e.to_string())?
@@ -649,6 +656,7 @@ pub async fn find_similar_alerts_inner(
     state: &AppState,
     alert_id: String,
 ) -> Result<Vec<AlertQueueItem>, String> {
+    let _actor = resolve_actor(state)?;
     queue_repo::find_similar_alerts_in_tenant(&state.storage.pool, alert_id.trim(), 6)
         .await
         .map_err(|e| e.to_string())
@@ -675,8 +683,13 @@ pub async fn fetch_alert_notes_inner(
     let Some(live_notes) = dispatch_fetch_alert_notes(state, &alert).await else {
         return Ok(alert);
     };
+    let latest_notes = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|a| a.notes)
+        .unwrap_or_else(|| alert.notes.clone());
     let mut merged = live_notes;
-    merged.extend(alert.notes.clone());
+    merged.extend(latest_notes);
     let deduped = normalize_and_dedupe_notes(merged);
     let updated = queue_repo::replace_alert_notes(&state.storage.pool, &alert.id, &deduped)
         .await
@@ -711,8 +724,13 @@ pub async fn add_alert_note_inner(
     let (upstream_synced, upstream_message, created_note) =
         dispatch_add_alert_note(state, &alert, &actor, &clean_note).await;
 
+    let latest_notes = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|a| a.notes)
+        .unwrap_or_else(|| alert.notes.clone());
     let mut next_notes = vec![created_note];
-    next_notes.extend(alert.notes.clone());
+    next_notes.extend(latest_notes);
     let deduped = normalize_and_dedupe_notes(next_notes);
 
     // Strictly append note to `notes_json` WITHOUT changing status, disposition, or closed_at!

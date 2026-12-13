@@ -41,26 +41,76 @@ pub fn build_hardened_http_client(
         return Err(SecretError::Http(TLS_VERIFICATION_REQUIRED_MSG.into()));
     }
 
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .connect_timeout(cfg.connect_timeout)
-        .timeout(cfg.request_timeout);
-
-    if let Some(ca_path) = cfg
+    let pem_bytes = if let Some(ca_path) = cfg
         .ca_bundle
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         let path = Path::new(ca_path);
-        let pem_bytes = fs::read(path).map_err(|e| {
+        let bytes = fs::read(path).map_err(|e| {
             SecretError::Http(redact_secrets(&format!(
                 "Failed to read CA bundle '{}': {e}",
                 path.display()
             )))
         })?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem_bytes).map_err(|e| {
+        Some((ca_path.to_string(), bytes))
+    } else {
+        None
+    };
+
+    build_client_with_pem(
+        cfg,
+        pem_bytes.as_ref().map(|(p, b)| (p.as_str(), b.as_slice())),
+    )
+}
+
+/// Async variant of [`build_hardened_http_client`] that reads any configured CA bundle
+/// via `tokio::fs::read` so Tokio worker threads are never blocked on filesystem I/O.
+pub async fn build_hardened_http_client_async(
+    cfg: &HardenedHttpConfig,
+) -> Result<reqwest::Client, SecretError> {
+    if !cfg.verify_ssl {
+        return Err(SecretError::Http(TLS_VERIFICATION_REQUIRED_MSG.into()));
+    }
+
+    let pem_bytes = if let Some(ca_path) = cfg
+        .ca_bundle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let path = Path::new(ca_path);
+        let bytes = tokio::fs::read(path).await.map_err(|e| {
+            SecretError::Http(redact_secrets(&format!(
+                "Failed to read CA bundle '{}': {e}",
+                path.display()
+            )))
+        })?;
+        Some((ca_path.to_string(), bytes))
+    } else {
+        None
+    };
+
+    build_client_with_pem(
+        cfg,
+        pem_bytes.as_ref().map(|(p, b)| (p.as_str(), b.as_slice())),
+    )
+}
+
+fn build_client_with_pem(
+    cfg: &HardenedHttpConfig,
+    ca_pem: Option<(&str, &[u8])>,
+) -> Result<reqwest::Client, SecretError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .connect_timeout(cfg.connect_timeout)
+        .timeout(cfg.request_timeout);
+
+    if let Some((ca_path, pem_bytes)) = ca_pem {
+        let path = Path::new(ca_path);
+        let certs = reqwest::Certificate::from_pem_bundle(pem_bytes).map_err(|e| {
             SecretError::Http(redact_secrets(&format!(
                 "Invalid PEM CA bundle '{}': {e}",
                 path.display()

@@ -32,7 +32,7 @@ use soclens_core::settings_specs::{
     SETTING_CATEGORIES,
 };
 use soclens_core::{BootstrapState, UserCredentialSummary};
-use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path};
+use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path_async};
 use soclens_storage::admin_settings_repo::{
     list_user_credential_summaries, load_effective_admin_rows_for_policy,
 };
@@ -696,8 +696,9 @@ pub async fn import_settings_from_path_inner(
     let actor = resolve_verified_identity(state)?.analyst_id;
     let canonical_path = validate_settings_import_file(state, &path)?;
     let keyfile = default_local_keyfile_path();
-    let (mut imported, summary) =
-        load_settings_from_path(&canonical_path, &keyfile, None).map_err(|e| e.to_string())?;
+    let (mut imported, summary) = load_settings_from_path_async(canonical_path, keyfile, None)
+        .await
+        .map_err(|e| e.to_string())?;
     for prof_map in imported.profiles.values_mut() {
         *prof_map = canonicalize_incoming_updates(prof_map)?;
         prof_map.retain(|k, v| {

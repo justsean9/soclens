@@ -181,6 +181,20 @@ pub async fn execute_promql_labels(
             query_params.push(("start".into(), s.to_string()));
         }
         (None, Some(e)) => {
+            let lookback_mins = optional_u64_arg(args, "lookback_minutes")?
+                .unwrap_or(60)
+                .clamp(1, (MAX_PROM_RANGE_SECS as u64) / 60) as i64;
+            let s = e.saturating_sub(lookback_mins * 60);
+            let span = e.checked_sub(s).ok_or_else(|| {
+                GuardError::QueryBlocked("Prometheus label window overflow.".into())
+            })?;
+            if span <= 0 || span > MAX_PROM_RANGE_SECS {
+                return Err(GuardError::QueryBlocked(
+                    "Prometheus label window must be positive and <= 30 days.".into(),
+                )
+                .into());
+            }
+            query_params.push(("start".into(), s.to_string()));
             query_params.push(("end".into(), e.to_string()));
         }
         (None, None) => {}

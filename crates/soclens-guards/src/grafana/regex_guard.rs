@@ -149,9 +149,19 @@ fn strip_regex_wrappers(raw: &str) -> &str {
     s
 }
 
+const MAX_REGEX_GUARD_DEPTH: usize = 16;
+const MAX_ALTERNATION_BRANCHES: usize = 64;
+
 /// Returns `true` if a regex matcher value is empty, invalid/unsafe to compile,
-/// or matches everything (catch-all wildcard).
+/// exceeds recursion/alternation bounds, or matches everything (catch-all wildcard).
 pub fn is_wildcard_regex(pattern: &str) -> bool {
+    is_wildcard_regex_depth(pattern, 0)
+}
+
+fn is_wildcard_regex_depth(pattern: &str, depth: usize) -> bool {
+    if depth > MAX_REGEX_GUARD_DEPTH {
+        return true;
+    }
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
         return true;
@@ -161,7 +171,14 @@ pub fn is_wildcard_regex(pattern: &str) -> bool {
         return true;
     }
     let branches = split_top_level_alternation(unwrapped);
-    if branches.len() > 1 && branches.iter().any(|br| is_wildcard_regex(br)) {
+    if branches.len() > MAX_ALTERNATION_BRANCHES {
+        return true;
+    }
+    if branches.len() > 1
+        && branches
+            .iter()
+            .any(|br| is_wildcard_regex_depth(br, depth + 1))
+    {
         return true;
     }
     let norm = strip_regex_wrappers(unwrapped);
@@ -195,4 +212,31 @@ pub fn is_wildcard_regex(pattern: &str) -> bool {
         return true;
     };
     re.is_match("") || WILDCARD_PROBE_SENTINELS.iter().all(|s| re.is_match(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_excessive_recursion_depth_and_alternation_branches() {
+        let mut nested = "alpha".to_string();
+        for _ in 0..=MAX_REGEX_GUARD_DEPTH {
+            nested = format!("({nested}|beta)");
+        }
+        assert!(
+            is_wildcard_regex(&nested),
+            "excessive depth must fail closed"
+        );
+
+        let many_branches = (0..=MAX_ALTERNATION_BRANCHES)
+            .map(|i| format!("svc-{i}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            is_wildcard_regex(&many_branches),
+            "excessive alternation branches must fail closed"
+        );
+        assert!(!is_wildcard_regex("svc-1|svc-2"));
+    }
 }

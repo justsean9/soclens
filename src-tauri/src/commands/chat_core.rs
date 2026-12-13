@@ -2,8 +2,8 @@
 
 use crate::commands::queue_v2;
 use crate::commands::rbac::{
-    redacted_audit_log, refresh_active_db_admin_rows, resolve_caller_rbac_role,
-    resolve_verified_identity,
+    redacted_audit_log, refresh_active_db_admin_rows, refresh_and_is_caller_admin,
+    resolve_caller_rbac_role, resolve_verified_identity,
 };
 use crate::hydration::{redact_connector_settings_with_db_rows, summarize_configured_secrets};
 use crate::state::AppState;
@@ -502,12 +502,55 @@ pub async fn update_typing_presence(
 
 #[tauri::command]
 pub async fn stop_ai_run(state: State<'_, AppState>, run_id: String) -> Result<bool, String> {
+    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let is_admin = refresh_and_is_caller_admin(&state).await?;
+    let target = state
+        .kill_switch
+        .list_active_runs()
+        .into_iter()
+        .find(|r| r.run_id == run_id);
+    if let Some(run) = target {
+        let is_owner = run.analyst.trim().eq_ignore_ascii_case(actor.trim());
+        let has_scope = ensure_scope_access(&state, &run.scope_type, &run.scope_id, &actor)
+            .await
+            .is_ok();
+        if !is_admin && !is_owner && !has_scope {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "stop_ai_run",
+                    &run_id,
+                    "denied",
+                    "Unauthorized attempt to cancel active AI run",
+                ),
+            )
+            .await;
+            return Err("Permission denied: cannot stop an AI run outside your scope.".into());
+        }
+    }
     Ok(state.kill_switch.cancel_run(&run_id))
 }
 
 #[tauri::command]
 pub async fn list_active_runs(state: State<'_, AppState>) -> Result<Vec<ActiveRunInfo>, String> {
-    Ok(state.kill_switch.list_active_runs())
+    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let is_admin = refresh_and_is_caller_admin(&state).await?;
+    let runs = state.kill_switch.list_active_runs();
+    if is_admin {
+        return Ok(runs);
+    }
+    let mut visible = Vec::new();
+    for run in runs {
+        if run.analyst.trim().eq_ignore_ascii_case(actor.trim())
+            || ensure_scope_access(&state, &run.scope_type, &run.scope_id, &actor)
+                .await
+                .is_ok()
+        {
+            visible.push(run);
+        }
+    }
+    Ok(visible)
 }
 
 #[tauri::command]

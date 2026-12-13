@@ -1,4 +1,4 @@
-use crate::http::{build_hardened_http_client, HardenedHttpConfig};
+use crate::http::{build_hardened_http_client_async, HardenedHttpConfig};
 use crate::pam_akeyless::fetch_akeyless_secrets;
 use crate::SecretError;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Mutex, OnceLock};
 use url::{Host, Url};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -373,17 +374,56 @@ pub fn parse_delinea_response(json: &serde_json::Value) -> HashMap<String, Strin
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PamClientPoolKey {
+    verify_ssl: bool,
+    ca_bundle: Option<String>,
+    https_proxy: Option<String>,
+}
+
+const MAX_POOLED_PAM_CLIENTS: usize = 16;
+
+fn pam_client_pool() -> &'static Mutex<HashMap<PamClientPoolKey, reqwest::Client>> {
+    static POOL: OnceLock<Mutex<HashMap<PamClientPoolKey, reqwest::Client>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn get_or_build_pam_client(
+    verify_ssl: bool,
+    http_opts: &PamHttpOptions,
+) -> Result<reqwest::Client, SecretError> {
+    let key = PamClientPoolKey {
+        verify_ssl,
+        ca_bundle: http_opts.ca_bundle.clone(),
+        https_proxy: http_opts.https_proxy.clone(),
+    };
+    if let Ok(guard) = pam_client_pool().lock() {
+        if let Some(cached) = guard.get(&key) {
+            return Ok(cached.clone());
+        }
+    }
+    let client = build_hardened_http_client_async(&HardenedHttpConfig {
+        verify_ssl,
+        ca_bundle: http_opts.ca_bundle.clone(),
+        https_proxy: http_opts.https_proxy.clone(),
+        ..Default::default()
+    })
+    .await?;
+    if let Ok(mut guard) = pam_client_pool().lock() {
+        if guard.len() >= MAX_POOLED_PAM_CLIENTS {
+            guard.clear();
+        }
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
 pub async fn fetch_pam_secrets_with_options(
     req: &PamFetchRequest,
     http_opts: &PamHttpOptions,
 ) -> Result<HashMap<String, String>, SecretError> {
     let endpoint = build_pam_endpoint_url(&req.provider, &req.base_url, &req.secret_path)?;
-    let client = build_hardened_http_client(&HardenedHttpConfig {
-        verify_ssl: req.verify_ssl,
-        ca_bundle: http_opts.ca_bundle.clone(),
-        https_proxy: http_opts.https_proxy.clone(),
-        ..Default::default()
-    })?;
+    let client = get_or_build_pam_client(req.verify_ssl, http_opts).await?;
     let token = Zeroizing::new(req.auth_token.clone());
     let scrub = [token.as_str()];
 
@@ -415,4 +455,18 @@ pub async fn fetch_pam_secrets_with_options(
             fetch_akeyless_secrets(&client, &req.base_url, endpoint, &token, &req.secret_path).await
         }
     }
+}
+
+pub async fn fetch_pam_secrets_zeroizing(
+    req: &PamFetchRequest,
+) -> Result<HashMap<String, Zeroizing<String>>, SecretError> {
+    fetch_pam_secrets_with_options_zeroizing(req, &PamHttpOptions::default()).await
+}
+
+pub async fn fetch_pam_secrets_with_options_zeroizing(
+    req: &PamFetchRequest,
+    http_opts: &PamHttpOptions,
+) -> Result<HashMap<String, Zeroizing<String>>, SecretError> {
+    let mut map = fetch_pam_secrets_with_options(req, http_opts).await?;
+    Ok(map.drain().map(|(k, v)| (k, Zeroizing::new(v))).collect())
 }

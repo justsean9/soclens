@@ -55,18 +55,18 @@ async fn setup_notif_state(prefix: &str) -> (TempDirGuard, AppState) {
         let mut secrets = state.secrets.lock().unwrap();
         secrets.insert(
             "slack_webhook_url".into(),
-            format!(
+            zeroize::Zeroizing::new(format!(
                 "https://hooks.slack.example.com/{}/T01/B02/MockWebhookToken12345",
                 "services"
-            ),
+            )),
         );
         secrets.insert(
             "teams_webhook_url".into(),
-            "https://prod-01.westus.logic.example.com:443/workflows/abc123/triggers/manual/paths/invoke?sig=MockTeamsSig1234567890".into(),
+            zeroize::Zeroizing::new("https://prod-01.westus.logic.example.com:443/workflows/abc123/triggers/manual/paths/invoke?sig=MockTeamsSig1234567890".into()),
         );
         secrets.insert(
             "teams_target_soc-ir_webhook_url".into(),
-            "https://prod-02.westus.logic.example.com:443/workflows/def456/triggers/manual/paths/invoke?sig=MockIrSig9876543210".into(),
+            zeroize::Zeroizing::new("https://prod-02.westus.logic.example.com:443/workflows/def456/triggers/manual/paths/invoke?sig=MockIrSig9876543210".into()),
         );
     }
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.notify".into());
@@ -768,10 +768,10 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     // Configured Slack target delivery_mode ("incoming_webhook") pins dispatch even if a bot token also exists.
     st.secrets.lock().unwrap().insert(
         "slack_target_ops-sec_bot_token".into(),
-        format!(
+        zeroize::Zeroizing::new(format!(
             "{}-111111111111-222222222222-modepin01",
             concat!("xox", "b")
-        ),
+        )),
     );
     mock.enqueue(
         RequestMatcher::new(HttpMethod::Post, "hooks.slack.example.com"),
@@ -796,7 +796,7 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     // Configured Teams target delivery_mode ("workflow_webhook") pins dispatch and blocks cross-mode overrides.
     st.secrets.lock().unwrap().insert(
         "teams_target_soc-ir_graph_token".into(),
-        "mock-unused-graph-token-01".into(),
+        zeroize::Zeroizing::new("mock-unused-graph-token-01".into()),
     );
     let pinned_tm_err = send_teams_notification_with_transport(
         &st,
@@ -837,7 +837,7 @@ async fn slack_delivery_mode_defaults_to_webhook_and_supports_bot_alternative() 
     st.secrets
         .lock()
         .unwrap()
-        .insert("slack_bot_token".into(), bot_tok);
+        .insert("slack_bot_token".into(), zeroize::Zeroizing::new(bot_tok));
     st.settings.lock().unwrap().custom_fields.insert(
         "slack_default_escalation_channel_id".into(),
         "C01SOCALERT".into(),

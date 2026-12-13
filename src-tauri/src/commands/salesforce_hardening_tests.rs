@@ -253,11 +253,10 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
         .custom_fields
         .insert("salesforce_auth_mode".into(), "bearer_token".into());
     *state.settings.lock().unwrap() = s_tok;
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("salesforce_access_token".into(), "tok-decl-deny".into());
+    state.secrets.lock().unwrap().insert(
+        "salesforce_access_token".into(),
+        zeroize::Zeroizing::new("tok-decl-deny".into()),
+    );
     let tx = MockJsonTransport::new();
     tx.enqueue(
         RequestMatcher::new(

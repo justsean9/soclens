@@ -272,10 +272,10 @@ pub(crate) async fn dispatch_assign_alert_owner(
                         record_assign_error_audit(state, analyst_id, &item.id, &msg).await;
                         return Err(msg);
                     };
-                    let cand = if !matched.name.trim().is_empty() {
-                        &matched.name
-                    } else {
+                    let cand = if !matched.id.trim().is_empty() {
                         &matched.id
+                    } else {
+                        &matched.name
                     };
                     validate_owner_value(cand)?
                 };
@@ -512,8 +512,14 @@ mod tests {
             s.custom_fields
                 .insert("opencti_base_url".into(), "https://127.0.0.1:1".into());
             let mut sec = state.secrets.lock().unwrap();
-            sec.insert("dfir_iris_api_key".into(), "iris-test-key".into());
-            sec.insert("opencti_api_token".into(), "octi-test-token".into());
+            sec.insert(
+                "dfir_iris_api_key".into(),
+                zeroize::Zeroizing::new("iris-test-key".into()),
+            );
+            sec.insert(
+                "opencti_api_token".into(),
+                zeroize::Zeroizing::new("octi-test-token".into()),
+            );
         }
 
         let iris_item = AlertQueueItem {

@@ -282,12 +282,12 @@ async fn low1_alias_scrub_on_save_settings_replaces_old_alias() {
     .unwrap();
     {
         let sec = state.secrets.lock().unwrap();
-        assert_eq!(sec.get("s1_token").map(String::as_str), Some("v1-s1"));
+        assert_eq!(sec.get("s1_token").map(|s| s.as_str()), Some("v1-s1"));
         assert_eq!(
-            sec.get("rf_llm_api_key").map(String::as_str),
+            sec.get("rf_llm_api_key").map(|s| s.as_str()),
             Some("v1-llm")
         );
-        assert_eq!(sec.get("llm_api_key").map(String::as_str), Some("v1-llm"));
+        assert_eq!(sec.get("llm_api_key").map(|s| s.as_str()), Some("v1-llm"));
     }
 
     // Update using alternate alias names; old aliases must not persist with stale values.
@@ -305,13 +305,13 @@ async fn low1_alias_scrub_on_save_settings_replaces_old_alias() {
     .unwrap();
     {
         let sec = state.secrets.lock().unwrap();
-        assert_eq!(sec.get("s1_token").map(String::as_str), Some("v2-s1"));
+        assert_eq!(sec.get("s1_token").map(|s| s.as_str()), Some("v2-s1"));
         assert!(!sec.contains_key("s1_api_token"));
         assert_eq!(
-            sec.get("rf_llm_api_key").map(String::as_str),
+            sec.get("rf_llm_api_key").map(|s| s.as_str()),
             Some("v2-llm")
         );
-        assert_eq!(sec.get("llm_api_key").map(String::as_str), Some("v2-llm"));
+        assert_eq!(sec.get("llm_api_key").map(|s| s.as_str()), Some("v2-llm"));
     }
 
     let vault_key = state.resolve_vault_master_key_for_write(None).unwrap();
@@ -425,11 +425,10 @@ async fn medium2_pam_url_poison_fail_closed_and_case_insensitive() {
             "https://akeyless-ci.example.test".into(),
         );
     }
-    state1
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("AKEYLESS_TOKEN".into(), "p-ci:tok".into());
+    state1.secrets.lock().unwrap().insert(
+        "AKEYLESS_TOKEN".into(),
+        zeroize::Zeroizing::new("p-ci:tok".into()),
+    );
     state1
         .secret_sources
         .lock()

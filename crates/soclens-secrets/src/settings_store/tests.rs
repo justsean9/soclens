@@ -710,3 +710,44 @@ fn wrap_dek_and_passphrase_envelopes_use_distinct_non_zero_salts_and_nonces_and_
         "corrupt keyfile must never be overwritten"
     );
 }
+
+#[test]
+fn concurrent_get_or_create_local_kek_returns_single_consistent_kek() {
+    let dir = TempDir::new().unwrap();
+    let keyfile = std::sync::Arc::new(dir.path().join(".settings.key"));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let kf = std::sync::Arc::clone(&keyfile);
+        let b = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            super::keystore::get_or_create_local_kek(&kf)
+        }));
+    }
+    let results: Vec<(String, Vec<u8>)> = handles
+        .into_iter()
+        .map(|h| {
+            let (id, kek) = h.join().unwrap().unwrap();
+            (id, kek.to_vec())
+        })
+        .collect();
+    let first = &results[0];
+    for res in &results[1..] {
+        assert_eq!(res, first, "concurrent KEK creation must not overwrite");
+    }
+}
+
+#[test]
+fn load_settings_store_surfaces_load_error_on_corrupt_file() {
+    let dir = TempDir::new().unwrap();
+    let bad_settings = dir.path().join("settings.json");
+    fs::write(&bad_settings, b"{corrupt json").unwrap();
+    let keyfile = dir.path().join(".settings.key");
+    let err = load_settings_from_path(&bad_settings, &keyfile, None).unwrap_err();
+    assert!(err.to_string().contains("Invalid settings JSON"));
+
+    let loaded = LoadedSettingsResult::from_load_result(&bad_settings, Err(err));
+    assert!(loaded.load_error.is_some());
+    assert!(loaded.encryption_summary.starts_with("Locked/Error:"));
+}

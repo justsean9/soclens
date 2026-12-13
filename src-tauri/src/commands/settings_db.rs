@@ -17,8 +17,7 @@ use crate::pam_auto::has_pam_ref_prefix;
 use crate::secret_keys::{scrub_pam_maps_for_locked_rows, scrub_pam_maps_for_saved_keys};
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
-    save_local_preferences, store_db_dsn_in_keyring, validate_postgres_dsn, write_db_backend_kind,
-    AppState,
+    save_local_preferences, validate_postgres_dsn, write_db_backend_kind, AppState,
 };
 use serde::Deserialize;
 use soclens_core::redaction::redact_secrets;
@@ -26,9 +25,10 @@ use soclens_core::settings_specs::{
     validate_verify_ssl_setting_value, TLS_VERIFICATION_REQUIRED_MSG,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
-use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
+use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
 use soclens_secrets::settings_store::{
-    default_local_keyfile_path, save_settings_store, save_settings_to_path, KeystoreFallbackPolicy,
+    default_local_keyfile_path, save_settings_store_async, save_settings_to_path_async,
+    KeystoreFallbackPolicy,
 };
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +43,7 @@ pub async fn apply_kill_switch_state(
     actor: &str,
     origin: &str,
 ) -> Result<bool, String> {
+    let _commit_guard = state.runtime_commit_gate.lock().await;
     state.kill_switch.set_engaged(engaged);
     let policy_json = {
         let mut p = state.policy.lock().map_err(|e| e.to_string())?;
@@ -478,20 +479,25 @@ pub async fn save_settings_inner(
                 {
                     Some(raw) => (Zeroizing::new(raw.to_string()), true),
                     None => (
-                        state.vault_master_key_for_read().ok_or_else(|| {
+                        state.vault_master_key_for_read_async().await.ok_or_else(|| {
                             "Existing vault is locked; provide your master passphrase to update secrets."
                                 .to_string()
                         })?,
                         false,
                     ),
                 };
-                let loaded = load_encrypted_secrets(&vault_path, &cand_pass, "ws_default")
-                    .map_err(|e| {
-                        format!(
-                            "Failed to unlock existing vault: {}",
-                            redact_secrets(&e.to_string())
-                        )
-                    })?;
+                let loaded = load_encrypted_secrets_async(
+                    vault_path.clone(),
+                    cand_pass.clone(),
+                    "ws_default".to_string(),
+                )
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Failed to unlock existing vault: {}",
+                        redact_secrets(&e.to_string())
+                    )
+                })?;
                 let filtered: HashMap<String, String> = loaded
                     .into_iter()
                     .filter_map(|(k, v)| {
@@ -503,9 +509,11 @@ pub async fn save_settings_inner(
                     .collect();
                 (cand_pass, persist, filtered)
             } else {
-                let (cand_pass, persist) = state.peek_vault_master_key_for_new_vault(
-                    vault_passphrase.as_deref().map(String::as_str),
-                )?;
+                let (cand_pass, persist) = state
+                    .peek_vault_master_key_for_new_vault_async(
+                        vault_passphrase.as_deref().map(|s| s.as_str().to_string()),
+                    )
+                    .await?;
                 let guard = state.secrets.lock().map_err(|e| e.to_string())?;
                 let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
                 let initial = guard
@@ -531,7 +539,7 @@ pub async fn save_settings_inner(
                         });
                         !non_vault_src && !supplied_by_db
                     })
-                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .map(|(k, v)| (k.clone(), v.as_str().to_string()))
                     .collect::<HashMap<String, String>>();
                 (cand_pass, persist, initial)
             };
@@ -549,9 +557,17 @@ pub async fn save_settings_inner(
                 updated_keys.push(key.clone());
                 candidate.0.insert(key, val.as_str().to_string());
             }
-            save_encrypted_secrets(&vault_path, &pass, "ws_default", &candidate.0)
-                .map_err(|e| redact_secrets(&e.to_string()))?;
-            state.commit_vault_master_key(&pass, persist_passphrase);
+            save_encrypted_secrets_async(
+                vault_path,
+                pass.clone(),
+                "ws_default".to_string(),
+                candidate.0.clone(),
+            )
+            .await
+            .map_err(|e| redact_secrets(&e.to_string()))?;
+            state
+                .commit_vault_master_key_async(&pass, persist_passphrase)
+                .await;
 
             let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
             let mut pam_guard = state
@@ -584,10 +600,10 @@ pub async fn save_settings_inner(
                         spec_key_match = Some("rf_llm_api_key");
                     }
                     if runtime_keys.is_empty() {
-                        guard.insert(k.clone(), v.clone());
+                        guard.insert(k.clone(), Zeroizing::new(v.clone()));
                     } else {
                         for rk in runtime_keys {
-                            guard.insert(rk.to_string(), v.clone());
+                            guard.insert(rk.to_string(), Zeroizing::new(v.clone()));
                         }
                     }
                     let src_key = spec_key_match.unwrap_or(k.as_str()).to_string();
@@ -602,7 +618,7 @@ pub async fn save_settings_inner(
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         *s = clean_settings.clone();
     }
-    let active_profile_map = {
+    let (stale_removed, next_store, out_map) = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let active = if store.active_profile.trim().is_empty() {
             "default".to_string()
@@ -633,24 +649,29 @@ pub async fn save_settings_inner(
             });
         }
         let out_map = entry.clone();
-        if stale_removed && !state.settings_path.trim().is_empty() {
-            let sp = std::path::Path::new(&state.settings_path);
-            if sp.is_file() {
-                save_settings_to_path(
-                    &store,
-                    sp,
-                    &default_local_keyfile_path(),
-                    KeystoreFallbackPolicy::FailClosed,
-                )
-                .map_err(|e| {
-                    redact_secrets(&format!(
-                        "Failed to remove stale secrets from settings store: {e}"
-                    ))
-                })?;
+        (stale_removed, store.clone(), out_map)
+    };
+    let active_profile_map = out_map;
+    if stale_removed && !state.settings_path.trim().is_empty() {
+        let sp = std::path::PathBuf::from(&state.settings_path);
+        if sp.is_file() {
+            let summary = save_settings_to_path_async(
+                next_store,
+                sp,
+                default_local_keyfile_path(),
+                KeystoreFallbackPolicy::FailClosed,
+            )
+            .await
+            .map_err(|e| {
+                redact_secrets(&format!(
+                    "Failed to remove stale secrets from settings store: {e}"
+                ))
+            })?;
+            if let Ok(mut es) = state.encryption_summary.lock() {
+                *es = summary;
             }
         }
-        out_map
-    };
+    }
     state.invalidate_es_schema_cache();
     if is_admin {
         {
@@ -677,6 +698,10 @@ pub async fn save_settings_inner(
         let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         let mut sec = state.secrets.lock().map_err(|e| e.to_string())?;
+        let mut sec_plain: HashMap<String, String> = sec
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+            .collect();
         let mut pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
         let mut src = state.secret_sources.lock().map_err(|e| e.to_string())?;
         let eff = apply_effective_to_runtime(
@@ -684,11 +709,15 @@ pub async fn save_settings_inner(
             &db_rows,
             &[],
             &mut s,
-            &mut sec,
+            &mut sec_plain,
             &mut src,
             &mut pr,
             &mut pol,
         );
+        *sec = sec_plain
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
         scrub_pam_maps_for_locked_rows(&db_rows, &mut pam, &mut src);
         clean_settings = s.clone();
         (eff, pr.clone())
@@ -971,12 +1000,16 @@ pub async fn configure_database_backend_inner(
     // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
     write_db_backend_kind(&state.workspace_dir, backend_val)?;
     let new_summary = if persist_settings_file {
-        Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
+        Some(
+            save_settings_store_async(next_store.clone())
+                .await
+                .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };
     if let Some(url) = &valid_url {
-        store_db_dsn_in_keyring(url);
+        crate::state::store_db_dsn_in_keyring_async(url.clone()).await;
     }
 
     {

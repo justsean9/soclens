@@ -43,11 +43,10 @@ async fn snow_test_state() -> (TempDirGuard, AppState) {
         s.custom_fields
             .insert("servicenow_enabled".into(), "true".into());
     }
-    state
-        .secrets
-        .lock()
-        .unwrap()
-        .insert("servicenow_password".into(), "mock-snow-pass-01".into());
+    state.secrets.lock().unwrap().insert(
+        "servicenow_password".into(),
+        zeroize::Zeroizing::new("mock-snow-pass-01".into()),
+    );
     (dir, state)
 }
 

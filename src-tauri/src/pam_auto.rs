@@ -165,7 +165,7 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
         }
     };
     let Some(auth_token) = state.secrets.lock().ok().and_then(|sec| {
-        crate::state_persistence::lookup_ci(&sec, pam_saved_secret_key(&provider))
+        crate::state_persistence::lookup_ci_zeroizing(&sec, pam_saved_secret_key(&provider))
             .filter(|s| !has_pam_ref_prefix(s))
             .map(|tok| Zeroizing::new(tok.to_string()))
     }) else {
@@ -181,30 +181,49 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
     }
 
     let mut resolved = HashMap::new();
-    for (secret_path, targets) in grouped {
-        let req = PamFetchRequest {
-            provider: provider.clone(),
-            base_url: base_url.clone(),
-            auth_token: auth_token.as_str().to_string(),
-            secret_path: secret_path.clone(),
-            verify_ssl: true,
-        };
-        match fetch_pam_secrets_with_options(&req, &http_opts).await {
-            Ok(fetched) => {
-                for (setting_key, field_key) in targets {
-                    if let Some(val) = extract_secret_for_ref(
-                        &fetched,
-                        &setting_key,
-                        &secret_path,
-                        field_key.as_deref(),
-                    ) {
-                        resolved.insert(setting_key, val);
+    let entries: Vec<_> = grouped.into_iter().collect();
+    for chunk in entries.chunks(4) {
+        let mut set = tokio::task::JoinSet::new();
+        for (secret_path, targets) in chunk {
+            let req = PamFetchRequest {
+                provider: provider.clone(),
+                base_url: base_url.clone(),
+                auth_token: auth_token.as_str().to_string(),
+                secret_path: secret_path.clone(),
+                verify_ssl: true,
+            };
+            let opts = http_opts.clone();
+            let sp = secret_path.clone();
+            let tgts = targets.clone();
+            set.spawn(async move {
+                let res = fetch_pam_secrets_with_options(&req, &opts).await;
+                (sp, tgts, res)
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok((secret_path, targets, Ok(fetched))) => {
+                    for (setting_key, field_key) in targets {
+                        if let Some(val) = extract_secret_for_ref(
+                            &fetched,
+                            &setting_key,
+                            &secret_path,
+                            field_key.as_deref(),
+                        ) {
+                            resolved.insert(setting_key, val);
+                        }
                     }
                 }
-            }
-            Err(err) => {
-                let scrubbed = scrub_pam_credential_error(&err.to_string(), auth_token.as_str());
-                eprintln!("[soclens] PAM auto-hydration failed for '{secret_path}': {scrubbed}");
+                Ok((secret_path, _, Err(err))) => {
+                    let scrubbed =
+                        scrub_pam_credential_error(&err.to_string(), auth_token.as_str());
+                    eprintln!(
+                        "[soclens] PAM auto-hydration failed for '{secret_path}': {scrubbed}"
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[soclens] PAM auto-hydration task join error: {err}");
+                }
             }
         }
     }
@@ -212,8 +231,14 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
     if resolved.is_empty() {
         0
     } else {
-        state
+        let applied = state
             .apply_pam_secrets_in_memory_scoped(resolved, true)
-            .unwrap_or(0)
+            .unwrap_or(0);
+        if applied > 0 {
+            state
+                .storage
+                .emit_sync("pam_hydrated", "settings", "pam", "default");
+        }
+        applied
     }
 }
