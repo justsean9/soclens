@@ -60,8 +60,14 @@ export function ChatModelPopover({
       : FALLBACK_PROVIDERS;
   const activeProviderInfo = catalog?.providers.find((p) => p.provider === provider);
   const modelOptions = activeProviderInfo?.models ?? [];
-  const hasModelInList = modelOptions.includes(model);
-  const isHealthy = activeProviderInfo ? activeProviderInfo.ok : true;
+  const isDefaultModel = !model || model === "__auto__";
+  const hasModelInList = !isDefaultModel && modelOptions.includes(model);
+  const isHealthy = Boolean(
+    activeProviderInfo &&
+      activeProviderInfo.ok &&
+      !activeProviderInfo.error &&
+      (activeProviderInfo.models.length > 0 || Boolean(catalog?.provider_defaults?.[provider])),
+  );
 
   return (
     <div ref={rootRef} className="relative inline-flex">
@@ -82,7 +88,7 @@ export function ChatModelPopover({
           )}
         />
         <span className="max-w-[180px] truncate">
-          {provider || "openai"} · {model || "default"}
+          {provider || "openai"} · {!isDefaultModel ? model : "default"}
         </span>
         {reasoningEffort && reasoningEffort !== "default" && (
           <span className="rounded bg-card px-1 text-[9.5px] uppercase text-dim">
@@ -100,22 +106,24 @@ export function ChatModelPopover({
         >
           <div className="mb-2.5 flex items-center justify-between">
             <span className="text-xs font-semibold text-bright">Model & Reasoning</span>
-            {activeProviderInfo && (
-              <Badge
-                variant={activeProviderInfo.ok ? "ok" : "destructive"}
-                className="text-[9.5px]"
-              >
-                {activeProviderInfo.ok ? "Ready" : "Unavailable"}
-              </Badge>
-            )}
+            <Badge
+              variant={isHealthy ? "ok" : activeProviderInfo || catalog ? "destructive" : "secondary"}
+              className="text-[9.5px]"
+            >
+              {isHealthy ? "Ready" : activeProviderInfo || catalog ? "Unavailable" : "Unverified"}
+            </Badge>
           </div>
 
           <div className="space-y-2.5 text-xs">
             <div>
-              <label className="mb-1 block text-[10.5px] font-medium text-muted-foreground">
+              <label
+                htmlFor="chat-model-popover-provider"
+                className="mb-1 block text-[10.5px] font-medium text-muted-foreground"
+              >
                 Provider
               </label>
               <select
+                id="chat-model-popover-provider"
                 aria-label="Provider"
                 value={provider}
                 onChange={(e) => onProviderChange(e.target.value)}
@@ -130,31 +138,38 @@ export function ChatModelPopover({
             </div>
 
             <div>
-              <label className="mb-1 block text-[10.5px] font-medium text-muted-foreground">
+              <label
+                htmlFor="chat-model-popover-model"
+                className="mb-1 block text-[10.5px] font-medium text-muted-foreground"
+              >
                 Model
               </label>
               <select
+                id="chat-model-popover-model"
                 aria-label="Model"
-                value={hasModelInList ? model : "__custom__"}
+                value={isDefaultModel ? "__auto__" : hasModelInList ? model : "__custom__"}
                 onChange={(e) => {
-                  if (e.target.value !== "__custom__") {
+                  if (e.target.value === "__auto__") {
+                    onModelChange("");
+                  } else if (e.target.value !== "__custom__") {
                     onModelChange(e.target.value);
                   }
                 }}
                 className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               >
+                <option value="__auto__">Auto / Default</option>
                 {modelOptions.map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
                 ))}
-                {!hasModelInList && (
-                  <option value="__custom__">{model ? `${model} (custom)` : "Custom..."}</option>
+                {!isDefaultModel && !hasModelInList && (
+                  <option value="__custom__">{`${model} (custom)`}</option>
                 )}
               </select>
               <Input
                 aria-label="Custom Model"
-                value={model}
+                value={isDefaultModel ? "" : model}
                 onChange={(e) => onModelChange(e.target.value)}
                 placeholder="Or enter custom model ID..."
                 className="mt-1.5 h-7 font-mono text-[11px]"
@@ -162,10 +177,14 @@ export function ChatModelPopover({
             </div>
 
             <div>
-              <label className="mb-1 block text-[10.5px] font-medium text-muted-foreground">
+              <label
+                htmlFor="chat-model-popover-reasoning"
+                className="mb-1 block text-[10.5px] font-medium text-muted-foreground"
+              >
                 Reasoning Effort
               </label>
               <select
+                id="chat-model-popover-reasoning"
                 aria-label="Reasoning Effort"
                 value={reasoningEffort}
                 onChange={(e) => onReasoningEffortChange(e.target.value)}

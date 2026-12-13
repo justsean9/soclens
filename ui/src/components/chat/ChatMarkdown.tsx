@@ -64,7 +64,15 @@ const VERDICT_TONE_STYLES: Record<VerdictTone, { pill: string; dot: string }> = 
   },
 };
 
-function CopyableCodeChip({ value, inTable }: { value: string; inTable: boolean }) {
+function CopyableCodeChip({
+  value,
+  inTable,
+  unboxed = false,
+}: {
+  value: string;
+  inTable: boolean;
+  unboxed?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -84,12 +92,15 @@ function CopyableCodeChip({ value, inTable }: { value: string; inTable: boolean 
 
   return (
     <span
-      data-code-chip={inTable ? "table" : "inline"}
+      data-code-chip={unboxed ? undefined : inTable ? "table" : "inline"}
+      data-table-code={unboxed ? "unboxed" : undefined}
       className={cn(
-        "group/chip inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-mono transition-colors",
-        inTable
-          ? "bg-accent/45 text-[0.86em] text-cyan-bright hover:bg-accent/75"
-          : "border border-border/60 bg-deep/80 text-[0.88em] text-cyan-bright hover:border-border-strong",
+        "group/chip inline-flex max-w-full items-center gap-1 font-mono transition-colors",
+        unboxed
+          ? "tabular-nums text-[0.9em] text-foreground"
+          : inTable
+            ? "rounded bg-accent/45 px-1.5 py-0.5 text-[0.86em] text-cyan-bright hover:bg-accent/75"
+            : "rounded border border-border/60 bg-deep/80 px-1.5 py-0.5 text-[0.88em] text-cyan-bright hover:border-border-strong",
       )}
     >
       <code className="break-all">{value}</code>
@@ -126,8 +137,11 @@ function renderInlineSegments(
     if (!part) return null;
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
       const value = part.slice(1, -1);
-      if (inTable || isCopyableObservable(value)) {
+      if (isCopyableObservable(value)) {
         return <CopyableCodeChip key={idx} value={value} inTable={inTable} />;
+      }
+      if (inTable) {
+        return <CopyableCodeChip key={idx} value={value} inTable unboxed />;
       }
       return (
         <code
