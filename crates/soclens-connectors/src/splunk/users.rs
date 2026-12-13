@@ -352,8 +352,29 @@ impl SplunkConnector {
         owner: &str,
         https_proxy: Option<&str>,
     ) -> Result<(), ConnectorError> {
+        self.assign_notable_owner_with_ca_and_proxy(
+            event_id,
+            owner,
+            self.ca_bundle.as_deref(),
+            https_proxy,
+        )
+        .await
+    }
+
+    /// Assign a Splunk ES notable event strictly to `owner` with explicit CA bundle & proxy.
+    pub async fn assign_notable_owner_with_ca_and_proxy(
+        &self,
+        event_id: &str,
+        owner: &str,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+    ) -> Result<(), ConnectorError> {
         let clean_owner = validate_splunk_owner(owner)?;
-        self.update_notable_with_http_options(
+        let mut conn = self.clone();
+        if ca_bundle.is_some() {
+            conn.ca_bundle = ca_bundle.map(str::to_string);
+        }
+        conn.update_notable_with_http_options(
             event_id,
             "",
             "",

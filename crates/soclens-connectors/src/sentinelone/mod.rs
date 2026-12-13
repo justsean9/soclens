@@ -18,7 +18,7 @@ use self::client::Res;
 use self::models::join_clean_csv;
 use crate::http_client::validate_and_encode_path_segment;
 use crate::provider::CloseoutWritebackResult;
-use crate::splunk::notes::MAX_ALERT_NOTE_BYTES;
+use crate::splunk::notes::validate_alert_note_text;
 use crate::transport::HttpJsonTransport;
 use crate::ConnectorError;
 use chrono::Utc;
@@ -287,23 +287,7 @@ impl SentinelOneConnector {
     ) -> Res<AlertNote> {
         let tid = threat_id.trim();
         let _ = validate_and_encode_path_segment(tid)?;
-        let raw_text = text.trim();
-        if raw_text.is_empty() {
-            return Err(ConnectorError::GuardBlocked(
-                "SentinelOne note text cannot be empty.".into(),
-            ));
-        }
-        if raw_text.len() > MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "SentinelOne note text exceeds 10,000 byte limit.".into(),
-            ));
-        }
-        let clean_text = self.scrub_text(raw_text);
-        if clean_text.len() > MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "SentinelOne note text exceeds 10,000 byte limit.".into(),
-            ));
-        }
+        let clean_text = self.scrub_text(&validate_alert_note_text(text)?);
         let json = self
             .post_s1_json(
                 "/web/api/v2.1/threats/notes",

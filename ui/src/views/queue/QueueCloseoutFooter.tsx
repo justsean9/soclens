@@ -30,7 +30,7 @@ export interface QueueCloseoutFooterProps {
   customCloseButtons?: CustomCloseButton[];
   onAddCustomCloseButton?: (btn: CustomCloseButton) => void;
   onDeleteCustomCloseButton?: (id: string) => void;
-  onAddNoteOnly?: (note: string) => Promise<void>;
+  onAddNoteOnly?: (note: string) => Promise<boolean | void>;
   onRefineNote: (style: RefineStyle) => Promise<void>;
   onApproveAndClose: (confirmedDestructive: boolean) => Promise<boolean | void>;
   onEscalateToCopilot?: () => void;

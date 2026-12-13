@@ -43,11 +43,11 @@ impl GrafanaQueueWriteback {
         }
     }
 
-    fn scrub(&self, text: &str) -> String {
+    pub(super) fn scrub(&self, text: &str) -> String {
         scrub_with_config(&self.config, text)
     }
 
-    async fn post_json(&self, tx: Tx<'_>, url: String, body: Value) -> Res<Value> {
+    pub(super) async fn post_json(&self, tx: Tx<'_>, url: String, body: Value) -> Res<Value> {
         let mut req = TransportRequest::new(HttpMethod::Post, url)
             .header("Authorization", build_auth_header(&self.config)?)
             .header("Accept", "application/json")

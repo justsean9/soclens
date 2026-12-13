@@ -10,7 +10,8 @@ pub(crate) use crate::commands::queue_v2_ops::{
     dispatch_upstream_writeback, load_custom_providers, resolve_actor,
 };
 use crate::commands::queue_v2_validate::{
-    has_destructive_confirmation, is_destructive_action, validate_custom_provider_config,
+    has_destructive_confirmation, is_destructive_action, validate_alert_note_text,
+    validate_custom_provider_config,
 };
 pub(crate) use crate::commands::queue_v2_validate::{
     resolve_custom_provider_secret, validate_custom_auth_header, validate_custom_poll_url,
@@ -665,6 +666,7 @@ pub async fn fetch_alert_notes_inner(
     state: &AppState,
     alert_id: String,
 ) -> Result<AlertQueueItem, String> {
+    let _ = resolve_actor(state)?;
     let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
         .await
         .map_err(|e| e.to_string())?
@@ -700,17 +702,7 @@ pub async fn add_alert_note_inner(
     note: String,
 ) -> Result<CloseoutActionResult, String> {
     let actor = resolve_actor(state)?;
-    let raw_note = note.trim();
-    if raw_note.is_empty() {
-        return Err("Validation error: note cannot be empty.".into());
-    }
-    if raw_note.len() > 10_000 {
-        return Err("Validation error: note exceeds 10,000 characters.".into());
-    }
-    let clean_note = redact_secrets(raw_note);
-    if clean_note.len() > 10_000 {
-        return Err("Validation error: note exceeds 10,000 characters.".into());
-    }
+    let clean_note = validate_alert_note_text(&note)?;
     let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
         .await
         .map_err(|e| e.to_string())?

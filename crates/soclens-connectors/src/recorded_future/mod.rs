@@ -993,18 +993,7 @@ impl RecordedFutureConnector {
         let (client, base) = self.prepare_client(15, ca_bundle, https_proxy)?;
         let aid = alert_id.trim();
         let encoded = validate_and_encode_path_segment(aid)?;
-        let raw_note = note.trim();
-        if raw_note.is_empty() || raw_note.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "Recorded Future note must be 1..=10,000 bytes.".into(),
-            ));
-        }
-        let clean_note = redact_secrets(raw_note);
-        if clean_note.len() > crate::splunk::notes::MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "Recorded Future note exceeds 10,000 byte limit.".into(),
-            ));
-        }
+        let clean_note = crate::splunk::notes::validate_alert_note_text(note)?;
         let res = if is_playbook {
             client
                 .put(format!("{base}/playbook-alert/common/{encoded}"))

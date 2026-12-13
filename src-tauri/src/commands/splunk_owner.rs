@@ -1,11 +1,10 @@
 use crate::commands::connectors::{
-    build_rf_connector, build_splunk_connector, is_connector_enabled,
-    resolve_connector_http_options,
+    build_splunk_connector, is_connector_enabled, resolve_connector_http_options,
 };
+use crate::commands::platform_owner::{dispatch_assign_alert_owner, resolve_sync_self_owner};
 use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::state::AppState;
 use chrono::Utc;
-use soclens_connectors::recorded_future::is_rf_playbook_alert;
 use soclens_connectors::splunk::validate_splunk_owner;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{AlertQueueItem, AlertSource, SplunkEsUser};
@@ -36,64 +35,11 @@ pub fn is_splunk_es_configured(state: &AppState) -> bool {
     !conn.base_url.trim().is_empty() && conn.has_auth()
 }
 
-fn non_empty_non_unassigned(raw: Option<&str>) -> Option<&str> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
-}
-
-/// Resolve the validated self-owner username for an alert's source platform.
-///
-/// - For `SplunkEs`:
-///   1. `settings.custom_fields["splunk_es_user"]`
-///   2. `settings.custom_fields["splunk_username"]`
-///   3. Fail closed with an actionable configuration error (never returns `"unassigned"` or a bogus local handle).
-/// - For `RecordedFuture`:
-///   1. `settings.custom_fields["rf_user_account"]`
-///   2. Verified analyst identity
-/// - For all other sources:
-///   1. Verified analyst identity (validated non-empty and non-`"unassigned"`).
 pub fn resolve_self_owner_for_alert(
     state: &AppState,
     source: &AlertSource,
 ) -> Result<String, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    match source {
-        AlertSource::SplunkEs => {
-            if let Some(raw) = non_empty_non_unassigned(
-                settings
-                    .custom_fields
-                    .get("splunk_es_user")
-                    .map(String::as_str),
-            ) {
-                return validate_owner_value(raw);
-            }
-            if let Some(raw) = non_empty_non_unassigned(
-                settings
-                    .custom_fields
-                    .get("splunk_username")
-                    .map(String::as_str),
-            ) {
-                return validate_owner_value(raw);
-            }
-            Err(SPLUNK_OWNER_REQUIRED_ERR.to_string())
-        }
-        AlertSource::RecordedFuture => {
-            if let Some(raw) = non_empty_non_unassigned(
-                settings
-                    .custom_fields
-                    .get("rf_user_account")
-                    .map(String::as_str),
-            ) {
-                return validate_owner_value(raw);
-            }
-            let identity = resolve_verified_identity(state)?;
-            validate_owner_value(&identity.analyst_id)
-        }
-        _ => {
-            let identity = resolve_verified_identity(state)?;
-            validate_owner_value(&identity.analyst_id)
-        }
-    }
+    resolve_sync_self_owner(state, source)
 }
 
 /// Resolve the self-owner to assign during alert closeout.
@@ -169,86 +115,9 @@ pub async fn assign_alert_to_self_inner(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Alert '{clean_id}' not found."))?;
 
-    let owner = resolve_self_owner_for_alert(state, &item.source)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
-    let ext_id = item.external_id.trim();
-
-    let mut upstream_synced = false;
-    match &item.source {
-        AlertSource::SplunkEs => {
-            let conn = build_splunk_connector(&settings, &secrets);
-            if is_connector_enabled("splunk", &settings, &secrets)
-                && !conn.base_url.trim().is_empty()
-                && conn.has_auth()
-                && !ext_id.is_empty()
-            {
-                if let Err(err) = conn
-                    .assign_notable_owner_with_http_options(ext_id, &owner, https_proxy.as_deref())
-                    .await
-                {
-                    let msg = format!(
-                        "Splunk ES owner assignment failed for '{}': {}",
-                        owner,
-                        redact_secrets(&err.to_string())
-                    );
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &identity.analyst_id,
-                            "alert_assigned",
-                            &item.id,
-                            "error",
-                            &msg,
-                        ),
-                    )
-                    .await;
-                    return Err(msg);
-                }
-                upstream_synced = true;
-            }
-        }
-        AlertSource::RecordedFuture => {
-            let conn = build_rf_connector(&settings, &secrets);
-            if is_connector_enabled("recorded_future", &settings, &secrets)
-                && !conn.api_token.trim().is_empty()
-                && !ext_id.is_empty()
-            {
-                let is_pb = is_rf_playbook_alert(&item.id, ext_id, &item.raw_json);
-                if let Err(err) = conn
-                    .assign_alert_owner_with_http_options(
-                        ext_id,
-                        is_pb,
-                        &owner,
-                        ca_bundle.as_deref(),
-                        https_proxy.as_deref(),
-                    )
-                    .await
-                {
-                    let msg = format!(
-                        "Recorded Future assignee update failed for '{}': {}",
-                        owner,
-                        redact_secrets(&err.to_string())
-                    );
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &identity.analyst_id,
-                            "alert_assigned",
-                            &item.id,
-                            "error",
-                            &msg,
-                        ),
-                    )
-                    .await;
-                    return Err(msg);
-                }
-                upstream_synced = true;
-            }
-        }
-        _ => {}
-    }
+    let sync_owner = resolve_self_owner_for_alert(state, &item.source)?;
+    let (owner, upstream_synced) =
+        dispatch_assign_alert_owner(state, &item, &sync_owner, &identity.analyst_id).await?;
 
     item.assignee = owner.clone();
     item.updated_at = Utc::now();

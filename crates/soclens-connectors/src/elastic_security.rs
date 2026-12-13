@@ -121,7 +121,7 @@ impl ElasticSecurityConnector {
         }
         Ok(base.into())
     }
-    fn kibana_prefix(&self) -> Res<String> {
+    pub(crate) fn kibana_prefix(&self) -> Res<String> {
         let base = Self::clean_url(&self.config.kibana_url, "Kibana")?;
         let sp = self.config.space_id.trim();
         if sp.is_empty() || sp.eq_ignore_ascii_case("default") {
@@ -147,7 +147,7 @@ impl ElasticSecurityConnector {
         ))
     }
 
-    fn scrub(&self, text: &str) -> String {
+    pub(crate) fn scrub(&self, text: &str) -> String {
         let mut out = redact_secrets(text);
         for s in [&self.config.api_key, &self.config.password] {
             if s.trim().len() >= 4 {
@@ -168,7 +168,7 @@ impl ElasticSecurityConnector {
         }
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         tx: Tx<'_>,
         m: HttpMethod,
@@ -495,6 +495,7 @@ pub fn parse_elastic_signal_hit(hit: &Value, workspace_id: &str, space_id: &str)
         title,
         severity: sev,
         status,
+        assignee: crate::elastic_notes::parse_elastic_assignee(s),
         tenant_id: tenant,
         entities,
         summary,

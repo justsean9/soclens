@@ -17,6 +17,7 @@ pub mod migrations;
 pub mod pg_pubsub;
 pub mod pg_tls;
 pub mod presence_repo;
+mod queue_notes_merge;
 pub mod queue_repo;
 pub mod static_context_repo;
 

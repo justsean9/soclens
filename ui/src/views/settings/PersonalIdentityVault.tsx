@@ -80,11 +80,19 @@ export function ProfileIdentityPanel({
   const esUserLocked = Boolean(esUserItem && isSettingLocked(esUserItem)) && !allowLocked;
   const showSplunkOwner = !enabledIntegrations || enabledIntegrations.has("splunk");
   const showRfUser = !enabledIntegrations || enabledIntegrations.has("recorded_future");
+  const showIrisUser = !enabledIntegrations || enabledIntegrations.has("dfir_iris");
+  const showOpenCtiUser = !enabledIntegrations || enabledIntegrations.has("opencti");
+  const showElasticUser = !enabledIntegrations || enabledIntegrations.has("elastic_security");
+  const showMispUser = !enabledIntegrations || enabledIntegrations.has("misp");
 
   const propAnalystId = preferences.manual_analyst_id ?? draft.soclens_analyst_id ?? "";
   const propDisplayName = settings.custom_fields?.display_name ?? "";
   const propEsOwner = draft.splunk_es_user ?? settings.custom_fields?.splunk_es_user ?? "";
   const propRfUser = settings.custom_fields?.rf_user_account ?? "";
+  const propIrisUser = settings.custom_fields?.dfir_iris_user ?? "";
+  const propOpenCtiUser = settings.custom_fields?.opencti_user ?? "";
+  const propElasticUser = settings.custom_fields?.elastic_user ?? "";
+  const propMispUser = settings.custom_fields?.misp_user ?? "";
   const propTimezone = preferences.timezone || "America/New_York";
 
   const [cleanBaseline, setCleanBaseline] = useState({
@@ -92,6 +100,10 @@ export function ProfileIdentityPanel({
     displayName: propDisplayName,
     esOwner: propEsOwner,
     rfUser: propRfUser,
+    irisUser: propIrisUser,
+    openCtiUser: propOpenCtiUser,
+    elasticUser: propElasticUser,
+    mispUser: propMispUser,
     timezone: propTimezone,
   });
 
@@ -99,6 +111,10 @@ export function ProfileIdentityPanel({
   const [displayName, setDisplayName] = useState(propDisplayName);
   const [esOwner, setEsOwner] = useState(propEsOwner);
   const [rfUser, setRfUser] = useState(propRfUser);
+  const [irisUser, setIrisUser] = useState(propIrisUser);
+  const [openCtiUser, setOpenCtiUser] = useState(propOpenCtiUser);
+  const [elasticUser, setElasticUser] = useState(propElasticUser);
+  const [mispUser, setMispUser] = useState(propMispUser);
   const [timezone, setTimezone] = useState(propTimezone);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -114,19 +130,31 @@ export function ProfileIdentityPanel({
     setDisplayName(propDisplayName);
     setEsOwner(propEsOwner);
     setRfUser(propRfUser);
+    setIrisUser(propIrisUser);
+    setOpenCtiUser(propOpenCtiUser);
+    setElasticUser(propElasticUser);
+    setMispUser(propMispUser);
     setCleanBaseline((prev) => ({
       ...prev,
       displayName: propDisplayName,
       esOwner: propEsOwner,
       rfUser: propRfUser,
+      irisUser: propIrisUser,
+      openCtiUser: propOpenCtiUser,
+      elasticUser: propElasticUser,
+      mispUser: propMispUser,
     }));
-  }, [propDisplayName, propEsOwner, propRfUser]);
+  }, [propDisplayName, propEsOwner, propRfUser, propIrisUser, propOpenCtiUser, propElasticUser, propMispUser]);
 
   const isDirty =
     analystId !== cleanBaseline.analystId ||
     displayName !== cleanBaseline.displayName ||
     esOwner !== cleanBaseline.esOwner ||
     rfUser !== cleanBaseline.rfUser ||
+    irisUser !== cleanBaseline.irisUser ||
+    openCtiUser !== cleanBaseline.openCtiUser ||
+    elasticUser !== cleanBaseline.elasticUser ||
+    mispUser !== cleanBaseline.mispUser ||
     timezone !== cleanBaseline.timezone;
 
   function handleDiscard() {
@@ -134,6 +162,10 @@ export function ProfileIdentityPanel({
     setDisplayName(cleanBaseline.displayName);
     setEsOwner(cleanBaseline.esOwner);
     setRfUser(cleanBaseline.rfUser);
+    setIrisUser(cleanBaseline.irisUser);
+    setOpenCtiUser(cleanBaseline.openCtiUser);
+    setElasticUser(cleanBaseline.elasticUser);
+    setMispUser(cleanBaseline.mispUser);
     setTimezone(cleanBaseline.timezone);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -169,6 +201,10 @@ export function ProfileIdentityPanel({
         ["soclens_analyst_id", analystId.trim()],
         ["display_name", displayName.trim()],
         ["rf_user_account", rfUser.trim()],
+        ["dfir_iris_user", irisUser.trim()],
+        ["opencti_user", openCtiUser.trim()],
+        ["elastic_user", elasticUser.trim()],
+        ["misp_user", mispUser.trim()],
         ["soclens_timezone", cleanTz],
       ];
       if (!esUserLocked) {
@@ -184,6 +220,10 @@ export function ProfileIdentityPanel({
         displayName: displayName.trim(),
         esOwner: esUserLocked ? cleanBaseline.esOwner : esOwner.trim(),
         rfUser: rfUser.trim(),
+        irisUser: irisUser.trim(),
+        openCtiUser: openCtiUser.trim(),
+        elasticUser: elasticUser.trim(),
+        mispUser: mispUser.trim(),
         timezone: cleanTz,
       });
       await onAppliedBootstrap(next, "Profile & identity preferences saved.");
@@ -290,6 +330,74 @@ export function ProfileIdentityPanel({
                 setSuccessMsg(null);
               }}
               placeholder="uhash:... or analyst email"
+            />
+          </div>
+        )}
+
+        {showIrisUser && (
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-bright">
+              DFIR-IRIS Assignee Override
+            </label>
+            <Input
+              className="font-mono text-xs"
+              value={irisUser}
+              onChange={(e) => {
+                setIrisUser(e.target.value);
+                setSuccessMsg(null);
+              }}
+              placeholder="IRIS login, email, or user ID"
+            />
+          </div>
+        )}
+
+        {showOpenCtiUser && (
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-bright">
+              OpenCTI Assignee Override
+            </label>
+            <Input
+              className="font-mono text-xs"
+              value={openCtiUser}
+              onChange={(e) => {
+                setOpenCtiUser(e.target.value);
+                setSuccessMsg(null);
+              }}
+              placeholder="OpenCTI user name, email, or UUID"
+            />
+          </div>
+        )}
+
+        {showElasticUser && (
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-bright">
+              Elastic Security Assignee Override
+            </label>
+            <Input
+              className="font-mono text-xs"
+              value={elasticUser}
+              onChange={(e) => {
+                setElasticUser(e.target.value);
+                setSuccessMsg(null);
+              }}
+              placeholder="Kibana / Elastic username"
+            />
+          </div>
+        )}
+
+        {showMispUser && (
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-bright">
+              MISP Assignee Override
+            </label>
+            <Input
+              className="font-mono text-xs"
+              value={mispUser}
+              onChange={(e) => {
+                setMispUser(e.target.value);
+                setSuccessMsg(null);
+              }}
+              placeholder="MISP user email"
             />
           </div>
         )}

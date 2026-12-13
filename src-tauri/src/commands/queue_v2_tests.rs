@@ -737,6 +737,41 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
             .unwrap_err()
             .contains("10,000")
     );
+    // Reject NUL, disallowed control chars, invisible Unicode, and BiDi overrides.
+    for bad_note in [
+        "bad\0note",
+        "bad\x07note",
+        "bad\u{200B}note",
+        "bad\u{202E}note",
+        "bad\u{E0001}note",
+    ] {
+        assert!(
+            add_alert_note_inner(&state, alert.id.clone(), bad_note.into())
+                .await
+                .is_err(),
+            "expected note validation failure for {bad_note:?}"
+        );
+    }
+
+    // fetch_alert_notes_inner must fail closed when verified analyst identity is missing/empty.
+    {
+        let prev_rbac = {
+            let mut rbac = state.rbac.lock().unwrap();
+            let prev = rbac.clone();
+            rbac.shared_db_mode = true;
+            rbac.db_session_user = None;
+            rbac.os_identity.analyst_id = String::new();
+            prev
+        };
+        let err = fetch_alert_notes_inner(&state, alert.id.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("Permission denied") || err.contains("identity"),
+            "unexpected error: {err}"
+        );
+        *state.rbac.lock().unwrap() = prev_rbac;
+    }
 
     // Add note with secret: redacts secret, appends note, preserves status/disposition/closed_at, audits!
     let secret = ["sk-proj-", "abcdefghijklmnopqrstuvwxyz1234"].concat();

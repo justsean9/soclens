@@ -95,7 +95,8 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let unread_i = i32::from(item.unread);
-    let notes_json = serde_json::to_string(&item.notes)?;
+    let notes_json =
+        crate::queue_notes_merge::merge_existing_notes_json(pool, &item.id, &item.notes).await?;
 
     match pool {
         DbPool::Sqlite(sq) => {
@@ -117,7 +118,7 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                         THEN excluded.disposition
                         ELSE queue_items.disposition
                     END,
-                    assignee=excluded.assignee,
+                    assignee=CASE WHEN excluded.assignee <> '' THEN excluded.assignee ELSE queue_items.assignee END,
                     severity=excluded.severity,
                     tenant_id=excluded.tenant_id,
                     entities_json=excluded.entities_json,
@@ -196,7 +197,7 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                         THEN EXCLUDED.disposition
                         ELSE queue_items.disposition
                     END,
-                    assignee=EXCLUDED.assignee,
+                    assignee=CASE WHEN EXCLUDED.assignee <> '' THEN EXCLUDED.assignee ELSE queue_items.assignee END,
                     severity=EXCLUDED.severity,
                     tenant_id=EXCLUDED.tenant_id,
                     entities_json=EXCLUDED.entities_json,

@@ -107,7 +107,7 @@ impl MispConnector {
         }
     }
 
-    fn base_and_raw_key(&self) -> Result<(String, String), ConnectorError> {
+    pub(crate) fn base_and_raw_key(&self) -> Result<(String, String), ConnectorError> {
         let base = self.config.base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err(ConnectorError::NotConfigured(
@@ -134,7 +134,7 @@ impl MispConnector {
         Ok((base.to_string(), key.to_string()))
     }
 
-    fn scrub(&self, text: &str) -> String {
+    pub(crate) fn scrub(&self, text: &str) -> String {
         let mut out = redact_secrets(text);
         let key = self.config.api_key.trim();
         if key.len() >= 4 {
@@ -154,7 +154,7 @@ impl MispConnector {
         }
     }
 
-    async fn exec_json(
+    pub(crate) async fn exec_json(
         &self,
         tx: &dyn HttpJsonTransport,
         req: TransportRequest,
@@ -434,9 +434,11 @@ pub fn parse_misp_event(ev: &Value, workspace_id: &str) -> AlertQueueItem {
         severity,
         status: "new".into(),
         disposition: "undetermined".into(),
+        assignee: crate::misp_notes::parse_misp_event_assignee(ev),
         tenant_id,
         entities,
         summary,
+        notes: crate::misp_notes::parse_misp_event_notes(ev),
         raw_json: redact_json_value(ev),
         occurred_at,
         updated_at: Utc::now(),

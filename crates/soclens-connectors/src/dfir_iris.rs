@@ -128,10 +128,10 @@ impl DfirIrisConnector {
         Ok((base.into(), format!("Bearer {key}")))
     }
 
-    fn scrub(&self, text: &str) -> String {
+    pub(crate) fn scrub(&self, text: &str) -> String {
         scrub_secret_text(text, &self.config.api_key)
     }
-    async fn send_raw(
+    pub(crate) async fn send_raw(
         &self,
         tx: Tx<'_>,
         m: HttpMethod,
@@ -486,9 +486,11 @@ pub fn parse_iris_alert(row: &Value, workspace_id: &str) -> AlertQueueItem {
         title,
         severity: sev.into(),
         status: status.into(),
+        assignee: crate::dfir_iris_notes::parse_iris_assignee(row),
         tenant_id: tenant,
         entities,
         summary: redact_secrets(&first(row, &["/alert_description", "/description"])),
+        notes: crate::dfir_iris_notes::parse_iris_alert_notes(row),
         raw_json: redact_json_value(row),
         occurred_at: ts,
         source_label: "DFIR-IRIS".into(),

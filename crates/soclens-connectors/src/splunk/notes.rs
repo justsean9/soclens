@@ -12,6 +12,41 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_ALERT_NOTE_BYTES: usize = 10_000;
 
+/// Validate and redact an outbound alert note: enforces 1..=10,000 byte bounds
+/// and rejects NUL, disallowed control chars, invisible Unicode, and BiDi overrides.
+pub fn validate_alert_note_text(raw: &str) -> Result<String, ConnectorError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConnectorError::GuardBlocked(
+            "Note text cannot be empty.".into(),
+        ));
+    }
+    if trimmed.len() > MAX_ALERT_NOTE_BYTES {
+        return Err(ConnectorError::GuardBlocked(
+            "Note text exceeds 10,000 byte limit.".into(),
+        ));
+    }
+    for ch in trimmed.chars() {
+        let cp = ch as u32;
+        let disallowed_ctrl = ch == '\0' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'));
+        let invisible_unicode = matches!(cp, 0x200B..=0x200D | 0x2060 | 0xFEFF | 0xE0000..=0xE007F);
+        let bidi_override = matches!(cp, 0x202A..=0x202E | 0x2066..=0x2069);
+        if disallowed_ctrl || invisible_unicode || bidi_override {
+            return Err(ConnectorError::GuardBlocked(
+                "Note text contains disallowed control, invisible Unicode, or BiDi characters."
+                    .into(),
+            ));
+        }
+    }
+    let clean = redact_secrets(trimmed);
+    if clean.len() > MAX_ALERT_NOTE_BYTES {
+        return Err(ConnectorError::GuardBlocked(
+            "Note text exceeds 10,000 byte limit.".into(),
+        ));
+    }
+    Ok(clean)
+}
+
 pub(crate) fn validate_notable_event_id(event_id: &str) -> Result<&str, ConnectorError> {
     let trimmed = event_id.trim();
     if trimmed.is_empty()
@@ -376,6 +411,29 @@ impl SplunkConnector {
                 }
             }
         }
+        let inc = clean_id.split("@@").next().unwrap_or(clean_id);
+        let mc_kv_query =
+            serde_json::json!({ "$or": [{ "notable_id": clean_id }, { "incident_id": inc }] })
+                .to_string();
+        let mc_kv_url =
+            format!("{base}/servicesNS/nobody/missioncontrol/storage/collections/data/mc_notes");
+        if let Ok(res) = self
+            .apply_auth(client.get(&mc_kv_url))
+            .query(&[
+                ("query", mc_kv_query.as_str()),
+                ("limit", "100"),
+                ("skip", "0"),
+            ])
+            .send()
+            .await
+        {
+            if res.status().is_success() {
+                any_ok = true;
+                if let Ok(Value::Array(rows)) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
+                    collected.extend(rows.iter().filter_map(parse_mc_note_item));
+                }
+            }
+        }
         let ir_query = serde_json::json!({ "rule_id": clean_id }).to_string();
         for app_ns in ["SA-ThreatIntelligence", "DA-ESS-ThreatIntelligence"] {
             let ir_url = format!(
@@ -432,23 +490,7 @@ impl SplunkConnector {
         https_proxy: Option<&str>,
     ) -> Result<AlertNote, ConnectorError> {
         let clean_id = validate_notable_event_id(event_id)?;
-        let raw_content = content.trim();
-        if raw_content.is_empty() {
-            return Err(ConnectorError::GuardBlocked(
-                "Note content cannot be empty.".into(),
-            ));
-        }
-        if raw_content.len() > MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "Note content exceeds 10,000 byte limit.".into(),
-            ));
-        }
-        let clean_content = redact_secrets(raw_content);
-        if clean_content.len() > MAX_ALERT_NOTE_BYTES {
-            return Err(ConnectorError::GuardBlocked(
-                "Note content exceeds 10,000 byte limit.".into(),
-            ));
-        }
+        let clean_content = validate_alert_note_text(content)?;
         let clean_title = title
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -496,12 +538,75 @@ impl SplunkConnector {
                 kind: "note".into(),
             }));
         }
-        let detail = read_bounded_text(mc_res, MAX_ERROR_BODY_BYTES)
+        let mc_detail = read_bounded_text(mc_res, MAX_ERROR_BODY_BYTES)
             .await
             .unwrap_or_default();
+
+        // Fallback 1: MC v2 investigations/bulk_update with investigation_note only (preserves status/disposition/owner).
+        let bulk_url =
+            format!("{base}/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update");
+        let bulk_payload =
+            crate::splunk::build_mc_bulk_update_payload(clean_id, "", "", &clean_content, None);
+        if let Ok(bulk_res) = self
+            .apply_auth(client.post(&bulk_url))
+            .json(&bulk_payload)
+            .send()
+            .await
+        {
+            let bulk_code = bulk_res.status().as_u16();
+            if (200..300).contains(&bulk_code) {
+                let body = read_bounded_text(bulk_res, MAX_PAYLOAD_BYTES).await?;
+                crate::splunk::validate_mc_bulk_update_response(&body)?;
+                return Ok(AlertNote {
+                    id: String::new(),
+                    text: clean_content,
+                    title: clean_title,
+                    author: safe_author,
+                    created_at: Utc::now().to_rfc3339(),
+                    source: "splunk_mc".into(),
+                    kind: "note".into(),
+                });
+            }
+        }
+
+        // Fallback 2: Classic Splunk ES /services/notable_update with ruleUIDs + comment.
+        let classic_url = format!("{base}/services/notable_update");
+        if let Ok(classic_res) = self
+            .apply_auth(client.post(&classic_url))
+            .form(&[
+                ("ruleUIDs", clean_id),
+                ("comment", clean_content.as_str()),
+                ("output_mode", "json"),
+            ])
+            .send()
+            .await
+        {
+            let classic_code = classic_res.status().as_u16();
+            if (200..300).contains(&classic_code) {
+                let body = read_bounded_text(classic_res, MAX_PAYLOAD_BYTES)
+                    .await
+                    .unwrap_or_default();
+                let ok_flag = serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("success").and_then(Value::as_bool))
+                    .unwrap_or(true);
+                if ok_flag {
+                    return Ok(AlertNote {
+                        id: String::new(),
+                        text: clean_content,
+                        title: clean_title,
+                        author: safe_author,
+                        created_at: Utc::now().to_rfc3339(),
+                        source: "splunk_es".into(),
+                        kind: "comment".into(),
+                    });
+                }
+            }
+        }
+
         Err(ConnectorError::Upstream {
             status: mc_code,
-            detail: redact_secrets(&detail),
+            detail: redact_secrets(&mc_detail),
         })
     }
 }

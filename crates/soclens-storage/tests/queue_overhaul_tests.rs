@@ -462,3 +462,94 @@ async fn upsert_preserves_closed_status_and_disposition_on_resync() {
     assert_eq!(after.disposition, "true_positive");
     assert_eq!(after.title, "Updated Title");
 }
+
+#[tokio::test]
+async fn sqlite_upsert_merges_local_and_upstream_notes_and_preserves_assignee() {
+    use soclens_core::AlertNote;
+
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("notes_merge.db");
+    let engine = StorageEngine::connect_sqlite(&db_path).await.unwrap();
+
+    let base_item = AlertQueueItem {
+        id: "wazuh_merge_1".into(),
+        workspace_id: "ws_default".into(),
+        source: AlertSource::Wazuh,
+        external_id: "WZ-1".into(),
+        title: "Wazuh SSH Brute Force".into(),
+        severity: "high".into(),
+        status: "new".into(),
+        disposition: "undetermined".into(),
+        assignee: "analyst-one".into(),
+        occurred_at: Utc::now(),
+        updated_at: Utc::now(),
+        notes: vec![AlertNote {
+            id: "local-1".into(),
+            text: "Local triage note".into(),
+            title: "".into(),
+            author: "analyst-one".into(),
+            created_at: "2026-01-01T10:00:00Z".into(),
+            source: "local_soclens".into(),
+            kind: "local_note".into(),
+        }],
+        ..AlertQueueItem::default()
+    };
+    queue_repo::upsert_queue_item(&engine.pool, &base_item)
+        .await
+        .unwrap();
+
+    // Re-sync with empty assignee and a new upstream note + duplicate of local-1
+    let resynced = AlertQueueItem {
+        assignee: "".into(),
+        notes: vec![
+            AlertNote {
+                id: "upstream-2".into(),
+                text: "Upstream enrichment note".into(),
+                title: "".into(),
+                author: "connector".into(),
+                created_at: "2026-01-01T11:00:00Z".into(),
+                source: "upstream".into(),
+                kind: "comment".into(),
+            },
+            AlertNote {
+                id: "local-1".into(),
+                text: "Local triage note".into(),
+                title: "".into(),
+                author: "analyst-one".into(),
+                created_at: "2026-01-01T10:00:00Z".into(),
+                source: "local_soclens".into(),
+                kind: "local_note".into(),
+            },
+        ],
+        ..base_item.clone()
+    };
+    queue_repo::upsert_queue_item(&engine.pool, &resynced)
+        .await
+        .unwrap();
+
+    let after = queue_repo::get_queue_item(&engine.pool, "wazuh_merge_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.assignee, "analyst-one");
+    assert_eq!(after.notes.len(), 2);
+    assert_eq!(after.notes[0].id, "upstream-2");
+    assert_eq!(after.notes[1].id, "local-1");
+
+    // Re-sync with empty notes and explicit new assignee
+    let resynced_empty_notes = AlertQueueItem {
+        assignee: "analyst-two".into(),
+        notes: vec![],
+        ..base_item
+    };
+    queue_repo::upsert_queue_item(&engine.pool, &resynced_empty_notes)
+        .await
+        .unwrap();
+
+    let after_second = queue_repo::get_queue_item(&engine.pool, "wazuh_merge_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_second.assignee, "analyst-two");
+    assert_eq!(after_second.notes.len(), 2);
+}

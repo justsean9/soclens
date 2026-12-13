@@ -514,15 +514,23 @@ export function QueueCloseoutView(
     else if (style === "shorten") setCloseoutNote((prev) => prev.split("\n").slice(0, 2).join(" ").slice(0, 240));
   }, [selectedAlert, onRefineCloseoutNote, closeoutNote, selectedDisposition]);
 
-  const handleAddNoteOnly = useCallback(async (noteText: string) => {
-    if (!selectedAlert || !selectedProvider || !noteText.trim()) return;
+  const handleAddNoteOnly = useCallback(async (noteText: string): Promise<boolean> => {
+    if (!selectedAlert || !selectedProvider || !noteText.trim()) return false;
     setAddingNote(true);
     try {
       const res = onAddAlertNote
         ? await onAddAlertNote(selectedAlert.id, noteText.trim())
         : await soclensApi.addAlertNote(selectedAlert.id, noteText.trim());
+      if (res && res.upstream_synced === false && /failed/i.test(res.upstream_message)) {
+        showToast(res.upstream_message, true);
+        return false;
+      }
       setCloseoutNote("");
       showToast(res?.upstream_message || `Added note to ${selectedAlert.external_id} in ${selectedProvider.display_name}`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+      return false;
     } finally {
       setAddingNote(false);
     }
@@ -654,7 +662,9 @@ export function QueueCloseoutView(
         e.preventDefault();
         if (closeoutDialogOpen && closeoutDialogMode === "note") {
           if (closeoutNote.trim()) {
-            void handleAddNoteOnly(closeoutNote.trim()).then(() => setCloseoutDialogOpen(false));
+            void handleAddNoteOnly(closeoutNote.trim()).then((ok) => {
+              if (ok) setCloseoutDialogOpen(false);
+            });
           }
         } else {
           void handleApproveAndClose().then((ok) => {
