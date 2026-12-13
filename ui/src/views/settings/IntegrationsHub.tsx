@@ -129,7 +129,7 @@ export function IntegrationsHub({
 
   const filtered = useMemo(() => {
     const q = hubQuery.trim().toLowerCase();
-    return summaries.filter((item) => {
+    const list = summaries.filter((item) => {
       if (statusFilter === "enabled" && !item.enabled) return false;
       if (statusFilter === "attention" && item.status !== "attention") return false;
       if (statusFilter === "disabled" && item.enabled) return false;
@@ -142,6 +142,10 @@ export function IntegrationsHub({
         domainLabel(item.descriptor.domain).toLowerCase().includes(q)
       );
     });
+    if (statusFilter === "all") {
+      return [...list].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+    }
+    return list;
   }, [summaries, statusFilter, domainFilter, hubQuery]);
 
   if (selectedIntegrationId) {
@@ -185,14 +189,7 @@ export function IntegrationsHub({
 
   return (
     <div className="space-y-4" data-testid="integrations-hub">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-bright">Integrations Hub</h3>
-          <p className="text-xs text-muted-foreground">
-            Enable or disable SIEM, EDR, Email, ITSM, Threat Intel, Cloud, and OSINT platforms.
-            Disabled integrations hide their settings and never expose AI tools.
-          </p>
-        </div>
+      <div className="flex items-center justify-end">
         <Button
           type="button"
           variant="outline"
@@ -310,8 +307,10 @@ export function IntegrationsHub({
                       <Badge variant="secondary" className="text-[0.59375rem]">
                         {domainLabel(item.descriptor.domain)}
                       </Badge>
-                      <Badge variant={item.enabled ? "cyan" : "secondary"} className="font-mono text-[0.59375rem]">
-                        {item.toolCount > 0 ? `${item.toolCount} AI tools` : "Sync / Notify"}
+                      <Badge variant={item.enabled ? "cyan" : "secondary"} className="font-mono text-[9.5px]">
+                        {item.toolCount > 0
+                          ? `${item.toolCount} AI tool${item.toolCount === 1 ? "" : "s"}`
+                          : "Sync / Notify"}
                       </Badge>
                     </div>
                   </div>

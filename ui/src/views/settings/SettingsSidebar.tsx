@@ -9,6 +9,7 @@ import {
   KeyRound,
   Lock,
   Palette,
+  ScrollText,
   Search,
   Server,
   Shield,
@@ -44,7 +45,7 @@ export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "personal_vault",
     label: "Credentials & Vault",
-    description: "Personal API token overrides and local vault passphrase.",
+    description: "Your personal API token overrides and local vault passphrase.",
     keywords: "api token key vault passphrase pam credentials secret",
     icon: KeyRound,
   },
@@ -72,16 +73,26 @@ export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "connected_services",
     label: "Connected Services",
-    description: "Active organization integrations and unlocked personal overrides.",
+    description: "Org integration readiness and your unlocked personal overrides.",
     keywords: "org integrations status overrides connected services",
     icon: Server,
   },
   {
     id: "profiles",
     label: "Profiles & Storage",
-    description: "Configuration profiles, vault encryption status, and local resets.",
+    description: "Local config profiles, vault encryption status, and local resets.",
     keywords: "profile encryption import backup danger zone storage reset",
     icon: FolderCog,
+  },
+];
+
+export const LOGS_NAV_ITEMS: readonly SettingsNavItem[] = [
+  {
+    id: "forensic_logs",
+    label: "Forensic Logs",
+    description: "Searchable OCSF audit, AI, UI, and runtime forensic event stream.",
+    keywords: "forensic logs audit ocsf trace run stream expanded",
+    icon: ScrollText,
   },
 ];
 
@@ -89,7 +100,7 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "integrations",
     label: "Integrations Hub",
-    description: "Enable, configure, and test SIEM, EDR, Email, ITSM, and OSINT platforms.",
+    description: "Admin: enable, configure, and test org SIEM, EDR, ITSM, and OSINT.",
     keywords: "connectors siem edr itsm osint splunk salesforce servicenow grafana webhooks",
     icon: Blocks,
   },
@@ -110,14 +121,14 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "database",
     label: "Database & Storage",
-    description: "Switch between local SQLite and shared Team PostgreSQL.",
+    description: "Admin: switch between local SQLite and shared Team PostgreSQL.",
     keywords: "postgres sqlite dsn pool database engine",
     icon: Database,
   },
   {
     id: "secret_manager",
     label: "Secret Manager (PAM)",
-    description: "Connect HashiCorp Vault, 1Password, Bitwarden, Delinea, or Akeyless.",
+    description: "Admin: connect org PAM (Vault, 1Password, Bitwarden, Delinea, Akeyless).",
     keywords: "pam vault hashicorp 1password bitwarden delinea akeyless secret mapping",
     icon: KeyRound,
   },
@@ -180,6 +191,7 @@ export function SettingsSidebar({
     item.id.includes(q);
 
   const visiblePersonal = PERSONAL_NAV_ITEMS.filter(matches);
+  const visibleLogs = LOGS_NAV_ITEMS.filter(matches);
   const visibleAdmin = isAdmin ? ADMIN_NAV_ITEMS.filter(matches) : [];
 
   const renderItem = (item: SettingsNavItem) => {
@@ -265,6 +277,15 @@ export function SettingsSidebar({
           </div>
         )}
 
+        {visibleLogs.length > 0 && (
+          <div className="space-y-0.5 border-t border-border/45 pt-3">
+            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
+              Research &amp; Logs
+            </div>
+            {visibleLogs.map(renderItem)}
+          </div>
+        )}
+
         {isAdmin && visibleAdmin.length > 0 && (
           <div className="space-y-0.5 border-t border-border/45 pt-3">
             <div className="flex items-center gap-1.5 px-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
@@ -275,8 +296,8 @@ export function SettingsSidebar({
           </div>
         )}
 
-        {q && visiblePersonal.length === 0 && visibleAdmin.length === 0 && (
-          <div className="px-2 py-3 text-[0.6875rem] text-dim">
+        {q && visiblePersonal.length === 0 && visibleLogs.length === 0 && visibleAdmin.length === 0 && (
+          <div className="px-2 py-3 text-[11px] text-dim">
             No matching navigation sections.
           </div>
         )}

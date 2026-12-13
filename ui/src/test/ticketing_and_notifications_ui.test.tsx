@@ -203,10 +203,11 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
     const onStatus = vi.fn();
     render(<CasesTicketsPanel onStatus={onStatus} />);
 
-    const item = await screen.findByText("Contoso Suspicious PowerShell");
-    fireEvent.click(item);
-
+    // First returned ServiceNow record is auto-selected on load
     await screen.findByTestId("snow-record-detail");
+    expect(screen.getAllByText("Contoso Suspicious PowerShell").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Sync Metadata")).toBeInTheDocument();
+    expect(screen.getByLabelText("ServiceNow State")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("snow-assign-to-me"));
     await waitFor(() =>
@@ -215,6 +216,10 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
         expect.objectContaining({ sysId: "snow-1", table: "sn_customerservice_case" }),
       ),
     );
+    await waitFor(() => {
+      expect(screen.getByTestId("snow-assign-to-me")).toHaveTextContent("Assigned to You");
+      expect(screen.getByTestId("snow-assign-to-me")).toBeDisabled();
+    });
 
     // Toggle external customer-visible comment + enter text -> submit stays blocked until both confirmations
     fireEvent.click(screen.getByTestId("snow-external-comment-toggle"));

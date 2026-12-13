@@ -32,6 +32,19 @@ interface Props {
   onStopRun?: (runId: string) => void | Promise<void>;
 }
 
+function scoreCommandMatch(value: string, search: string, keywords?: string[]): number {
+  const q = search.trim().toLowerCase();
+  if (!q) return 1;
+  const label = value.toLowerCase();
+  if (label === q) return 1;
+  if (label.startsWith(q)) return 0.95;
+  const words = label.split(/[\s:/()-]+/);
+  if (words.some((w) => w.startsWith(q))) return 0.85;
+  if (label.includes(q)) return 0.7;
+  if (keywords && keywords.some((kw) => kw.toLowerCase().includes(q))) return 0.35;
+  return 0;
+}
+
 export function CommandPaletteModal({
   open,
   isAdmin = false,
@@ -105,7 +118,7 @@ export function CommandPaletteModal({
   }
 
   return (
-    <CommandDialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <CommandDialog open={open} onOpenChange={(next) => !next && onClose()} filter={scoreCommandMatch}>
       <CommandInput
         placeholder="Jump to views, Sigma Studio, OSINT, settings, integrations, or themes..."
         autoFocus
@@ -119,7 +132,8 @@ export function CommandPaletteModal({
               {group.items.map((item) => (
                 <CommandItem
                   key={item.id}
-                  value={`${item.label} ${item.keywords}`}
+                  value={item.label}
+                  keywords={item.keywords.split(/\s+/).filter(Boolean)}
                   onSelect={() => executeCommand(item)}
                 >
                   <span>{item.label}</span>
@@ -132,6 +146,9 @@ export function CommandPaletteModal({
           </Fragment>
         ))}
       </CommandList>
+      <div className="flex items-center justify-between border-t border-border/60 bg-bar/60 px-3 py-1.5 text-[10.5px] text-dim">
+        <span>↑↓ Navigate · ↵ Open · Esc Close</span>
+      </div>
     </CommandDialog>
   );
 }

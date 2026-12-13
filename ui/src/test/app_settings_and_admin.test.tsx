@@ -22,8 +22,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies User Settings Health Strip, AI dropdowns, Database DSN controls, and no stale saveSettings clobber", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
 
     // Integrations Hub: connectors render
     await user.click(await screen.findByTestId("settings-nav-integrations"));
@@ -49,7 +49,7 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
     });
 
     // Change AI Reasoning Effort to trigger StickySaveBar and verify NO save_settings clobber
-    await user.click(screen.getByText("medium").closest("button")!);
+    await user.click(screen.getAllByText("medium")[0].closest("button")!);
     await user.click(await screen.findByRole("option", { name: "high" }));
     mockInvoke.mockClear();
     await user.click(screen.getByRole("button", { name: /Save Changes/i }));
@@ -86,8 +86,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies Admin sections inside Settings, AI Policy { payload } save, and Personas Studio", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
 
     for (const secId of [
       "integrations",
@@ -132,17 +132,19 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies Expanded Logs stream pills, dropdowns, export buttons, and Forensic Inspector", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByText("Expanded Logs")).toBeTruthy());
-    await user.click(screen.getByText("Expanded Logs"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Forensic Logs/i })).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: /Forensic Logs/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /ALL Streams \(2\)/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /All Streams \(2\)/i })).toBeTruthy();
     });
-    expect(screen.getByRole("button", { name: /AI_AUDIT/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /UI_AUDIT/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /APP_RUNTIME/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /API_ERROR/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /HTTP_WIRE/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /AI Audit/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /UI Audit/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Runtime/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /API Errors/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /HTTP Wire/i })).toBeTruthy();
 
     expect(screen.getByLabelText("Level")).toBeTruthy();
     expect(screen.getByLabelText("Event Type")).toBeTruthy();
@@ -151,22 +153,22 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
     expect(screen.getByRole("button", { name: /Export OCSF/i })).toBeTruthy();
 
     expect(screen.getByText(/Forensic Inspector —/i)).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /1\. Overview & Provenance/i })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /2\. Detail & Payload/i })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /3\. Raw JSON/i })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Overview & Provenance/i })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Detail & Payload/i })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Raw JSON/i })).toBeTruthy();
   });
 
   it("verifies Knowledge governance bar, Per-Tenant overview, + Teach modal, and Inspector", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Knowledge (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Knowledge (Alt+5)"));
+    await waitFor(() => expect(screen.getByTitle("Knowledge (Alt+3)")).toBeTruthy());
+    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
     expect(screen.getByText("Unified SOC Knowledge Base")).toBeTruthy();
-    expect(screen.getByText(/Knowledge Inspector —/i)).toBeTruthy();
+    expect(screen.getByText(/^Knowledge Inspector/)).toBeTruthy();
 
     // Open compact Learning Policy drawer to verify Manual-Only Learning & Frozen Prefix
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));
@@ -175,8 +177,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
     expect(within(policyDrawer).getByText(/Frozen Prefix Budget/i)).toBeTruthy();
     await user.click(within(policyDrawer).getByRole("button", { name: /Close drawer/i }));
 
-    // Open + Teach / New Lesson modal & submit
-    await user.click(screen.getByRole("button", { name: /Teach \/ New Lesson/i }));
+    // Open Teach Lesson modal & submit
+    await user.click(screen.getByRole("button", { name: /Teach Lesson/i }));
     const modal = await screen.findByRole("dialog", { name: /Teach SOC Institutional Knowledge/i });
     await user.type(within(modal).getByPlaceholderText(/e\.g\. ACME-CORP/i), "contoso-prod");
     await user.type(

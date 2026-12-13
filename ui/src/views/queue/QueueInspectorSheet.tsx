@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
-  AlertTriangle, ArrowUpRight, BookOpen, Check, Copy, Database, ExternalLink, FileText, Loader2, Maximize2,
+  AlertTriangle, BookOpen, Check, Copy, Database, ExternalLink, FileText, Loader2, Maximize2,
   Minimize2, MoreHorizontal, Sparkles, UserCheck, X,
 } from "lucide-react";
 import { soclensApi } from "../../ipc/client";
@@ -103,17 +103,54 @@ function formatAge(iso: string): string {
   return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
 }
 
+function collectAlertEntityTokens(alert: AlertQueueItem): Set<string> {
+  const tokens = new Set<string>();
+  const addToken = (raw?: string | null) => {
+    const v = raw?.trim().toLowerCase();
+    if (!v) return;
+    tokens.add(v);
+    // Also index short hostname (before first dot) for FQDN hostnames, avoiding IPs/emails.
+    if (!v.includes("@") && !/^\d{1,3}(\.\d{1,3}){3}$/.test(v) && v.includes(".")) {
+      const shortHost = v.split(".")[0];
+      if (shortHost && shortHost.length >= 2) tokens.add(shortHost);
+    }
+  };
+  for (const ent of alert.entities) addToken(ent);
+  const ep = alert.evidence?.endpoint;
+  if (ep) {
+    addToken(ep.hostname);
+    addToken(ep.username);
+    addToken(ep.user);
+  }
+  const net = alert.evidence?.network;
+  if (net) {
+    addToken(net.src_ip);
+    addToken(net.src_host);
+    addToken(net.dest_ip);
+    addToken(net.dest_host);
+    addToken(net.dest_domain);
+  }
+  const em = alert.evidence?.email;
+  if (em) {
+    addToken(em.sender_email);
+    addToken(em.sender_domain);
+    for (const r of em.recipients ?? []) addToken(r);
+  }
+  for (const obs of alert.evidence?.observables ?? []) addToken(obs.value);
+  return tokens;
+}
+
 export function QueueInspectorSheet({
   alert, provider, similarAlerts, dockTab, expanded, triaging, submittingCloseout,
   closeoutNote, selectedActionId, selectedDisposition, selectedStatus, teachKnowledge,
-  safetyConfirmed, noteTextareaRef, copilotOpen, copilotBaseProps, embeddedCopilotProps,
+  safetyConfirmed, noteTextareaRef, copilotBaseProps, embeddedCopilotProps,
   notesLoading, addingNote, customCloseButtons, onAddCustomCloseButton, onDeleteCustomCloseButton,
   onRefreshNotes, onAddNoteOnly,
   onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onSelectActionId,
   onSelectDisposition, onSelectStatus, onToggleTeachKnowledge, onSafetyConfirmedChange,
   onRunAiTriage, onRefineNote, onApproveAndClose,
   onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onPivotToOsint, onSelectSimilarAlert,
-  onAskCopilot, onSwitchCopilotMode, onCloseCopilot, onOpenCopilot, onEscalateOpenCopilot,
+  onAskCopilot, onSwitchCopilotMode, onOpenCopilot, onEscalateOpenCopilot,
   onQueueMutated, enabledIntegrations, configuredSecrets, settings,
   closeoutDialogOpen: controlledDialogOpen, closeoutDialogMode: controlledDialogMode,
   onCloseoutDialogOpenChange, onCloseoutDialogModeChange,
@@ -177,13 +214,16 @@ export function QueueInspectorSheet({
       .listEntitySuggestions({ tenantId: alert.tenant_id || undefined, status: "open", limit: 50 })
       .then((list) => {
         if (cancelled || !Array.isArray(list)) return;
-        const hay = `${alert.title} ${alert.summary} ${alert.entities.join(" ")}`.toLowerCase();
+        const tokens = collectAlertEntityTokens(alert);
         setAlertDrift(
-          list.filter(
-            (sg) =>
-              hay.includes(sg.entity_name.toLowerCase()) ||
-              (sg.observed_value && hay.includes(sg.observed_value.toLowerCase())),
-          ),
+          list.filter((sg) => {
+            const entityName = sg.entity_name.trim().toLowerCase();
+            const observedVal = sg.observed_value?.trim().toLowerCase() || "";
+            return (
+              (entityName.length > 0 && tokens.has(entityName)) ||
+              (observedVal.length > 0 && tokens.has(observedVal))
+            );
+          }),
         );
       })
       .catch(() => {
@@ -192,7 +232,7 @@ export function QueueInspectorSheet({
     return () => {
       cancelled = true;
     };
-  }, [alert.id, alert.tenant_id, alert.title, alert.summary, alert.entities]);
+  }, [alert]);
 
   const handleResolveAlertDrift = async (
     sug: EntityMappingSuggestion,
@@ -329,35 +369,6 @@ export function QueueInspectorSheet({
               <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[0.71875rem]">AI Chat</TabsTrigger>
               <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[0.71875rem]">Raw JSON</TabsTrigger>
             </TabsList>
-
-            <div className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
-
-            <Button
-              type="button"
-              size="xs"
-              variant={dockTab !== "chat" && copilotOpen ? "cyan" : "ghost"}
-              onClick={() => {
-                if (dockTab === "chat") {
-                  onDockTabChange("details");
-                  onOpenCopilot();
-                } else if (copilotOpen) {
-                  onCloseCopilot();
-                } else {
-                  onOpenCopilot();
-                }
-              }}
-              title={
-                dockTab === "chat"
-                  ? "Pop AI Chat out into hovering or docked Copilot (i)"
-                  : copilotOpen
-                    ? "Hide floating/docked AI Copilot (i)"
-                    : "Pop out AI Copilot into floating/docked window (i)"
-              }
-              className="hidden h-7 shrink-0 justify-center px-2 sm:inline-flex"
-            >
-              <ArrowUpRight className="h-3 w-3" />
-              <span>{dockTab === "chat" ? "Pop Out" : copilotOpen ? "AI Active" : "Copilot"}</span>
-            </Button>
           </div>
         </div>
 
@@ -415,14 +426,6 @@ export function QueueInspectorSheet({
                   triaging={triaging}
                   notesLoading={notesLoading}
                   onRefreshNotes={onRefreshNotes}
-                  onOpenAddNote={
-                    onAddNoteOnly
-                      ? () => {
-                          setDialogMode("note");
-                          setDialogOpen(true);
-                        }
-                      : undefined
-                  }
                   evidenceSlot={
                     <SourceEvidenceCard
                       alert={alert}

@@ -689,7 +689,24 @@ export function HuntSidebar({
 
         {filtered.length === 0 && (
           <div className="rounded border border-dashed border-border p-3 text-center text-[0.6875rem] text-dim">
-            {channels.length === 0 ? "No chats yet. Start typing to begin." : "No chats match this filter."}
+            {channels.length === 0 ? (
+              "No chats yet. Start typing to begin."
+            ) : (
+              <div className="flex flex-col items-center gap-2">
+                <span>No chats match this filter.</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    onSearchChange("");
+                    onScopeChange("all");
+                  }}
+                >
+                  Clear Filter
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>

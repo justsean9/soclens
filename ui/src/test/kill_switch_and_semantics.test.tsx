@@ -549,7 +549,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     expect(visibleBadge.className).not.toContain("bg-primary/20");
 
     // Queue SOURCES: chips must NOT use green ok styling and must use compiled Tailwind tokens
-    const splunkSourceChip = screen.getByRole("button", { name: /Splunk ES/i });
+    const splunkSourceChip = screen.getAllByTitle(/Splunk ES/i).find((el) => el.tagName === "BUTTON")!;
     expect(splunkSourceChip.className).not.toContain("text-ok-bright");
     expect(splunkSourceChip.className).not.toContain("bg-ok-bg");
     expect(splunkSourceChip.className).not.toContain("border-ok");
@@ -558,7 +558,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     // Toggling a source switches to subtle accent selection (still never green ok)
     await user.click(splunkSourceChip);
     await waitFor(() => {
-      const s1Chip = screen.getByRole("button", { name: /SentinelOne/i });
+      const s1Chip = screen.getAllByTitle(/SentinelOne/i).find((el) => el.tagName === "BUTTON")!;
       expect(s1Chip.className).toContain("bg-accent-active");
       expect(s1Chip.className).toContain("border-accent-brand");
       expect(s1Chip.className).not.toContain("text-ok-bright");

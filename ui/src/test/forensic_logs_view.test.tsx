@@ -106,7 +106,7 @@ describe("ForensicLogsView component", () => {
       () => new Promise<ForensicAuditLog[]>((resolve) => { resolveFirst = resolve; }),
     );
     const firstView = render(<ForensicLogsView timezone="UTC" />);
-    expect(screen.getByText("Loading forensic audit logs...")).toBeInTheDocument();
+    expect(firstView.container.querySelectorAll(".sl-skeleton").length).toBeGreaterThan(0);
     resolveFirst(SAMPLE_LOGS);
     await waitFor(() => expect(getSelectableRows()).toHaveLength(6));
     firstView.unmount();
@@ -169,8 +169,8 @@ describe("ForensicLogsView component", () => {
     expect(resetBtn).toBeDisabled();
 
     const streamGroup = screen.getByRole("group", { name: "Log streams" });
-    const allBtn = within(streamGroup).getByRole("button", { name: /ALL Streams \(6\)/i });
-    const aiBtn = within(streamGroup).getByRole("button", { name: /AI_AUDIT \(2\)/i });
+    const allBtn = within(streamGroup).getByRole("button", { name: /All Streams \(6\)/i });
+    const aiBtn = within(streamGroup).getByRole("button", { name: /AI Audit \(2\)/i });
     expect(allBtn).toHaveAttribute("aria-pressed", "true");
     expect(aiBtn).toHaveAttribute("aria-pressed", "false");
 
@@ -429,9 +429,9 @@ describe("ForensicInspector component", () => {
     await user.click(screen.getByRole("button", { name: /Filter Run ID/i }));
     expect(onFilterByRunId).toHaveBeenCalledWith("run_alpha_101");
 
-    const overviewTab = screen.getByRole("tab", { name: /1\. Overview & Provenance/i });
-    const payloadTab = screen.getByRole("tab", { name: /2\. Detail & Payload/i });
-    const rawTab = screen.getByRole("tab", { name: /3\. Raw JSON/i });
+    const overviewTab = screen.getByRole("tab", { name: /Overview & Provenance/i });
+    const payloadTab = screen.getByRole("tab", { name: /Detail & Payload/i });
+    const rawTab = screen.getByRole("tab", { name: /Raw JSON/i });
     expect(overviewTab).toHaveAttribute("aria-selected", "true");
 
     await user.click(payloadTab);

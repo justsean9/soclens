@@ -35,9 +35,9 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     expect(screen.queryByRole("button", { name: /Recorded Future/i })).toBeNull();
 
     // Configured / non-zero providers render cleanly
-    expect(screen.getByRole("button", { name: /SPLUNK\s*Splunk ES\s*\(2\)/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /CP-EMAIL\s*Check Point Harmony Email\s*\(1\)/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /KB4\s*KnowBe4 PhishER\s*\(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /SPLUNK\s*\(2\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /CP-EMAIL\s*\(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /KB4\s*\(1\)/i })).toBeInTheDocument();
     expect(screen.getAllByText("ACM-MAI").length).toBeGreaterThan(0);
 
     // AI Verdict & Draft column renders verdict + summary (never assignee)

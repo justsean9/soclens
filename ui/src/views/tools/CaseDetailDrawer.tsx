@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Loader2, Lock, MessageSquare, UserCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lock, MessageSquare, UserCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Checkbox } from "../../components/ui/checkbox";
-import { Input } from "../../components/ui/input";
 import {
   Select,
   SelectContent,
@@ -26,8 +25,22 @@ export interface CaseDetailDrawerProps {
   sfInstanceId?: string;
   sfDetail: SalesforceCaseDetail | null;
   loading: boolean;
+  currentAnalystId?: string;
+  currentAnalystName?: string;
   onUpdated: () => Promise<void> | void;
   onStatus: (msg: string) => void;
+}
+
+const JOURNAL_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+function formatJournalTimestamp(raw: string): string {
+  if (!raw) return "-";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return JOURNAL_DATE_FORMATTER.format(parsed);
 }
 
 export function CaseDetailDrawer({
@@ -37,6 +50,8 @@ export function CaseDetailDrawer({
   sfInstanceId,
   sfDetail,
   loading,
+  currentAnalystId = "",
+  currentAnalystName = "",
   onUpdated,
   onStatus,
 }: CaseDetailDrawerProps) {
@@ -48,6 +63,8 @@ export function CaseDetailDrawer({
   const [confirmMutation, setConfirmMutation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [assignedSnowIds, setAssignedSnowIds] = useState<Set<string>>(() => new Set());
+  const [assignedSfIds, setAssignedSfIds] = useState<Set<string>>(() => new Set());
 
   const activeRecordKey = `${provider}:${snowDetail?.record?.sys_id ?? ""}:${sfDetail?.case?.id ?? ""}`;
   useEffect(() => {
@@ -62,9 +79,30 @@ export function CaseDetailDrawer({
 
   if (loading) {
     return (
-      <Card className="flex h-64 items-center justify-center p-4 text-xs text-muted-foreground">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-        <span>Loading record detail...</span>
+      <Card
+        className="space-y-4 p-4"
+        aria-busy="true"
+        aria-label="Loading record detail"
+        data-testid="case-detail-skeleton"
+      >
+        <div className="flex items-start justify-between gap-2 border-b border-border/50 pb-3">
+          <div className="space-y-2 flex-1">
+            <div className="flex items-center gap-2">
+              <div className="h-4 w-20 animate-pulse rounded bg-muted/60" />
+              <div className="h-4 w-16 animate-pulse rounded bg-muted/60" />
+              <div className="h-4 w-10 animate-pulse rounded bg-muted/60" />
+            </div>
+            <div className="h-4 w-3/4 animate-pulse rounded bg-muted/60" />
+            <div className="h-3 w-1/2 animate-pulse rounded bg-muted/40" />
+          </div>
+          <div className="h-7 w-24 animate-pulse rounded bg-muted/60" />
+        </div>
+        <div className="h-20 w-full animate-pulse rounded bg-muted/40" />
+        <div className="space-y-2">
+          <div className="h-3 w-28 animate-pulse rounded bg-muted/60" />
+          <div className="h-12 w-full animate-pulse rounded bg-muted/40" />
+          <div className="h-12 w-full animate-pulse rounded bg-muted/40" />
+        </div>
       </Card>
     );
   }
@@ -79,12 +117,19 @@ export function CaseDetailDrawer({
       );
     }
 
+    const isSnowAssignedToMe = Boolean(
+      (currentAnalystId && rec.assigned_to?.toLowerCase() === currentAnalystId.toLowerCase()) ||
+        (currentAnalystName && rec.assigned_to?.toLowerCase() === currentAnalystName.toLowerCase()) ||
+        assignedSnowIds.has(rec.sys_id),
+    );
+
     async function handleSnowAssignToMe() {
       if (!rec) return;
       setBusy(true);
       setErr(null);
       try {
         const res = await ticketingApi.servicenowAssignToMe(rec.sys_id, snowTable);
+        setAssignedSnowIds((prev) => new Set(prev).add(rec.sys_id));
         onStatus(res.message || `Assigned ${rec.number} to current analyst.`);
         await onUpdated();
       } catch (e) {
@@ -146,12 +191,12 @@ export function CaseDetailDrawer({
             type="button"
             size="xs"
             variant="outline"
-            disabled={busy}
+            disabled={busy || isSnowAssignedToMe}
             onClick={() => void handleSnowAssignToMe()}
             data-testid="snow-assign-to-me"
           >
             <UserCheck className="mr-1 h-3 w-3 text-ok-bright" />
-            <span>Assign to Me</span>
+            <span>{isSnowAssignedToMe ? "Assigned to You" : "Assign to Me"}</span>
           </Button>
         </div>
 
@@ -175,8 +220,8 @@ export function CaseDetailDrawer({
                     <Badge variant={isCustomer ? "warn" : "meta"} className="text-[0.59375rem]">
                       {isCustomer ? "Customer-Visible Comment" : "Internal Work Note"}
                     </Badge>
-                    <span className="font-mono text-[0.625rem] text-dim">
-                      {j.created_by} · {j.created_on}
+                    <span className="font-mono text-[10px] text-dim">
+                      {j.created_by} · {formatJournalTimestamp(j.created_on)}
                     </span>
                   </div>
                   <p className="whitespace-pre-wrap text-foreground">{j.value}</p>
@@ -188,12 +233,23 @@ export function CaseDetailDrawer({
 
         <div className="space-y-2 border-t border-border/50 pt-2.5">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Input
-              value={statusInput}
-              onChange={(e) => setStatusInput(e.target.value)}
-              placeholder="New State code (e.g. 2 = In Progress, 6 = Resolved)"
-              className="text-xs"
-            />
+            <Select
+              value={statusInput || "__keep__"}
+              onValueChange={(v) => setStatusInput(v === "__keep__" ? "" : v)}
+            >
+              <SelectTrigger aria-label="ServiceNow State" className="text-xs">
+                <SelectValue placeholder="Keep State" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__keep__">Keep State ({rec.state_label || rec.state})</SelectItem>
+                <SelectItem value="1">1 - New</SelectItem>
+                <SelectItem value="2">2 - In Progress</SelectItem>
+                <SelectItem value="3">3 - On Hold</SelectItem>
+                <SelectItem value="6">6 - Resolved</SelectItem>
+                <SelectItem value="7">7 - Closed</SelectItem>
+                <SelectItem value="8">8 - Canceled</SelectItem>
+              </SelectContent>
+            </Select>
             <label className="flex items-center gap-2 text-xs">
               <Checkbox
                 checked={externalVisible}
@@ -267,6 +323,15 @@ export function CaseDetailDrawer({
     );
   }
 
+  const isSfAssignedToMe = Boolean(
+    (currentAnalystId &&
+      (sfCase.owner_name?.toLowerCase() === currentAnalystId.toLowerCase() ||
+        sfCase.owner_id?.toLowerCase() === currentAnalystId.toLowerCase())) ||
+      (currentAnalystName &&
+        sfCase.owner_name?.toLowerCase() === currentAnalystName.toLowerCase()) ||
+      assignedSfIds.has(sfCase.id),
+  );
+
   async function handleSfAssignToMe() {
     if (!sfCase) return;
     setBusy(true);
@@ -278,6 +343,7 @@ export function CaseDetailDrawer({
         assignToMe: true,
         confirmed: true,
       });
+      setAssignedSfIds((prev) => new Set(prev).add(sfCase.id));
       onStatus(`Assigned Case ${sfCase.case_number} to ${res.owner_id}.`);
       await onUpdated();
     } catch (e) {
@@ -355,12 +421,12 @@ export function CaseDetailDrawer({
           type="button"
           size="xs"
           variant="outline"
-          disabled={busy}
+          disabled={busy || isSfAssignedToMe}
           onClick={() => void handleSfAssignToMe()}
           data-testid="sf-assign-to-me"
         >
           <UserCheck className="mr-1 h-3 w-3 text-ok-bright" />
-          <span>Assign to Me</span>
+          <span>{isSfAssignedToMe ? "Assigned to You" : "Assign to Me"}</span>
         </Button>
       </div>
 
@@ -383,8 +449,8 @@ export function CaseDetailDrawer({
                 <Badge variant={c.is_published ? "warn" : "meta"} className="text-[0.59375rem]">
                   {c.is_published ? "Published (External)" : "Internal Only"}
                 </Badge>
-                <span className="font-mono text-[0.625rem] text-dim">
-                  {c.created_by_name} · {c.created_date}
+                <span className="font-mono text-[10px] text-dim">
+                  {c.created_by_name} · {formatJournalTimestamp(c.created_date)}
                 </span>
               </div>
               <p className="whitespace-pre-wrap text-foreground">{c.comment_body}</p>

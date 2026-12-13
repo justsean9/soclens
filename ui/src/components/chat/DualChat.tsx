@@ -38,6 +38,13 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { ComposerCommandMenu, useComposerMenuItems } from "./ComposerCommandMenu";
 import { LearningProposalCardView } from "./LearningProposalCard";
 
+export const DEFAULT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
+  { label: "Triage high-severity alerts", prompt: "Triage high-severity alerts" },
+  { label: "/spl Search failed logins", prompt: "/spl Search failed logins" },
+  { label: "/lookup 198.51.100.42", prompt: "/lookup 198.51.100.42" },
+  { label: "/sigma Draft PowerShell rule", prompt: "/sigma Draft PowerShell rule" },
+];
+
 export interface TimelineProps {
   messages: ChatMessage[];
   liveStates: LiveChatState[];
@@ -53,6 +60,8 @@ export interface TimelineProps {
   testId?: string;
   emptyStateTitle?: string;
   emptyStateHint?: string;
+  starterPrompts?: ReadonlyArray<{ label: string; prompt: string }>;
+  onStarterPrompt?: (prompt: string) => void;
   onFindingClick?: (finding: string) => void;
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
   onUseMessageAsCloseout?: (content: string, mode: "replace" | "append") => void;
@@ -368,6 +377,8 @@ export function ChatTimeline({
   testId,
   emptyStateTitle = "Ready to hunt",
   emptyStateHint = "Type / for SOC skills · @ to call a persona · Drag a chat to split",
+  starterPrompts = DEFAULT_STARTER_PROMPTS,
+  onStarterPrompt,
   onFindingClick,
   onLearningProposalResolved,
   onUseMessageAsCloseout,
@@ -430,15 +441,34 @@ export function ChatTimeline({
             "flex flex-col break-words",
             compact ? "gap-3" : "gap-5",
             centered && "mx-auto w-full max-w-4xl",
+            messages.length === 0 && streams.length === 0 && "min-h-full",
           )}
         >
           {messages.length === 0 && streams.length === 0 && (
-            <div className="flex flex-col items-center justify-center py-14 text-center">
+            <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
               <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-border-strong/70 bg-card/80 text-accent-bright shadow-sm">
                 <Shield className="h-5 w-5" />
               </div>
               <h3 className="text-sm font-semibold text-bright">{emptyStateTitle}</h3>
               <p className="mt-1 max-w-md text-xs text-muted-foreground">{emptyStateHint}</p>
+              {onStarterPrompt && starterPrompts.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="Starter Prompts"
+                  className="mt-4 flex max-w-xl flex-wrap items-center justify-center gap-1.5"
+                >
+                  {starterPrompts.map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => onStarterPrompt(chip.prompt)}
+                      className="rounded-full border border-border-strong/80 bg-card/85 px-3 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-accent-brand hover:bg-accent hover:text-bright"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

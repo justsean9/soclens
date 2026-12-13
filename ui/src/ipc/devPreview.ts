@@ -171,7 +171,7 @@ function installDevPreviewIpc(): void {
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
       pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: { splunk_enabled: "true", sentinelone_enabled: "true", recorded_future_enabled: "true", osint_enabled: "true" },
     },
-    active_runs: activeRuns, configured_secrets: [], secret_sources: {}, db_controlled_count: 0, discovered_tenants: discoveredTenants, enabled_integrations: ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
+    active_runs: activeRuns, configured_secrets: ["splunk_token", "rf_api_key"], secret_sources: { splunk_token: "vault", rf_api_key: "vault" }, db_controlled_count: 0, discovered_tenants: discoveredTenants, enabled_integrations: ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
   };
   const recomputeEnabledIntegrations = () => {
     const cf = bootstrap.settings.custom_fields ?? {};

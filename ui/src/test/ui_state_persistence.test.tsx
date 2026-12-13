@@ -270,13 +270,12 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.click(screen.getByRole("button", { name: "Toggle Chat Sidebar" }));
     expect(screen.getByTestId("hunt-sidebar")).toHaveAttribute("aria-hidden", "true");
 
-    // Swap through Queue, Settings, Logs, Knowledge, Tools and back to AI Threat Hunt
+    // Swap through Queue, Knowledge, Tools, Settings and back to AI Threat Hunt
     for (const title of [
       "Queue & Closeout (Alt+2)",
-      "Settings (Alt+3)",
-      "Expanded Logs (Alt+4)",
-      "Knowledge (Alt+5)",
-      "Tools (Alt+6)",
+      "Knowledge (Alt+3)",
+      "Tools (Alt+4)",
+      "Settings (Alt+5)",
       "AI Threat Hunt (Alt+1)",
     ]) {
       await user.click(screen.getByTitle(title));
@@ -313,7 +312,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
 
       await waitFor(() => expect(screen.getByTestId("tile-empty-slot")).toHaveAttribute("data-grid-slot", "0"));
 
-      await user.click(screen.getByTitle("Tools (Alt+6)"));
+      await user.click(screen.getByTitle("Tools (Alt+4)"));
       await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
 
       await waitFor(() => {
@@ -356,7 +355,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     });
 
     // Swap away and back -> still has both tiles
-    await user.click(screen.getByTitle("Expanded Logs (Alt+4)"));
+    await user.click(screen.getByTitle("Tools (Alt+4)"));
     await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
     await waitFor(() => {
       const panes = screen.getAllByTestId("chat-tile-pane");
@@ -376,7 +375,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.click(within(screen.getAllByTestId("chat-tile-pane")[0]).getByRole("button", { name: /Maximize/i }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
 
     const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
@@ -440,49 +439,53 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
     // Settings: pick AI Policy (admin), swap away and back via plain tab click
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await waitFor(() => expect(screen.getByTestId("settings-nav-ai_policy")).toBeTruthy());
     await user.click(screen.getByTestId("settings-nav-ai_policy"));
-    await user.click(screen.getByTitle("Tools (Alt+6)"));
+    await user.click(screen.getByTitle("Tools (Alt+4)"));
 
     // Tools: switch to IOC & OSINT Lookup and type indicator
     await user.click(screen.getByTestId("tools-tab-osint"));
     const iocInput = screen.getByLabelText("IOC indicator") as HTMLInputElement;
     await user.type(iocInput, "203.0.113.88");
 
-    // Logs: toggle density or live stream and type search
-    await user.click(screen.getByTitle("Expanded Logs (Alt+4)"));
-    const logSearch = await screen.findByPlaceholderText(/Search/i) as HTMLInputElement;
-    await user.type(logSearch, "splunk_search");
-
     // Knowledge: switch to Entity Map tab
-    await user.click(screen.getByTitle("Knowledge (Alt+5)"));
+    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
     await user.click(await screen.findByRole("tab", { name: /Entity Map/i }));
 
     // Return to Settings -> still on AI Policy
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await waitFor(() => {
       expect(screen.getByTestId("settings-nav-ai_policy")).toHaveAttribute("aria-current", "page");
     });
 
+    // Logs (inside Settings -> Forensic Logs): type search
+    await user.click(screen.getByTestId("settings-nav-forensic_logs"));
+    const logSearch = await screen.findByLabelText("Search forensic logs") as HTMLInputElement;
+    await user.type(logSearch, "splunk_search");
+
     // Return to Tools -> still on OSINT with indicator
-    await user.click(screen.getByTitle("Tools (Alt+6)"));
+    await user.click(screen.getByTitle("Tools (Alt+4)"));
     expect((screen.getByLabelText("IOC indicator") as HTMLInputElement).value).toBe("203.0.113.88");
 
-    // Return to Logs -> search preserved
-    await user.click(screen.getByTitle("Expanded Logs (Alt+4)"));
-    expect((await screen.findByPlaceholderText(/Search/i) as HTMLInputElement).value).toBe("splunk_search");
+    // Return to Settings -> Forensic Logs -> search preserved
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    expect((await screen.findByLabelText("Search forensic logs") as HTMLInputElement).value).toBe("splunk_search");
 
     // Return to Knowledge -> Entity Map tab preserved
-    await user.click(screen.getByTitle("Knowledge (Alt+5)"));
+    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
     expect(await screen.findByRole("tab", { name: /Entity Map/i })).toHaveAttribute("aria-selected", "true");
+
+    // Reset settings section to ai_policy before testing non-admin RBAC fallback
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await user.click(screen.getByTestId("settings-nav-ai_policy"));
 
     // Non-admin RBAC fail-closed: persisted admin section ("ai_policy") falls back to "profile" when is_admin=false
     unmount();
     resetWorkspaceUiStateStore({ keepDurable: true });
     isAdmin = false;
     render(<App />);
-    await user.click(await screen.findByTitle("Settings (Alt+3)"));
+    await user.click(await screen.findByTitle("Settings (Alt+5)"));
     await waitFor(() => {
       expect(screen.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page");
     });

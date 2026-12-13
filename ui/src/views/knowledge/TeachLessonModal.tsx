@@ -118,66 +118,88 @@ export function TeachLessonModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-2.5 text-xs">
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <label className="font-semibold text-muted-foreground">Tenant Scope</label>
-              <select
-                aria-label="Lesson Tenant Scope"
-                value={scope}
-                onChange={(e) => setScope(e.target.value as "tenant" | "global")}
-                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
-              >
-                <option value="tenant">Specific Tenant / Customer</option>
-                <option value="global">Global / Cross-Tenant Shared</option>
-              </select>
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSubmit();
+          }}
+        >
+          <div className="space-y-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label htmlFor="teach-lesson-scope" className="font-semibold text-muted-foreground">
+                  Tenant Scope
+                </label>
+                <select
+                  id="teach-lesson-scope"
+                  aria-label="Lesson Tenant Scope"
+                  value={scope}
+                  onChange={(e) => setScope(e.target.value as "tenant" | "global")}
+                  className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+                >
+                  <option value="tenant">Specific Tenant / Customer</option>
+                  <option value="global">Global / Cross-Tenant Shared</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="teach-lesson-tenant-id" className="font-semibold text-muted-foreground">
+                  {scope === "global" ? "Scope Binding" : "Tenant / Site ID"}
+                </label>
+                <Input
+                  id="teach-lesson-tenant-id"
+                  list="kb-discovered-tenants"
+                  disabled={scope === "global"}
+                  value={scope === "global" ? "global" : tenantId}
+                  onChange={(e) => setTenantId(e.target.value)}
+                  placeholder="e.g. ACME-CORP, purple-team-lab"
+                />
+                <datalist id="kb-discovered-tenants">
+                  {discoveredTenants.map((dt) => (
+                    <option key={dt.tenant_id} value={dt.tenant_id} />
+                  ))}
+                </datalist>
+              </div>
             </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-muted-foreground">
-                {scope === "global" ? "Scope Binding" : "Tenant / Site ID"}
-              </label>
-              <Input
-                list="kb-discovered-tenants"
-                disabled={scope === "global"}
-                value={scope === "global" ? "global" : tenantId}
-                onChange={(e) => setTenantId(e.target.value)}
-                placeholder="e.g. ACME-CORP, purple-team-lab"
-              />
-              <datalist id="kb-discovered-tenants">
-                {discoveredTenants.map((dt) => (
-                  <option key={dt.tenant_id} value={dt.tenant_id} />
-                ))}
-              </datalist>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <div className="space-y-1">
-              <label className="font-semibold text-muted-foreground">Tenant Field</label>
-              <Input
-                value={tenantField}
-                onChange={(e) => setTenantField(e.target.value)}
-                placeholder="tenant"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label htmlFor="teach-lesson-tenant-field" className="font-semibold text-muted-foreground">
+                  Tenant Field
+                </label>
+                <Input
+                  id="teach-lesson-tenant-field"
+                  value={tenantField}
+                  onChange={(e) => setTenantField(e.target.value)}
+                  placeholder="tenant"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="teach-lesson-category" className="font-semibold text-muted-foreground">
+                  Category
+                </label>
+                <select
+                  id="teach-lesson-category"
+                  aria-label="Lesson Category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
+                >
+                  {KNOWLEDGE_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {formatCategoryLabel(c)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+
             <div className="space-y-1">
-              <label className="font-semibold text-muted-foreground">Category</label>
+              <label htmlFor="teach-lesson-status" className="font-semibold text-muted-foreground">
+                Initial Status
+              </label>
               <select
-                aria-label="Lesson Category"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="h-8 w-full rounded-md border border-input bg-deep px-2 text-xs text-foreground"
-              >
-                {KNOWLEDGE_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {formatCategoryLabel(c)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-muted-foreground">Initial Status</label>
-              <select
+                id="teach-lesson-status"
                 aria-label="Lesson Initial Status"
                 value={isAdmin ? status : "pending"}
                 disabled={!isAdmin}
@@ -188,58 +210,69 @@ export function TeachLessonModal({
                 {isAdmin && <option value="approved">Approved (Active)</option>}
               </select>
             </div>
-          </div>
 
-          <div className="space-y-1">
-            <label className="font-semibold text-muted-foreground">Lesson Title</label>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Approved Qualys Scanner Baseline 10.10.0.50"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="font-semibold text-muted-foreground">Tags (comma-separated)</label>
-            <Input
-              value={tagsRaw}
-              onChange={(e) => setTagsRaw(e.target.value)}
-              placeholder="splunk_es, false-positive, scanner"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="font-semibold text-muted-foreground">Factual Lesson</label>
-            <Textarea
-              rows={4}
-              value={lesson}
-              onChange={(e) => setLesson(e.target.value)}
-              placeholder="Describe exact host/IP/account/index behavior without speculative recommendations..."
-            />
-          </div>
-          {guard.hasSecret && (
-            <div
-              role="alert"
-              className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright"
-            >
-              Potential secret/token detected — redact sensitive credentials before saving.
+            <div className="space-y-1">
+              <label htmlFor="teach-lesson-title" className="font-semibold text-muted-foreground">
+                Lesson Title <span className="text-destructive-bright" aria-hidden="true">*</span>
+              </label>
+              <Input
+                id="teach-lesson-title"
+                aria-required="true"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Approved Qualys Scanner Baseline 10.10.0.50"
+              />
             </div>
-          )}
-        </div>
 
-        <DialogFooter>
-          <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="ok"
-            size="sm"
-            disabled={saving || guard.hasSecret}
-            onClick={() => void handleSubmit()}
-          >
-            {saving ? "Saving..." : "Save Knowledge Lesson"}
-          </Button>
-        </DialogFooter>
+            <div className="space-y-1">
+              <label htmlFor="teach-lesson-tags" className="font-semibold text-muted-foreground">
+                Tags (comma-separated)
+              </label>
+              <Input
+                id="teach-lesson-tags"
+                value={tagsRaw}
+                onChange={(e) => setTagsRaw(e.target.value)}
+                placeholder="splunk_es, false-positive, scanner"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="teach-lesson-body" className="font-semibold text-muted-foreground">
+                Factual Lesson <span className="text-destructive-bright" aria-hidden="true">*</span>
+              </label>
+              <Textarea
+                id="teach-lesson-body"
+                aria-required="true"
+                rows={4}
+                value={lesson}
+                onChange={(e) => setLesson(e.target.value)}
+                placeholder="Describe exact host/IP/account/index behavior without speculative recommendations..."
+              />
+            </div>
+            {guard.hasSecret && (
+              <div
+                role="alert"
+                className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright"
+              >
+                Potential secret/token detected — redact sensitive credentials before saving.
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={saving || guard.hasSecret}
+            >
+              {saving ? "Saving..." : "Save Knowledge Lesson"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

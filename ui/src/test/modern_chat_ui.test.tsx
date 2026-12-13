@@ -579,7 +579,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     });
 
     // Settings -> Appearance Zoom / Text Size
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByRole("button", { name: /Appearance/i }));
     await user.click(await screen.findByRole("button", { name: "125%" }));
     await waitFor(() => {

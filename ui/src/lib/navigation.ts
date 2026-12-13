@@ -9,7 +9,8 @@ export type PersonalSettingsSectionId =
   | "notifications"
   | "workflow"
   | "connected_services"
-  | "profiles";
+  | "profiles"
+  | "forensic_logs";
 
 export type AdminSettingsSectionId =
   | "integrations"
@@ -40,6 +41,7 @@ export const PERSONAL_SECTION_IDS = new Set<string>([
   "workflow",
   "connected_services",
   "profiles",
+  "forensic_logs",
 ]);
 
 export const ADMIN_SECTION_IDS = new Set<string>([
@@ -70,28 +72,46 @@ export function resolveNavigationForRole(
   target: NavigationTarget,
   isAdmin: boolean,
 ): NavigationTarget {
+  const normalizedTarget: NavigationTarget =
+    target.view === "logs"
+      ? { ...target, view: "settings", settingsSection: "forensic_logs" }
+      : target;
   if (isAdmin) {
-    return target;
+    return normalizedTarget;
   }
   if (
-    target.view === "settings" &&
-    (isAdminSettingsSection(target.settingsSection) || Boolean(target.integrationId))
+    normalizedTarget.view === "settings" &&
+    (isAdminSettingsSection(normalizedTarget.settingsSection) || Boolean(normalizedTarget.integrationId))
   ) {
     return {
       view: "settings",
-      settingsSection: target.integrationId ? "connected_services" : "profile",
+      settingsSection: normalizedTarget.integrationId ? "connected_services" : "profile",
     };
   }
-  return target;
+  return normalizedTarget;
 }
+
+export interface ViewMetaItem {
+  id: Exclude<ViewId, "logs">;
+  label: string;
+  shortcut: string;
+  shortcutKey: string;
+}
+
+export const VIEW_META: readonly ViewMetaItem[] = [
+  { id: "free-chat", label: "AI Threat Hunt", shortcut: "Alt+1", shortcutKey: "1" },
+  { id: "queue-chat", label: "Queue & Closeout", shortcut: "Alt+2", shortcutKey: "2" },
+  { id: "knowledge", label: "Knowledge", shortcut: "Alt+3", shortcutKey: "3" },
+  { id: "tools", label: "Tools", shortcut: "Alt+4", shortcutKey: "4" },
+  { id: "settings", label: "Settings", shortcut: "Alt+5", shortcutKey: "5" },
+];
 
 export const VIEW_SHORTCUT_KEYS: Record<string, ViewId> = {
   "1": "free-chat",
   "2": "queue-chat",
-  "3": "settings",
-  "4": "logs",
-  "5": "knowledge",
-  "6": "tools",
+  "3": "knowledge",
+  "4": "tools",
+  "5": "settings",
 };
 
 export const VIEW_TITLES: Record<ViewId, string> = {

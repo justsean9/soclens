@@ -160,6 +160,11 @@ export interface MitreHeatmapSummary {
   activeGapCount: number;
 }
 
+function extractMitreTechniqueIds(text: string): string[] {
+  const matches = text.match(/(?:attack\.)?(T\d{4}(?:\.\d{3})?)/gi) ?? [];
+  return Array.from(new Set(matches.map((t) => t.replace(/^attack\./i, "").toUpperCase())));
+}
+
 export function buildMitreHeatmap(
   queueItems: AlertQueueItem[],
   sigmaLibrary: SigmaLibraryEntry[],
@@ -178,12 +183,28 @@ export function buildMitreHeatmap(
   }
 
   for (const alert of queueItems) {
-    const hay = `${alert.title} ${alert.summary} ${JSON.stringify(alert.raw_json ?? {})}`;
-    const found = Array.from(new Set((hay.match(/\bT\d{4}(?:\.\d{3})?\b/gi) ?? []).map((t) => t.toUpperCase())));
+    const ext = alert as AlertQueueItem & {
+      mitre_techniques?: string[];
+      tags?: string[];
+    };
+    const hay = [
+      ...(ext.mitre_techniques ?? []),
+      ...(alert.evidence?.network?.mitre_techniques ?? []),
+      ...(ext.tags ?? []),
+      alert.title,
+      alert.summary,
+      ...(alert.entities ?? []),
+      JSON.stringify(alert.raw_json ?? {}),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const found = extractMitreTechniqueIds(hay);
+    const matchedCellIds = new Set<string>();
     for (const tid of found) {
       const parent = tid.split(".")[0];
       const cell = cellsById[tid] ?? cellsById[parent];
-      if (cell) {
+      if (cell && !matchedCellIds.has(cell.technique.id)) {
+        matchedCellIds.add(cell.technique.id);
         cell.alertHits.push(alert);
         if (!cell.peakSeverity || alert.severity.toLowerCase() === "critical") {
           cell.peakSeverity = alert.severity.toLowerCase();
@@ -194,13 +215,13 @@ export function buildMitreHeatmap(
 
   for (const rule of sigmaLibrary) {
     const hay = `${rule.title} ${(rule.mitre_tags ?? []).join(" ")} ${rule.yaml}`;
-    const found = Array.from(
-      new Set((hay.match(/(?:attack\.)?(T\d{4}(?:\.\d{3})?)/gi) ?? []).map((t) => t.replace(/^attack\./i, "").toUpperCase())),
-    );
+    const found = extractMitreTechniqueIds(hay);
+    const matchedCellIds = new Set<string>();
     for (const tid of found) {
       const parent = tid.split(".")[0];
       const cell = cellsById[tid] ?? cellsById[parent];
-      if (cell) {
+      if (cell && !matchedCellIds.has(cell.technique.id)) {
+        matchedCellIds.add(cell.technique.id);
         cell.sigmaRules.push(rule);
       }
     }

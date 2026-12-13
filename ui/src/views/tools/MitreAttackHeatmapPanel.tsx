@@ -35,6 +35,7 @@ export function MitreAttackHeatmapPanel({
   const [query, setQuery] = useState(() => getEphemeralUiState().attackSearch);
   const [sigmaLibrary, setSigmaLibrary] = useState<SigmaLibraryEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string>(() => savedToolsRef.current.attackSelectedId);
+  const [activeOnly, setActiveOnly] = useState(false);
   const mountedRef = useRef(false);
 
   useEffect(() => {
@@ -68,7 +69,7 @@ export function MitreAttackHeatmapPanel({
     const hasAlerts = cell.alertHits.length > 0;
     const hasSigma = cell.sigmaRules.length > 0;
     if (mode === "activity") {
-      if (!hasAlerts) return "border-border/40 bg-deep text-muted-foreground";
+      if (!hasAlerts) return "border-border/75 bg-card/80 text-foreground/85 hover:border-border hover:bg-accent/40";
       return cell.peakSeverity === "critical"
         ? "border-destructive bg-destructive/20 text-bright"
         : "border-warn bg-warn/20 text-bright";
@@ -76,13 +77,23 @@ export function MitreAttackHeatmapPanel({
     if (mode === "sigma") {
       return hasSigma
         ? "border-ok bg-ok/20 text-bright"
-        : "border-border/40 bg-deep text-muted-foreground";
+        : "border-border/75 bg-card/80 text-foreground/85 hover:border-border hover:bg-accent/40";
     }
     if (hasAlerts && !hasSigma) return "border-destructive bg-destructive/20 text-bright";
     if (hasAlerts && hasSigma) return "border-cyan bg-cyan/20 text-bright";
-    if (hasSigma) return "border-ok/60 bg-ok/10 text-bright";
-    return "border-border/40 bg-deep text-muted-foreground";
+    if (hasSigma) return "border-ok/70 bg-ok/15 text-bright";
+    return "border-border/75 bg-card/80 text-foreground/85 hover:border-border hover:bg-accent/40";
   }
+
+  const visibleColumns = useMemo(() => {
+    return MITRE_ENTERPRISE_MATRIX.filter((col) => {
+      if (!activeOnly) return true;
+      return col.techniques.some((t) => {
+        const cell = heatmap.cellsById[t.id];
+        return Boolean(cell && (cell.alertHits.length > 0 || cell.sigmaRules.length > 0));
+      });
+    });
+  }, [activeOnly, heatmap.cellsById]);
 
   return (
     <div className="space-y-4" data-testid="mitre-attack-heatmap-panel">
@@ -112,6 +123,16 @@ export function MitreAttackHeatmapPanel({
                 <TabsTrigger value="sigma">Sigma Coverage</TabsTrigger>
               </TabsList>
             </Tabs>
+            <Button
+              type="button"
+              size="xs"
+              variant={activeOnly ? "default" : "outline"}
+              aria-pressed={activeOnly}
+              onClick={() => setActiveOnly((prev) => !prev)}
+              data-testid="mitre-active-only-toggle"
+            >
+              Active / Covered Only
+            </Button>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-dim" />
               <Input
@@ -125,16 +146,24 @@ export function MitreAttackHeatmapPanel({
         </div>
       </Card>
 
-      <div className="overflow-x-auto rounded-lg border border-border/50 bg-surface p-3">
-        <div className="grid min-w-[1620px] grid-cols-[repeat(14,minmax(0,1fr))] gap-2">
-          {MITRE_ENTERPRISE_MATRIX.map((col) => (
-            <div key={col.id} className="min-w-0 space-y-1.5">
-              <div
-                title={col.name}
-                className="truncate rounded bg-bar px-1.5 py-1 text-center text-[0.625rem] font-bold uppercase tracking-tight text-bright"
-              >
-                {col.name}
-              </div>
+      <div
+        className="overflow-x-auto rounded-lg border border-border/60 bg-surface p-3"
+        style={{ scrollSnapType: "x proximity" }}
+      >
+        {visibleColumns.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted-foreground">
+            No tactics have active alerts or Sigma rule coverage yet.
+          </div>
+        ) : (
+          <div className="grid grid-flow-col auto-cols-[minmax(148px,1fr)] gap-2">
+            {visibleColumns.map((col) => (
+              <div key={col.id} className="min-w-[148px] snap-start space-y-1.5">
+                <div
+                  title={col.name}
+                  className="whitespace-nowrap rounded border border-border/50 bg-bar px-2 py-1 text-center text-[10px] font-bold uppercase tracking-tight text-bright"
+                >
+                  {col.name}
+                </div>
               <div className="space-y-1">
                 {col.techniques
                   .filter(
@@ -167,10 +196,11 @@ export function MitreAttackHeatmapPanel({
                       </button>
                     );
                   })}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {selectedCell && (

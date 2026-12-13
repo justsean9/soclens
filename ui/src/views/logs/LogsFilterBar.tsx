@@ -15,12 +15,12 @@ export type LogStreamKind =
   | "HTTP_WIRE";
 
 export const LOG_STREAMS: { id: LogStreamKind; label: string }[] = [
-  { id: "ALL", label: "ALL Streams" },
-  { id: "AI_AUDIT", label: "AI_AUDIT" },
-  { id: "UI_AUDIT", label: "UI_AUDIT" },
-  { id: "APP_RUNTIME", label: "APP_RUNTIME" },
-  { id: "API_ERROR", label: "API_ERROR" },
-  { id: "HTTP_WIRE", label: "HTTP_WIRE" },
+  { id: "ALL", label: "All Streams" },
+  { id: "AI_AUDIT", label: "AI Audit" },
+  { id: "UI_AUDIT", label: "UI Audit" },
+  { id: "APP_RUNTIME", label: "Runtime" },
+  { id: "API_ERROR", label: "API Errors" },
+  { id: "HTTP_WIRE", label: "HTTP Wire" },
 ];
 
 interface LogsFilterBarProps {
@@ -104,7 +104,7 @@ export function LogsFilterBar({
                 size="xs"
                 variant={active ? "default" : "outline"}
                 aria-pressed={active}
-                className="sl-win98-btn h-6 gap-1 rounded-full px-2 text-[0.65625rem]"
+                className="sl-win98-btn h-6 gap-1 rounded-md px-2 text-[0.65625rem]"
                 onClick={() => onStreamChange(st.id)}
               >
                 <span>{st.label}</span>
@@ -196,7 +196,11 @@ export function LogsFilterBar({
           )}
         </div>
 
+        <label htmlFor="logs-filter-level" className="sr-only">
+          Level
+        </label>
         <select
+          id="logs-filter-level"
           aria-label="Level"
           value={levelFilter}
           onChange={(e) => onLevelChange(e.target.value)}
@@ -210,7 +214,11 @@ export function LogsFilterBar({
           <option value="AUDIT">AUDIT</option>
         </select>
 
+        <label htmlFor="logs-filter-event" className="sr-only">
+          Event Type
+        </label>
         <select
+          id="logs-filter-event"
           aria-label="Event Type"
           value={eventFilter}
           onChange={(e) => onEventChange(e.target.value)}
@@ -224,7 +232,11 @@ export function LogsFilterBar({
           ))}
         </select>
 
+        <label htmlFor="logs-filter-module" className="sr-only">
+          Service / Module
+        </label>
         <select
+          id="logs-filter-module"
           aria-label="Service / Module"
           value={moduleFilter}
           onChange={(e) => onModuleChange(e.target.value)}

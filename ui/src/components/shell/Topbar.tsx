@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown, Clock, Keyboard, PanelLeft, PanelTop,
+  ChevronDown, Keyboard,
   Search, Settings, Shield, ShieldAlert, User,
 } from "lucide-react";
+import { VIEW_META } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import type { ActiveRunInfo, AnalystIdentity, FocusedQueueContext, UiBranding, ViewId } from "../../types";
 import { Badge } from "../ui/badge";
@@ -25,7 +26,7 @@ export interface TopbarProps {
   focusedQueueContext?: FocusedQueueContext | null;
   onReturnToQueue?: () => void;
   onSelectView: (v: ViewId) => void;
-  onToggleNavOrientation: () => void;
+  onToggleNavOrientation?: () => void;
   onToggleVerticalMenu: () => void;
   onToggleKillSwitch: () => void;
   onStopRun: (runId: string) => void | Promise<void>;
@@ -33,16 +34,16 @@ export interface TopbarProps {
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   onOpenAnalystDialog: () => void;
-  onOpenTimezoneDialog: () => void;
+  onOpenTimezoneDialog?: () => void;
 }
 
 const VIEW_LABELS: Record<ViewId, string> = {
   "free-chat": "AI Threat Hunt",
   "queue-chat": "Queue & Closeout",
-  settings: "Settings",
-  logs: "Expanded Logs",
   knowledge: "Knowledge",
   tools: "Tools",
+  settings: "Settings",
+  logs: "Forensic Logs",
 };
 
 export function Topbar({
@@ -61,7 +62,6 @@ export function Topbar({
   focusedQueueContext = null,
   onReturnToQueue,
   onSelectView,
-  onToggleNavOrientation,
   onToggleVerticalMenu,
   onToggleKillSwitch,
   onStopRun,
@@ -69,7 +69,6 @@ export function Topbar({
   onOpenCommandPalette,
   onOpenShortcuts,
   onOpenAnalystDialog,
-  onOpenTimezoneDialog,
 }: TopbarProps) {
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -168,32 +167,30 @@ export function Topbar({
     shortcut: string;
     badge?: string;
     badgeVariant?: "default" | "cyan" | "warn";
-  }[] = [
-    { id: "free-chat", label: "AI Threat Hunt", shortcut: "Alt+1" },
-    {
-      id: "queue-chat",
-      label: "Queue & Closeout",
-      shortcut: "Alt+2",
-      badge: queueCount > 0 ? String(queueCount) : undefined,
-      badgeVariant: "default",
-    },
-    { id: "settings", label: "Settings", shortcut: "Alt+3" },
-    { id: "logs", label: "Expanded Logs", shortcut: "Alt+4" },
-    {
-      id: "knowledge",
-      label: "Knowledge",
-      shortcut: "Alt+5",
-      badge: pendingKnowledgeCount > 0 ? String(pendingKnowledgeCount) : undefined,
-      badgeVariant: "warn",
-    },
-    { id: "tools", label: "Tools", shortcut: "Alt+6" },
-  ];
+  }[] = VIEW_META.map((meta) => {
+    if (meta.id === "queue-chat") {
+      return {
+        ...meta,
+        badge: queueCount > 0 ? String(queueCount) : undefined,
+        badgeVariant: "default" as const,
+      };
+    }
+    if (meta.id === "knowledge") {
+      return {
+        ...meta,
+        badge: pendingKnowledgeCount > 0 ? String(pendingKnowledgeCount) : undefined,
+        badgeVariant: "warn" as const,
+      };
+    }
+    return meta;
+  });
 
   const userBadgeText = roleLabel || (identity.source === "manual" ? "MANUAL" : "AUTO");
 
   const renderNavButtons = () =>
     navItems.map((item) => {
       const active = activeView === item.id;
+      const isSettingsTail = item.id === "settings";
       return (
         <button
           key={item.id}
@@ -204,6 +201,8 @@ export function Topbar({
           aria-current={active ? "page" : undefined}
           className={cn(
             "sl-nav-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium transition-colors",
+            isSettingsTail && navLayout === "horizontal" && "ml-auto",
+            isSettingsTail && navLayout === "vertical" && "mt-1 border-t border-border/60 pt-1.5",
             active
               ? "active border-accent-brand/80 bg-accent-active font-semibold text-bright"
               : "border-transparent bg-transparent text-muted-foreground hover:bg-accent hover:text-bright",
@@ -232,7 +231,7 @@ export function Topbar({
         anyMenuOpen ? "z-[45]" : "z-30",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         {navLayout === "vertical" && (
           <Button
             ref={verticalMenuBtnRef}
@@ -276,7 +275,7 @@ export function Topbar({
           <nav
             data-testid="primary-nav"
             aria-label="Primary Views"
-            className="sl-scroll-thin flex min-w-0 flex-nowrap items-center gap-0.5 overflow-x-auto pl-1"
+            className="sl-scroll-thin flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto pl-1"
           >
             {renderNavButtons()}
           </nav>
@@ -463,9 +462,8 @@ export function Topbar({
               <div className="flex flex-col gap-0.5 py-1">
                 {[
                   { label: "Analyst Identity...", icon: User, onClick: onOpenAnalystDialog },
-                  { label: "Display Timezone...", icon: Clock, onClick: onOpenTimezoneDialog },
                   { label: "Keyboard Shortcuts", icon: Keyboard, kbd: "?", onClick: onOpenShortcuts },
-                  { label: "Settings", icon: Settings, kbd: "Alt+3", onClick: () => onSelectView("settings") },
+                  { label: "Settings", icon: Settings, kbd: "Alt+5", onClick: () => onSelectView("settings") },
                 ].map(({ label, icon: Icon, kbd, onClick }) => (
                   <button
                     key={label}
@@ -487,21 +485,6 @@ export function Topbar({
                 ))}
               </div>
 
-              <div className="border-t border-border pt-1">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setUserMenuOpen(false); onToggleNavOrientation(); }}
-                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
-                >
-                  {navLayout === "horizontal" ? (
-                    <PanelLeft className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  ) : (
-                    <PanelTop className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  )}
-                  <span>{navLayout === "horizontal" ? "Switch to Vertical Nav" : "Switch to Horizontal Nav"}</span>
-                </button>
-              </div>
             </div>
           )}
         </div>

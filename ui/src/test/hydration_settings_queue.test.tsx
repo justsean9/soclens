@@ -403,8 +403,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
 
     await user.click(await screen.findByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
@@ -444,8 +444,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     await waitFor(() => {
@@ -524,8 +524,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
 
     // 1. Settings lands on Profile & Identity: hydrates dropdown from list_splunk_es_users(false)
     const ownerSelect = (await screen.findByLabelText(
@@ -576,8 +576,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
 
     const mappingsSection = await screen.findByTestId("integration-identity-mappings-section");
     expect(mappingsSection).toBeInTheDocument();

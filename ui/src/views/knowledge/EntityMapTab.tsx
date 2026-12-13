@@ -219,18 +219,18 @@ export function EntityMapTab({
       )}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[270px_minmax(340px,1fr)_360px]">
       {/* Left: Entity Directory */}
-      <Card className="flex min-h-0 flex-col gap-2 overflow-hidden p-3">
+      <Card className="flex min-h-0 flex-col gap-2.5 overflow-hidden p-3">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-dim" />
           <Input
             aria-label="Search mapped entities"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search host, IP, process, user, ticket..."
+            placeholder="Search entities..."
             className="h-8 pl-8 text-xs"
           />
         </div>
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1.5">
           {KIND_FILTERS.map((kf) => (
             <Button
               key={kf.id}
@@ -342,18 +342,24 @@ export function EntityMapTab({
             </Button>
           </div>
         </div>
-        <div className="flex-1 overflow-auto rounded border border-border/60 bg-deep">
+        <div className="flex flex-1 items-center justify-center overflow-hidden rounded border border-border/60 bg-deep p-2">
           {!activeEntity ? (
             <div className="flex h-full min-h-[260px] items-center justify-center text-xs text-muted-foreground">
               Select an entity to visualize its semantic relationships.
             </div>
           ) : (
+            (() => {
+              const vbW = Math.round(720 / zoom);
+              const vbH = Math.round(440 / zoom);
+              const vbX = Math.round((720 - vbW) / 2);
+              const vbY = Math.round((440 - vbH) / 2);
+              const viewBox = zoom === 1 ? "0 0 720 440" : `${vbX} ${vbY} ${vbW} ${vbH}`;
+              return (
             <svg
-              viewBox="0 0 720 440"
-              width={Math.round(720 * zoom)}
-              height={Math.round(440 * zoom)}
-              className="mx-auto block select-none"
-              role="group"
+              viewBox={viewBox}
+              preserveAspectRatio="xMidYMid meet"
+              className="mx-auto block h-full w-full max-h-[420px] select-none"
+              role="img"
               aria-label="Knowledge entity relationship graph"
             >
               {graphLayout.edges.map((ed) => {
@@ -417,6 +423,8 @@ export function EntityMapTab({
                 </g>
               ))}
             </svg>
+              );
+            })()
           )}
         </div>
       </Card>
@@ -472,7 +480,7 @@ export function EntityMapTab({
 
             <div className="flex flex-wrap gap-1.5">
               <Button type="button" size="xs" onClick={() => onTeachForEntity(activeEntity)}>
-                <Plus className="mr-1 h-3 w-3" /> Teach Baseline
+                <Plus className="mr-1 h-3 w-3" /> Teach Lesson
               </Button>
               <Button
                 type="button"
@@ -513,23 +521,18 @@ export function EntityMapTab({
             </div>
 
             {loadingHood ? (
-              <div role="status" className="text-muted-foreground">Loading relationships...</div>
+              <div className="space-y-2" role="status" aria-label="Loading relationships">
+                <div className="h-4 w-32 animate-pulse rounded bg-muted/60" />
+                <div className="h-8 w-full animate-pulse rounded bg-muted/40" />
+                <div className="h-8 w-full animate-pulse rounded bg-muted/40" />
+                <div className="h-8 w-5/6 animate-pulse rounded bg-muted/40" />
+              </div>
             ) : hoodError ? (
               <div role="alert" className="rounded border border-destructive/50 bg-destructive-bg/30 p-2 text-xs text-destructive-bright">
                 Failed to load relationships: {hoodError}
               </div>
             ) : neighborhood ? (
               <>
-                {(neighborhood.open_suggestions?.length ?? 0) > 0 && (
-                  <EntityDriftPanel
-                    suggestions={neighborhood.open_suggestions ?? []}
-                    compact
-                    onResolved={async () => {
-                      await onRefresh?.();
-                    }}
-                    onStatus={(msg) => onStatus(msg)}
-                  />
-                )}
                 {(neighborhood.linked_static_context?.length ?? 0) > 0 && (
                   <div className="space-y-1.5">
                     <div className="font-semibold text-bright">

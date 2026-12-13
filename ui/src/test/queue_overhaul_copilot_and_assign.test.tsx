@@ -57,12 +57,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     await user.click(screen.getByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
-    // Open floating Copilot first
-    await user.click(within(dialog).getByRole("button", { name: /^Copilot$/i }));
-    expect(await screen.findByTestId("copilot-floating-window")).toBeInTheDocument();
-    expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
-
-    // Click AI Chat tab: floating closes cleanly, single embedded shell mounts, Pop Out button stays in place
+    // Click AI Chat tab first, then Pop Out to open floating Copilot
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
     expect(screen.queryByTestId("copilot-floating-window")).toBeNull();
     expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
@@ -268,7 +263,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     const stickyFooter = within(dialog).getByTestId("sticky-closeout-footer");
     expect(within(stickyFooter).getByTestId("dock-close-out-btn")).toBeInTheDocument();
     expect(within(stickyFooter).getByTestId("dock-add-note-btn")).toBeInTheDocument();
-    expect(within(stickyFooter).getByTestId("dock-ai-chat-btn")).toBeInTheDocument();
+    expect(within(stickyFooter).queryByTestId("dock-ai-chat-btn")).toBeNull();
     expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
 
     // Hotkey '/' focuses search input

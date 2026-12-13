@@ -671,6 +671,10 @@ export function FreeChatView({
               onStopRun={onStopRun}
               stepsExpanded={stepsExpanded}
               inlineError={inlineError}
+              onStarterPrompt={(prompt) => {
+                setDraft(prompt);
+                if (activeChannelKey) setChatDraft(activeChannelKey, prompt);
+              }}
               onLearningProposalResolved={(messageId, updated) => {
                 setLearningOverrides((prev) => ({ ...prev, [messageId]: updated }));
                 setKnowledgeRefreshNonce((v) => v + 1);

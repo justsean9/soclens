@@ -29,10 +29,11 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    await screen.findByRole("region", { name: "Alert Details" });
+    const firstDialog = await screen.findByRole("region", { name: "Alert Details" });
 
-    // Open & pin Copilot to Check Point alert, then switch to Splunk ES alert
-    await user.click(screen.getByRole("button", { name: /Open AI/i }));
+    // Open & pin Copilot to Check Point alert via AI Chat tab -> Pop Out, then switch to Splunk ES alert
+    await user.click(within(firstDialog).getByRole("tab", { name: "AI Chat" }));
+    await user.click(within(firstDialog).getByRole("button", { name: /Pop Out/i }));
     const floating = await screen.findByTestId("copilot-floating-window");
     await user.click(within(floating).getByRole("button", { name: /^Pin$/i }));
 
@@ -40,11 +41,9 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
 
-    // Clicking AI Chat unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
-    const aiChatBtn = within(dialog).getByTestId("dock-ai-chat-btn");
-    expect(aiChatBtn).toHaveTextContent("AI Chat");
-    expect(aiChatBtn).toHaveAttribute("title", "Open AI Chat for this alert");
-    await user.click(aiChatBtn);
+    // Clicking Follow selected unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
+    expect(within(dialog).queryByTestId("dock-ai-chat-btn")).toBeNull();
+    await user.click(within(floating).getByRole("button", { name: /Follow selected/i }));
 
     await waitFor(() => {
       expect(within(floating).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
@@ -62,8 +61,8 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["source", "severity", "tenant"]);
 
-    // Move SEV up via Columns & View popover
-    await user.click(screen.getByRole("button", { name: /Columns & View/i }));
+    // Move SEV up via View & Actions popover
+    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
     await user.click(screen.getByLabelText("Move SEV up"));
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["severity", "source", "tenant"]);
@@ -102,7 +101,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     expect(s1.actions.some((a) => /isolate/i.test(a.id) || /isolate/i.test(a.label))).toBe(false);
 
     render(<App />);
-    await user.click(await screen.findByTitle("Settings (Alt+3)"));
+    await user.click(await screen.findByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();
@@ -162,7 +161,9 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
 
     // AI Threat Hunt non-regression via Open in Tile Workspace and Back to Queue
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    await user.click(screen.getByRole("button", { name: /Open AI/i }));
+    const secondDialog = await screen.findByRole("region", { name: "Alert Details" });
+    await user.click(within(secondDialog).getByRole("tab", { name: "AI Chat" }));
+    await user.click(within(secondDialog).getByRole("button", { name: /Pop Out/i }));
     const floating = await screen.findByTestId("copilot-floating-window");
     await user.click(within(floating).getByRole("button", { name: /Open in Tile Workspace/i }));
     const topbarBackBtn = await within(screen.getByRole("banner")).findByRole("button", { name: /Back to Queue/i });

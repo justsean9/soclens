@@ -353,7 +353,7 @@ export function HuntHeaderBar({
             data-testid="hunt-send-notification"
           >
             <Send className="h-3 w-3 text-accent-bright" />
-            <span className="hidden xl:inline">Notify</span>
+            <span className="hidden lg:inline">Notify</span>
           </Button>
         )}
 
@@ -369,7 +369,7 @@ export function HuntHeaderBar({
             data-testid="hunt-create-salesforce-case"
           >
             <Cloud className="h-3 w-3 text-cyan-bright" />
-            <span className="hidden xl:inline">SF Case</span>
+            <span className="hidden lg:inline">SF Case</span>
           </Button>
         )}
 
@@ -385,7 +385,7 @@ export function HuntHeaderBar({
             data-testid="hunt-export-evidence"
           >
             <FileText className="h-3 w-3 text-cyan-bright" />
-            <span className="hidden xl:inline">Export</span>
+            <span className="hidden lg:inline">Export</span>
           </Button>
         )}
 

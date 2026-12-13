@@ -29,11 +29,10 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     });
 
     expect(screen.getByText("Queue & Closeout")).toBeTruthy();
-    expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy();
+    expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy();
     expect(screen.queryByTitle(/Admin/i)).toBeNull();
-    expect(screen.getByText("Expanded Logs")).toBeTruthy();
-    expect(screen.getByTitle("Knowledge (Alt+5)")).toBeTruthy();
-    expect(screen.getByTitle("Tools (Alt+6)")).toBeTruthy();
+    expect(screen.getByTitle("Knowledge (Alt+3)")).toBeTruthy();
+    expect(screen.getByTitle("Tools (Alt+4)")).toBeTruthy();
 
     // Open Queue & Closeout and click alert row to open inspector
     await user.click(screen.getByText("Queue & Closeout"));
@@ -52,7 +51,7 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     await user.keyboard("{Escape}");
 
     // Switch to Tools and transpile Sigma
-    await user.click(screen.getByTitle("Tools (Alt+6)"));
+    await user.click(screen.getByTitle("Tools (Alt+4)"));
     await waitFor(() => {
       expect(screen.getByText("Transpile Rule")).toBeTruthy();
     });
@@ -66,7 +65,7 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     });
 
     // Switch to Settings -> Integrations Hub -> Recorded Future
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
     await waitFor(() => {
@@ -196,9 +195,9 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
     expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
 
-    // Columns & View popover
-    await user.click(screen.getByRole("button", { name: /Columns & View/i }));
-    expect(screen.getByText("Visible Columns")).toBeTruthy();
+    // View & Actions popover
+    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
+    expect(screen.getByText("Columns & Order")).toBeTruthy();
 
     // Open inspector
     await user.click(screen.getByText("Encoded PowerShell Staging"));

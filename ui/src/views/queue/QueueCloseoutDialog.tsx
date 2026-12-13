@@ -189,6 +189,7 @@ export function QueueCloseoutDialog({
             <div className="flex items-center gap-1 rounded-md border border-border bg-deep p-0.5">
               <button
                 type="button"
+                aria-pressed={mode === "closeout"}
                 onClick={() => onModeChange("closeout")}
                 className={cn(
                   "rounded px-2 py-0.5 text-[0.6875rem] font-semibold transition-colors",
@@ -200,6 +201,7 @@ export function QueueCloseoutDialog({
               {onAddNoteOnly && (
                 <button
                   type="button"
+                  aria-pressed={mode === "note"}
                   onClick={() => onModeChange("note")}
                   className={cn(
                     "rounded px-2 py-0.5 text-[0.6875rem] font-semibold transition-colors",
@@ -361,9 +363,10 @@ export function QueueCloseoutDialog({
 
               {showOverrides && (
                 <div className="grid grid-cols-1 gap-2 rounded-md border border-border bg-deep/60 p-2 sm:grid-cols-2">
-                  <label className="space-y-1">
-                    <span className="text-[0.65625rem] font-semibold text-muted-foreground">Status</span>
+                  <div className="space-y-1">
+                    <label htmlFor={`closeout-status-${alert.id}`} className="block text-[10.5px] font-semibold text-muted-foreground">Status</label>
                     <select
+                      id={`closeout-status-${alert.id}`}
                       aria-label="Inline Closeout Status"
                       value={selectedStatus}
                       onChange={(e) => onSelectStatus(e.target.value)}
@@ -378,10 +381,11 @@ export function QueueCloseoutDialog({
                         </option>
                       ))}
                     </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[0.65625rem] font-semibold text-muted-foreground">Disposition</span>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={`closeout-disposition-${alert.id}`} className="block text-[10.5px] font-semibold text-muted-foreground">Disposition</label>
                     <select
+                      id={`closeout-disposition-${alert.id}`}
                       aria-label="Inline Closeout Disposition"
                       value={selectedDisposition}
                       onChange={(e) => onSelectDisposition(e.target.value)}
@@ -396,12 +400,13 @@ export function QueueCloseoutDialog({
                         </option>
                       ))}
                     </select>
-                  </label>
+                  </div>
                 </div>
               )}
             </>
           )}
 
+          <form id={`closeout-form-${alert.id}`} onSubmit={(e) => e.preventDefault()} className="space-y-3">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <label htmlFor={`closeout-note-${alert.id}`} className="text-[0.6875rem] font-semibold text-muted-foreground">
@@ -478,8 +483,9 @@ export function QueueCloseoutDialog({
                   {selectedAction?.confirmation_hint && (
                     <div className="text-[0.65625rem] opacity-90">{selectedAction.confirmation_hint}</div>
                   )}
-                  <label className="flex cursor-pointer items-center gap-2 text-[0.6875rem] font-medium text-bright">
+                  <label htmlFor={`closeout-safety-${alert.id}`} className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-bright">
                     <input
+                      id={`closeout-safety-${alert.id}`}
                       type="checkbox"
                       checked={safetyConfirmed}
                       onChange={(e) => setSafetyConfirmed(e.target.checked)}
@@ -493,8 +499,9 @@ export function QueueCloseoutDialog({
 
           {mode === "closeout" && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground">
+              <label htmlFor={`closeout-teach-${alert.id}`} className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground">
                 <input
+                  id={`closeout-teach-${alert.id}`}
                   type="checkbox"
                   checked={teachKnowledge}
                   onChange={(e) => onToggleTeachKnowledge(e.target.checked)}
@@ -506,10 +513,11 @@ export function QueueCloseoutDialog({
               </span>
             </div>
           )}
+          </form>
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           {mode === "note" && onAddNoteOnly ? (
@@ -529,7 +537,7 @@ export function QueueCloseoutDialog({
           ) : (
             <Button
               type="button"
-              variant="ok"
+              variant="default"
               size="sm"
               disabled={submitting || (safetyGateRequired && !safetyConfirmed)}
               onClick={async () => {
@@ -543,7 +551,7 @@ export function QueueCloseoutDialog({
                   ? isClosed ? "Updating..." : "Closing..."
                   : isClosed ? `Update Closeout in ${provider.display_name}` : `Approve & Close in ${provider.display_name}`}
               </span>
-              <kbd className="ml-1 rounded border border-ok/40 bg-ok-bg/80 px-1 py-0 font-mono text-[0.59375rem] text-ok-bright">
+              <kbd className="ml-1 rounded border border-primary-foreground/30 bg-primary-foreground/15 px-1 py-0 font-mono text-[9.5px]">
                 ⌘↵
               </kbd>
             </Button>

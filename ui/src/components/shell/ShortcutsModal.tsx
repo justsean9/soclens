@@ -18,10 +18,10 @@ const GROUPS = [
       ["Command Palette", "Ctrl/Cmd+K"],
       ["AI Threat Hunt", "Alt+1"],
       ["Queue & Closeout", "Alt+2"],
-      ["Settings", "Alt+3"],
-      ["Expanded Logs", "Alt+4"],
-      ["SOC Knowledge", "Alt+5"],
-      ["Analyst Tools (Sigma & OSINT)", "Alt+6"],
+      ["SOC Knowledge", "Alt+3"],
+      ["Analyst Tools (Sigma & OSINT)", "Alt+4"],
+      ["Settings", "Alt+5"],
+      ["Forensic Logs", "Settings → Forensic Logs"],
       ["Close Drawer / Modal", "Esc"],
       ["Keyboard Shortcuts", "?"],
       ["Zoom In / Zoom Out", "Ctrl/Cmd + / -"],
@@ -62,7 +62,7 @@ const GROUPS = [
 export function ShortcutsModal({ open, onClose }: Props) {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>Keyboard Shortcuts</DialogTitle>
           <DialogDescription>
@@ -77,7 +77,7 @@ export function ShortcutsModal({ open, onClose }: Props) {
                 {g.items.map(([label, key]) => (
                   <div key={label} className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-muted-foreground">{label}</span>
-                    <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.65625rem] text-bright">
+                    <kbd className="shrink-0 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.65625rem] text-bright">
                       {key}
                     </kbd>
                   </div>

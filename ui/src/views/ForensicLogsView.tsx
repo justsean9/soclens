@@ -490,11 +490,28 @@ export function ForensicLogsView({
                 </TableHeader>
                 <TableBody>
                   {loading && filtered.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-                        Loading forensic audit logs...
-                      </TableCell>
-                    </TableRow>
+                    Array.from({ length: 6 }).map((_, idx) => (
+                      <TableRow key={`skeleton-${idx}`} aria-hidden="true">
+                        <TableCell className={cn("w-9 px-2", cellPad)}>
+                          <div className="sl-skeleton h-5 w-5 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-24 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-4 w-14 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-32 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-20 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-48 rounded" />
+                        </TableCell>
+                      </TableRow>
+                    ))
                   ) : filtered.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">

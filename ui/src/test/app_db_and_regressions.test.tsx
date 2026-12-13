@@ -30,8 +30,8 @@ describe("SOCLens App — Profile & Database Regressions", () => {
       return baseImpl(cmd, args);
     });
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
 
     await user.click(await screen.findByTestId("settings-nav-profiles"));
     await waitFor(() => {
@@ -69,8 +69,8 @@ describe("SOCLens App — Profile & Database Regressions", () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByTestId("settings-nav-ai_policy"));
 
     const customInput = await screen.findByPlaceholderText(/Enter custom model identifier/i);
@@ -106,8 +106,8 @@ describe("SOCLens App — Profile & Database Regressions", () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
@@ -147,8 +147,8 @@ describe("SOCLens App — Profile & Database Regressions", () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+5)"));
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {

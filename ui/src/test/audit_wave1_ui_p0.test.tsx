@@ -267,7 +267,8 @@ describe("Wave 1 ui-p0 TDD suite", () => {
     const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test-url");
     const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 
-    const exportBtn = screen.getByRole("button", { name: /^export$/i });
+    fireEvent.click(screen.getByTestId("kb-utilities-menu-btn"));
+    const exportBtn = screen.getByRole("menuitem", { name: /Export JSON/i });
     fireEvent.click(exportBtn);
 
     expect(createUrlSpy).toHaveBeenCalledTimes(1);

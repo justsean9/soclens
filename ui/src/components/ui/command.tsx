@@ -22,20 +22,22 @@ Command.displayName = CommandPrimitive.displayName;
 export function CommandDialog({
   open,
   onOpenChange,
+  filter,
   children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  filter?: (value: string, search: string, keywords?: string[]) => number;
   children: React.ReactNode;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="overflow-hidden p-0 shadow-2xl">
+      <DialogContent hideClose className="overflow-hidden p-0 shadow-2xl" aria-label="Command Palette">
         <DialogTitle className="sr-only">Command Palette</DialogTitle>
         <DialogDescription className="sr-only">
           Search views, actions, and themes.
         </DialogDescription>
-        <Command loop>{children}</Command>
+        <Command loop filter={filter}>{children}</Command>
       </DialogContent>
     </Dialog>
   );
@@ -73,7 +75,7 @@ export function CommandList({
   return (
     <CommandPrimitive.List
       ref={ref}
-      className={cn("sl-scroll-thin max-h-80 overflow-y-auto overflow-x-hidden p-1.5", className)}
+      className={cn("sl-scroll-thin max-h-80 overscroll-contain overflow-y-auto overflow-x-hidden p-1.5", className)}
       {...props}
     />
   );

@@ -264,8 +264,12 @@ export function ChatToolPickerModal({
           </Button>
 
           <div className="relative ml-auto min-w-[190px] flex-1">
+            <label htmlFor="chat-tool-picker-search" className="sr-only">
+              Filter tools or groups
+            </label>
             <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-dim" aria-hidden="true" />
             <Input
+              id="chat-tool-picker-search"
               type="search"
               aria-label="Filter tools or groups"
               value={search}
@@ -331,18 +335,18 @@ export function ChatToolPickerModal({
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {group.tools.map((tool) => {
                     const checked = isToolActive(tool.name);
-                    const switchId = `tool-switch-${tool.name}`;
+                    const switchId = `chat-tool-switch-${tool.name}`;
                     return (
                       <div
                         key={tool.name}
-                        className="flex items-center justify-between gap-2 rounded border border-border bg-card/80 px-2.5 py-1.5 text-xs hover:bg-accent/50"
+                        className="flex cursor-pointer items-center justify-between gap-2 rounded border border-border bg-card/80 px-2.5 py-1.5 text-xs hover:bg-accent/50"
                         title={tool.description}
                       >
                         <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
-                          <span className="block truncate font-mono text-[0.6875rem] font-semibold text-bright">
-                            {tool.name}
+                          <span className="block truncate text-xs font-semibold text-bright">
+                            {tool.label}
                           </span>
-                          <span className="block truncate text-[0.625rem] text-dim">{tool.label}</span>
+                          <span className="block truncate font-mono text-[0.625rem] text-dim">{tool.name}</span>
                         </label>
                         <Switch
                           id={switchId}
@@ -366,13 +370,13 @@ export function ChatToolPickerModal({
         )}
 
         <DialogFooter>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             type="button"
+            variant="default"
             size="sm"
-            className="sl-btn-primary"
             disabled={saving}
             onClick={() => void handleSave()}
           >

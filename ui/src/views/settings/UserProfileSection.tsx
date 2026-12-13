@@ -25,6 +25,7 @@ interface UserProfileSectionProps {
   settingItems?: SanitizedSettingItem[];
   userCredentials?: UserCredentialSummary[];
   targetProfile: string;
+  showTechnicalKeys?: boolean;
   allowLocked?: boolean;
   onChangeDraft: (key: string, value: string) => void;
   onSaveDesktopPrefs: (prefs: AppPreferences) => Promise<boolean | void>;
@@ -43,6 +44,7 @@ export function UserProfileSection({
   settingItems = [],
   userCredentials = [],
   targetProfile,
+  showTechnicalKeys = false,
   allowLocked = false,
   onChangeDraft,
   onSaveDesktopPrefs,
@@ -233,30 +235,28 @@ export function UserProfileSection({
   }
 
   return (
-    <div className="space-y-3">
+    <form onSubmit={(e) => e.preventDefault()} className="space-y-3">
       <Card className="sl-card space-y-2.5 border-warn/35 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <strong className="text-xs text-bright">
-              Individual User Password &amp; Credential Vault
-            </strong>
-            <div className="text-[0.6875rem] text-muted-foreground">
-              Personal SentinelOne, Splunk, and Recorded Future tokens are encrypted with Argon2id + AES-256-GCM-SIV and OS keyring integration.
-            </div>
-          </div>
+        <div className="flex items-center justify-end gap-2">
           <Badge variant={vaultPassphrase.length >= 12 ? "ok" : "warn"}>
             {vaultPassphrase.length >= 12 ? "PASSPHRASE READY" : "KEYRING DEFAULT"}
           </Badge>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Input
-            type="password"
-            value={vaultPassphrase}
-            onChange={(e) => setVaultPassphrase(e.target.value)}
-            placeholder="Optional vault passphrase (min 12 chars)..."
-          />
-          <div className="flex items-center justify-end">
+          <div className="space-y-1">
+            <label htmlFor="user-profile-vault-passphrase" className="text-[11px] font-semibold text-bright">
+              Local Vault Passphrase
+            </label>
+            <Input
+              id="user-profile-vault-passphrase"
+              type="password"
+              value={vaultPassphrase}
+              onChange={(e) => setVaultPassphrase(e.target.value)}
+              placeholder="Optional vault passphrase (min 12 chars)..."
+            />
+          </div>
+          <div className="flex items-end justify-end">
             <Button
               type="button"
               variant="cyan"
@@ -293,9 +293,14 @@ export function UserProfileSection({
               placeholder="Display Name"
             />
           </div>
-          <div className="space-y-1">
-            <label className="text-[0.71875rem] font-semibold text-bright">
+          <div className="space-y-1 md:col-span-2">
+            <label className="text-[11.5px] font-semibold text-bright">
               Splunk ES User Profile (Default Owner)
+              {showTechnicalKeys && (
+                <span className="ml-1 font-mono text-[10.5px] font-normal text-dim">
+                  (splunk_es_user)
+                </span>
+              )}
             </label>
             <SplunkEsUserPicker
               value={esOwner}
@@ -394,7 +399,7 @@ export function UserProfileSection({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[0.6875rem] font-semibold text-bright">SentinelOne Personal Token</label>
+              <label htmlFor="user-profile-s1-token" className="text-[11px] font-semibold text-bright">SentinelOne Personal Token</label>
               {s1Spec && (
                 <Badge variant={describeSettingSource(s1Spec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(s1Spec).label}
@@ -402,6 +407,7 @@ export function UserProfileSection({
               )}
             </div>
             <Input
+              id="user-profile-s1-token"
               type="password"
               value={s1Token}
               onChange={(e) => setS1Token(e.target.value)}
@@ -415,7 +421,7 @@ export function UserProfileSection({
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[0.6875rem] font-semibold text-bright">Splunk / ES Personal Token</label>
+              <label htmlFor="user-profile-splunk-token" className="text-[11px] font-semibold text-bright">Splunk / ES Personal Token</label>
               {splunkSpec && (
                 <Badge variant={describeSettingSource(splunkSpec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(splunkSpec).label}
@@ -423,6 +429,7 @@ export function UserProfileSection({
               )}
             </div>
             <Input
+              id="user-profile-splunk-token"
               type="password"
               value={splunkToken}
               onChange={(e) => setSplunkToken(e.target.value)}
@@ -436,7 +443,7 @@ export function UserProfileSection({
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[0.6875rem] font-semibold text-bright">Recorded Future Token</label>
+              <label htmlFor="user-profile-rf-token" className="text-[11px] font-semibold text-bright">Recorded Future Token</label>
               {rfSpec && (
                 <Badge variant={describeSettingSource(rfSpec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(rfSpec).label}
@@ -444,6 +451,7 @@ export function UserProfileSection({
               )}
             </div>
             <Input
+              id="user-profile-rf-token"
               type="password"
               value={rfToken}
               onChange={(e) => setRfToken(e.target.value)}
@@ -491,6 +499,6 @@ export function UserProfileSection({
           </div>
         </Card>
       )}
-    </div>
+    </form>
   );
 }

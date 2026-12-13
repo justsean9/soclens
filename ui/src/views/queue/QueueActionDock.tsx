@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, MessageSquarePlus, Send, Sparkles, Ticket } from "lucide-react";
+import { Check, MessageSquarePlus, Send, Ticket } from "lucide-react";
 import { SendNotificationModal } from "../../components/dispatch/SendNotificationModal";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -22,7 +22,7 @@ export interface QueueActionDockProps {
   configuredSecrets?: readonly string[];
   settings?: ConnectorSettings;
   onOpenCloseoutDialog: (mode: CloseoutDialogMode) => void;
-  onOpenAiChat: () => void;
+  onOpenAiChat?: () => void;
   onQueueMutated?: () => void | Promise<void>;
   hasAddNote?: boolean;
 }
@@ -36,7 +36,6 @@ export function QueueActionDock({
   configuredSecrets,
   settings,
   onOpenCloseoutDialog,
-  onOpenAiChat,
   onQueueMutated,
   hasAddNote = true,
 }: QueueActionDockProps) {
@@ -73,18 +72,6 @@ export function QueueActionDock({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant="ok"
-            size="sm"
-            onClick={() => onOpenCloseoutDialog("closeout")}
-            data-testid="dock-close-out-btn"
-            title={isClosed ? `Update closeout in ${provider.display_name}` : `Close out alert in ${provider.display_name}`}
-          >
-            <Check className="h-3.5 w-3.5" />
-            <span>{isClosed ? "Update Closeout" : "Close Out"}</span>
-          </Button>
-
           {hasAddNote && (
             <Button
               type="button"
@@ -99,56 +86,56 @@ export function QueueActionDock({
             </Button>
           )}
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onOpenAiChat}
-            data-testid="dock-ai-chat-btn"
-            title="Open AI Chat for this alert"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />
-            <span>AI Chat</span>
-          </Button>
+          {hasIntegrationActions && (
+            <div
+              data-testid="dock-action-spots"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {enabledTicketing.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setTicketOpen(true)}
+                  data-testid="dock-escalate-close-btn"
+                  title={`Escalate to ${ticketingLabel} and close alert`}
+                >
+                  <Ticket className="h-3.5 w-3.5 text-ok-bright" />
+                  <span>Escalate &amp; Close</span>
+                  <Badge variant="meta" className="ml-0.5 px-1 py-0 font-mono text-[9px]">
+                    {ticketingLabel}
+                  </Badge>
+                </Button>
+              )}
+
+              {enabledNotifications.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setNotifyOpen(true)}
+                  data-testid="dock-send-notification-btn"
+                  title="Send notification to enabled channels"
+                >
+                  <Send className="h-3.5 w-3.5 text-accent-bright" />
+                  <span>Send Notification</span>
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
-        {hasIntegrationActions && (
-          <div
-            data-testid="dock-action-spots"
-            className="flex flex-wrap items-center gap-1.5 border-l border-border/60 pl-2"
-          >
-            {enabledTicketing.length > 0 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setTicketOpen(true)}
-                data-testid="dock-escalate-close-btn"
-                title={`Escalate to ${ticketingLabel} and close alert`}
-              >
-                <Ticket className="h-3.5 w-3.5 text-ok-bright" />
-                <span>Escalate &amp; Close</span>
-                <Badge variant="meta" className="ml-0.5 px-1 py-0 font-mono text-[0.5625rem]">
-                  {ticketingLabel}
-                </Badge>
-              </Button>
-            )}
-
-            {enabledNotifications.length > 0 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setNotifyOpen(true)}
-                data-testid="dock-send-notification-btn"
-                title="Send notification to enabled channels"
-              >
-                <Send className="h-3.5 w-3.5 text-accent-bright" />
-                <span>Send Notification</span>
-              </Button>
-            )}
-          </div>
-        )}
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          onClick={() => onOpenCloseoutDialog("closeout")}
+          data-testid="dock-close-out-btn"
+          title={isClosed ? `Update closeout in ${provider.display_name}` : `Close out alert in ${provider.display_name}`}
+        >
+          <Check className="h-3.5 w-3.5" />
+          <span>{isClosed ? "Update Closeout" : "Close Out"}</span>
+        </Button>
       </div>
 
       {(isClosed || lastOutcome) && (

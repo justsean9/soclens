@@ -52,7 +52,7 @@ export function TenantOverviewTab({
 
   return (
     <div
-      className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto md:grid-cols-2 xl:grid-cols-3"
+      className="grid flex-1 grid-cols-1 items-start content-start gap-3 overflow-y-auto md:grid-cols-2 xl:grid-cols-3"
       data-testid="tenant-overview-tab"
     >
       {tenantIds.map((tid) => {
@@ -114,7 +114,7 @@ export function TenantOverviewTab({
               </div>
 
               <div className="flex flex-wrap gap-1.5 text-[0.65625rem]">
-                <Badge variant="ok">{tenantStatics} static refs</Badge>
+                <Badge variant={tenantStatics > 0 ? "ok" : "meta"}>{tenantStatics} static refs</Badge>
                 {tenantDrift > 0 && <Badge variant="destructive">{tenantDrift} open drift</Badge>}
                 <Badge variant="meta">{hosts} hosts</Badge>
                 <Badge variant="meta">{ips} IPs</Badge>
@@ -149,7 +149,7 @@ export function TenantOverviewTab({
                 <Network className="mr-1 h-3 w-3" /> Entity Map ({tenantEntities.length})
               </Button>
               <Button type="button" size="xs" onClick={() => onTeachTenantRule(tid)}>
-                <Plus className="mr-1 h-3 w-3" /> Teach Rule
+                <Plus className="mr-1 h-3 w-3" /> Teach Lesson
               </Button>
             </div>
           </Card>

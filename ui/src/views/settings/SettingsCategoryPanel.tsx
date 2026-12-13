@@ -117,6 +117,7 @@ export function SettingsCategoryPanel({
         settingItems={data.settings}
         userCredentials={data.user_credentials}
         targetProfile={data.target_profile}
+        showTechnicalKeys={showTechnicalKeys}
         allowLocked={allowLocked}
         onChangeDraft={onChangeDraft}
         onSaveDesktopPrefs={onSaveDesktopPrefs}
@@ -213,43 +214,47 @@ export function SettingsCategoryPanel({
         />
       )}
       <Card className="sl-card space-y-3 border-border/60 bg-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-2.5">
-          <strong className="text-xs text-bright">
-            {q
-              ? `Matching Settings (${visibleItems.length})`
-              : data.categories.find((c) => c.id === selectedCat)?.label ?? selectedCat}
-          </strong>
-          {!hideInlineActions && (
-            <div className="flex items-center gap-2">
-              {!q && onTestHealth && ALL_INTEGRATION_IDS.has(selectedCat) && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={healthLoading}
-                  onClick={onTestHealth}
-                >
-                  <RefreshCw className={healthLoading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
-                  {healthLoading ? "Testing..." : "Test Connection"}
+        {(q || !hideInlineActions) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 pb-2.5">
+            {q ? (
+              <strong className="text-xs text-bright">
+                {`Matching Settings (${visibleItems.length})`}
+              </strong>
+            ) : (
+              <span />
+            )}
+            {!hideInlineActions && (
+              <div className="flex items-center gap-2">
+                {!q && onTestHealth && ALL_INTEGRATION_IDS.has(selectedCat) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={healthLoading}
+                    onClick={onTestHealth}
+                  >
+                    <RefreshCw className={healthLoading ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+                    {healthLoading ? "Testing..." : "Test Connection"}
+                  </Button>
+                )}
+                {!q && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={saving}
+                    onClick={() => void onResetCategory()}
+                  >
+                    Reset Category
+                  </Button>
+                )}
+                <Button type="button" size="xs" disabled={saving} onClick={() => void onSaveStructured()}>
+                  {saving ? "Saving..." : "Save Settings"}
                 </Button>
-              )}
-              {!q && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={saving}
-                  onClick={() => void onResetCategory()}
-                >
-                  Reset Category
-                </Button>
-              )}
-              <Button type="button" size="xs" disabled={saving} onClick={() => void onSaveStructured()}>
-                {saving ? "Saving..." : "Save Settings"}
-              </Button>
-            </div>
-          )}
-        </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {catHealth.length > 0 && (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -293,7 +298,7 @@ export function SettingsCategoryPanel({
               : "No editable keys in this section."}
           </div>
         ) : (
-          <div className="divide-y divide-border/35">
+          <form onSubmit={(e) => e.preventDefault()} className="divide-y divide-border/35">
             {visibleItems.map((item) => {
               const val = draft[item.key] ?? "";
               const choices = item.choices ?? [];
@@ -345,6 +350,7 @@ export function SettingsCategoryPanel({
                 <div key={item.key} className="space-y-1.5 py-3 first:pt-0 last:pb-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
+                      htmlFor={`setting-input-${item.key}`}
                       className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-bright"
                       title={item.key}
                     >
@@ -412,6 +418,7 @@ export function SettingsCategoryPanel({
                     </Select>
                   ) : (
                     <Input
+                      id={`setting-input-${item.key}`}
                       type={item.secret && !showSecrets ? "password" : "text"}
                       className="font-mono text-xs"
                       value={val}
@@ -430,7 +437,7 @@ export function SettingsCategoryPanel({
                 </div>
               );
             })}
-          </div>
+          </form>
         )}
 
         {!hideInlineActions && (

@@ -247,20 +247,13 @@ export function ProfileIdentityPanel({
 
   return (
     <Card className="sl-card space-y-4 border-border/60 bg-card p-5" data-testid="settings-profile-panel">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/45 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-bright">Profile &amp; Identity</h3>
-          <p className="text-xs text-muted-foreground">
-            Configure how your analyst identity, timezone, and default alert assignees appear across
-            Queue Closeout and Threat Hunt.
-          </p>
-        </div>
-        {isDirty && (
-          <Badge variant="warn" className="text-[0.625rem]">
+      {isDirty && (
+        <div className="flex justify-end">
+          <Badge variant="warn" className="text-[10px]">
             Unsaved changes
           </Badge>
-        )}
-      </div>
+        </div>
+      )}
 
       <SettingsFeedbackBanner
         error={errorMsg}
@@ -478,14 +471,7 @@ export function PersonalVaultPanel({
   return (
     <div className="space-y-4" data-testid="settings-personal-vault">
       <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/45 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-bright">Credentials &amp; Vault</h3>
-            <p className="text-xs text-muted-foreground">
-              Store personal API token overrides encrypted locally with OS keyring protection, or
-              hydrate session-only credentials from PAM.
-            </p>
-          </div>
+        <div className="flex items-center justify-end">
           <Button type="button" variant="cyan" size="xs" onClick={onOpenPamModal}>
             <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
             Hydrate PAM / Vault
@@ -499,57 +485,63 @@ export function PersonalVaultPanel({
           onDismissSuccess={() => setSuccessMsg(null)}
         />
 
-        {vaultEntries.length === 0 ? (
-          <div className="rounded-md border border-dashed border-border/70 px-4 py-4 text-center text-xs text-muted-foreground">
-            No personal-override integrations (Splunk, SentinelOne, Recorded Future) are currently enabled.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {vaultEntries.map(({ label, spec, val, set }) => (
-              <div key={label} className="space-y-1">
-                <div className="flex items-center justify-between gap-1">
-                  <label className="text-xs font-semibold text-bright">{label}</label>
-                  {spec && (
-                    <Badge variant={describeSettingSource(spec).variant} className="text-[0.59375rem]">
-                      {describeSettingSource(spec).label}
-                    </Badge>
-                  )}
-                </div>
-                <Input
-                  type={showSecrets ? "text" : "password"}
-                  className="font-mono text-xs"
-                  value={val}
-                  onChange={(e) => {
-                    set(e.target.value);
-                    setErrorMsg(null);
-                  }}
-                  placeholder={spec?.configured ? "Configured — type to override" : "Enter token..."}
-                />
-              </div>
-            ))}
-          </div>
-        )}
+        <form onSubmit={(e) => e.preventDefault()} className="space-y-4">
+          {vaultEntries.length === 0 ? (
+            <div className="rounded-md border border-dashed border-border/70 px-4 py-4 text-center text-xs text-muted-foreground">
+              No personal-override integrations (Splunk, SentinelOne, Recorded Future) are currently enabled.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {vaultEntries.map(({ id, label, spec, val, set }) => {
+                const inputId = `vault-token-${id}`;
+                return (
+                  <div key={label} className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label htmlFor={inputId} className="text-xs font-semibold text-bright">{label}</label>
+                      {spec && (
+                        <Badge variant={describeSettingSource(spec).variant} className="text-[9.5px]">
+                          {describeSettingSource(spec).label}
+                        </Badge>
+                      )}
+                    </div>
+                    <Input
+                      id={inputId}
+                      type={showSecrets ? "text" : "password"}
+                      className="font-mono text-xs"
+                      value={val}
+                      onChange={(e) => {
+                        set(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      placeholder={spec?.configured ? "Configured — type to override" : "Enter token..."}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-        <div className="grid grid-cols-1 items-end gap-3 border-t border-border/40 pt-3 sm:grid-cols-[1fr_auto]">
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">
-              Local Vault Passphrase (Optional Fallback)
-            </label>
-            <Input
-              type={showSecrets ? "text" : "password"}
-              autoComplete="new-password"
-              value={vaultPassphrase}
-              onChange={(e) => {
-                setVaultPassphrase(e.target.value);
-                setErrorMsg(null);
-              }}
-              placeholder="Min 12 characters if OS keyring is unavailable..."
-            />
+          <div className="grid grid-cols-1 items-end gap-3 border-t border-border/40 pt-3 sm:grid-cols-[1fr_auto]">
+            <div className="space-y-1">
+              <label htmlFor="vault-passphrase-input" className="text-xs font-semibold text-bright">
+                Local Vault Passphrase (Optional Fallback)
+              </label>
+              <Input
+                id="vault-passphrase-input"
+                type={showSecrets ? "text" : "password"}
+                value={vaultPassphrase}
+                onChange={(e) => {
+                  setVaultPassphrase(e.target.value);
+                  setErrorMsg(null);
+                }}
+                placeholder="Min 12 characters if OS keyring is unavailable..."
+              />
+            </div>
+            <Button type="button" size="xs" disabled={saving} onClick={() => void handleSaveVault()}>
+              {saving ? "Encrypting..." : "Encrypt & Save Vault"}
+            </Button>
           </div>
-          <Button type="button" size="xs" disabled={saving} onClick={() => void handleSaveVault()}>
-            {saving ? "Encrypting..." : "Encrypt & Save Vault"}
-          </Button>
-        </div>
+        </form>
       </Card>
 
       {userCredentials.length > 0 && (

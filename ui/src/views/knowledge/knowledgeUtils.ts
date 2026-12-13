@@ -3,8 +3,6 @@ import type { EntityKind, SocLearningEntry } from "../../types";
 export const KNOWLEDGE_CATEGORIES = [
   "environment_fact",
   "false_positive_baseline",
-  "false_positive",
-  "fp_baseline",
   "scanner",
   "host_role",
   "environment",

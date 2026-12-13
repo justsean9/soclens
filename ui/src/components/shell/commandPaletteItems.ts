@@ -62,10 +62,17 @@ export function buildCommandPaletteGroups(opts: {
       action: { kind: "navigate", target: { view: "queue-chat" } },
     },
     {
+      id: "view-knowledge",
+      label: "SOC Knowledge Base",
+      keywords: "view knowledge lessons memory fp",
+      shortcut: "Alt+3",
+      action: { kind: "navigate", target: { view: "knowledge" } },
+    },
+    {
       id: "tools-sigma",
       label: "Sigma Studio (SPL / KQL / LogQL / S1QL)",
       keywords: "tools sigma detection transpile validate spl kql logql s1ql",
-      shortcut: "Alt+6",
+      shortcut: "Alt+4",
       hint: "Tools",
       action: { kind: "navigate", target: { view: "tools", toolsTab: "sigma" } },
     },
@@ -91,25 +98,18 @@ export function buildCommandPaletteGroups(opts: {
       action: { kind: "navigate", target: { view: "tools", toolsTab: "attack" } },
     },
     {
-      id: "view-logs",
-      label: "Forensic Logs",
-      keywords: "view expanded audit logs ocsf",
-      shortcut: "Alt+4",
-      action: { kind: "navigate", target: { view: "logs" } },
-    },
-    {
-      id: "view-knowledge",
-      label: "SOC Knowledge Base",
-      keywords: "view knowledge lessons memory fp",
-      shortcut: "Alt+5",
-      action: { kind: "navigate", target: { view: "knowledge" } },
-    },
-    {
       id: "view-settings",
       label: "Settings",
       keywords: "view settings preferences account admin",
-      shortcut: "Alt+3",
+      shortcut: "Alt+5",
       action: { kind: "navigate", target: { view: "settings", settingsSection: "profile" } },
+    },
+    {
+      id: "view-logs",
+      label: "Forensic Logs",
+      keywords: "view expanded audit logs ocsf settings forensic",
+      hint: "Settings",
+      action: { kind: "navigate", target: { view: "settings", settingsSection: "forensic_logs" } },
     },
   ];
 
@@ -336,7 +336,7 @@ export function buildCommandPaletteGroups(opts: {
   }
   groups.push(
     { id: "actions", heading: "Quick Actions", items: quickActions },
-    { id: "themes", heading: `Themes (${themeItems.length})`, items: themeItems },
+    { id: "themes", heading: "Themes", items: themeItems },
   );
   return groups;
 }

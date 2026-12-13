@@ -25,11 +25,16 @@ import {
 import { PamHydrationModal } from "./settings/PamHydrationModal";
 import type { SectionSaveActions } from "./settings/PersonalIdentityVault";
 import { SettingsSectionRouter } from "./settings/SettingsSectionRouter";
-import { ADMIN_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings/SettingsSidebar";
+import { ADMIN_NAV_ITEMS, LOGS_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings/SettingsSidebar";
 import { StickySaveBar, UnsavedChangesDialog } from "./settings/StickySaveBar";
 
 const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "admin_locks", "diagnostics", "personas"]);
 const HEALTH_SECTIONS = new Set<SettingsSectionId>(["diagnostics", "integrations", "connected_services"]);
+
+type ExtendedSettingsViewProps = SettingsViewProps & {
+  logsRunFilter?: string;
+  onClearLogsRunFilter?: () => void;
+};
 
 export function SettingsView({
   bootstrap,
@@ -47,6 +52,8 @@ export function SettingsView({
   initialSection,
   initialIntegrationId = null,
   navigationRevision = 0,
+  logsRunFilter,
+  onClearLogsRunFilter,
   onSelectTheme,
   onChangeUiZoom,
   onChangeTextScale,
@@ -58,7 +65,7 @@ export function SettingsView({
   onSaveCustomProvider,
   onDeleteCustomProvider,
   onStatus,
-}: SettingsViewProps) {
+}: ExtendedSettingsViewProps) {
   const [data, setData] = useState<StructuredSettingsPayload | null>(null);
   const isAdmin = Boolean(isAdminProp ?? bootstrap?.is_admin ?? data?.is_admin);
   const savedSettingsRef = useRef(loadWorkspaceUiState().settings);
@@ -494,8 +501,9 @@ export function SettingsView({
   };
 
   const activeNavMeta =
-    [...PERSONAL_NAV_ITEMS, ...ADMIN_NAV_ITEMS].find((n) => n.id === selectedSection) ??
+    [...PERSONAL_NAV_ITEMS, ...LOGS_NAV_ITEMS, ...ADMIN_NAV_ITEMS].find((n) => n.id === selectedSection) ??
     PERSONAL_NAV_ITEMS[0];
+  const isFullBleedLogs = selectedSection === "forensic_logs" && !searchQuery.trim();
   const showKeyToggles =
     Boolean(searchQuery.trim()) ||
     selectedIntegrationId !== null ||
@@ -520,58 +528,75 @@ export function SettingsView({
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header/50 px-6 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-bright">
-                {searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : activeNavMeta.label}
-              </h2>
-              {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
-                <Badge variant="cyan" className="text-[0.625rem]">
-                  Admin
-                </Badge>
+        {!isFullBleedLogs && (
+          <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header/50 px-6 py-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-bright">
+                  {searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : activeNavMeta.label}
+                </h2>
+                {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
+                  <Badge variant="cyan" className="text-[10px]">
+                    Admin
+                  </Badge>
+                )}
+              </div>
+              {!searchQuery.trim() && (
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {activeNavMeta.description}
+                </p>
               )}
             </div>
-            {!searchQuery.trim() && (
-              <p className="truncate text-[0.6875rem] text-muted-foreground">
-                {activeNavMeta.description}
-              </p>
-            )}
-          </div>
 
-          {showKeyToggles && (
-            <div className="flex items-center gap-1.5">
-              {selectedSection !== "personal_vault" && (
+            {showKeyToggles && (
+              <div className="flex items-center gap-1.5">
+                {selectedSection !== "personal_vault" && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setShowTechnicalKeys((p) => !p)}
+                    aria-pressed={showTechnicalKeys}
+                  >
+                    {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={() => setShowTechnicalKeys((p) => !p)}
-                  aria-pressed={showTechnicalKeys}
+                  onClick={() => setShowSecrets((p) => !p)}
+                  aria-pressed={showSecrets}
                 >
-                  {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
+                  {showSecrets ? (
+                    <EyeOff className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {showSecrets ? "Hide Secrets" : "Show Input"}
                 </Button>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => setShowSecrets((p) => !p)}
-                aria-pressed={showSecrets}
-              >
-                {showSecrets ? (
-                  <EyeOff className="h-3 w-3" aria-hidden="true" />
-                ) : (
-                  <Eye className="h-3 w-3" aria-hidden="true" />
-                )}
-                {showSecrets ? "Hide Secrets" : "Show Input"}
-              </Button>
-            </div>
-          )}
-        </header>
+              </div>
+            )}
+          </header>
+        )}
 
-        <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin flex-1 overflow-y-auto px-6 py-5 scroll-pb-20">
-          <div className={cn("mx-auto w-full space-y-4", isWide ? "max-w-5xl" : "max-w-3xl")}>
+        <div
+          ref={isFullBleedLogs ? undefined : scrollBind.ref}
+          onScroll={isFullBleedLogs ? undefined : scrollBind.onScroll}
+          className={cn(
+            "flex-1",
+            isFullBleedLogs
+              ? "flex min-h-0 flex-col overflow-hidden"
+              : "sl-scroll-thin overflow-y-auto px-6 py-5",
+          )}
+        >
+          <div
+            className={cn(
+              isFullBleedLogs
+                ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+                : cn("mx-auto w-full space-y-4", isWide ? "max-w-5xl" : "max-w-3xl"),
+            )}
+          >
             <SettingsSectionRouter
               data={data}
               bootstrap={bootstrap}
@@ -597,6 +622,8 @@ export function SettingsView({
               providers={providers}
               uiZoom={uiZoom}
               textScale={textScale}
+              logsRunFilter={logsRunFilter}
+              onClearLogsRunFilter={onClearLogsRunFilter}
               onRequestNavigate={requestNavigate}
               onClearSearch={() => setSearchQuery("")}
               onToggleIntegrationEnabled={handleToggleIntegrationEnabled}
@@ -628,16 +655,18 @@ export function SettingsView({
               onStatus={reportStatus}
             />
 
-            <StickySaveBar
-              dirtyCount={stickyDirtyCount}
-              saving={saving}
-              error={saveError}
-              savedMessage={savedNotice}
-              wide={isWide}
-              onDismissError={() => setSaveError(null)}
-              onDiscard={handleDiscardChanges}
-              onSave={() => void handleSaveStructured()}
-            />
+            {!isFullBleedLogs && (
+              <StickySaveBar
+                dirtyCount={stickyDirtyCount}
+                saving={saving}
+                error={saveError}
+                savedMessage={savedNotice}
+                wide={isWide}
+                onDismissError={() => setSaveError(null)}
+                onDiscard={handleDiscardChanges}
+                onSave={() => void handleSaveStructured()}
+              />
+            )}
           </div>
         </div>
       </div>

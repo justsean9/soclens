@@ -22,6 +22,7 @@ import { AiPolicyPanel } from "../admin/AiPolicyPanel";
 import { PersonasPanel } from "../admin/PersonasPanel";
 import { PluggableSourcesSection } from "../admin/PluggableSourcesSection";
 import { ProviderFieldMappingsSection } from "../admin/ProviderFieldMappingsSection";
+import { ForensicLogsView } from "../ForensicLogsView";
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
@@ -82,6 +83,8 @@ interface SettingsSectionRouterProps {
   providers: ProviderDescriptor[];
   uiZoom?: number;
   textScale?: number;
+  logsRunFilter?: string;
+  onClearLogsRunFilter?: () => void;
   onRequestNavigate: (section: SettingsSectionId, integrationId?: string | null) => void;
   onClearSearch: () => void;
   onToggleIntegrationEnabled?: (integrationId: string, enabled: boolean) => Promise<void>;
@@ -135,6 +138,8 @@ export function SettingsSectionRouter({
   providers,
   uiZoom,
   textScale,
+  logsRunFilter,
+  onClearLogsRunFilter,
   onRequestNavigate,
   onClearSearch,
   onToggleIntegrationEnabled,
@@ -207,6 +212,14 @@ export function SettingsSectionRouter({
   }
 
   switch (selectedSection) {
+    case "forensic_logs":
+      return (
+        <ForensicLogsView
+          timezone={preferences.timezone}
+          runIdFilter={logsRunFilter}
+          onClearRunFilter={onClearLogsRunFilter}
+        />
+      );
     case "profile":
       return (
         <ProfileIdentityPanel
