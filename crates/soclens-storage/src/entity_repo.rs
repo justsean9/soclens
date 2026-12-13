@@ -625,23 +625,67 @@ async fn list_edges_for_entity(
     entity_id: &str,
     eff_scope: &str,
 ) -> Result<Vec<SocEntityEdge>, StorageError> {
-    let sql_sqlite = "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges WHERE src_entity_id = ?1 OR dst_entity_id = ?1 ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500";
-    let sql_pg = "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges WHERE src_entity_id = $1 OR dst_entity_id = $1 ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500";
+    let scope_clean = eff_scope.trim();
+    let is_global = scope_clean.is_empty() || scope_clean.eq_ignore_ascii_case("global");
     let rows = match pool {
-        DbPool::Sqlite(sq) => sqlx::query(sql_sqlite)
-            .bind(entity_id)
-            .fetch_all(sq)
-            .await?
+        DbPool::Sqlite(sq) => {
+            if is_global {
+                sqlx::query(
+                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
+                     FROM soc_entity_edges
+                     WHERE (src_entity_id = ?1 OR dst_entity_id = ?1)
+                       AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
+                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
+                )
+                .bind(entity_id)
+                .fetch_all(sq)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
+                     FROM soc_entity_edges
+                     WHERE (src_entity_id = ?1 OR dst_entity_id = ?1)
+                       AND (LOWER(TRIM(tenant_id)) = LOWER(?2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
+                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
+                )
+                .bind(entity_id)
+                .bind(scope_clean)
+                .fetch_all(sq)
+                .await?
+            }
             .iter()
             .map(map_edge_row)
-            .collect::<Result<Vec<_>, _>>()?,
-        DbPool::Postgres(pg) => sqlx::query(sql_pg)
-            .bind(entity_id)
-            .fetch_all(pg)
-            .await?
+            .collect::<Result<Vec<_>, _>>()?
+        }
+        DbPool::Postgres(pg) => {
+            if is_global {
+                sqlx::query(
+                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
+                     FROM soc_entity_edges
+                     WHERE (src_entity_id = $1 OR dst_entity_id = $1)
+                       AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
+                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
+                )
+                .bind(entity_id)
+                .fetch_all(pg)
+                .await?
+            } else {
+                sqlx::query(
+                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
+                     FROM soc_entity_edges
+                     WHERE (src_entity_id = $1 OR dst_entity_id = $1)
+                       AND (LOWER(TRIM(tenant_id)) = LOWER($2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
+                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
+                )
+                .bind(entity_id)
+                .bind(scope_clean)
+                .fetch_all(pg)
+                .await?
+            }
             .iter()
             .map(map_edge_row)
-            .collect::<Result<Vec<_>, _>>()?,
+            .collect::<Result<Vec<_>, _>>()?
+        }
     };
     Ok(rows
         .into_iter()

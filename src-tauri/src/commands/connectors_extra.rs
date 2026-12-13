@@ -109,6 +109,7 @@ pub fn build_checkpoint_email_connector(
         },
         verify_ssl: http_cfg.verify_ssl,
         ca_bundle: http_cfg.ca_bundle,
+        https_proxy: resolve_connector_http_options(settings).1,
     })
 }
 
@@ -124,6 +125,7 @@ pub fn build_knowbe4_connector(
         kmsat_api_token: sec_str(secrets, "knowbe4_kmsat_api_token"),
         verify_ssl: http_cfg.verify_ssl,
         ca_bundle: http_cfg.ca_bundle,
+        https_proxy: resolve_connector_http_options(settings).1,
     })
 }
 

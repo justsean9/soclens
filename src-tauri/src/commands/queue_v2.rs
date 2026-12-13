@@ -22,8 +22,8 @@ use crate::state::AppState;
 use chrono::Utc;
 use serde_json::Value;
 use soclens_ai::triage::{
-    refine_closeout_note as ai_refine_closeout_note, run_alert_triage as ai_run_alert_triage,
-    TriageLlmConfig,
+    refine_closeout_note_with_kill_switch as ai_refine_closeout_note_with_kill_switch,
+    run_alert_triage_with_kill_switch as ai_run_alert_triage_with_kill_switch, TriageLlmConfig,
 };
 use soclens_connectors::generic_ingest::import_alert_payload as ingest_alert_payload;
 use soclens_connectors::provider::{descriptor_from_custom_config, list_all_provider_descriptors};
@@ -214,9 +214,16 @@ pub async fn import_alert_payload_inner(
             .await;
         }
         let final_item = if let Some((cfg, pol)) = triage_ctx.as_ref() {
-            ai_run_alert_triage(&state.storage, cfg, pol, &item.id, false)
-                .await
-                .unwrap_or(item)
+            ai_run_alert_triage_with_kill_switch(
+                &state.storage,
+                cfg,
+                pol,
+                &item.id,
+                false,
+                Some(&state.kill_switch),
+            )
+            .await
+            .unwrap_or(item)
         } else {
             item
         };
@@ -272,12 +279,13 @@ pub async fn run_alert_ai_triage_inner(
         return Err("AI Kill Switch is engaged; alert AI triage is disabled.".into());
     }
     let (llm_cfg, policy) = triage_context(state)?;
-    let updated = ai_run_alert_triage(
+    let updated = ai_run_alert_triage_with_kill_switch(
         &state.storage,
         &llm_cfg,
         &policy,
         alert_id.trim(),
         force.unwrap_or(false),
+        Some(&state.kill_switch),
     )
     .await
     .map_err(|e| redact_secrets(&e.to_string()))?;
@@ -329,13 +337,14 @@ pub async fn refine_closeout_note_inner(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
     let (llm_cfg, policy) = triage_context(state)?;
-    Ok(ai_refine_closeout_note(
+    Ok(ai_refine_closeout_note_with_kill_switch(
         &alert,
         &current_note,
         &style,
         &disposition,
         Some(&llm_cfg),
         Some(&policy),
+        Some(&state.kill_switch),
     )
     .await)
 }
@@ -683,18 +692,18 @@ pub async fn fetch_alert_notes_inner(
     let Some(live_notes) = dispatch_fetch_alert_notes(state, &alert).await else {
         return Ok(alert);
     };
-    let latest_notes = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
+    let merged =
+        queue_repo::merge_and_save_alert_notes(&state.storage.pool, &alert.id, &live_notes)
+            .await
+            .map_err(|e| e.to_string())?;
+    let updated = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
         .await
         .map_err(|e| e.to_string())?
-        .map(|a| a.notes)
-        .unwrap_or_else(|| alert.notes.clone());
-    let mut merged = live_notes;
-    merged.extend(latest_notes);
-    let deduped = normalize_and_dedupe_notes(merged);
-    let updated = queue_repo::replace_alert_notes(&state.storage.pool, &alert.id, &deduped)
-        .await
-        .map_err(|e| e.to_string())?
-        .unwrap_or(alert);
+        .unwrap_or_else(|| {
+            let mut next = alert;
+            next.notes = merged;
+            next
+        });
     state
         .storage
         .emit_sync("queue_updated", "queue", &updated.id, "default");
@@ -724,20 +733,19 @@ pub async fn add_alert_note_inner(
     let (upstream_synced, upstream_message, created_note) =
         dispatch_add_alert_note(state, &alert, &actor, &clean_note).await;
 
-    let latest_notes = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
-        .await
-        .map_err(|e| e.to_string())?
-        .map(|a| a.notes)
-        .unwrap_or_else(|| alert.notes.clone());
-    let mut next_notes = vec![created_note];
-    next_notes.extend(latest_notes);
-    let deduped = normalize_and_dedupe_notes(next_notes);
-
     // Strictly append note to `notes_json` WITHOUT changing status, disposition, or closed_at!
-    let updated = queue_repo::replace_alert_notes(&state.storage.pool, &alert.id, &deduped)
+    let merged =
+        queue_repo::merge_and_save_alert_notes(&state.storage.pool, &alert.id, &[created_note])
+            .await
+            .map_err(|e| e.to_string())?;
+    let updated = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
         .await
         .map_err(|e| e.to_string())?
-        .unwrap_or(alert);
+        .unwrap_or_else(|| {
+            let mut next = alert;
+            next.notes = merged;
+            next
+        });
 
     append_audit(
         state,

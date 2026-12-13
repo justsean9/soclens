@@ -96,22 +96,41 @@ pub async fn test_postgres_connection(postgres_url: &str) -> Result<(), StorageE
 
 impl StorageEngine {
     pub async fn connect_sqlite(db_path: &Path) -> Result<Self, StorageError> {
-        if let Some(parent) = db_path.parent() {
-            fs_perms::ensure_private_dir(parent)?;
+        let is_memory = db_path == Path::new(":memory:");
+        if !is_memory {
+            if let Some(parent) = db_path.parent() {
+                fs_perms::ensure_private_dir(parent)?;
+            }
+            fs_perms::ensure_private_file(db_path)?;
         }
-        fs_perms::ensure_private_file(db_path)?;
-        let connect_opts = SqliteConnectOptions::new()
-            .filename(db_path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(Duration::from_secs(5))
-            .foreign_keys(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(connect_opts)
-            .await?;
-        fs_perms::restrict_sqlite_sidecars(db_path)?;
+        let pool = if is_memory {
+            let connect_opts = SqliteConnectOptions::new()
+                .in_memory(true)
+                .busy_timeout(Duration::from_secs(5))
+                .foreign_keys(true);
+            SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None)
+                .connect_with(connect_opts)
+                .await?
+        } else {
+            let connect_opts = SqliteConnectOptions::new()
+                .filename(db_path)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal)
+                .busy_timeout(Duration::from_secs(5))
+                .foreign_keys(true);
+            SqlitePoolOptions::new()
+                .max_connections(5)
+                .connect_with(connect_opts)
+                .await?
+        };
+        if !is_memory {
+            fs_perms::restrict_sqlite_sidecars(db_path)?;
+        }
         let (events_tx, _) = broadcast::channel(256);
         let engine = Self {
             pool: DbPool::Sqlite(pool),
@@ -120,7 +139,9 @@ impl StorageEngine {
         };
         migrations::run_migrations(&engine.pool).await?;
         migrations::seed_defaults_if_empty(&engine).await?;
-        fs_perms::restrict_sqlite_sidecars(db_path)?;
+        if !is_memory {
+            fs_perms::restrict_sqlite_sidecars(db_path)?;
+        }
         Ok(engine)
     }
 

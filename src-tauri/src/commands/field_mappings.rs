@@ -130,10 +130,13 @@ pub async fn upsert_provider_field_mapping_inner(
 
     let normalized = validate_and_normalize_field_mapping(&input, id, &actor, existing)?;
 
-    let saved =
-        field_mappings_repo::upsert_provider_field_mapping(&state.storage.pool, &normalized)
-            .await
-            .map_err(|e| format!("Failed to save provider field mapping: {e}"))?;
+    let saved = field_mappings_repo::upsert_provider_field_mapping_with_unlock(
+        &state.storage.pool,
+        &normalized,
+        is_admin,
+    )
+    .await
+    .map_err(|e| format!("Failed to save provider field mapping: {e}"))?;
 
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
