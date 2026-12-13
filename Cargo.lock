@@ -4403,6 +4403,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "wiremock",
  "zeroize",
 ]
 
@@ -4489,10 +4490,12 @@ dependencies = [
  "sha2 0.10.9",
  "soclens-core",
  "soclens-guards",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
  "uuid",
+ "wiremock",
  "yaml-rust2",
  "zeroize",
 ]
@@ -4568,6 +4571,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "wiremock",
  "zeroize",
 ]
 

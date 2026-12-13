@@ -749,8 +749,14 @@ async fn normal_chat_turn_writes_zero_auto_learnings_and_zero_static_context() {
             reasoning_effort: None,
             enable_tools: false,
         };
-        params.settings.ai_provider = "ollama".into();
-        params.settings.ollama_url = "http://127.0.0.1:1".into();
+        params
+            .settings
+            .custom_fields
+            .insert("rf_llm_provider".into(), "ollama".into());
+        params
+            .settings
+            .custom_fields
+            .insert("ollama_base_url".into(), "http://127.0.0.1:1".into());
         let _res = soclens_ai::orchestrator::execute_dual_chat_turn(&engine, &ks, params).await;
     }
 

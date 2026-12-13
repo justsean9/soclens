@@ -25,5 +25,9 @@ uuid = { workspace = true }
 yaml-rust2 = { workspace = true }
 zeroize = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+wiremock = "0.6"
+
 [lints]
 workspace = true

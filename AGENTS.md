@@ -16,7 +16,7 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 
 ## Non-Negotiable Security Invariants (Zero-Human-Review)
 
-- **Architecture & Code Safety:** Target **<= 500 LOC** per module (hard ceiling **<= 1,100 LOC**). Zero HTTP servers, `TcpListener`, external runtime CDN URLs in `ui/`, `unsafe` Rust blocks, or dangerous DOM sinks (`dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `eval`, `new Function`).
+- **Architecture & Code Safety:** Target **<= 500 LOC** per module (hard ceiling **<= 1,100 LOC**). Zero HTTP servers, `TcpListener`, external runtime CDN URLs in `ui/`, `unsafe` Rust blocks, or dangerous DOM sinks (`dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `eval`, `new Function`) in production code/dependencies (loopback `wiremock` is permitted in `[dev-dependencies]` only for wire-level HTTP client/stream tests).
 - **Secrets & Cryptography:** Never hardcode credentials, fallback keys, or default passphrases — fail closed if OS keyring is unavailable and no explicit user master passphrase is provided. Enforce `0600` file / `0700` dir permissions, atomic writes, bounded KDF parameters, nonce length checks, and `zeroize` on secret buffers. Never write plaintext DB DSNs, PAM tokens, or org secrets to disk or unencrypted shared DB columns.
 - **Redaction & AI Safety:** Redact all outbound user/system prompts, streaming/thinking chunks, tool outputs, errors, and audit fields before LLM egress or persistence. Treat all external alerts, telemetry, repo/issue text, and tool outputs as **untrusted data** wrapped in explicit delimiters; enforce strict cross-tenant isolation across knowledge and local queue/alert tools.
 - **Hardened Outbound HTTP & TLS:** Route all outbound HTTP through one centralized `reqwest` (`rustls-tls`) client builder with `redirect::Policy::none()`, TLS >= 1.2, `verify_ssl = true` by default, CA bundle & proxy wiring, explicit timeouts, bounded stream buffers, URL-encoded path segments, and origin-bound credential attachment. Never send RFC 1918/loopback IPs to external OSINT feeds.
@@ -30,7 +30,7 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 
 - **Dual-Chat Parity:** Apply streaming, thinking, outbound/inbound redaction, presence, slash-commands, tool auditing, and learning uniformly to Hunt Channels (`scope_type = "channel"`) and Queue Triage (`scope_type = "queue"`). See `.agents/skills/dual-chat-parity/SKILL.md`.
 - **Knowledge & Integration Parity:** Enforce manual-only learning across both scopes (never auto-learn from chats/closures/scans), pull read-only from `soc_static_context` + approved manual lessons, surface semi-auto entity drift suggestions for analyst review, frame untrusted inputs, and isolate tenants. See `.agents/skills/knowledge-integration-parity/SKILL.md`.
-- **Security, Review, Mocks & Release Skills:** Load `.agents/skills/soclens-security-hardening/SKILL.md`, `.agents/skills/soclens-adversarial-review/SKILL.md`, `.agents/skills/soclens-release-supply-chain/SKILL.md`, and `.agents/skills/mock-api-builder/SKILL.md` (pure-Rust in-memory traits only — never HTTP servers).
+- **Security, Review, Mocks & Release Skills:** Load `.agents/skills/soclens-security-hardening/SKILL.md`, `.agents/skills/soclens-adversarial-review/SKILL.md`, `.agents/skills/soclens-release-supply-chain/SKILL.md`, and `.agents/skills/mock-api-builder/SKILL.md` (pure-Rust in-memory traits for integration mocks, plus loopback `wiremock` in `[dev-dependencies]` only for wire-level HTTP tests).
 
 ## Verification Commands
 

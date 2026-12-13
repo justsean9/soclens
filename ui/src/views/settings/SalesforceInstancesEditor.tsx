@@ -248,6 +248,7 @@ export function SalesforceInstancesEditor({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  aria-label={`Remove ${inst.name || inst.id || `instance ${idx + 1}`}`}
                   onClick={() => setInstances((prev) => prev.filter((_, i) => i !== idx))}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-destructive" />

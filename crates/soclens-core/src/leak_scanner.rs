@@ -526,6 +526,7 @@ pub fn scan_text_content(
     findings: &mut Vec<LeakFinding>,
 ) {
     let is_scanner_self = rel_path.ends_with("leak_scanner.rs")
+        || rel_path.ends_with("redaction/mod.rs")
         || rel_path.ends_with("redaction.rs")
         || rel_path.ends_with("architecture.rs");
 
