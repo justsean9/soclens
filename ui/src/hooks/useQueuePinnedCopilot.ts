@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { formatIpcError, soclensApi } from "../ipc/client";
 import { resolveProviderDescriptor } from "../lib/alertProviders";
 import type {
@@ -10,7 +10,7 @@ import type {
 } from "../types";
 
 export interface UseQueuePinnedCopilotOptions {
-  mountedRef: MutableRefObject<boolean>;
+  mountedRef: RefObject<boolean>;
   items: AlertQueueItem[];
   selectedAlert: AlertQueueItem | null;
   providers: ProviderDescriptor[];

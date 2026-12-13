@@ -321,20 +321,16 @@ export function FreeChatView({
     await onBootstrapRefresh?.();
   }
   async function handleClearChannel(channelId: string) {
-    if (onClearThread) await onClearThread(channelId);
-    else { await soclensApi.clearChannelMessages(channelId); await onBootstrapRefresh?.(); }
+    await onClearThread?.(channelId);
   }
   async function handleDeleteChannel(channelId: string) {
-    if (onDeleteThread) await onDeleteThread(channelId);
-    else { await soclensApi.deleteChannel(channelId); await onBootstrapRefresh?.(); }
+    await onDeleteThread?.(channelId);
   }
   async function handleDuplicateChannel(channelId: string) {
-    if (onDuplicateThread) await onDuplicateThread(channelId);
-    else { await soclensApi.duplicateChannel(channelId); await onBootstrapRefresh?.(); }
+    await onDuplicateThread?.(channelId);
   }
   async function handlePinChannel(channelId: string, pinned: boolean) {
-    if (onPinThread) await onPinThread(channelId, pinned);
-    else { await soclensApi.setChannelPinned(channelId, pinned); await onBootstrapRefresh?.(); }
+    await onPinThread?.(channelId, pinned);
   }
   async function handleExportChannelMarkdown(ch: Channel) {
     try {

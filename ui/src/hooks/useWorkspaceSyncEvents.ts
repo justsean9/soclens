@@ -1,15 +1,15 @@
-import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useEffect, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { ipcListen, soclensApi } from "../ipc/client";
 import type { AlertTriageThread, BootstrapState, ViewId, WorkspaceSyncEvent } from "../types";
 
 export interface UseWorkspaceSyncEventsOptions {
-  mountedRef: MutableRefObject<boolean>;
-  activeViewRef: MutableRefObject<ViewId>;
-  activeChannelRef: MutableRefObject<string>;
-  focusedQueueContextRef: MutableRefObject<unknown>;
-  selectedAlertIdRef: MutableRefObject<string>;
-  activeQueueThreadRef: MutableRefObject<string>;
-  alertThreadsSeqRef: MutableRefObject<number>;
+  mountedRef: RefObject<boolean>;
+  activeViewRef: RefObject<ViewId>;
+  activeChannelRef: RefObject<string>;
+  focusedQueueContextRef: RefObject<unknown>;
+  selectedAlertIdRef: RefObject<string>;
+  activeQueueThreadRef: RefObject<string>;
+  alertThreadsSeqRef: RefObject<number>;
   setBootstrap: Dispatch<SetStateAction<BootstrapState | null>>;
   setAlertThreads: Dispatch<SetStateAction<AlertTriageThread[]>>;
   setSyncRevision: Dispatch<SetStateAction<number>>;

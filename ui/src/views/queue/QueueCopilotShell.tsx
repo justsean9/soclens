@@ -349,7 +349,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     },
     ...(canDeleteCtxThread ? [{
       id: "thread-danger",
-      items: [{ id: "delete-thread", label: "Delete Thread", icon: <Trash2 className="h-3.5 w-3.5" />, destructive: true, onSelect: async () => { if (props.onDeleteThread) await props.onDeleteThread(tabContextMenu.thread.id); else await soclensApi.deleteAlertThread(tabContextMenu.thread.id).catch(() => {}); } }],
+      items: [{ id: "delete-thread", label: "Delete Thread", icon: <Trash2 className="h-3.5 w-3.5" />, destructive: true, onSelect: async () => { await props.onDeleteThread?.(tabContextMenu.thread.id); } }],
     }] : []),
   ] : [];
 

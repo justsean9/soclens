@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   getEphemeralUiState,
   loadWorkspaceUiState,
@@ -113,8 +113,10 @@ export function EntityMapTab({
   const [neighborhood, setNeighborhood] = useState<EntityNeighborhood | null>(null);
   const [loadingHood, setLoadingHood] = useState(false);
 
+  const deferredSearch = useDeferredValue(search);
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return entities.filter((e) => {
       if (kindFilter !== "all" && e.entity_type !== kindFilter) return false;
       if (!q) return true;
@@ -125,7 +127,7 @@ export function EntityMapTab({
         e.aliases.some((a) => a.toLowerCase().includes(q))
       );
     });
-  }, [entities, kindFilter, search]);
+  }, [entities, kindFilter, deferredSearch]);
 
   const activeEntity = useMemo(
     () => filtered.find((e) => e.entity_id === selectedEntityId) ?? filtered[0] ?? null,

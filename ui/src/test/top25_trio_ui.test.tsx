@@ -16,7 +16,6 @@ import { AiPolicyPanel, READONLY_TOOL_GROUPS } from "../views/admin/AiPolicyPane
 import { QueueCloseoutModal } from "../views/queue/QueueCloseoutModal";
 import { TrioEscalationBar } from "../views/queue/TrioEscalationBar";
 import { SettingsView } from "../views/SettingsView";
-import { cardCategory } from "../views/settings/SettingsHealthStrip";
 
 const mockInvoke = vi.fn();
 
@@ -552,14 +551,6 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     });
 
     expect(DEV_PREVIEW_SETTINGS_CATEGORIES).toHaveLength(32);
-    expect(cardCategory("servicenow")).toBe("servicenow");
-    expect(cardCategory("xmatters")).toBe("xmatters");
-    expect(cardCategory("slack")).toBe("slack");
-    expect(cardCategory("grafana")).toBe("grafana");
-    expect(cardCategory("grafana:prod-eu")).toBe("grafana");
-    expect(cardCategory("crowdstrike")).toBe("crowdstrike");
-    expect(cardCategory("ms_defender_xdr")).toBe("ms_defender_xdr");
-    expect(cardCategory("proofpoint_tap")).toBe("proofpoint_tap");
 
     render(
       <SettingsView

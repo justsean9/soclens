@@ -13,6 +13,7 @@ import {
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { soclensApi } from "../../ipc/client";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import {
   matchProviderDispositionValue,
   matchProviderStatusValue,
@@ -100,6 +101,7 @@ export function ServiceNowCaseRitmDialog({
   const [error, setError] = useState("");
   const [result, setResult] = useState<ServiceNowEscalateAndCloseResult | null>(null);
   const [copiedTicket, setCopiedTicket] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
 
   const hydrateSeqRef = useRef(0);
   const catalogSeqRef = useRef(0);
@@ -314,7 +316,7 @@ export function ServiceNowCaseRitmDialog({
       void navigator.clipboard.writeText(val).catch(() => {});
     }
     setCopiedTicket(true);
-    setTimeout(() => setCopiedTicket(false), 1400);
+    scheduleTimeout(() => setCopiedTicket(false), 1400);
   }
 
   const innerContent = (

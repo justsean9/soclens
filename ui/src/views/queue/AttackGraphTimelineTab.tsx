@@ -3,6 +3,7 @@ import { Clock, Copy, ExternalLink, Network, Radar, Sparkles, ZoomIn, ZoomOut } 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import {
   buildAttackGraphAndTimeline,
   defangIndicator,
@@ -46,6 +47,7 @@ export function AttackGraphTimelineTab({
   const [selectedId, setSelectedId] = useState<string>(nodes[0]?.id ?? "");
   const [zoom, setZoom] = useState<number>(1);
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+  const scheduleTimeout = useSafeTimeout();
 
   useEffect(() => {
     setSelectedId(nodes[0]?.id ?? "");
@@ -58,7 +60,7 @@ export function AttackGraphTimelineTab({
     const defanged = defangIndicator(val);
     void navigator.clipboard?.writeText(defanged);
     setCopiedMsg(`Copied defanged: ${defanged}`);
-    setTimeout(() => setCopiedMsg(null), 2000);
+    scheduleTimeout(() => setCopiedMsg(null), 2000);
   }
 
   return (

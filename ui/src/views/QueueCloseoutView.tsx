@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useQueueFilteringAndSort } from "../hooks/useQueueFilteringAndSort";
 import { useQueueKeyboardShortcuts } from "../hooks/useQueueKeyboardShortcuts";
 import { useQueuePinnedCopilot } from "../hooks/useQueuePinnedCopilot";
+import { useSafeTimeout } from "../hooks/useSafeTimeout";
 import { formatIpcError, soclensApi } from "../ipc/client";
 import {
   computeDefaultQueueUiPrefs, DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_QUEUE_COLUMN_ORDER,
@@ -202,9 +203,11 @@ export function QueueCloseoutView(
   );
   const resolveProv = useCallback((src: string) => resolveProviderDescriptor(src, providers), [providers]);
 
+  const deferredSearch = useDeferredValue(search);
+
   const { dynamicSources, allPresets, distinctTenants, filtered } = useQueueFilteringAndSort({
     items, providers, prefs, currentAnalystId, activePresetId, disabledSources,
-    timeframe, customFrom, customTo, search, tenantFilter, severity, lifecycle,
+    timeframe, customFrom, customTo, search: deferredSearch, tenantFilter, severity, lifecycle,
     verdictFilter, sortKey, sortDir, resolveProv,
   });
 
@@ -212,8 +215,7 @@ export function QueueCloseoutView(
     const seq = ++notesSeqRef.current;
     setNotesLoading(true);
     try {
-      if (onFetchAlertNotes) await onFetchAlertNotes(alertId);
-      else await soclensApi.fetchAlertNotes(alertId).catch(() => null);
+      await onFetchAlertNotes?.(alertId);
     } catch (err) {
       if (mountedRef.current && seq === notesSeqRef.current) onStatus?.(`Failed to load alert notes: ${formatIpcError(err)}`);
     } finally {
@@ -248,11 +250,9 @@ export function QueueCloseoutView(
       void onFindSimilarAlerts(selectedAlert.id)
         .then((list) => { if (!cancelled && mountedRef.current) setSimilarAlerts(list); })
         .catch((err) => { if (!cancelled && mountedRef.current) onStatus?.(`Failed to load similar alerts: ${formatIpcError(err)}`); });
-    } else {
-      setSimilarAlerts(items.filter((o) => o.id !== selectedAlert.id && o.tenant_id === selectedAlert.tenant_id && o.source === selectedAlert.source).slice(0, 3));
     }
     return () => { cancelled = true; };
-  }, [selectedAlert?.id, selectedAlert?.ai_triage?.triaged_at, selectedProvider?.id]);
+  }, [selectedAlert?.id, selectedAlert?.ai_triage?.triaged_at, selectedProvider?.id, onFindSimilarAlerts, onStatus]);
 
   useEffect(() => {
     const alertId = selectedAlert?.id ?? null;
@@ -278,11 +278,13 @@ export function QueueCloseoutView(
     return merged;
   }, [propTriagingAlertIds, localTriagingIds]);
 
+  const scheduleTimeout = useSafeTimeout();
+
   const showToast = useCallback((text: string, isError = false) => {
     const entry = { text, isError };
     setToastMsg(entry);
-    setTimeout(() => setToastMsg((curr) => (curr === entry ? null : curr)), 4500);
-  }, []);
+    scheduleTimeout(() => setToastMsg((curr) => (curr === entry ? null : curr)), 4500);
+  }, [scheduleTimeout]);
 
   const handleOpenInSource = useCallback(async (alertId: string) => {
     const target = items.find((i) => i.id === alertId) ?? selectedAlert;
@@ -320,27 +322,23 @@ export function QueueCloseoutView(
       if (onRunAiTriage) {
         const u = await onRunAiTriage(alertId, force);
         if (selectedAlertIdRef.current === alertId && u?.ai_triage?.draft_closeout_note) setCloseoutNote(u.ai_triage.draft_closeout_note);
-      } else {
-        setDockTab("chat");
-        await onSendMessage(`Triage alert ${alertId} and draft a concise closeout note.`);
       }
     } finally {
       localInFlightTriageRef.current.delete(alertId);
       setLocalTriagingIds((prev) => { if (!prev.has(alertId)) return prev; const n = new Set(prev); n.delete(alertId); return n; });
     }
-  }, [onRunAiTriage, onSendMessage, propTriagingAlertIds]);
+  }, [onRunAiTriage, propTriagingAlertIds]);
 
   const handleRefineNote = useCallback(async (style: RefineStyle) => {
-    if (!selectedAlert) return;
-    if (onRefineCloseoutNote) setCloseoutNote(await onRefineCloseoutNote(selectedAlert.id, closeoutNote, style, selectedDisposition));
-    else if (style === "shorten") setCloseoutNote((prev) => prev.split("\n").slice(0, 2).join(" ").slice(0, 240));
+    if (!selectedAlert || !onRefineCloseoutNote) return;
+    setCloseoutNote(await onRefineCloseoutNote(selectedAlert.id, closeoutNote, style, selectedDisposition));
   }, [selectedAlert, onRefineCloseoutNote, closeoutNote, selectedDisposition]);
 
   const handleAddNoteOnly = useCallback(async (noteText: string): Promise<boolean> => {
-    if (!selectedAlert || !selectedProvider || !noteText.trim()) return false;
+    if (!selectedAlert || !selectedProvider || !noteText.trim() || !onAddAlertNote) return false;
     setAddingNote(true);
     try {
-      const res = onAddAlertNote ? await onAddAlertNote(selectedAlert.id, noteText.trim()) : await soclensApi.addAlertNote(selectedAlert.id, noteText.trim());
+      const res = await onAddAlertNote(selectedAlert.id, noteText.trim());
       if (res && res.upstream_synced === false && /failed/i.test(res.upstream_message)) { showToast(res.upstream_message, true); return false; }
       setCloseoutNote("");
       showToast(res?.upstream_message || `Added note to ${selectedAlert.external_id} in ${selectedProvider.display_name}`);
@@ -364,17 +362,13 @@ export function QueueCloseoutView(
       ? filtered.find((a) => a.id !== selectedAlert.id && !isAlertClosed(a, resolveProv(a.source)))
       : undefined;
     try {
-      if (onExecuteProviderAction) {
-        const res = await onExecuteProviderAction({
-          alertId: selectedAlert.id, actionId: selectedActionId || selectedProvider.actions[0]?.id || "close",
-          status: selectedStatus, disposition: selectedDisposition, comment: closeoutNote.trim(), teachKnowledge,
-          extraParams: isConfirmed ? { confirm_destructive: true } : undefined,
-        });
-        if (res && !res.upstream_synced && /failed/i.test(res.upstream_message)) { setSafetyConfirmed(false); showToast(res.upstream_message, true); return false; }
-      } else {
-        await onCloseout(selectedAlert.id, selectedStatus, selectedDisposition, closeoutNote.trim());
-        if (teachKnowledge) await onTeachFromAlert({ tenantId: selectedAlert.tenant_id || "global", title: `Closeout: ${selectedAlert.title}`, lesson: closeoutNote.trim() || selectedAlert.summary });
-      }
+      if (!onExecuteProviderAction) return false;
+      const res = await onExecuteProviderAction({
+        alertId: selectedAlert.id, actionId: selectedActionId || selectedProvider.actions[0]?.id || "close",
+        status: selectedStatus, disposition: selectedDisposition, comment: closeoutNote.trim(), teachKnowledge,
+        extraParams: isConfirmed ? { confirm_destructive: true } : undefined,
+      });
+      if (res && !res.upstream_synced && /failed/i.test(res.upstream_message)) { setSafetyConfirmed(false); showToast(res.upstream_message, true); return false; }
       setSafetyConfirmed(false);
       const verb = wasClosed ? "Updated" : "Closed";
       if (nextOpen) { onSelectAlert(nextOpen); showToast(`${verb} ${selectedAlert.external_id} in ${selectedProvider.display_name} · Loaded ${nextOpen.external_id}`); }
@@ -384,7 +378,7 @@ export function QueueCloseoutView(
       showToast(formatIpcError(err), true);
       return false;
     } finally { setSubmittingCloseout(false); }
-  }, [selectedAlert, selectedProvider, safetyGateRequired, safetyConfirmed, prefs.autoAdvanceOnClose, filtered, resolveProv, onExecuteProviderAction, selectedActionId, selectedStatus, selectedDisposition, closeoutNote, teachKnowledge, onCloseout, onTeachFromAlert, onSelectAlert, showToast]);
+  }, [selectedAlert, selectedProvider, safetyGateRequired, safetyConfirmed, prefs.autoAdvanceOnClose, filtered, resolveProv, onExecuteProviderAction, selectedActionId, selectedStatus, selectedDisposition, closeoutNote, teachKnowledge, onSelectAlert, showToast]);
 
   const handleApplyCopilotToCloseout = useCallback((content: string, mode: "replace" | "append") => {
     const clean = content.replace(/\*\*/g, "").replace(/`/g, "").trim();
@@ -419,11 +413,11 @@ export function QueueCloseoutView(
     markCopilotToggled();
     if (dockTab === "chat") setDockTab("details");
     updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false });
-    setTimeout(() => {
+    scheduleTimeout(() => {
       const shell = document.querySelector('[data-testid="queue-copilot-shell"]');
       shell?.querySelector<HTMLTextAreaElement | HTMLInputElement>("textarea, input")?.focus({ preventScroll: true });
     }, 40);
-  }, [dockTab, markCopilotToggled, updatePrefs]);
+  }, [dockTab, markCopilotToggled, scheduleTimeout, updatePrefs]);
 
   const handleMoveColumn = useCallback((col: QueueColKey, direction: -1 | 1) => {
     const idx = columnOrder.indexOf(col); const target = idx + direction;

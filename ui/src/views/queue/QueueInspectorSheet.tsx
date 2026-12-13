@@ -6,6 +6,7 @@ import {
 import { soclensApi } from "../../ipc/client";
 import type { EntityMappingSuggestion } from "../../types";
 import { EvidenceExportModal } from "../../components/dispatch/EvidenceExportModal";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
@@ -127,6 +128,7 @@ export function QueueInspectorSheet({
   const [exportOpen, setExportOpen] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   const moreRef = useRef<HTMLDivElement | null>(null);
   const detailsScrollRef = useRef<HTMLDivElement | null>(null);
   const evidenceScrollRef = useRef<HTMLDivElement | null>(null);
@@ -155,8 +157,8 @@ export function QueueInspectorSheet({
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(val).catch(() => {});
     }
-    if (kind === "json") { setCopiedJson(true); setTimeout(() => setCopiedJson(false), 1400); }
-    else { setCopiedId(true); setTimeout(() => setCopiedId(false), 1400); }
+    if (kind === "json") { setCopiedJson(true); scheduleTimeout(() => setCopiedJson(false), 1400); }
+    else { setCopiedId(true); scheduleTimeout(() => setCopiedId(false), 1400); }
   }
 
   const [alertDrift, setAlertDrift] = useState<EntityMappingSuggestion[]>([]);

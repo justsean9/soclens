@@ -6,6 +6,7 @@ import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { Textarea } from "../../components/ui/textarea";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import type { AIPolicyConfig, DiscoveredTenant, SocLearningEntry } from "../../types";
 import {
   KNOWLEDGE_CATEGORIES,
@@ -53,6 +54,7 @@ export function KnowledgeInspector({
 }: KnowledgeInspectorProps) {
   const [tab, setTab] = useState<"editor" | "simulator" | "envmap">("editor");
   const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   const [simTenant, setSimTenant] = useState("global");
   const [simQuery, setSimQuery] = useState("");
 
@@ -198,7 +200,7 @@ export function KnowledgeInspector({
     if (!selectedEntry) return;
     void navigator.clipboard?.writeText(JSON.stringify(selectedEntry, null, 2));
     setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
+    scheduleTimeout(() => setCopied(false), 1200);
   }
 
   return (

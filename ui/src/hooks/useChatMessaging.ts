@@ -3,7 +3,7 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type MutableRefObject,
+  type RefObject,
   type SetStateAction,
 } from "react";
 import { createIpcChannel, formatIpcError, soclensApi } from "../ipc/client";
@@ -16,11 +16,11 @@ import type {
 } from "../types";
 
 export interface UseChatMessagingOptions {
-  mountedRef: MutableRefObject<boolean>;
+  mountedRef: RefObject<boolean>;
   bootstrap: BootstrapState | null;
-  activeChannelRef: MutableRefObject<string>;
-  selectedAlertIdRef: MutableRefObject<string>;
-  activeQueueThreadRef: MutableRefObject<string>;
+  activeChannelRef: RefObject<string>;
+  selectedAlertIdRef: RefObject<string>;
+  activeQueueThreadRef: RefObject<string>;
   setStatusBanner: (msg: string) => void;
   setSyncRevision: Dispatch<SetStateAction<number>>;
   loadBootstrap: () => Promise<void>;

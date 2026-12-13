@@ -1,6 +1,7 @@
 import {
   Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -163,6 +164,7 @@ export function ForensicLogsView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const deferredSearchText = useDeferredValue(searchText);
   const effectiveRunFilter = localRunFilter || runIdFilter || "";
 
   const filterCriteria = useMemo(
@@ -171,7 +173,7 @@ export function ForensicLogsView({
       levelFilter,
       eventFilter,
       moduleFilter,
-      searchText,
+      searchText: deferredSearchText,
       blockedOnly,
       runFilter: effectiveRunFilter,
     }),
@@ -180,7 +182,7 @@ export function ForensicLogsView({
       levelFilter,
       eventFilter,
       moduleFilter,
-      searchText,
+      deferredSearchText,
       blockedOnly,
       effectiveRunFilter,
     ],
@@ -219,8 +221,13 @@ export function ForensicLogsView({
   const allExpanded =
     filtered.length > 0 && filtered.every((n) => expandedIds.has(n.id));
 
-  const { virtualItems: virtualLogItems, paddingTop: logsPaddingTop, paddingBottom: logsPaddingBottom } =
-    useVirtualList({
+  const {
+    virtualItems: virtualLogItems,
+    paddingTop: logsPaddingTop,
+    paddingBottom: logsPaddingBottom,
+    measureElement: measureLogRow,
+    scrollToIndex: scrollToLogIndex,
+  } = useVirtualList({
       count: filtered.length,
       estimateSize: (index) => {
         const entry = filtered[index];
@@ -230,6 +237,22 @@ export function ForensicLogsView({
       overscan: 5,
       scrollElementRef: scrollBind.ref,
     });
+
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const rowMeasureStateRef = useRef<Map<string, { el: HTMLTableRowElement | null; expanded: boolean }>>(
+    new Map(),
+  );
+
+  useEffect(() => {
+    const pendingId = pendingFocusIdRef.current;
+    if (!pendingId) return;
+    const rowEl = rowRefs.current.get(pendingId);
+    if (rowEl) {
+      pendingFocusIdRef.current = null;
+      rowEl.focus();
+      rowEl.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [virtualLogItems]);
 
   function toggleRowExpand(id: string) {
     setExpandedIds((prev) => {
@@ -244,10 +267,16 @@ export function ForensicLogsView({
     const targetEntry = filtered[targetIndex];
     if (!targetEntry) return;
     setSelectedId(targetEntry.id);
+    const align =
+      targetIndex === 0 ? "start" : targetIndex === filtered.length - 1 ? "end" : "center";
+    scrollToLogIndex(targetIndex, align);
     const rowEl = rowRefs.current.get(targetEntry.id);
     if (rowEl) {
+      pendingFocusIdRef.current = null;
       rowEl.focus();
       rowEl.scrollIntoView?.({ block: "nearest" });
+    } else {
+      pendingFocusIdRef.current = targetEntry.id;
     }
   }
 
@@ -497,9 +526,16 @@ export function ForensicLogsView({
                         return (
                           <Fragment key={n.id}>
                             <TableRow
+                              data-expanded-detail-id={isExpanded ? detailRowId : undefined}
                               ref={(el) => {
+                                const prev = rowMeasureStateRef.current.get(n.id);
                                 if (el) rowRefs.current.set(n.id, el);
                                 else rowRefs.current.delete(n.id);
+                                if (!prev || prev.el !== el || prev.expanded !== isExpanded) {
+                                  if (el) rowMeasureStateRef.current.set(n.id, { el, expanded: isExpanded });
+                                  else rowMeasureStateRef.current.delete(n.id);
+                                  measureLogRow(index)(el);
+                                }
                               }}
                               tabIndex={isSelected ? 0 : -1}
                               aria-selected={isSelected}

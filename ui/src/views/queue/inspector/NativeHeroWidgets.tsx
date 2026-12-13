@@ -4,6 +4,7 @@ import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Card } from "../../../components/ui/card";
 import { cn } from "../../../lib/utils";
+import { useSafeTimeout } from "../../../hooks/useSafeTimeout";
 
 function copySafe(text: string) {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -121,6 +122,7 @@ export function MitreStrip({ items }: { items: string[] }) {
 
 export function MonospaceCopyWell({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   return (
     <div className="border-t border-border/45 bg-surface/55 p-3">
       <div className="mb-1 flex items-center justify-between gap-2">
@@ -132,7 +134,7 @@ export function MonospaceCopyWell({ label, value }: { label: string; value: stri
           onClick={() => {
             copySafe(value);
             setCopied(true);
-            setTimeout(() => setCopied(false), 1200);
+            scheduleTimeout(() => setCopied(false), 1200);
           }}
         >
           {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
@@ -158,6 +160,7 @@ export function DrilldownQueryCard({
   onPivotToHunt: (q: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   return (
     <Card className="sl-card overflow-hidden border-border/60 bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-surface/75 px-3 py-2">
@@ -173,7 +176,7 @@ export function DrilldownQueryCard({
             onClick={() => {
               copySafe(query);
               setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
+              scheduleTimeout(() => setCopied(false), 1200);
             }}
           >
             {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
