@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StaticContextTab } from "../views/knowledge/StaticContextTab";
 import { EntityDriftPanel } from "../views/knowledge/EntityDriftPanel";
+import { EntityMapTab } from "../views/knowledge/EntityMapTab";
 import { LearningPolicyDrawer } from "../views/knowledge/LearningPolicyDrawer";
 import { KnowledgeView } from "../views/KnowledgeView";
-import type { AIPolicyConfig, EntityMappingSuggestion, StaticContextEntry } from "../types";
+import type { AIPolicyConfig, EntityMappingSuggestion, SocEntity, StaticContextEntry } from "../types";
 
 const { mockInvoke } = vi.hoisted(() => ({
   mockInvoke: vi.fn(),
@@ -187,5 +188,61 @@ describe("Static Context, Manual Learning & Entity Drift UI", () => {
 
     expect(screen.getByText(/Manual-Only Learning Active/i)).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /Auto-Learn/i })).not.toBeInTheDocument();
+  });
+
+  it("renders EntityDriftPanel once in EntityMapTab and uses responsive SVG viewBox", async () => {
+    const sampleEntity: SocEntity = {
+      entity_id: "ent_1",
+      entity_type: "host",
+      canonical_name: "srv-bak-01.acme.example",
+      display_name: "srv-bak-01.acme.example",
+      tenant_id: "acme-corp",
+      aliases: [],
+      attributes: {},
+      source: "splunk_es",
+      confidence: 0.95,
+      sighting_count: 5,
+      risk_level: "low",
+      first_seen_at: "2026-12-12T10:00:00Z",
+      last_seen_at: "2026-12-12T10:00:00Z",
+    };
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_entity_neighborhood") {
+        return {
+          entity: sampleEntity,
+          neighbors: [],
+          edges: [],
+          linked_learnings: [],
+          linked_alerts: [],
+          linked_static_context: [],
+          open_suggestions: [SAMPLE_SUGGESTION],
+        };
+      }
+      return null;
+    });
+
+    render(
+      <EntityMapTab
+        entities={[sampleEntity]}
+        suggestions={[SAMPLE_SUGGESTION]}
+        selectedEntityId="ent_1"
+        tenantFilter="__all__"
+        onSelectEntity={() => {}}
+        onTeachForEntity={() => {}}
+        onStatus={() => {}}
+      />,
+    );
+
+    expect(screen.getByPlaceholderText("Search entities...")).toBeInTheDocument();
+    const svg = screen.getByRole("img", { name: /Knowledge entity relationship graph/i });
+    expect(svg.getAttribute("viewBox")).toBe("0 0 720 440");
+    expect(svg.getAttribute("preserveAspectRatio")).toBe("xMidYMid meet");
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("get_entity_neighborhood", expect.anything());
+    });
+    // Drift panel must only appear once (top summary strip, not duplicated in right inspector)
+    expect(screen.getAllByText(/Entity Exposure & Drift Suggestions/i)).toHaveLength(1);
   });
 });

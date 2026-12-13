@@ -205,7 +205,7 @@ export function KnowledgeInspector({
     <div className="flex h-full min-h-0 flex-col bg-background">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header px-3.5 py-2">
         <strong className="truncate text-xs text-bright">
-          Knowledge Inspector — {selectedEntry ? selectedEntry.title : "Environment & Guard"}
+          {selectedEntry ? "Knowledge Inspector" : "Knowledge Inspector — Environment & Guard"}
         </strong>
         <div className="flex items-center gap-1.5">
           {selectedEntry && onUseInThreatHunt && (
@@ -219,7 +219,7 @@ export function KnowledgeInspector({
                 )
               }
             >
-              Use in AI Threat Hunt →
+              Use in AI Threat Hunt
               <ExternalLink className="h-3 w-3" />
             </Button>
           )}
@@ -244,9 +244,9 @@ export function KnowledgeInspector({
       >
         <div className="border-b border-border/50 bg-bar px-3 py-1.5">
           <TabsList>
-            <TabsTrigger value="editor">1. Lesson Editor &amp; Guard</TabsTrigger>
-            <TabsTrigger value="simulator">2. AI Retrieval Simulator</TabsTrigger>
-            <TabsTrigger value="envmap">3. Environment Map</TabsTrigger>
+            <TabsTrigger value="editor">Lesson Editor &amp; Guard</TabsTrigger>
+            <TabsTrigger value="simulator">AI Retrieval Simulator</TabsTrigger>
+            <TabsTrigger value="envmap">Environment Map</TabsTrigger>
           </TabsList>
         </div>
 
