@@ -400,7 +400,7 @@ async fn low1_to_low6_defense_in_depth_regressions() {
     assert!(!dir2.path().join("db_backend.json").exists());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn medium1_concurrent_save_and_snapshots_no_deadlock() {
     let dir = TempDir::new("med1_concurrent");
     let state = std::sync::Arc::new(AppState::new_for_test(dir.path().to_path_buf()).await);
@@ -413,24 +413,23 @@ async fn medium1_concurrent_save_and_snapshots_no_deadlock() {
             let s3 = state.clone();
             let s4 = state.clone();
             let payload = base_payload(&s1, None, None);
-            let (r1, r2, r3, r4) = tokio::join!(
-                save_settings_inner(&s1, payload),
-                get_bootstrap_state_inner(&s2),
-                get_structured_settings_inner(&s3, None),
-                async move {
-                    let _ = s4.apply_pam_secrets_in_memory(HashMap::from([(
-                        "splunk_token".into(),
-                        "pam-tok".into(),
-                    )]));
-                    let _ = s4.effective_secret_sources_snapshot();
-                    let _ = s4.effective_secrets_snapshot();
-                    Ok::<(), String>(())
-                }
-            );
-            assert!(r1.is_ok());
-            assert!(r2.is_ok());
-            assert!(r3.is_ok());
-            assert!(r4.is_ok());
+            let h1 = tokio::spawn(async move { save_settings_inner(&s1, payload).await });
+            let h2 = tokio::spawn(async move { get_bootstrap_state_inner(&s2).await });
+            let h3 = tokio::spawn(async move { get_structured_settings_inner(&s3, None).await });
+            let h4 = tokio::spawn(async move {
+                let _ = s4.apply_pam_secrets_in_memory(HashMap::from([(
+                    "splunk_token".into(),
+                    "pam-tok".into(),
+                )]));
+                let _ = s4.effective_secret_sources_snapshot();
+                let _ = s4.effective_secrets_snapshot();
+                Ok::<(), String>(())
+            });
+            let (r1, r2, r3, r4) = tokio::join!(h1, h2, h3, h4);
+            assert!(r1.unwrap().is_ok());
+            assert!(r2.unwrap().is_ok());
+            assert!(r3.unwrap().is_ok());
+            assert!(r4.unwrap().is_ok());
         }
     };
     tokio::time::timeout(Duration::from_secs(15), fut)

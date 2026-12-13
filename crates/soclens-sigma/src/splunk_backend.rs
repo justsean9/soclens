@@ -195,6 +195,17 @@ fn render_field_match(
     let is_b64off = fm.modifiers.contains(&SigmaModifier::Base64Offset);
     let is_windash = fm.modifiers.contains(&SigmaModifier::Windash);
     let is_exists = fm.modifiers.contains(&SigmaModifier::Exists);
+    let cmp_op = if fm.modifiers.contains(&SigmaModifier::Gt) {
+        Some(">")
+    } else if fm.modifiers.contains(&SigmaModifier::Gte) {
+        Some(">=")
+    } else if fm.modifiers.contains(&SigmaModifier::Lt) {
+        Some("<")
+    } else if fm.modifiers.contains(&SigmaModifier::Lte) {
+        Some("<=")
+    } else {
+        None
+    };
 
     if is_exists {
         let want = matches!(fm.values.first(), Some(SigmaScalar::Bool(true)));
@@ -218,6 +229,14 @@ fn render_field_match(
         }
         if is_re {
             terms.push(format!("regex {field}=\"{}\"", escape_spl_str(&s)));
+            continue;
+        }
+        if let Some(op) = cmp_op {
+            match val {
+                SigmaScalar::Int(i) => terms.push(format!("{field}{op}{i}")),
+                SigmaScalar::Float(f) => terms.push(format!("{field}{op}{f}")),
+                _ => terms.push(format!("{field}{op}\"{}\"", escape_spl_str(&s))),
+            }
             continue;
         }
 

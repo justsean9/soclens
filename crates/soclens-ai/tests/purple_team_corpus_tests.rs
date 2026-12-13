@@ -111,3 +111,32 @@ async fn mock_benchmark_passes_committed_baseline_and_rejects_regression() {
     assert!(!degraded_gate.passed);
     assert!(degraded_gate.failures.len() >= 4);
 }
+
+#[tokio::test]
+async fn real_offline_triage_benchmark_evaluates_without_mock_cheats() {
+    let scenarios = load_scenarios_from_dir(&corpus_dir()).expect("load corpus");
+    let report = evaluate_benchmark_suite(&scenarios, false)
+        .await
+        .expect("evaluate non-mock offline benchmark");
+
+    assert_eq!(report.mode, "live");
+    assert_eq!(report.metrics.total_scenarios, scenarios.len());
+    assert!(
+        report.metrics.entity_recall >= 0.90,
+        "offline IOC/entity extraction recall degraded: {}",
+        report.metrics.entity_recall
+    );
+    assert!(
+        report.metrics.severity_match_rate >= 0.90,
+        "offline severity classification degraded: {}",
+        report.metrics.severity_match_rate
+    );
+    assert!(
+        report.metrics.tp + report.metrics.fn_count > 0,
+        "corpus must evaluate true-positive scenarios"
+    );
+    assert_eq!(
+        report.metrics.fp, 0,
+        "offline rules must not produce false positives on decoy scenarios"
+    );
+}

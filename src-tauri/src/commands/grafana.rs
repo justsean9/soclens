@@ -262,16 +262,16 @@ pub async fn test_grafana_connection(
     test_grafana_connection_with_transport(&state, instance_id, None).await
 }
 
-#[tauri::command]
-pub async fn query_grafana_loki(
-    state: State<'_, AppState>,
+pub async fn query_grafana_loki_with_transport(
+    state: &AppState,
     instance_id: Option<String>,
     query: String,
     datasource_uid: Option<String>,
     lookback_minutes: Option<u64>,
     limit: Option<usize>,
+    tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<LokiQueryResult, String> {
-    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let actor = resolve_verified_identity(state)?.analyst_id;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
@@ -283,10 +283,12 @@ pub async fn query_grafana_loki(
         limit,
         ..LokiQueryRequest::default()
     };
-    let res = GrafanaClient::new(cfg)
-        .query_loki(&req)
-        .await
-        .map_err(|e| redact_secrets(&e.to_string()));
+    let client = GrafanaClient::new(cfg);
+    let res = match tx_opt {
+        Some(tx) => client.query_loki_with_transport(&req, tx).await,
+        None => client.query_loki(&req).await,
+    }
+    .map_err(|e| redact_secrets(&e.to_string()));
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -296,6 +298,76 @@ pub async fn query_grafana_loki(
             if res.is_ok() { "ok" } else { "error" },
             &format!(
                 "Executed read-only LogQL query: {}",
+                query.chars().take(180).collect::<String>()
+            ),
+        ),
+    )
+    .await;
+    res
+}
+
+#[tauri::command]
+pub async fn query_grafana_loki(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    query: String,
+    datasource_uid: Option<String>,
+    lookback_minutes: Option<u64>,
+    limit: Option<usize>,
+) -> Result<LokiQueryResult, String> {
+    query_grafana_loki_with_transport(
+        &state,
+        instance_id,
+        query,
+        datasource_uid,
+        lookback_minutes,
+        limit,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn query_grafana_promql_with_transport(
+    state: &AppState,
+    instance_id: Option<String>,
+    query: String,
+    datasource_uid: Option<String>,
+    range_query: Option<bool>,
+    lookback_minutes: Option<u64>,
+    step_secs: Option<u64>,
+    baseline_offset_secs: Option<u64>,
+    tx_opt: Option<&dyn HttpJsonTransport>,
+) -> Result<PromQueryResult, String> {
+    let actor = resolve_verified_identity(state)?.analyst_id;
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let secrets = state.effective_secrets_snapshot()?;
+    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
+    let target = cfg.instance_id.clone();
+    let req = PromQueryRequest {
+        query: query.clone(),
+        datasource_uid,
+        range_query: range_query.unwrap_or(false),
+        lookback_minutes,
+        step_secs,
+        baseline_offset_secs,
+        ..PromQueryRequest::default()
+    };
+    let client = GrafanaClient::new(cfg);
+    let res = match tx_opt {
+        Some(tx) => client.query_promql_with_transport(&req, tx).await,
+        None => client.query_promql(&req).await,
+    }
+    .map_err(|e| redact_secrets(&e.to_string()));
+    let _ = audit_repo::append_audit_log(
+        &state.storage.pool,
+        &redacted_audit_log(
+            &actor,
+            "grafana_promql_query",
+            &target,
+            if res.is_ok() { "ok" } else { "error" },
+            &format!(
+                "Executed read-only PromQL query: {}",
                 query.chars().take(180).collect::<String>()
             ),
         ),
@@ -316,58 +388,53 @@ pub async fn query_grafana_promql(
     step_secs: Option<u64>,
     baseline_offset_secs: Option<u64>,
 ) -> Result<PromQueryResult, String> {
-    let actor = resolve_verified_identity(&state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let secrets = state.effective_secrets_snapshot()?;
-    let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
-    let target = cfg.instance_id.clone();
-    let req = PromQueryRequest {
-        query: query.clone(),
+    query_grafana_promql_with_transport(
+        &state,
+        instance_id,
+        query,
         datasource_uid,
-        range_query: range_query.unwrap_or(false),
+        range_query,
         lookback_minutes,
         step_secs,
         baseline_offset_secs,
-        ..PromQueryRequest::default()
-    };
-    let res = GrafanaClient::new(cfg)
-        .query_promql(&req)
-        .await
-        .map_err(|e| redact_secrets(&e.to_string()));
-    let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
-        &redacted_audit_log(
-            &actor,
-            "grafana_promql_query",
-            &target,
-            if res.is_ok() { "ok" } else { "error" },
-            &format!(
-                "Executed read-only PromQL query: {}",
-                query.chars().take(180).collect::<String>()
-            ),
-        ),
+        None,
     )
-    .await;
-    res
+    .await
 }
 
-#[tauri::command]
-pub async fn search_grafana_dashboards(
-    state: State<'_, AppState>,
+pub async fn search_grafana_dashboards_with_transport(
+    state: &AppState,
     instance_id: Option<String>,
     query: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
+    tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<Vec<GrafanaDashboardSummary>, String> {
-    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let actor = resolve_verified_identity(state)?.analyst_id;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let target = cfg.instance_id.clone();
-    let res = GrafanaClient::new(cfg)
-        .search_dashboards(query.as_deref(), tag.as_deref(), None, limit.unwrap_or(25))
-        .await
-        .map_err(|e| redact_secrets(&e.to_string()));
+    let client = GrafanaClient::new(cfg);
+    let res = match tx_opt {
+        Some(tx) => {
+            client
+                .search_dashboards_with_transport(
+                    query.as_deref(),
+                    tag.as_deref(),
+                    None,
+                    limit.unwrap_or(25),
+                    tx,
+                )
+                .await
+        }
+        None => {
+            client
+                .search_dashboards(query.as_deref(), tag.as_deref(), None, limit.unwrap_or(25))
+                .await
+        }
+    }
+    .map_err(|e| redact_secrets(&e.to_string()));
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -383,20 +450,33 @@ pub async fn search_grafana_dashboards(
 }
 
 #[tauri::command]
-pub async fn get_grafana_dashboard(
+pub async fn search_grafana_dashboards(
     state: State<'_, AppState>,
     instance_id: Option<String>,
+    query: Option<String>,
+    tag: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<GrafanaDashboardSummary>, String> {
+    search_grafana_dashboards_with_transport(&state, instance_id, query, tag, limit, None).await
+}
+
+pub async fn get_grafana_dashboard_with_transport(
+    state: &AppState,
+    instance_id: Option<String>,
     uid: String,
+    tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<GrafanaDashboardDetail, String> {
-    let actor = resolve_verified_identity(&state)?.analyst_id;
+    let actor = resolve_verified_identity(state)?.analyst_id;
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let target = cfg.instance_id.clone();
-    let res = GrafanaClient::new(cfg)
-        .get_dashboard(&uid)
-        .await
-        .map_err(|e| redact_secrets(&e.to_string()));
+    let client = GrafanaClient::new(cfg);
+    let res = match tx_opt {
+        Some(tx) => client.get_dashboard_with_transport(&uid, tx).await,
+        None => client.get_dashboard(&uid).await,
+    }
+    .map_err(|e| redact_secrets(&e.to_string()));
     let _ = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
@@ -409,6 +489,15 @@ pub async fn get_grafana_dashboard(
     )
     .await;
     res
+}
+
+#[tauri::command]
+pub async fn get_grafana_dashboard(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    uid: String,
+) -> Result<GrafanaDashboardDetail, String> {
+    get_grafana_dashboard_with_transport(&state, instance_id, uid, None).await
 }
 
 #[allow(clippy::too_many_arguments)]

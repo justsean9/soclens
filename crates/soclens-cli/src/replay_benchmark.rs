@@ -44,12 +44,19 @@ pub fn run_benchmark_cmd(
             min_severity_match_rate: (report.metrics.severity_match_rate - 0.05).max(0.0),
             min_entity_recall: (report.metrics.entity_recall - 0.05).max(0.0),
         };
-        let serialized = serde_json::to_string_pretty(&base).unwrap_or_default();
+        let Ok(serialized) = serde_json::to_string_pretty(&base) else {
+            eprintln!("[-] Failed to serialize benchmark baseline.");
+            return 1;
+        };
         if let Err(e) = std::fs::write(&out_path, serialized) {
             eprintln!("[-] Failed to write baseline '{}': {e}", out_path.display());
             return 1;
         }
-        println!("[+] Wrote benchmark baseline to {}", out_path.display());
+        if json {
+            eprintln!("[+] Wrote benchmark baseline to {}", out_path.display());
+        } else {
+            println!("[+] Wrote benchmark baseline to {}", out_path.display());
+        }
     }
 
     let mut exit_code = 0;
@@ -77,15 +84,15 @@ pub fn run_benchmark_cmd(
     }
 
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "report": report,
-                "gate_passed": exit_code == 0,
-                "gate_failures": gate_failures,
-            }))
-            .unwrap_or_default()
-        );
+        let Ok(out) = serde_json::to_string_pretty(&serde_json::json!({
+            "report": report,
+            "gate_passed": exit_code == 0,
+            "gate_failures": gate_failures,
+        })) else {
+            eprintln!("[-] Failed to serialize benchmark report JSON.");
+            return 1;
+        };
+        println!("{out}");
     } else {
         let m = &report.metrics;
         println!(

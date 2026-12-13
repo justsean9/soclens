@@ -318,6 +318,61 @@ fn extract_kv_array(
     }
 }
 
+pub fn parse_vault_kv_response(json: &serde_json::Value) -> HashMap<String, String> {
+    let data = json
+        .get("data")
+        .and_then(|d| d.get("data").or(Some(d)))
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    data.into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+        .collect()
+}
+
+pub fn parse_onepassword_response(json: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    extract_kv_array(
+        json.get("fields").and_then(|v| v.as_array()),
+        "label",
+        "value",
+        &mut out,
+    );
+    out
+}
+
+pub fn parse_bitwarden_response(json: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(pw) = json
+        .get("data")
+        .and_then(|d| d.get("login"))
+        .and_then(|l| l.get("password"))
+        .and_then(|v| v.as_str())
+    {
+        out.insert("password".into(), pw.to_string());
+    }
+    extract_kv_array(
+        json.get("data")
+            .and_then(|d| d.get("fields"))
+            .and_then(|v| v.as_array()),
+        "name",
+        "value",
+        &mut out,
+    );
+    out
+}
+
+pub fn parse_delinea_response(json: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    extract_kv_array(
+        json.get("items").and_then(|v| v.as_array()),
+        "slug",
+        "itemValue",
+        &mut out,
+    );
+    out
+}
+
 pub async fn fetch_pam_secrets_with_options(
     req: &PamFetchRequest,
     http_opts: &PamHttpOptions,
@@ -339,62 +394,22 @@ pub async fn fetch_pam_secrets_with_options(
                 &scrub,
             )
             .await?;
-            let data = json
-                .get("data")
-                .and_then(|d| d.get("data").or(Some(d)))
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            Ok(data
-                .into_iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-                .collect())
+            Ok(parse_vault_kv_response(&json))
         }
         PamProviderKind::OnePasswordConnect => {
             let json = send_and_read_json(client.get(endpoint).bearer_auth(token.as_str()), &scrub)
                 .await?;
-            let mut out = HashMap::new();
-            extract_kv_array(
-                json.get("fields").and_then(|v| v.as_array()),
-                "label",
-                "value",
-                &mut out,
-            );
-            Ok(out)
+            Ok(parse_onepassword_response(&json))
         }
         PamProviderKind::Bitwarden => {
             let json = send_and_read_json(client.get(endpoint).bearer_auth(token.as_str()), &scrub)
                 .await?;
-            let mut out = HashMap::new();
-            if let Some(pw) = json
-                .get("data")
-                .and_then(|d| d.get("login"))
-                .and_then(|l| l.get("password"))
-                .and_then(|v| v.as_str())
-            {
-                out.insert("password".into(), pw.to_string());
-            }
-            extract_kv_array(
-                json.get("data")
-                    .and_then(|d| d.get("fields"))
-                    .and_then(|v| v.as_array()),
-                "name",
-                "value",
-                &mut out,
-            );
-            Ok(out)
+            Ok(parse_bitwarden_response(&json))
         }
         PamProviderKind::DelineaSecretServer => {
             let json = send_and_read_json(client.get(endpoint).bearer_auth(token.as_str()), &scrub)
                 .await?;
-            let mut out = HashMap::new();
-            extract_kv_array(
-                json.get("items").and_then(|v| v.as_array()),
-                "slug",
-                "itemValue",
-                &mut out,
-            );
-            Ok(out)
+            Ok(parse_delinea_response(&json))
         }
         PamProviderKind::Akeyless => {
             fetch_akeyless_secrets(&client, &req.base_url, endpoint, &token, &req.secret_path).await

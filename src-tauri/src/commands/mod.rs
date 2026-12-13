@@ -74,6 +74,8 @@ mod grafana_tests;
 #[cfg(test)]
 mod hydration_tests;
 #[cfg(test)]
+mod ipc_runtime_tests;
+#[cfg(test)]
 mod notifications_tests;
 #[cfg(test)]
 mod queue_v2_tests;
@@ -117,6 +119,8 @@ mod servicenow_tests;
 mod sigma_studio_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod top25_contract_tests;
 #[cfg(test)]

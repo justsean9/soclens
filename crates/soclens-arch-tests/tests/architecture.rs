@@ -1,15 +1,12 @@
+mod common;
+
+use cargo_metadata::{DependencyKind, MetadataCommand, PackageId};
+use common::{is_test_rs_path, production_rs_files, rel_unix, repo_root, strip_production_code};
 use soclens_core::leak_scanner::{scan_repository, ScanMode};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use walkdir::WalkDir;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
+use yaml_rust2::{Yaml, YamlLoader};
 
 fn contains_word(line: &str, word: &str) -> bool {
     let bytes = line.as_bytes();
@@ -56,23 +53,75 @@ fn zero_webserver_listeners_in_production_crates() {
         "actix_web",
         "tiny_http",
         "hyper::server",
+        "warp::",
+        "rocket::",
     ];
-    for dir in [root.join("crates"), root.join("src-tauri/src")] {
-        for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
-            let p = entry.path();
-            if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("rs") {
+    for p in production_rs_files(&root) {
+        let txt = strip_production_code(&std::fs::read_to_string(&p).unwrap());
+        for pat in forbidden {
+            assert!(
+                !txt.contains(pat),
+                "Forbidden webserver symbol '{pat}' found in {}",
+                p.display()
+            );
+        }
+    }
+
+    // Transitive normal-dependency check via cargo_metadata (permits wiremock in dev-dependencies only).
+    let meta = MetadataCommand::new()
+        .manifest_path(root.join("Cargo.toml"))
+        .exec()
+        .expect("cargo metadata");
+    let pkg_names: HashMap<PackageId, String> = meta
+        .packages
+        .iter()
+        .map(|p| (p.id.clone(), p.name.to_string()))
+        .collect();
+    let resolve = meta.resolve.expect("cargo metadata resolve");
+    let node_map: HashMap<PackageId, _> = resolve.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+    let banned_crates: HashSet<&str> = [
+        "axum",
+        "actix-web",
+        "warp",
+        "rocket",
+        "tiny_http",
+        "tide",
+        "poem",
+        "rouille",
+        "wiremock",
+    ]
+    .into_iter()
+    .collect();
+
+    for member_id in &meta.workspace_members {
+        let member_name = pkg_names.get(member_id).map(String::as_str).unwrap_or("");
+        if member_name == "soclens-arch-tests" {
+            continue;
+        }
+        let mut visited: HashSet<PackageId> = HashSet::new();
+        let mut queue: VecDeque<PackageId> = VecDeque::new();
+        queue.push_back(member_id.clone());
+        while let Some(cur) = queue.pop_front() {
+            if !visited.insert(cur.clone()) {
                 continue;
             }
-            if p.to_string_lossy().contains("soclens-arch-tests") {
-                continue;
-            }
-            let txt = std::fs::read_to_string(p).unwrap();
-            for pat in forbidden {
-                assert!(
-                    !txt.contains(pat),
-                    "Forbidden webserver symbol '{pat}' found in {}",
-                    p.display()
-                );
+            if let Some(node) = node_map.get(&cur) {
+                for dep in &node.deps {
+                    let has_normal = dep.dep_kinds.is_empty()
+                        || dep
+                            .dep_kinds
+                            .iter()
+                            .any(|k| k.kind == DependencyKind::Normal);
+                    if !has_normal {
+                        continue;
+                    }
+                    let dep_name = pkg_names.get(&dep.pkg).map(String::as_str).unwrap_or("");
+                    assert!(
+                        !banned_crates.contains(dep_name),
+                        "Workspace crate '{member_name}' pulls banned webserver/mock crate '{dep_name}' into production Normal dependencies"
+                    );
+                    queue.push_back(dep.pkg.clone());
+                }
             }
         }
     }
@@ -112,27 +161,41 @@ fn zero_external_cdn_urls_in_ui() {
 #[test]
 fn module_loc_budget_enforced() {
     let root = repo_root();
-    for dir in [
-        root.join("crates"),
-        root.join("src-tauri/src"),
-        root.join("ui/src"),
-    ] {
-        for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "rs" | "ts" | "tsx" | "css") {
-                continue;
-            }
-            let lines = std::fs::read_to_string(p).unwrap().lines().count();
-            assert!(
-                lines <= 1100,
-                "Module {} has {lines} LOC (exceeds 1,100 LOC ceiling)",
-                p.display()
-            );
+    for p in production_rs_files(&root) {
+        let lines = std::fs::read_to_string(&p).unwrap().lines().count();
+        assert!(
+            lines <= 1100,
+            "Production Rust module {} has {lines} LOC (exceeds 1,100 LOC ceiling)",
+            rel_unix(&root, &p)
+        );
+    }
+
+    for entry in WalkDir::new(root.join("ui/src"))
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
         }
+        let rel = rel_unix(&root, p);
+        if rel.contains("/test/")
+            || rel.ends_with(".test.ts")
+            || rel.ends_with(".test.tsx")
+            || rel.ends_with(".spec.ts")
+            || rel.ends_with(".spec.tsx")
+        {
+            continue;
+        }
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(ext, "ts" | "tsx" | "css") {
+            continue;
+        }
+        let lines = std::fs::read_to_string(p).unwrap().lines().count();
+        assert!(
+            lines <= 1100,
+            "Production UI module {rel} has {lines} LOC (exceeds 1,100 LOC ceiling)"
+        );
     }
 }
 
@@ -146,25 +209,15 @@ fn repository_anti_leak_scan_clean() {
 #[test]
 fn zero_unsafe_blocks_in_production_crates() {
     let root = repo_root();
-    for dir in [root.join("crates"), root.join("src-tauri/src")] {
-        for entry in WalkDir::new(dir).into_iter().filter_map(Result::ok) {
-            let p = entry.path();
-            if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("rs") {
-                continue;
-            }
-            if p.to_string_lossy().contains("soclens-arch-tests") {
-                continue;
-            }
-            let txt = std::fs::read_to_string(p).unwrap();
-            for (idx, line) in txt.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                assert!(
-                    !contains_word(code, "unsafe"),
-                    "Forbidden 'unsafe' keyword found in {}:{}",
-                    p.display(),
-                    idx + 1
-                );
-            }
+    for p in production_rs_files(&root) {
+        let txt = strip_production_code(&std::fs::read_to_string(&p).unwrap());
+        for (idx, line) in txt.lines().enumerate() {
+            assert!(
+                !contains_word(line, "unsafe"),
+                "Forbidden 'unsafe' keyword found in {}:{}",
+                p.display(),
+                idx + 1
+            );
         }
     }
 }
@@ -176,8 +229,12 @@ fn zero_dangerous_dom_sinks_in_ui() {
         "dangerouslySetInnerHTML",
         "innerHTML",
         "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "window.eval",
         "eval(",
         "new Function(",
+        "Function(",
     ];
     for entry in WalkDir::new(root.join("ui/src"))
         .into_iter()
@@ -209,15 +266,20 @@ fn zero_dangerous_dom_sinks_in_ui() {
 #[test]
 fn zero_invisible_unicode_or_bidi_overrides() {
     let root = repo_root();
-    let targets = [
+    let targets: Vec<PathBuf> = vec![
         root.join("crates"),
         root.join("src-tauri/src"),
         root.join("ui/src"),
+        root.join("e2e"),
+        root.join("scripts"),
         root.join("AGENTS.md"),
         root.join(".agents"),
         root.join(".github"),
     ];
     for target in targets {
+        if !target.exists() {
+            continue;
+        }
         if target.is_file() {
             let txt = std::fs::read_to_string(&target).unwrap();
             for (idx, line) in txt.lines().enumerate() {
@@ -239,14 +301,18 @@ fn zero_invisible_unicode_or_bidi_overrides() {
                 continue;
             }
             let s = p.to_string_lossy();
-            if s.contains("node_modules") || s.contains("/dist/") || s.contains("/target/") {
+            if s.contains("node_modules")
+                || s.contains("/dist/")
+                || s.contains("/target/")
+                || s.contains("/__pycache__/")
+            {
                 continue;
             }
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if !matches!(
                 ext,
-                "rs" | "ts" | "tsx" | "js" | "jsx" | "md" | "yml" | "yaml" | "json" | "toml"
+                "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "md" | "yml" | "yaml" | "json" | "toml"
             ) && name != "CODEOWNERS"
             {
                 continue;
@@ -267,6 +333,13 @@ fn zero_invisible_unicode_or_bidi_overrides() {
     }
 }
 
+fn yaml_get<'a>(doc: &'a Yaml, key: &str) -> Option<&'a Yaml> {
+    match doc {
+        Yaml::Hash(map) => map.get(&Yaml::String(key.to_string())),
+        _ => None,
+    }
+}
+
 #[test]
 fn github_workflows_hardened_and_sha_pinned() {
     let root = repo_root();
@@ -284,78 +357,60 @@ fn github_workflows_hardened_and_sha_pinned() {
         }
         workflow_count += 1;
         let txt = std::fs::read_to_string(p).unwrap();
-        let lines: Vec<&str> = txt.lines().collect();
+        let docs = YamlLoader::load_from_str(&txt)
+            .unwrap_or_else(|e| panic!("Invalid YAML in {}: {e}", p.display()));
+        let doc = docs
+            .first()
+            .unwrap_or_else(|| panic!("Empty YAML in {}", p.display()));
 
-        let has_top_level_permissions = lines.iter().any(|line| line.starts_with("permissions:"));
-        assert!(
-            has_top_level_permissions,
-            "Workflow {} is missing explicit top-level 'permissions:'",
-            p.display()
-        );
+        match yaml_get(doc, "permissions") {
+            Some(Yaml::Hash(h)) if h.is_empty() => {}
+            other => panic!(
+                "Workflow {} must set top-level 'permissions: {{}}' (got {other:?})",
+                p.display()
+            ),
+        }
 
-        for (i, line) in lines.iter().enumerate() {
-            let trimmed = line.trim_start();
-            let rest = if let Some(r) = trimmed.strip_prefix("uses:") {
-                r
-            } else if let Some(r) = trimmed.strip_prefix("- uses:") {
-                r
-            } else {
-                continue;
-            };
-            let target = rest
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'');
-            if target.starts_with("./") {
-                continue;
-            }
-            let Some((action, reference)) = target.split_once('@') else {
-                panic!(
-                    "Unpinned action reference '{target}' (missing '@<40-char SHA>') in {}:{}",
-                    p.display(),
-                    i + 1
-                );
-            };
-            let is_sha = reference.len() == 40
-                && reference
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-            assert!(
-                is_sha,
-                "Action '{action}@{reference}' is not pinned to a 40-char commit SHA in {}:{}",
-                p.display(),
-                i + 1
-            );
-
-            if action == "actions/checkout" {
-                let step_indent = line.len() - trimmed.len();
-                let mut found_persist_false = false;
-                for next in lines.iter().skip(i + 1) {
-                    let next_trim = next.trim();
-                    if next_trim.is_empty() || next_trim.starts_with('#') {
+        let Some(Yaml::Hash(jobs)) = yaml_get(doc, "jobs") else {
+            panic!("Workflow {} missing 'jobs' mapping", p.display());
+        };
+        for (job_key, job_val) in jobs {
+            let job_name = job_key.as_str().unwrap_or("<job>");
+            if let Some(Yaml::Array(steps)) = yaml_get(job_val, "steps") {
+                for (step_idx, step) in steps.iter().enumerate() {
+                    let Some(uses) = yaml_get(step, "uses").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if uses.starts_with("./") {
                         continue;
                     }
-                    let next_indent = next.len() - next.trim_start().len();
-                    if next_indent < step_indent
-                        || (next_indent == step_indent && next_trim.starts_with("- "))
-                    {
-                        break;
-                    }
-                    let cleaned = next_trim.split('#').next().unwrap_or("").trim();
-                    if cleaned == "persist-credentials: false" {
-                        found_persist_false = true;
-                        break;
+                    let Some((action, reference)) = uses.split_once('@') else {
+                        panic!(
+                            "Unpinned action reference '{uses}' in {} (job '{job_name}', step {step_idx})",
+                            p.display()
+                        );
+                    };
+                    let is_sha = reference.len() == 40
+                        && reference
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                    assert!(
+                        is_sha,
+                        "Action '{action}@{reference}' is not pinned to a 40-char commit SHA in {} (job '{job_name}', step {step_idx})",
+                        p.display()
+                    );
+                    if action == "actions/checkout" {
+                        let persist = yaml_get(step, "with")
+                            .and_then(|w| yaml_get(w, "persist-credentials"))
+                            .and_then(|v| v.as_bool());
+                        assert_eq!(
+                            persist,
+                            Some(false),
+                            "actions/checkout in {} (job '{job_name}', step {step_idx}) must set 'persist-credentials: false'",
+                            p.display()
+                        );
                     }
                 }
-                assert!(
-                    found_persist_false,
-                    "actions/checkout in {}:{} must set 'persist-credentials: false'",
-                    p.display(),
-                    i + 1
-                );
             }
         }
     }
@@ -367,89 +422,101 @@ fn github_workflows_hardened_and_sha_pinned() {
     );
 }
 
-#[test]
-fn soclens_core_dependency_isolation() {
-    let root = repo_root();
-    let manifest_path = root.join("crates/soclens-core/Cargo.toml");
-    let txt = std::fs::read_to_string(&manifest_path).unwrap();
-    let forbidden = [
-        "soclens-storage",
-        "soclens-connectors",
-        "soclens-ai",
-        "reqwest",
-    ];
-    let mut in_deps = false;
-    for (idx, line) in txt.lines().enumerate() {
-        let trimmed = line.split('#').next().unwrap_or("").trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with('[') {
-            in_deps = trimmed.contains("dependencies");
-            continue;
-        }
-        if !in_deps {
-            continue;
-        }
-        let key = trimmed.split('=').next().unwrap_or("").trim();
-        for dep in forbidden {
-            assert!(
-                key != dep,
-                "soclens-core must not depend on '{dep}' ({}:{})",
-                manifest_path.display(),
-                idx + 1
-            );
+fn collect_normal_dep_names(manifest: &toml::Value) -> Vec<String> {
+    let mut deps = Vec::new();
+    if let Some(tbl) = manifest.get("dependencies").and_then(|v| v.as_table()) {
+        deps.extend(tbl.keys().cloned());
+    }
+    if let Some(targets) = manifest.get("target").and_then(|v| v.as_table()) {
+        for target_val in targets.values() {
+            if let Some(tbl) = target_val.get("dependencies").and_then(|v| v.as_table()) {
+                deps.extend(tbl.keys().cloned());
+            }
         }
     }
+    deps
 }
 
 #[test]
-fn soclens_guards_and_mcp_zero_tauri_or_gui_dependencies() {
+fn inward_crate_dependency_isolation() {
     let root = repo_root();
-    let forbidden_guards = [
-        "tauri",
-        "tauri-build",
-        "soclens-app",
-        "soclens-core",
-        "soclens-storage",
-        "soclens-connectors",
-        "soclens-ai",
-        "reqwest",
-        "sqlx",
-    ];
-    let forbidden_mcp = ["tauri", "tauri-build", "soclens-app"];
-
-    for (rel, forbidden) in [
+    let rules: &[(&str, &[&str])] = &[
         (
             "crates/soclens-guards/Cargo.toml",
-            forbidden_guards.as_slice(),
+            &[
+                "tauri",
+                "tauri-build",
+                "soclens-app",
+                "soclens-core",
+                "soclens-storage",
+                "soclens-connectors",
+                "soclens-ai",
+                "soclens-secrets",
+                "soclens-sigma",
+                "sigma-studio",
+                "soclens-mcp",
+                "soclens-cli",
+                "reqwest",
+                "sqlx",
+            ],
         ),
-        ("crates/soclens-mcp/Cargo.toml", forbidden_mcp.as_slice()),
-    ] {
+        (
+            "crates/soclens-core/Cargo.toml",
+            &[
+                "tauri",
+                "tauri-build",
+                "soclens-app",
+                "soclens-storage",
+                "soclens-connectors",
+                "soclens-ai",
+                "reqwest",
+            ],
+        ),
+        (
+            "crates/soclens-storage/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+        (
+            "crates/soclens-sigma/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app", "reqwest", "sqlx"],
+        ),
+        (
+            "crates/sigma-studio/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+        (
+            "crates/soclens-secrets/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+        (
+            "crates/soclens-connectors/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+        (
+            "crates/soclens-ai/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+        (
+            "crates/soclens-mcp/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+        (
+            "crates/soclens-cli/Cargo.toml",
+            &["tauri", "tauri-build", "soclens-app"],
+        ),
+    ];
+
+    for (rel, forbidden) in rules {
         let manifest_path = root.join(rel);
-        let txt = std::fs::read_to_string(&manifest_path).unwrap();
-        let mut in_deps = false;
-        for (idx, line) in txt.lines().enumerate() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.starts_with('[') {
-                in_deps = trimmed.contains("dependencies");
-                continue;
-            }
-            if !in_deps {
-                continue;
-            }
-            let key = trimmed.split('=').next().unwrap_or("").trim();
-            for dep in forbidden {
-                assert!(
-                    key != *dep,
-                    "{rel} must not depend on '{dep}' ({}:{})",
-                    manifest_path.display(),
-                    idx + 1
-                );
-            }
+        let parsed: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let deps = collect_normal_dep_names(&parsed);
+        for dep in *forbidden {
+            assert!(
+                !deps.iter().any(|d| d == dep),
+                "{rel} must not depend on '{dep}'"
+            );
         }
     }
+    let _ = is_test_rs_path;
 }

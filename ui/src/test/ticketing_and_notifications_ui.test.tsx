@@ -8,7 +8,7 @@ import { TrioEscalationBar } from "../views/queue/TrioEscalationBar";
 import { IntegrationsHub } from "../views/settings/IntegrationsHub";
 import { CasesTicketsPanel } from "../views/tools/CasesTicketsPanel";
 
-const invokeMock = vi.fn(async (cmd: string) => {
+const invokeMock = vi.fn(async (cmd: string, _args?: unknown) => {
   if (cmd === "list_notification_targets") {
     return {
       ok: true,
@@ -146,7 +146,7 @@ const invokeMock = vi.fn(async (cmd: string) => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (...args: unknown[]) => invokeMock(args[0] as string),
+  invoke: (...args: unknown[]) => invokeMock(...(args as [string, unknown?])),
 }));
 
 describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
@@ -188,7 +188,13 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
 
     fireEvent.click(submitBtn);
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("send_teams_notification");
+      expect(invokeMock).toHaveBeenCalledWith(
+        "send_teams_notification",
+        expect.objectContaining({
+          confirmed: true,
+          request: expect.objectContaining({ title: "Encoded PowerShell" }),
+        }),
+      );
       expect(onDispatched).toHaveBeenCalledWith("Delivered Teams card");
     });
   });
@@ -203,7 +209,12 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
     await screen.findByTestId("snow-record-detail");
 
     fireEvent.click(screen.getByTestId("snow-assign-to-me"));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("servicenow_assign_to_me"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        "servicenow_assign_to_me",
+        expect.objectContaining({ sysId: "snow-1", table: "sn_customerservice_case" }),
+      ),
+    );
 
     // Toggle external customer-visible comment + enter text -> submit stays blocked until both confirmations
     fireEvent.click(screen.getByTestId("snow-external-comment-toggle"));

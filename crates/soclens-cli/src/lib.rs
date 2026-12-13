@@ -326,9 +326,9 @@ fn run_e2e_seed_command(
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?;
             let payload = serde_json::to_string_pretty(&snapshot)
-                .map_err(|e| format!("Failed to serialize E2E snapshot: {e}"))?;
-            std::fs::write(&out_path, payload)
-                .map_err(|e| format!("Failed to write {}: {e}", out_path.display()))?;
+                .map_err(|e| format!("Failed to serialize E2E snapshot: {}", redact_secrets(&e.to_string())))?;
+            soclens_secrets::fs_secure::write_private_atomic(&out_path, payload.as_bytes())
+                .map_err(|e| format!("Failed to write {}: {}", out_path.display(), redact_secrets(&e.to_string())))?;
         }
 
         let report_json = serde_json::to_string_pretty(&report)

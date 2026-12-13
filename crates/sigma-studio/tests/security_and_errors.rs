@@ -144,8 +144,17 @@ detection:
     'Image | outputlookup': 'cmd.exe'
   condition: s
 "#;
-    // Note: '|' splits modifiers, so test space/semicolon in field name directly
-    let _ = parse_sigma_rule(bad_field_rule);
+    let out = transpile_yaml(bad_field_rule, Dialect::Spl, &TranspileOptions::default())
+        .expect("pipe-separated unknown modifier should warn without injecting");
+    assert!(
+        !out.warnings.is_empty(),
+        "expected warning for unknown modifier 'outputlookup'"
+    );
+    assert!(
+        !out.query.contains("outputlookup"),
+        "unknown modifier leaked into SPL: {}",
+        out.query
+    );
 
     let bad_field_semi = r#"
 title: Bad Field Semicolon

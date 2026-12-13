@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { cn } from "../../lib/utils";
 
@@ -66,12 +66,20 @@ const VERDICT_TONE_STYLES: Record<VerdictTone, { pill: string; dot: string }> = 
 
 function CopyableCodeChip({ value, inTable }: { value: string; inTable: boolean }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   function handleCopy(e: React.MouseEvent<HTMLButtonElement>) {
     e.stopPropagation();
     void navigator.clipboard?.writeText(value);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1200);
   }
 
   return (
@@ -170,11 +178,19 @@ function renderInlineSegments(
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   function handleCopy() {
     void navigator.clipboard?.writeText(code);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1200);
   }
 
   return (

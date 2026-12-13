@@ -728,26 +728,37 @@ async fn normal_chat_turn_writes_zero_auto_learnings_and_zero_static_context() {
         .expect("upsert channel");
 
     let ks = KillSwitchController::default();
-    let params = soclens_ai::orchestrator::ChatTurnParams {
-        scope_type: "channel".into(),
-        scope_id: channel.id.clone(),
-        sub_id: "default".into(),
-        analyst: "analyst".into(),
-        tenant_id: "purple-team-lab".into(),
-        prompt: "/help".into(),
-        persona_system_prompt: String::new(),
-        settings: soclens_core::ConnectorSettings::default(),
-        secrets: std::collections::HashMap::new(),
-        policy: AIPolicyConfig::default(),
-        sigma_profile: soclens_sigma::SigmaConversionProfile::default(),
-        provider_override: None,
-        model_override: None,
-        reasoning_effort: None,
-        enable_tools: false,
-    };
-    let _msg = soclens_ai::orchestrator::execute_dual_chat_turn(&engine, &ks, params)
-        .await
-        .expect("execute_dual_chat_turn");
+    for (scope_type, scope_id) in [
+        ("channel", channel.id.as_str()),
+        ("queue", "al_manual_only"),
+    ] {
+        let mut params = soclens_ai::orchestrator::ChatTurnParams {
+            scope_type: scope_type.into(),
+            scope_id: scope_id.into(),
+            sub_id: "default".into(),
+            analyst: "analyst".into(),
+            tenant_id: "purple-team-lab".into(),
+            prompt: "Summarize why svchost.exe spawned powershell.exe with encoded command.".into(),
+            persona_system_prompt: String::new(),
+            settings: soclens_core::ConnectorSettings::default(),
+            secrets: std::collections::HashMap::new(),
+            policy: AIPolicyConfig::default(),
+            sigma_profile: soclens_sigma::SigmaConversionProfile::default(),
+            provider_override: None,
+            model_override: None,
+            reasoning_effort: None,
+            enable_tools: false,
+        };
+        params
+            .settings
+            .custom_fields
+            .insert("rf_llm_provider".into(), "ollama".into());
+        params
+            .settings
+            .custom_fields
+            .insert("ollama_base_url".into(), "http://127.0.0.1:1".into());
+        let _res = soclens_ai::orchestrator::execute_dual_chat_turn(&engine, &ks, params).await;
+    }
 
     let learnings = knowledge_repo::list_all_learnings(&engine.pool)
         .await

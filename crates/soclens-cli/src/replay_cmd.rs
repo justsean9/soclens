@@ -7,6 +7,7 @@ use soclens_connectors::replay::{
     ReplayOptions, ReplayPacing, SinkTarget, SplunkHecConfig, SplunkHecEmitter, SplunkRestEmitter,
     SplunkRestReceiverConfig,
 };
+use soclens_core::redaction::redact_secrets;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -196,7 +197,15 @@ fn run_scenario_cmd(
         let res: Result<usize, soclens_connectors::ConnectorError> = rt.block_on(async {
             let emitter = SplunkRestEmitter::new(SplunkRestReceiverConfig::from_env()?)?;
             let mut sent = 0usize;
-            for ev in &scenario.events {
+            for (idx, ev) in scenario.events.iter().enumerate() {
+                if idx > 0 {
+                    match opts.pacing {
+                        ReplayPacing::FixedIntervalMs(ms) if ms > 0 => {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                        }
+                        _ => {}
+                    }
+                }
                 let ts = rebase_timestamp_ms(anchor_ts, ev.offset_ms);
                 emitter
                     .emit_scenario_event(&scenario, ev, ts, &run_id, "purple-team-lab")
@@ -216,7 +225,10 @@ fn run_scenario_cmd(
                 rendered: Vec::new(),
             },
             Err(e) => {
-                eprintln!("[-] Splunk REST replay failed: {e}");
+                eprintln!(
+                    "[-] Splunk REST replay failed: {}",
+                    redact_secrets(&e.to_string())
+                );
                 return 1;
             }
         }
@@ -250,7 +262,7 @@ fn run_scenario_cmd(
         match res {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("[-] Replay failed: {e}");
+                eprintln!("[-] Replay failed: {}", redact_secrets(&e.to_string()));
                 return 1;
             }
         }
@@ -303,7 +315,10 @@ fn run_health_check_cmd(cli_sink: CliSink, json: bool) -> i32 {
                 0
             }
             Err(e) => {
-                eprintln!("[-] Splunk REST health-check failed: {e}");
+                eprintln!(
+                    "[-] Splunk REST health-check failed: {}",
+                    redact_secrets(&e.to_string())
+                );
                 1
             }
         };
@@ -328,7 +343,10 @@ fn run_health_check_cmd(cli_sink: CliSink, json: bool) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("[-] Sink health-check failed: {e}");
+            eprintln!(
+                "[-] Sink health-check failed: {}",
+                redact_secrets(&e.to_string())
+            );
             1
         }
     }

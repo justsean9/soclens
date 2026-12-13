@@ -355,14 +355,19 @@ async fn per_chat_tool_enforcement_isolation_and_precedence() {
     assert_eq!(ch_a_sigma.tool_calls[0].status, "blocked");
     assert!(ch_a_sigma.content.contains("custom tool configuration"));
 
-    let ch_a_lookup = execute_dual_chat_turn(
-        &engine,
-        &ks,
-        base_params("channel", "ch_a", "default", "/lookup suspicious.example"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ch_a_lookup.tool_calls[0].status, "ok");
+    // Use an invalid/nonexistent CA bundle path so `/lookup suspicious.example` passes
+    // tool-gating and public-target checks without making live internet calls to crt.sh.
+    let mut lookup_params = base_params("channel", "ch_a", "default", "/lookup suspicious.example");
+    lookup_params.settings.custom_fields.insert(
+        "ca_bundle".into(),
+        "/nonexistent/offline-test-ca.pem".into(),
+    );
+    let ch_a_lookup = execute_dual_chat_turn(&engine, &ks, lookup_params)
+        .await
+        .unwrap();
+    assert_eq!(ch_a_lookup.tool_calls[0].tool_name, "osint_lookup_ioc");
+    assert_eq!(ch_a_lookup.tool_calls[0].status, "error");
+    assert!(!ch_a_lookup.content.contains("custom tool configuration"));
 
     // Non-public RFC 5737 documentation IPs are still blocked by the outbound OSINT target guard.
     let ch_a_private_lookup = execute_dual_chat_turn(
@@ -539,18 +544,19 @@ async fn lookup_slash_command_redacts_secrets_in_thinking_steps() {
         .unwrap();
 
     let fake_ghp = format!("{}{}", "ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz123456");
-    let msg = execute_dual_chat_turn(
-        &engine,
-        &ks,
-        base_params(
-            "channel",
-            "ch_sec_lookup",
-            "default",
-            &format!("/lookup {fake_ghp}"),
-        ),
-    )
-    .await
-    .unwrap();
+    let mut lookup_sec_params = base_params(
+        "channel",
+        "ch_sec_lookup",
+        "default",
+        &format!("/lookup {fake_ghp}"),
+    );
+    lookup_sec_params.settings.custom_fields.insert(
+        "ca_bundle".into(),
+        "/nonexistent/offline-test-ca.pem".into(),
+    );
+    let msg = execute_dual_chat_turn(&engine, &ks, lookup_sec_params)
+        .await
+        .unwrap();
 
     assert!(
         !msg.content.contains(&fake_ghp),

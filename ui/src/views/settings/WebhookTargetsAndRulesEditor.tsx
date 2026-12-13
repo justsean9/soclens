@@ -225,6 +225,7 @@ export function WebhookTargetsAndRulesEditor({
                   {t.id}
                 </Badge>
                 <Switch
+                  aria-label={`Enable ${t.name || t.id}`}
                   checked={t.enabled}
                   onCheckedChange={(v) =>
                     setTargets((prev) => prev.map((x, i) => (i === idx ? { ...x, enabled: v } : x)))
@@ -247,6 +248,7 @@ export function WebhookTargetsAndRulesEditor({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  aria-label={`Remove webhook target ${t.name || t.id}`}
                   onClick={() => setTargets((prev) => prev.filter((_, i) => i !== idx))}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -367,12 +369,14 @@ export function WebhookTargetsAndRulesEditor({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Switch
+                  aria-label={`Enable rule ${r.name || r.id}`}
                   checked={r.enabled}
                   onCheckedChange={(v) =>
                     setRules((prev) => prev.map((x, i) => (i === idx ? { ...x, enabled: v } : x)))
                   }
                 />
                 <Input
+                  aria-label={`Rule name ${idx + 1}`}
                   value={r.name}
                   onChange={(e) =>
                     setRules((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))
@@ -384,6 +388,7 @@ export function WebhookTargetsAndRulesEditor({
                 type="button"
                 size="xs"
                 variant="ghost"
+                aria-label={`Remove rule ${r.name || r.id}`}
                 onClick={() => setRules((prev) => prev.filter((_, i) => i !== idx))}
               >
                 <Trash2 className="h-3.5 w-3.5 text-destructive" />

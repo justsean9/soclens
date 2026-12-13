@@ -609,3 +609,58 @@ detection:
         "post-where must use match(), never `regex `: {after_post_where}"
     );
 }
+
+#[test]
+fn cim_like_single_escapes_and_savedsearches_preserves_spl_brackets_and_numeric_modifiers() {
+    let yaml = r#"
+title: Numeric & Escaped LIKE Rule
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  sel:
+    Image|re: 'cmd\\.exe'
+    CommandLine|contains: 'foo%bar_baz\qux'
+    ParentProcessId|gt: 100
+    ProcessId|lte: 999
+  condition: sel
+"#;
+    let out = &convert_sigma_yaml(yaml, &SigmaConversionProfile::default()).unwrap()[0];
+
+    // CIM like() must single-escape %, _, and \ (never double-escape to \\%)
+    assert!(
+        out.cim_tstats
+            .contains(r#"like('Processes.process', "%foo\%bar\_baz\\qux%")"#),
+        "CIM like() double-escaped or failed to escape: {}",
+        out.cim_tstats
+    );
+
+    // Numeric comparison modifiers must render across SPL, CIM, and S1QL
+    assert!(out.spl.contains("ParentProcessId>100"), "spl={}", out.spl);
+    assert!(out.spl.contains("ProcessId<=999"), "spl={}", out.spl);
+    assert!(
+        out.cim_tstats.contains("ParentProcessId>100") && out.cim_tstats.contains("ProcessId<=999"),
+        "cim={}",
+        out.cim_tstats
+    );
+    assert!(
+        out.s1ql.contains("ParentProcessId > 100"),
+        "s1ql={}",
+        out.s1ql
+    );
+    assert!(out.s1ql.contains("ProcessId <= 999"), "s1ql={}", out.s1ql);
+
+    // savedsearches.conf must preserve [ and ] in SPL (regex char classes & subsearches)
+    // while still stripping newlines/control chars to block INI stanza injection.
+    let bracket_rule = &convert_sigma_yaml(
+        "title: Bracket SPL\ndetection:\n  sel:\n    CommandLine|re: 'cmd_[0-9]+'\n  condition: sel\n",
+        &SigmaConversionProfile::default(),
+    )
+    .unwrap()[0];
+    assert!(
+        bracket_rule.savedsearch_stanza.contains("search = ")
+            && bracket_rule.savedsearch_stanza.contains("[0-9]"),
+        "savedsearches.conf stripped valid SPL brackets: {}",
+        bracket_rule.savedsearch_stanza
+    );
+}

@@ -7,7 +7,7 @@ description: Architectural guide and checklist for building Pure-Rust in-memory 
 
 Use this skill whenever adding or extending offline test doubles, deterministic fixtures, or simulation backends for external integrations in SOCLens v4.0.
 
-> **ZERO-WEBSERVER INVARIANT (NON-NEGOTIABLE):** SOCLens v4.0 strictly forbids HTTP servers, `TcpListener`, `UdpSocket::bind`, `axum`, `actix_web`, `tiny_http`, `hyper::server`, or any bound network socket inside workspace crates. This invariant is enforced mechanically by `crates/soclens-arch-tests`. **Never spin up a local mock HTTP server or bind a listening port.** Implement all mocks as **Pure-Rust in-memory trait implementations and fixture providers**.
+> **ZERO-WEBSERVER INVARIANT (NON-NEGOTIABLE):** SOCLens v4.0 strictly forbids HTTP servers, `TcpListener`, `UdpSocket::bind`, `axum`, `actix_web`, `tiny_http`, `hyper::server`, or any bound network socket inside production code and normal `[dependencies]`. This invariant is enforced mechanically by `crates/soclens-arch-tests` via `cargo_metadata` and AST checks. Implement business-logic mocks as **Pure-Rust in-memory trait implementations and fixture providers**; loopback `wiremock` is permitted in `[dev-dependencies]` **only** for wire-level HTTP client, redirect/TLS/timeout, bounded-read, and SSE chunking tests.
 
 ## Integration Map & Sibling Skills
 

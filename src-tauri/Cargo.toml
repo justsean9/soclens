@@ -37,3 +37,10 @@ tokio = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

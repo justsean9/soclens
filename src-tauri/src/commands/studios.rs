@@ -928,8 +928,8 @@ pub async fn list_ai_models(
 }
 
 #[tauri::command]
-pub async fn sync_connectors_now(
-    app: AppHandle,
+pub async fn sync_connectors_now<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
     let report = sync_connectors_detailed(app, state).await?;

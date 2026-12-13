@@ -461,12 +461,13 @@ fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool) -> String {
         let authority = &after_scheme[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
             let userinfo = &authority[..at_pos];
-            if preserve_redacted_user
-                && (userinfo.ends_with(":[REDACTED]")
-                    || (userinfo.len() >= 14
-                        && userinfo[..userinfo.len() - 11].eq_ignore_ascii_case("%3A")
-                        && &userinfo[userinfo.len() - 11..] == "[REDACTED]"))
-            {
+            let already_redacted = userinfo.ends_with(":[REDACTED]")
+                || userinfo.strip_suffix("[REDACTED]").is_some_and(|prefix| {
+                    prefix.len() >= 3
+                        && prefix.is_char_boundary(prefix.len() - 3)
+                        && prefix[prefix.len() - 3..].eq_ignore_ascii_case("%3A")
+                });
+            if preserve_redacted_user && already_redacted {
                 return url.to_string();
             }
             let host_and_rest = &after_scheme[at_pos + at_len..];
