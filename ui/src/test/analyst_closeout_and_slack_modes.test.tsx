@@ -117,7 +117,7 @@ describe("Analyst-First Action Dock, Multi-Ticketing Escalate & Close, and Adapt
     );
     expect(screen.getByTestId("dock-close-out-btn")).toBeInTheDocument();
     expect(screen.getByTestId("dock-add-note-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("dock-ai-chat-btn")).toHaveTextContent("AI Chat");
+    expect(screen.queryByTestId("dock-ai-chat-btn")).toBeNull();
     expect(screen.queryByTestId("dock-escalate-close-btn")).toBeNull();
     expect(screen.queryByTestId("dock-send-notification-btn")).toBeNull();
 

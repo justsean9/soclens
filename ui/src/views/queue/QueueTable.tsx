@@ -50,6 +50,7 @@ export interface QueueTableProps {
   onOpenBulkCloseout: () => void;
   onBulkAssignToSelf: () => Promise<void>;
   onRefreshQueue: () => void;
+  onResetFilters?: () => void;
   onOpenView: (v: ViewId) => void;
   slaConfig?: QueueSlaConfig;
 }
@@ -134,6 +135,7 @@ export function QueueTable({
   onOpenBulkCloseout,
   onBulkAssignToSelf,
   onRefreshQueue,
+  onResetFilters,
   onOpenView,
 }: QueueTableProps) {
   const [dragCol, setDragCol] = useState<QueueColKey | null>(null);
@@ -216,13 +218,25 @@ export function QueueTable({
                 {item.severity}
               </Badge>
               {sla && sla.status !== "closed" && (
-                <Badge
-                  variant={sla.status === "breached" ? "destructive" : sla.status === "at_risk" ? "warn" : "meta"}
-                  className="shrink-0 whitespace-nowrap font-mono text-[9.5px] leading-tight"
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 whitespace-nowrap font-mono text-[10px] tabular-nums leading-tight",
+                    sla.status === "breached"
+                      ? "font-semibold text-destructive-bright"
+                      : sla.status === "at_risk"
+                        ? "text-warn-bright"
+                        : "text-dim",
+                  )}
                   title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
                 >
-                  {sla.label}
-                </Badge>
+                  {sla.status === "breached" && (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-bright" aria-hidden="true" />
+                  )}
+                  {sla.status === "at_risk" && (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn-bright" aria-hidden="true" />
+                  )}
+                  <span>{sla.label}</span>
+                </span>
               )}
             </div>
           </TableCell>
@@ -232,7 +246,6 @@ export function QueueTable({
         return (
           <TableCell key="tenant" className={cellPad}>
             <div className="truncate font-semibold text-bright">{item.tenant_id || "—"}</div>
-            <div className="truncate font-mono text-[10px] text-dim">{item.external_id}</div>
           </TableCell>
         );
       case "rule":
@@ -247,6 +260,9 @@ export function QueueTable({
             >
               {item.title}
             </div>
+            {item.external_id && (
+              <div className="mt-0.5 truncate font-mono text-[10px] text-dim">{item.external_id}</div>
+            )}
             {density === "spacious" && draftPreview && (
               <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{draftPreview}</div>
             )}
@@ -292,7 +308,7 @@ export function QueueTable({
             ) : (
               <span
                 data-testid="unassigned-pill"
-                className="inline-flex items-center rounded-full border border-dashed border-border-strong/70 bg-deep/70 px-2 py-0.5 text-[10px] italic text-dim"
+                className="text-[11px] italic text-dim"
               >
                 unassigned
               </span>
@@ -350,10 +366,18 @@ export function QueueTable({
               const meta = headerMeta(colKey);
               const sortTarget = SORTABLE_COL[colKey];
               const isDropTarget = dragOverCol === colKey && dragCol !== colKey;
+              const ariaSort = sortTarget
+                ? sortKey === sortTarget
+                  ? sortDir === "asc"
+                    ? "ascending"
+                    : "descending"
+                  : "none"
+                : undefined;
               return (
                 <TableHead
                   key={colKey}
                   data-col-key={colKey}
+                  aria-sort={ariaSort}
                   draggable={Boolean(onReorderColumn)}
                   title={onReorderColumn ? "Drag to reorder column" : undefined}
                   onClick={sortTarget ? () => onSort(sortTarget) : undefined}
@@ -384,6 +408,7 @@ export function QueueTable({
                     setDragOverCol(null);
                   }}
                   className={cn(
+                    "group",
                     meta.className,
                     onReorderColumn && "select-none",
                     dragCol === colKey && "opacity-60",
@@ -391,7 +416,12 @@ export function QueueTable({
                   )}
                 >
                   <span className="inline-flex items-center gap-1">
-                    {onReorderColumn && <GripVertical className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />}
+                    {onReorderColumn && (
+                      <GripVertical
+                        className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-60"
+                        aria-hidden="true"
+                      />
+                    )}
                     <span>{meta.label}</span>
                   </span>
                 </TableHead>
@@ -402,20 +432,28 @@ export function QueueTable({
         <TableBody>
           {items.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={effectiveOrderedCols.length + 1} className="py-10 text-center text-muted-foreground">
-                <div className="space-y-2">
-                  <div>
+              <TableCell colSpan={effectiveOrderedCols.length + 1} className="p-0 text-center text-muted-foreground">
+                <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 px-4 py-10">
+                  <div className="max-w-md text-xs text-muted-foreground">
                     {totalItemCount === 0
                       ? "No alerts in queue yet. Sync live connectors or configure sources in Settings."
                       : "No queue findings match the active source and filter criteria."}
                   </div>
                   <div className="flex items-center justify-center gap-2">
-                    <Button type="button" size="xs" variant="cyan" disabled={syncing} onClick={onRefreshQueue}>
-                      {syncing ? "Syncing..." : "Sync Live Connectors"}
-                    </Button>
-                    <Button type="button" size="xs" variant="ghost" onClick={() => onOpenView("settings")}>
-                      Settings
-                    </Button>
+                    {totalItemCount > 0 && onResetFilters ? (
+                      <Button type="button" size="xs" variant="default" onClick={onResetFilters}>
+                        Reset Filters
+                      </Button>
+                    ) : (
+                      <>
+                        <Button type="button" size="xs" variant="cyan" disabled={syncing} onClick={onRefreshQueue}>
+                          {syncing ? "Syncing..." : "Sync Live Connectors"}
+                        </Button>
+                        <Button type="button" size="xs" variant="ghost" onClick={() => onOpenView("settings")}>
+                          Settings
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               </TableCell>
