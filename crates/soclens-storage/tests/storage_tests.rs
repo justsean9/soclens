@@ -333,3 +333,33 @@ async fn migrations_create_all_required_performance_indexes() {
         );
     }
 }
+
+#[tokio::test]
+async fn schema_migrations_runs_once_per_version_and_drops_osint_cache() {
+    use sqlx::Row;
+
+    let engine = StorageEngine::connect_sqlite(std::path::Path::new(":memory:"))
+        .await
+        .unwrap();
+    let DbPool::Sqlite(sq) = &engine.pool else {
+        panic!("expected sqlite");
+    };
+
+    let versions: Vec<i64> = sqlx::query("SELECT version FROM schema_migrations ORDER BY version")
+        .fetch_all(sq)
+        .await
+        .expect("schema_migrations table must exist")
+        .into_iter()
+        .map(|r| r.try_get::<i64, _>("version").unwrap())
+        .collect();
+    assert!(versions.contains(&1));
+    assert!(versions.contains(&2));
+
+    let osint_exists: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'osint_cache'",
+    )
+    .fetch_optional(sq)
+    .await
+    .unwrap();
+    assert!(osint_exists.is_none(), "osint_cache must not exist");
+}

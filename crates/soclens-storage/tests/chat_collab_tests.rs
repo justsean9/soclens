@@ -192,6 +192,10 @@ async fn migration_backfills_share_scope_and_system_title_lock() {
         .execute(sq)
         .await
         .unwrap();
+        sqlx::query("DELETE FROM schema_migrations WHERE version = 1")
+            .execute(sq)
+            .await
+            .unwrap();
     }
 
     migrations::run_migrations(&engine.pool).await.unwrap();

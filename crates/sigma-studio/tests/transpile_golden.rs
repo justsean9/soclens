@@ -317,3 +317,40 @@ fn public_types_serde_roundtrip() {
     let err_back: SigmaError = serde_json::from_str(&err_json).unwrap();
     assert_eq!(err, err_back);
 }
+
+#[test]
+fn s1ql_harmonized_field_mappings_cover_all_sentinelone_dv_fields() {
+    let yaml = r#"
+title: S1QL Harmonized Fields
+detection:
+  sel:
+    QueryResults: '1.2.3.4'
+    TargetObject: 'HKLM\Software\Run'
+    Details: 'calc.exe'
+    SourceImage: 'C:\Windows\cmd.exe'
+    TargetImage: 'C:\Windows\notepad.exe'
+    ImageLoaded: 'C:\evil.dll'
+    PipeName: '\evilpipe'
+    Hashes: 'abcd1234'
+    SourceIp: '192.0.2.10'
+  condition: sel
+"#;
+    let out = transpile_yaml(yaml, Dialect::S1ql, &TranspileOptions::default()).unwrap();
+    for expected in [
+        "event.dns.response",
+        "registry.keyPath",
+        "registry.value",
+        "src.process.image.path",
+        "tgt.process.image.path",
+        "module.path",
+        "namedPipe.name",
+        "tgt.file.sha256",
+        "src.ip.address",
+    ] {
+        assert!(
+            out.query.contains(expected),
+            "expected S1QL field '{expected}' in query: {}",
+            out.query
+        );
+    }
+}

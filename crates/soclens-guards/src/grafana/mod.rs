@@ -25,7 +25,7 @@ fn guard(msg: impl Into<String>) -> GuardError {
     GuardError::QueryBlocked(msg.into())
 }
 
-pub(super) fn is_forbidden_invisible_char(ch: char) -> bool {
+pub fn is_forbidden_invisible_char(ch: char) -> bool {
     matches!(
         ch,
         '\u{202A}'..='\u{202E}'

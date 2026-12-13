@@ -12,7 +12,6 @@ use serde_json::{json, Map, Value};
 use soclens_core::redaction::redact_secrets;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::time::Duration;
 use zeroize::Zeroizing;
 
 const DEFAULT_SPLUNK_INDEX: &str = "main";
@@ -650,22 +649,14 @@ where
         };
         match mapped {
             Ok(()) => return Ok(()),
-            Err(e) if attempt < max_retries && is_retryable(&e) => {
+            Err(e)
+                if attempt < max_retries
+                    && crate::http_client::is_retryable_connector_error(&e) =>
+            {
                 attempt += 1;
-                if base_backoff_ms > 0 {
-                    let delay = base_backoff_ms.saturating_mul(1u64 << (attempt - 1).min(4));
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-                }
+                crate::http_client::sleep_retry_backoff(attempt, base_backoff_ms, u64::MAX).await;
             }
             Err(e) => return Err(e),
         }
-    }
-}
-
-fn is_retryable(err: &ConnectorError) -> bool {
-    match err {
-        ConnectorError::Http(_) => true,
-        ConnectorError::Upstream { status, .. } => *status == 429 || *status >= 500,
-        ConnectorError::NotConfigured(_) | ConnectorError::GuardBlocked(_) => false,
     }
 }

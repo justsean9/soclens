@@ -133,11 +133,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         value_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )",
-    "CREATE TABLE IF NOT EXISTS osint_cache (
-        cache_key TEXT PRIMARY KEY,
-        payload_json TEXT NOT NULL,
-        expires_at TEXT NOT NULL
-    )",
     "CREATE TABLE IF NOT EXISTS channel_shares (
         channel_id TEXT NOT NULL,
         analyst_id TEXT NOT NULL,
@@ -195,7 +190,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         attributes_json TEXT NOT NULL DEFAULT '{}',
         source TEXT NOT NULL DEFAULT 'alert',
         confidence REAL NOT NULL DEFAULT 0.85,
-        sighting_count INTEGER NOT NULL DEFAULT 1,
+        sighting_count BIGINT NOT NULL DEFAULT 1,
         risk_level TEXT NOT NULL DEFAULT 'neutral',
         priority TEXT NOT NULL DEFAULT 'unknown',
         category_tags_json TEXT NOT NULL DEFAULT '[]',
@@ -217,7 +212,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         source TEXT NOT NULL DEFAULT 'alert',
         evidence_summary TEXT NOT NULL DEFAULT '',
         confidence REAL NOT NULL DEFAULT 0.85,
-        observation_count INTEGER NOT NULL DEFAULT 1,
+        observation_count BIGINT NOT NULL DEFAULT 1,
         first_seen_at TEXT NOT NULL,
         last_seen_at TEXT NOT NULL
     )",
@@ -385,46 +380,103 @@ const BACKFILL_STATEMENTS: &[&str] = &[
     "DELETE FROM channels WHERE LOWER(TRIM(owner)) = 'system' AND id IN ('ch_general_hunt','ch_incident_resp','ch_detection_eng','dm_triage_lead','dm_sigma_arch','dm_threat_hunter','dm_osint_analyst') AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.scope_type = 'channel' AND m.scope_id = channels.id)",
 ];
 
-pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
-    for &stmt in SCHEMA_STATEMENTS {
-        match pool {
-            DbPool::Sqlite(sq) => {
-                sqlx::query(stmt).execute(sq).await?;
-            }
-            DbPool::Postgres(pg) => {
-                sqlx::query(stmt).execute(pg).await?;
-            }
+const SCHEMA_MIGRATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+)";
+
+async fn has_migration(pool: &DbPool, version: i64) -> Result<bool, StorageError> {
+    let found: Option<i64> = match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query_scalar("SELECT version FROM schema_migrations WHERE version = ?1")
+                .bind(version)
+                .fetch_optional(sq)
+                .await?
         }
-    }
+        DbPool::Postgres(pg) => {
+            sqlx::query_scalar("SELECT version FROM schema_migrations WHERE version = $1")
+                .bind(version)
+                .fetch_optional(pg)
+                .await?
+        }
+    };
+    Ok(found.is_some())
+}
+
+async fn record_migration(pool: &DbPool, version: i64, name: &str) -> Result<(), StorageError> {
+    let now = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
-            for &stmt in SQLITE_ALTER_COLUMNS {
-                if let Err(err) = sqlx::query(stmt).execute(sq).await {
-                    let msg = err.to_string().to_lowercase();
-                    if !msg.contains("duplicate column") {
-                        return Err(StorageError::Sqlx(err));
+            sqlx::query(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3) ON CONFLICT(version) DO NOTHING",
+            )
+            .bind(version)
+            .bind(name)
+            .bind(&now)
+            .execute(sq)
+            .await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3) ON CONFLICT(version) DO NOTHING",
+            )
+            .bind(version)
+            .bind(name)
+            .bind(&now)
+            .execute(pg)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
+    crate::exec_sql(pool, SCHEMA_MIGRATIONS_DDL).await?;
+
+    if !has_migration(pool, 1).await? {
+        for &stmt in SCHEMA_STATEMENTS {
+            crate::exec_sql(pool, stmt).await?;
+        }
+        match pool {
+            DbPool::Sqlite(sq) => {
+                for &stmt in SQLITE_ALTER_COLUMNS {
+                    if let Err(err) = sqlx::query(stmt).execute(sq).await {
+                        let msg = err.to_string().to_lowercase();
+                        if !msg.contains("duplicate column") {
+                            return Err(StorageError::Sqlx(err));
+                        }
                     }
                 }
             }
-            for &stmt in BACKFILL_STATEMENTS {
-                sqlx::query(stmt).execute(sq).await?;
-            }
-            for &stmt in POST_ALTER_INDEX_STATEMENTS {
-                sqlx::query(stmt).execute(sq).await?;
-            }
-        }
-        DbPool::Postgres(pg) => {
-            for &stmt in POSTGRES_ALTER_COLUMNS {
-                sqlx::query(stmt).execute(pg).await?;
-            }
-            for &stmt in BACKFILL_STATEMENTS {
-                sqlx::query(stmt).execute(pg).await?;
-            }
-            for &stmt in POST_ALTER_INDEX_STATEMENTS {
-                sqlx::query(stmt).execute(pg).await?;
+            DbPool::Postgres(pg) => {
+                for &stmt in POSTGRES_ALTER_COLUMNS {
+                    sqlx::query(stmt).execute(pg).await?;
+                }
             }
         }
+        for &stmt in BACKFILL_STATEMENTS {
+            crate::exec_sql(pool, stmt).await?;
+        }
+        for &stmt in POST_ALTER_INDEX_STATEMENTS {
+            crate::exec_sql(pool, stmt).await?;
+        }
+        record_migration(pool, 1, "initial_schema_and_backfills").await?;
     }
+
+    if !has_migration(pool, 2).await? {
+        crate::exec_sql(pool, "DROP TABLE IF EXISTS osint_cache").await?;
+        if let DbPool::Postgres(pg) = pool {
+            for stmt in [
+                "ALTER TABLE soc_entities ALTER COLUMN sighting_count TYPE BIGINT",
+                "ALTER TABLE soc_entity_edges ALTER COLUMN observation_count TYPE BIGINT",
+            ] {
+                sqlx::query(stmt).execute(pg).await?;
+            }
+        }
+        record_migration(pool, 2, "drop_osint_cache_and_align_64bit_counters").await?;
+    }
+
     Ok(())
 }
 

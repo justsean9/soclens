@@ -151,34 +151,13 @@ pub(crate) fn build_ds_headers(cfg: &HttpDatasourceConfig) -> Vec<(String, Strin
 }
 
 pub(crate) mod base64_basic {
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use zeroize::Zeroizing;
-
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     /// Base64-encode `username:password` into a `Zeroizing<String>` buffer.
     pub fn encode_basic_auth_token(username: &str, password: &str) -> Zeroizing<String> {
         let raw = Zeroizing::new(format!("{username}:{password}"));
-        let bytes = raw.as_bytes();
-        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-        for chunk in bytes.chunks(3) {
-            let b0 = chunk[0] as u32;
-            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-            let triple = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-            out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-            if chunk.len() > 1 {
-                out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-            } else {
-                out.push('=');
-            }
-            if chunk.len() > 2 {
-                out.push(TABLE[(triple & 0x3F) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-        Zeroizing::new(out)
+        Zeroizing::new(STANDARD.encode(raw.as_bytes()))
     }
 
     pub fn encode_basic_auth(username: &str, password: &str) -> String {

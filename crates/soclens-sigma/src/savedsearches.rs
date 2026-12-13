@@ -1,7 +1,7 @@
 use crate::ast::SigmaRule;
-use crate::parser::MAX_SIGMA_YAML_BYTES;
+use crate::parser::{parse_sigma_collection, MAX_SIGMA_YAML_BYTES};
 use crate::pipelines::{resolve_index_clause, SigmaConversionProfile};
-use crate::{convert_sigma_yaml, SigmaError};
+use crate::{convert_sigma_rule, SigmaError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -242,16 +242,19 @@ pub fn export_directory_to_splunk(
             }
         }
         let content = fs::read_to_string(path)?;
-        match convert_sigma_yaml(&content, profile) {
-            Ok(results) => {
-                let parsed_rules = crate::parse_sigma_collection(&content).unwrap_or_default();
-                for (idx, item) in results.into_iter().enumerate() {
+        let parsed_rules = match parse_sigma_collection(&content) {
+            Ok(rules) => rules,
+            Err(err) => {
+                failed_rules.push(format!("{}: {err}", path.display()));
+                continue;
+            }
+        };
+        for rule in &parsed_rules {
+            match convert_sigma_rule(rule, profile) {
+                Ok(item) => {
                     exported_rules += 1;
                     let bucket_key = if profile.split_by_index {
-                        let raw_bucket = parsed_rules
-                            .get(idx)
-                            .map(|r| resolve_index_clause(&r.logsource, profile))
-                            .unwrap_or_else(|| "default".into());
+                        let raw_bucket = resolve_index_clause(&rule.logsource, profile);
                         sanitize_bucket_name(&raw_bucket)
                     } else {
                         "sigma_savedsearches".into()
@@ -261,9 +264,9 @@ pub fn export_directory_to_splunk(
                         .or_default()
                         .push(item.savedsearch_stanza);
                 }
-            }
-            Err(err) => {
-                failed_rules.push(format!("{}: {err}", path.display()));
+                Err(err) => {
+                    failed_rules.push(format!("{}: {err}", path.display()));
+                }
             }
         }
     }

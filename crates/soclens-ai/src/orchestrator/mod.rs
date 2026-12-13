@@ -148,42 +148,6 @@ pub async fn bind_queue_tenant_scope(
     Ok(bound)
 }
 
-/// Build the effective redacted params and `LlmStreamRequest` for a normal dual-chat turn
-/// (no `/` fast-path skill), enforcing queue alert tenant binding and untrusted-data framing.
-pub async fn prepare_normal_turn_llm_request(
-    storage: &StorageEngine,
-    params: &ChatTurnParams,
-    effective_cfg: &ChatToolConfig,
-    base_persona_prompt: &str,
-    clean_prompt: &str,
-) -> Result<(ChatTurnParams, LlmStreamRequest), AiError> {
-    let mut effective_params = bind_queue_tenant_scope(storage, params).await?;
-    effective_params.prompt = redact_secrets(clean_prompt);
-    effective_params.persona_system_prompt = redact_secrets(base_persona_prompt);
-
-    if effective_params.scope_type.eq_ignore_ascii_case("queue") {
-        if let Some(alert_ctx_block) = crate::triage::build_queue_alert_context_block(
-            storage,
-            &effective_params.scope_id,
-            &effective_params.tenant_id,
-        )
-        .await
-        {
-            effective_params.persona_system_prompt =
-                if effective_params.persona_system_prompt.trim().is_empty() {
-                    alert_ctx_block
-                } else {
-                    format!(
-                        "{}\n\n{alert_ctx_block}",
-                        effective_params.persona_system_prompt.trim()
-                    )
-                };
-        }
-    }
-    let req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
-    Ok((effective_params, req))
-}
-
 pub use crate::providers::StreamDelta;
 pub type StreamDeltaCallback = std::sync::Arc<dyn Fn(StreamDelta) + Send + Sync>;
 

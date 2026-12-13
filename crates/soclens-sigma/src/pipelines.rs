@@ -1,5 +1,6 @@
 use crate::ast::SigmaLogsource;
 use serde::{Deserialize, Serialize};
+use sigma_studio::{Dialect, TranspileOptions};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,108 +184,32 @@ pub fn resolve_index_clause(
     format!("({joined})")
 }
 
+impl SigmaConversionProfile {
+    pub fn to_transpile_options(
+        &self,
+        _dialect: Dialect,
+        pipeline_override: Option<&str>,
+    ) -> TranspileOptions {
+        let pipeline = pipeline_override
+            .map(str::to_string)
+            .unwrap_or_else(|| self.pipeline.clone());
+        TranspileOptions {
+            pipeline: Some(pipeline),
+            field_mappings: self.field_map.clone(),
+            ..TranspileOptions::default()
+        }
+    }
+}
+
 pub fn map_field_for_pipeline(
     field: &str,
     pipeline: &str,
     custom_map: &BTreeMap<String, String>,
 ) -> String {
-    if let Some(mapped) = custom_map.get(field) {
-        return mapped.clone();
-    }
-    match pipeline.to_lowercase().as_str() {
-        "splunk_windows" | "splunk_windows_sysmon" => match field {
-            "EventID" => "EventCode".into(),
-            _ => field.to_string(),
-        },
-        "splunk_cim:network_traffic.all_traffic" => match field {
-            "Image" | "OriginalFileName" | "CommandLine" | "SourceImage" | "TargetImage" => {
-                "All_Traffic.app".into()
-            }
-            "User" => "All_Traffic.user".into(),
-            "ComputerName" | "Hostname" => "All_Traffic.src".into(),
-            "DestinationIp" => "All_Traffic.dest_ip".into(),
-            "DestinationPort" => "All_Traffic.dest_port".into(),
-            "DestinationHostname" => "All_Traffic.dest".into(),
-            "SourceIp" => "All_Traffic.src_ip".into(),
-            "SourcePort" => "All_Traffic.src_port".into(),
-            _ => field.to_string(),
-        },
-        "splunk_cim:network_resolution.dns" => match field {
-            "QueryName" => "DNS.query".into(),
-            "QueryResults" => "DNS.answer".into(),
-            "ComputerName" | "Hostname" | "SourceIp" => "DNS.src".into(),
-            "DestinationIp" => "DNS.dest".into(),
-            "Image" | "OriginalFileName" => "DNS.process_name".into(),
-            _ => field.to_string(),
-        },
-        "splunk_cim:endpoint.filesystem" => match field {
-            "TargetFilename" | "name" | "path" => "Filesystem.file_path".into(),
-            "PipeName" | "FileName" => "Filesystem.file_name".into(),
-            "User" => "Filesystem.user".into(),
-            "ComputerName" | "Hostname" => "Filesystem.dest".into(),
-            "Image" => "Filesystem.process_guid".into(),
-            _ => field.to_string(),
-        },
-        "splunk_cim:endpoint.registry" => match field {
-            "TargetObject" => "Registry.registry_path".into(),
-            "Details" => "Registry.registry_value_data".into(),
-            "User" => "Registry.user".into(),
-            "ComputerName" | "Hostname" => "Registry.dest".into(),
-            "Image" => "Registry.process_guid".into(),
-            _ => field.to_string(),
-        },
-        "splunk_cim:change.all_changes" => match field {
-            "eventSource" => "All_Changes.object_category".into(),
-            "eventName" => "All_Changes.command".into(),
-            "User" | "userIdentity" => "All_Changes.user".into(),
-            "ComputerName" | "Hostname" => "All_Changes.dest".into(),
-            _ => field.to_string(),
-        },
-        "splunk_cim" | "splunk_cim:endpoint.processes" => match field {
-            "CommandLine" => "Processes.process".into(),
-            "Image" => "Processes.process_path".into(),
-            "OriginalFileName" => "Processes.process_name".into(),
-            "ParentImage" => "Processes.parent_process_path".into(),
-            "ParentCommandLine" => "Processes.parent_process".into(),
-            "User" => "Processes.user".into(),
-            "ComputerName" | "Hostname" => "Processes.dest".into(),
-            "DestinationIp" => "All_Traffic.dest_ip".into(),
-            "DestinationPort" => "All_Traffic.dest_port".into(),
-            "SourceIp" => "All_Traffic.src_ip".into(),
-            "QueryName" => "DNS.query".into(),
-            "QueryResults" => "DNS.answer".into(),
-            "TargetFilename" => "Filesystem.file_path".into(),
-            "TargetObject" => "Registry.registry_path".into(),
-            "Details" => "Registry.registry_value_data".into(),
-            "SourceImage" => "Processes.parent_process_path".into(),
-            "TargetImage" => "Processes.process_path".into(),
-            "ImageLoaded" => "Processes.process_path".into(),
-            "PipeName" => "Filesystem.file_name".into(),
-            "Hashes" => "Processes.process_hash".into(),
-            _ => field.to_string(),
-        },
-        "sentinelone_dv" => match field {
-            "CommandLine" => "tgt.process.cmdline".into(),
-            "Image" => "tgt.process.image.path".into(),
-            "OriginalFileName" => "tgt.process.name".into(),
-            "ParentImage" => "src.process.image.path".into(),
-            "ParentCommandLine" => "src.process.cmdline".into(),
-            "User" => "tgt.process.user".into(),
-            "TargetFilename" => "tgt.file.path".into(),
-            "DestinationIp" => "dst.ip.address".into(),
-            "DestinationPort" => "dst.port.number".into(),
-            "QueryName" => "event.dns.request".into(),
-            "QueryResults" => "event.dns.response".into(),
-            "TargetObject" => "registry.keyPath".into(),
-            "Details" => "registry.value".into(),
-            "SourceImage" => "src.process.image.path".into(),
-            "TargetImage" => "tgt.process.image.path".into(),
-            "ImageLoaded" => "module.path".into(),
-            "PipeName" => "namedPipe.name".into(),
-            "Hashes" => "tgt.file.sha256".into(),
-            "ComputerName" | "Hostname" => "endpoint.name".into(),
-            _ => field.to_string(),
-        },
-        _ => field.to_string(),
-    }
+    let options = TranspileOptions {
+        pipeline: Some(pipeline.to_string()),
+        field_mappings: custom_map.clone(),
+        ..TranspileOptions::default()
+    };
+    sigma_studio::pipeline::map_field(field, Dialect::Spl, &options)
 }

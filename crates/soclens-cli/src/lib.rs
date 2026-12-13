@@ -134,19 +134,45 @@ fn execute_cli(cli: Cli) -> i32 {
                 index,
                 json,
             } => {
-                if let Ok(meta) = std::fs::metadata(&file) {
-                    if meta.len() as usize > MAX_SIGMA_YAML_BYTES {
-                        eprintln!(
-                            "[-] Sigma file exceeds maximum permitted size ({MAX_SIGMA_YAML_BYTES} bytes): {}",
-                            file.display()
-                        );
-                        return 1;
-                    }
-                }
-                let Ok(yaml) = std::fs::read_to_string(&file) else {
+                let Ok(meta) = std::fs::metadata(&file) else {
                     eprintln!("[-] Failed to read Sigma file: {}", file.display());
                     return 1;
                 };
+                if !meta.is_file() {
+                    eprintln!(
+                        "[-] Sigma path is not a regular file (refusing FIFO/device): {}",
+                        file.display()
+                    );
+                    return 1;
+                }
+                if meta.len() as usize > MAX_SIGMA_YAML_BYTES {
+                    eprintln!(
+                        "[-] Sigma file exceeds maximum permitted size ({MAX_SIGMA_YAML_BYTES} bytes): {}",
+                        file.display()
+                    );
+                    return 1;
+                }
+                let Ok(fh) = std::fs::File::open(&file) else {
+                    eprintln!("[-] Failed to read Sigma file: {}", file.display());
+                    return 1;
+                };
+                let mut yaml = String::new();
+                use std::io::Read as _;
+                if fh
+                    .take((MAX_SIGMA_YAML_BYTES + 1) as u64)
+                    .read_to_string(&mut yaml)
+                    .is_err()
+                {
+                    eprintln!("[-] Failed to read Sigma file: {}", file.display());
+                    return 1;
+                }
+                if yaml.len() > MAX_SIGMA_YAML_BYTES {
+                    eprintln!(
+                        "[-] Sigma file exceeds maximum permitted size ({MAX_SIGMA_YAML_BYTES} bytes): {}",
+                        file.display()
+                    );
+                    return 1;
+                }
                 let profile = SigmaConversionProfile {
                     pipeline,
                     index_override: index,
@@ -300,7 +326,8 @@ fn run_e2e_seed_command(
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?
         } else if let Some(path_str) = raw_url.strip_prefix("sqlite://") {
-            let path = PathBuf::from(path_str);
+            let clean_path = path_str.split(['?', '#']).next().unwrap_or(path_str);
+            let path = PathBuf::from(clean_path);
             StorageEngine::connect_sqlite(&path)
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?
