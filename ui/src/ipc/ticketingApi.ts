@@ -26,16 +26,14 @@ import type {
   ServiceNowUpdateRecordResult,
 } from "../types/ticketing";
 import { ipcInvoke, isLiveTauriRuntime } from "./client";
-import {
-  DEV_PREVIEW_SF_CASE_DETAILS,
-  DEV_PREVIEW_SF_CASES,
-  DEV_PREVIEW_SF_HYDRATION,
-  DEV_PREVIEW_SF_INSTANCES,
-  DEV_PREVIEW_SNOW_DETAILS,
-  DEV_PREVIEW_SNOW_RECORDS,
-} from "./devPreviewTicketing";
 
 const hasTauri = isLiveTauriRuntime;
+
+function assertDesktopRuntime(): void {
+  if (!hasTauri()) {
+    throw new Error("SOCLens desktop runtime is required.");
+  }
+}
 
 export const ticketingApi = {
   // ── ServiceNow Standalone (6 commands) ────────────────────────────
@@ -44,10 +42,11 @@ export const ticketingApi = {
     query?: string;
     limit?: number;
   }): Promise<ServiceNowSearchResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
       const tbl = args?.table || "sn_customerservice_case";
       const q = (args?.query || "").trim().toLowerCase();
-      const filtered = DEV_PREVIEW_SNOW_RECORDS.filter(
+      const filtered = m.DEV_PREVIEW_SNOW_RECORDS.filter(
         (r) =>
           (!args?.table || r.table === tbl) &&
           (!q ||
@@ -56,6 +55,7 @@ export const ticketingApi = {
       );
       return { ok: true, table: tbl, records: filtered, message: "Preview records loaded." };
     }
+    assertDesktopRuntime();
     return ipcInvoke<ServiceNowSearchResult>("servicenow_search_records", {
       table: args?.table ?? null,
       query: args?.query ?? null,
@@ -67,22 +67,24 @@ export const ticketingApi = {
     sysIdOrNumber: string,
     table?: string,
   ): Promise<ServiceNowRecordDetailResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
       const hit =
-        DEV_PREVIEW_SNOW_DETAILS[sysIdOrNumber] ??
+        m.DEV_PREVIEW_SNOW_DETAILS[sysIdOrNumber] ??
         ({
           ok: true,
           table: table || "sn_customerservice_case",
           record:
-            DEV_PREVIEW_SNOW_RECORDS.find(
+            m.DEV_PREVIEW_SNOW_RECORDS.find(
               (r) => r.sys_id === sysIdOrNumber || r.number === sysIdOrNumber,
-            ) ?? DEV_PREVIEW_SNOW_RECORDS[0],
+            ) ?? m.DEV_PREVIEW_SNOW_RECORDS[0],
           journal_entries: [],
           attachments: [],
           message: "Preview record detail.",
         } satisfies ServiceNowRecordDetailResult);
       return hit;
     }
+    assertDesktopRuntime();
     return ipcInvoke<ServiceNowRecordDetailResult>("servicenow_get_record", {
       table: table ?? null,
       sysIdOrNumber,
@@ -92,7 +94,7 @@ export const ticketingApi = {
   servicenowCreateRecord: async (
     input: ServiceNowCreateInput,
   ): Promise<ServiceNowCreateRecordResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         table: input.table || "sn_customerservice_case",
@@ -103,13 +105,14 @@ export const ticketingApi = {
         message: "Created ServiceNow record (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<ServiceNowCreateRecordResult>("servicenow_create_record", { input });
   },
 
   servicenowUpdateRecord: async (
     input: ServiceNowUpdateInput,
   ): Promise<ServiceNowUpdateRecordResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         record: {
@@ -124,6 +127,7 @@ export const ticketingApi = {
         message: "Updated ServiceNow record (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<ServiceNowUpdateRecordResult>("servicenow_update_record", { input });
   },
 
@@ -131,7 +135,7 @@ export const ticketingApi = {
     sysId: string,
     table?: string,
   ): Promise<ServiceNowUpdateRecordResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         record: {
@@ -146,6 +150,7 @@ export const ticketingApi = {
         message: "Assigned to current analyst (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<ServiceNowUpdateRecordResult>("servicenow_assign_to_me", {
       table: table ?? null,
       sysId,
@@ -155,7 +160,7 @@ export const ticketingApi = {
   servicenowRefreshHydrationCache: async (
     table?: string,
   ): Promise<ServiceNowHydrateOptionsResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         table: table || "sn_customerservice_case",
@@ -171,6 +176,7 @@ export const ticketingApi = {
         message: "Refreshed ServiceNow hydration cache (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<ServiceNowHydrateOptionsResult>("servicenow_refresh_hydration_cache", {
       table: table ?? null,
     });
@@ -178,7 +184,11 @@ export const ticketingApi = {
 
   // ── Salesforce Service Cloud (11 commands) ────────────────────────
   listSalesforceInstances: async (): Promise<SalesforceInstanceSummary[]> => {
-    if (!hasTauri()) return DEV_PREVIEW_SF_INSTANCES;
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
+      return m.DEV_PREVIEW_SF_INSTANCES;
+    }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceInstanceSummary[]>("list_salesforce_instances");
   },
 
@@ -197,7 +207,7 @@ export const ticketingApi = {
   testSalesforceConnection: async (
     instanceId?: string,
   ): Promise<SalesforceConnectionTestReport> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         results: [
@@ -212,6 +222,7 @@ export const ticketingApi = {
         ],
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceConnectionTestReport>("test_salesforce_connection", {
       instanceId: instanceId ?? null,
     });
@@ -221,7 +232,11 @@ export const ticketingApi = {
     instanceId?: string,
     limit?: number,
   ): Promise<SalesforceHydrationBundle> => {
-    if (!hasTauri()) return DEV_PREVIEW_SF_HYDRATION;
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
+      return m.DEV_PREVIEW_SF_HYDRATION;
+    }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceHydrationBundle>("hydrate_salesforce_reference_data", {
       instanceId: instanceId ?? null,
       limit: limit ?? null,
@@ -231,7 +246,11 @@ export const ticketingApi = {
   getSalesforceHydratedReferenceData: async (
     instanceId?: string,
   ): Promise<SalesforceHydrationBundle | null> => {
-    if (!hasTauri()) return DEV_PREVIEW_SF_HYDRATION;
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
+      return m.DEV_PREVIEW_SF_HYDRATION;
+    }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceHydrationBundle | null>(
       "get_salesforce_hydrated_reference_data",
       { instanceId: instanceId ?? null },
@@ -242,9 +261,10 @@ export const ticketingApi = {
     filter: SalesforceCaseFilter,
     instanceId?: string,
   ): Promise<SalesforceCase[]> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
       const kw = (filter.keyword || "").trim().toLowerCase();
-      return DEV_PREVIEW_SF_CASES.filter(
+      return m.DEV_PREVIEW_SF_CASES.filter(
         (c) =>
           (!filter.status || c.status === filter.status) &&
           (!filter.priority || c.priority === filter.priority) &&
@@ -253,6 +273,7 @@ export const ticketingApi = {
             c.case_number.toLowerCase().includes(kw)),
       );
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceCase[]>("search_salesforce_cases", {
       instanceId: instanceId ?? null,
       filter,
@@ -263,14 +284,16 @@ export const ticketingApi = {
     caseId: string,
     instanceId?: string,
   ): Promise<SalesforceCaseDetail> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewTicketing");
       return (
-        DEV_PREVIEW_SF_CASE_DETAILS[caseId] ?? {
-          case: DEV_PREVIEW_SF_CASES[0],
+        m.DEV_PREVIEW_SF_CASE_DETAILS[caseId] ?? {
+          case: m.DEV_PREVIEW_SF_CASES[0],
           comments: [],
         }
       );
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceCaseDetail>("get_salesforce_case", {
       instanceId: instanceId ?? null,
       caseId,
@@ -282,13 +305,14 @@ export const ticketingApi = {
     request: SalesforceCreateCaseRequest;
     confirmed: boolean;
   }): Promise<SalesforceCreatedRecord> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         id: "500000000000099AAA",
         success: true,
         web_url: "soc-preview.lightning.force.example/lightning/r/Case/500000000000099AAA/view",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceCreatedRecord>("create_salesforce_case", {
       instanceId: args.instanceId ?? null,
       request: args.request,
@@ -302,7 +326,8 @@ export const ticketingApi = {
     request: SalesforceUpdateCaseRequest;
     confirmed: boolean;
   }): Promise<void> => {
-    if (!hasTauri()) return;
+    if (import.meta.env.DEV && !hasTauri()) return;
+    assertDesktopRuntime();
     return ipcInvoke<void>("update_salesforce_case", {
       instanceId: args.instanceId ?? null,
       caseId: args.caseId,
@@ -318,13 +343,14 @@ export const ticketingApi = {
     assignToMe: boolean;
     confirmed: boolean;
   }): Promise<SalesforceAssignCaseResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         case_id: args.caseId,
         owner_id: args.ownerId || "005000000000001AAA",
         resolved_via_identity: args.assignToMe,
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceAssignCaseResult>("assign_salesforce_case", {
       instanceId: args.instanceId ?? null,
       caseId: args.caseId,
@@ -340,9 +366,10 @@ export const ticketingApi = {
     confirmed: boolean;
     publishedConfirmed: boolean;
   }): Promise<SalesforceCreatedRecord> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return { id: "00a000000000099AAA", success: true, web_url: null };
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceCreatedRecord>("add_salesforce_case_comment", {
       instanceId: args.instanceId ?? null,
       request: args.request,
@@ -354,7 +381,7 @@ export const ticketingApi = {
   escalateToSalesforceAndCloseSource: async (
     input: SalesforceEscalateAndCloseInput,
   ): Promise<SalesforceEscalateAndCloseResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       const noteBase = (input.ai_description || input.description || input.subject).trim();
       const closingNote = `${noteBase} Escalated via SF Case 500000000000099AAA`;
       return {
@@ -372,6 +399,7 @@ export const ticketingApi = {
         message: "Created Salesforce Case 500000000000099AAA (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<SalesforceEscalateAndCloseResult>(
       "escalate_to_salesforce_and_close_source",
       { input },

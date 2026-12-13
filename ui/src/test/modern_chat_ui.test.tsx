@@ -517,7 +517,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     // Queue Alert Triage Chat parity for @ and /
     await user.click(screen.getByText("Queue & Closeout"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
 
     const queueComposer = within(dialog).getByPlaceholderText(/Ask about focused queue finding/i) as HTMLTextAreaElement;
@@ -704,7 +704,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     await screen.findByTestId("hunt-sidebar");
     await user.click(screen.getByText("Queue & Closeout"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(dialog).getByRole("button", { name: "Open in Tile Workspace" }));
 
@@ -717,10 +717,10 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
 
     // Clicking Back to Queue returns to Queue view with alert inspector open
     await user.click(screen.getByText("← Back to Queue"));
-    expect(await screen.findByRole("dialog", { name: "Alert Details" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Alert Details" })).toBeTruthy();
 
     // Re-open in solo Queue tile mode (preset 1) and verify solo Queue tile can be closed
-    const dialog2 = screen.getByRole("dialog", { name: "Alert Details" });
+    const dialog2 = screen.getByRole("region", { name: "Alert Details" });
     await user.click(within(dialog2).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(dialog2).getByRole("button", { name: "Open in Tile Workspace" }));
     await user.click(await screen.findByRole("button", { name: "Tile Layout 1" }));

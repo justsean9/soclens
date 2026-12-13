@@ -203,6 +203,7 @@ export function ProfileIdentityPanel({
         if (v) updates[k] = v;
         else clears.push(k);
       }
+      const submittedMappings = { ...mappingValues };
       const next = await soclensApi.saveStructuredSettings(targetProfile, updates, clears);
       setCleanBaseline({
         analystId: analystId.trim(),
@@ -211,6 +212,15 @@ export function ProfileIdentityPanel({
         noteSignature: noteSignature.trim(),
         timezone: cleanTz,
         mappings: nextSavedMappings,
+      });
+      setMappingValues((prev) => {
+        const updated = { ...prev };
+        for (const [k, trimmed] of Object.entries(nextSavedMappings)) {
+          if ((prev[k] ?? "") === (submittedMappings[k] ?? "")) {
+            updated[k] = trimmed;
+          }
+        }
+        return updated;
       });
       await onAppliedBootstrap(next, "Profile & identity preferences saved.");
       setSuccessMsg("Profile & identity preferences saved.");

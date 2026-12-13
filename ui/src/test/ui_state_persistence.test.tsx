@@ -345,7 +345,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy());
     await user.click(screen.getByText("Encoded PowerShell Staging"));
 
-    const sheet = await screen.findByRole("dialog", { name: "Alert Details" });
+    const sheet = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(sheet).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(sheet).getByRole("button", { name: "Open in Tile Workspace" }));
 
@@ -396,7 +396,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.click(screen.getByTitle("Queue & Closeout (Alt+2)"));
     await waitFor(() => expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy());
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const sheet = await screen.findByRole("dialog", { name: "Alert Details" });
+    const sheet = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(sheet).getByRole("tab", { name: /Evidence/i }));
 
     // Simulate app restart: clear ephemeral in-memory cache while keeping localStorage durable state,
@@ -408,7 +408,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     const remount = render(<App />);
     // Restores activeView ("queue-chat") and selectedAlert ("alert_demo_1")
     await waitFor(() => {
-      expect(screen.getByRole("dialog", { name: "Alert Details" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Alert Details" })).toBeTruthy();
     });
     // Switch to AI Threat Hunt -> ch_4 was pruned so 3 surviving tiles remain
     await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));

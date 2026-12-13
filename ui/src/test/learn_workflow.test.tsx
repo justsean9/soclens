@@ -391,7 +391,7 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
     await screen.findByTestId("hunt-sidebar");
     await user.click(screen.getByText("Queue & Closeout"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
 
     const queueComposer = within(dialog).getByPlaceholderText(/Ask about focused queue finding/i);

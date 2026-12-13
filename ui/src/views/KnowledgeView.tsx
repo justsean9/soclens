@@ -119,7 +119,17 @@ export function KnowledgeView({
     }
   }, [initialDiscoveredTenants]);
 
+  const refreshSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function refresh() {
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     setLoadError("");
     try {
@@ -130,6 +140,7 @@ export function KnowledgeView({
         soclensApi.listStaticContext({ limit: 300 }).catch(() => []),
         soclensApi.listEntitySuggestions({ status: "open", limit: 200 }).catch(() => []),
       ]);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       setEntries(Array.isArray(items) ? items : []);
       setEntities(Array.isArray(mappedEntities) ? mappedEntities : []);
       setStaticEntries(Array.isArray(scList) ? scList : []);
@@ -138,11 +149,14 @@ export function KnowledgeView({
         setDiscoveredTenants(tenants);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       const msg = String(err);
       setLoadError(msg);
       onStatus(`Failed to load knowledge: ${msg}`);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
@@ -310,8 +324,10 @@ export function KnowledgeView({
     const a = document.createElement("a");
     a.href = url;
     a.download = `soclens-knowledge-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onStatus(`Exported ${filtered.length} knowledge item(s).`);
   }
 
@@ -558,35 +574,32 @@ export function KnowledgeView({
                   return (
                     <div
                       key={entry.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setSelectedId(entry.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedId(entry.id);
-                        }
-                      }}
                       className={cn(
-                        "w-full cursor-pointer rounded-md border p-2.5 text-left transition",
+                        "w-full rounded-md border p-2.5 text-left transition",
                         active ? "border-accent bg-accent/10" : "border-border/70 bg-card hover:border-border-strong",
                       )}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[9.5px]">
-                          {entry.status}
-                        </Badge>
-                        <span className="truncate font-mono text-[10px] text-cyan-bright">{entry.tenant_id}</span>
-                      </div>
-                      <div className="mt-1 line-clamp-1 text-xs font-semibold text-bright">{entry.title}</div>
-                      <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{entry.lesson}</div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(entry.id)}
+                        className="w-full cursor-pointer text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[9.5px]">
+                            {entry.status}
+                          </Badge>
+                          <span className="truncate font-mono text-[10px] text-cyan-bright">{entry.tenant_id}</span>
+                        </div>
+                        <div className="mt-1 line-clamp-1 text-xs font-semibold text-bright">{entry.title}</div>
+                        <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{entry.lesson}</div>
+                      </button>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-dim">
                         <span>{formatCategoryLabel(entry.category)}</span>
                         <span>·</span>
                         <span>{formatSourceLabel(entry.source)}</span>
                         {(entry.use_count ?? 0) > 0 && <span>· {entry.use_count}x used</span>}
                         {entry.status === "pending" && (
-                          <span className="ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <span className="ml-auto flex items-center gap-1">
                             <Button
                               size="xs"
                               variant="ok"

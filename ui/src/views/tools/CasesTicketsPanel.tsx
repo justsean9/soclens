@@ -71,34 +71,54 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
     });
   }, [provider, snowTable, sfInstanceId, selectedSnowId, selectedSfId]);
 
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
+  const listSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     updateEphemeralUiState({ casesSearch: searchQuery });
+    const id = setTimeout(() => setDebouncedSearch(searchQuery), 250);
+    return () => clearTimeout(id);
   }, [searchQuery]);
 
   const loadList = useCallback(async () => {
+    const seq = ++listSeqRef.current;
     setLoadingList(true);
     setError(null);
     try {
       if (provider === "servicenow") {
         const res = await ticketingApi.servicenowSearchRecords({
           table: snowTable,
-          query: searchQuery.trim() || undefined,
+          query: debouncedSearch.trim() || undefined,
           limit: 30,
         });
+        if (!mountedRef.current || seq !== listSeqRef.current) return;
         setSnowRecords(res.records ?? []);
       } else {
         const cases = await ticketingApi.searchSalesforceCases(
-          { keyword: searchQuery.trim() || undefined, limit: 30 },
+          { keyword: debouncedSearch.trim() || undefined, limit: 30 },
           sfInstanceId || undefined,
         );
+        if (!mountedRef.current || seq !== listSeqRef.current) return;
         setSfCases(cases);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== listSeqRef.current) return;
       setError(String(err));
     } finally {
-      setLoadingList(false);
+      if (mountedRef.current && seq === listSeqRef.current) {
+        setLoadingList(false);
+      }
     }
-  }, [provider, snowTable, searchQuery, sfInstanceId]);
+  }, [provider, snowTable, debouncedSearch, sfInstanceId]);
 
   useEffect(() => {
     void ticketingApi
@@ -116,30 +136,40 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
   }, [loadList]);
 
   async function selectSnowRecord(rec: ServiceNowIncidentRecord) {
+    const seq = ++detailSeqRef.current;
     setSelectedSnowId(rec.sys_id);
     setLoadingDetail(true);
     setError(null);
     try {
       const detail = await ticketingApi.servicenowGetRecord(rec.sys_id, snowTable);
+      if (!mountedRef.current || seq !== detailSeqRef.current) return;
       setSnowDetail(detail);
     } catch (err) {
+      if (!mountedRef.current || seq !== detailSeqRef.current) return;
       setError(String(err));
     } finally {
-      setLoadingDetail(false);
+      if (mountedRef.current && seq === detailSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }
 
   async function selectSfCase(c: SalesforceCase) {
+    const seq = ++detailSeqRef.current;
     setSelectedSfId(c.id);
     setLoadingDetail(true);
     setError(null);
     try {
       const detail = await ticketingApi.getSalesforceCase(c.id, sfInstanceId || undefined);
+      if (!mountedRef.current || seq !== detailSeqRef.current) return;
       setSfDetail(detail);
     } catch (err) {
+      if (!mountedRef.current || seq !== detailSeqRef.current) return;
       setError(String(err));
     } finally {
-      setLoadingDetail(false);
+      if (mountedRef.current && seq === detailSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }
 

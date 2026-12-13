@@ -496,7 +496,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
 
     // Open alert inspector AI Chat and verify Refresh Models parity + probe error surfacing
     await user.click(screen.getByText("Suspicious Kerberoasting Burst"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(dialog).getByRole("button", { name: "Toggle Queue Chat Controls" }));
     await user.click(within(dialog).getByRole("button", { name: /Refresh Models/i }));

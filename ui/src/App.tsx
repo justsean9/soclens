@@ -247,33 +247,55 @@ export function App() {
     const readiness = computeKeyReadiness(bootstrap);
     if (!readiness.hasConnectorKeys) return;
     startupSyncTriggeredRef.current = true;
-    void runLiveConnectorSync(true).then((synced) => {
-      if (synced > 0) void loadBootstrap();
-    });
+    void runLiveConnectorSync(true)
+      .then((synced) => {
+        if (synced > 0) void loadBootstrap().catch((err) => setStatusBanner(`Bootstrap load failed: ${String(err)}`));
+      })
+      .catch((err) => setStatusBanner(`Startup sync failed: ${String(err)}`));
   }, [bootstrap, loadBootstrap, runLiveConnectorSync]);
 
+  const mountedRef = useRef(true);
+  const freeChatSeqRef = useRef(0);
+  const queueChatSeqRef = useRef(0);
+  const alertThreadsSeqRef = useRef(0);
+
   useEffect(() => {
-    void loadBootstrap();
-    void refreshPersonas();
-    void refreshActiveRuns();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    void loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${String(err)}`));
+    void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${String(err)}`));
+    void refreshActiveRuns().catch(() => { /* non-fatal */ });
     void soclensApi
       .listChatSkills()
       .then((skills) => {
-        if (Array.isArray(skills)) setChatSkills(skills);
+        if (mountedRef.current && Array.isArray(skills)) setChatSkills(skills);
       })
       .catch(() => { /* ignore */ });
   }, []);
 
   const refreshFreeChat = useCallback(async (channelId: string) => {
     if (!channelId) return;
+    const seq = ++freeChatSeqRef.current;
     try {
       const [msgs, live] = await Promise.all([
         soclensApi.getChatMessages("channel", channelId, "default"),
         soclensApi.getLiveChatStates("channel", channelId, "default"),
       ]);
+      if (!mountedRef.current || seq !== freeChatSeqRef.current || activeChannelRef.current !== channelId) {
+        return;
+      }
       setFreeMessages(Array.isArray(msgs) ? msgs : []);
       setFreeLiveStates(Array.isArray(live) ? live : []);
-    } catch { /* ignore */ }
+    } catch (err) {
+      if (mountedRef.current && seq === freeChatSeqRef.current) {
+        setStatusBanner(`Failed to refresh chat: ${String(err)}`);
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -281,35 +303,65 @@ export function App() {
   }, [activeChannelId, refreshFreeChat]);
 
   const refreshQueueChat = useCallback(async (alertId: string, threadId: string) => {
+    const seq = ++queueChatSeqRef.current;
     try {
       const [msgs, live] = await Promise.all([
         soclensApi.getChatMessages("queue", alertId, threadId),
         soclensApi.getLiveChatStates("queue", alertId, threadId),
       ]);
+      if (
+        !mountedRef.current ||
+        seq !== queueChatSeqRef.current ||
+        selectedAlertIdRef.current !== alertId ||
+        activeQueueThreadRef.current !== threadId
+      ) {
+        return;
+      }
       setQueueMessages(Array.isArray(msgs) ? msgs : []);
       setQueueLiveStates(Array.isArray(live) ? live : []);
-    } catch { /* ignore */ }
+    } catch (err) {
+      if (mountedRef.current && seq === queueChatSeqRef.current) {
+        setStatusBanner(`Failed to refresh queue chat: ${String(err)}`);
+      }
+    }
   }, []);
 
   useEffect(() => {
     if (!selectedAlert) {
+      alertThreadsSeqRef.current += 1;
       setAlertThreads([]);
       setQueueMessages([]);
       setQueueLiveStates([]);
       return;
     }
-    void soclensApi.getAlertThreads(selectedAlert.id).then((threads) => {
-      const safe = Array.isArray(threads) ? threads : [];
-      setAlertThreads(safe);
-      const requested = pendingQueueThreadIdRef.current;
-      pendingQueueThreadIdRef.current = null;
-      const nextThread =
-        requested && safe.some((t) => t.id === requested)
-          ? requested
-          : safe[0]?.id ?? "default";
-      setActiveQueueThreadId(nextThread);
-      void refreshQueueChat(selectedAlert.id, nextThread);
-    });
+    let cancelled = false;
+    const seq = ++alertThreadsSeqRef.current;
+    const alertId = selectedAlert.id;
+    void soclensApi
+      .getAlertThreads(alertId)
+      .then((threads) => {
+        if (cancelled || !mountedRef.current || seq !== alertThreadsSeqRef.current || selectedAlertIdRef.current !== alertId) {
+          return;
+        }
+        const safe = Array.isArray(threads) ? threads : [];
+        setAlertThreads(safe);
+        const requested = pendingQueueThreadIdRef.current;
+        pendingQueueThreadIdRef.current = null;
+        const nextThread =
+          requested && safe.some((t) => t.id === requested)
+            ? requested
+            : safe[0]?.id ?? "default";
+        setActiveQueueThreadId(nextThread);
+        void refreshQueueChat(alertId, nextThread);
+      })
+      .catch((err) => {
+        if (!cancelled && mountedRef.current && seq === alertThreadsSeqRef.current) {
+          setStatusBanner(`Failed to load alert threads: ${String(err)}`);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedAlert?.id, refreshQueueChat]);
 
   useEffect(() => {
@@ -335,9 +387,21 @@ export function App() {
       } else if (evt.event_type === "thread_updated") {
         const alertId = selectedAlertIdRef.current;
         if (alertId && evt.scope_id === alertId) {
-          void soclensApi.getAlertThreads(alertId).then((threads) => {
-            if (!disposed && Array.isArray(threads)) setAlertThreads(threads);
-          });
+          const seq = ++alertThreadsSeqRef.current;
+          void soclensApi
+            .getAlertThreads(alertId)
+            .then((threads) => {
+              if (
+                !disposed &&
+                mountedRef.current &&
+                seq === alertThreadsSeqRef.current &&
+                selectedAlertIdRef.current === alertId &&
+                Array.isArray(threads)
+              ) {
+                setAlertThreads(threads);
+              }
+            })
+            .catch(() => { /* ignore */ });
         }
         setSyncRevision((v) => v + 1);
       } else if (evt.event_type === "tool_config_updated") {
@@ -395,14 +459,21 @@ export function App() {
       } else if (evt.scope_type === "queue") {
         setSyncRevision((v) => v + 1);
         const alertId = selectedAlertIdRef.current;
-        if (alertId && evt.scope_id === alertId) {
-          void refreshQueueChat(alertId, evt.sub_id || activeQueueThreadRef.current);
+        const activeThread = activeQueueThreadRef.current;
+        if (alertId && evt.scope_id === alertId && (!evt.sub_id || evt.sub_id === activeThread)) {
+          void refreshQueueChat(alertId, activeThread);
         }
       }
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else unlistenFn = unlisten;
-    });
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenFn = unlisten;
+      })
+      .catch((err) => {
+        if (!disposed && mountedRef.current) {
+          setStatusBanner(`Workspace event subscription failed: ${String(err)}`);
+        }
+      });
     return () => {
       disposed = true;
       unlistenFn?.();

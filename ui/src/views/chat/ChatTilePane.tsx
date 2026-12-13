@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   GripVertical,
@@ -161,24 +161,39 @@ export function ChatTilePane({
     toolCfgByKey[key] ?? channel?.tool_config ?? DEFAULT_CHAT_TOOL_CONFIG;
   const draft = draftsByKey[key] ?? "";
 
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadPaneData = useCallback(async () => {
     if (!pane.scopeId) return;
+    const seq = ++loadSeqRef.current;
     try {
       const [msgs, live, cfg] = await Promise.all([
         soclensApi.getChatMessages(pane.scopeType, pane.scopeId, pane.subId),
         soclensApi.getLiveChatStates(pane.scopeType, pane.scopeId, pane.subId),
         soclensApi.getChatToolConfig(pane.scopeType, pane.scopeId, pane.subId).catch(() => null),
       ]);
-      setMessagesByKey((prev) => ({
-        ...prev,
-        [key]: Array.isArray(msgs) ? msgs : [],
-      }));
-      setLiveByKey((prev) => ({
-        ...prev,
-        [key]: Array.isArray(live) ? live : [],
-      }));
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      const boundRecord = <T,>(prev: Record<string, T>, nextVal: T): Record<string, T> => {
+        const next: Record<string, T> = { ...prev, [key]: nextVal };
+        const keys = Object.keys(next);
+        if (keys.length > 24) {
+          for (const k of keys.slice(0, keys.length - 24)) {
+            if (k !== key) delete next[k];
+          }
+        }
+        return next;
+      };
+      setMessagesByKey((prev) => boundRecord(prev, Array.isArray(msgs) ? msgs : []));
+      setLiveByKey((prev) => boundRecord(prev, Array.isArray(live) ? live : []));
       if (cfg && typeof cfg.tools_enabled === "boolean") {
-        setToolCfgByKey((prev) => ({ ...prev, [key]: cfg }));
+        setToolCfgByKey((prev) => boundRecord(prev, cfg));
       }
     } catch {
       // ignore offline mock error

@@ -16,25 +16,27 @@ import type {
   XMattersRecipientsResult,
 } from "../types/notifications";
 import { ipcInvoke, isLiveTauriRuntime } from "./client";
-import {
-  DEV_PREVIEW_NOTIFICATION_RULES,
-  DEV_PREVIEW_NOTIFICATION_TARGETS,
-  DEV_PREVIEW_WEBHOOK_TARGETS,
-  DEV_PREVIEW_XMATTERS_RECIPIENTS,
-} from "./devPreviewNotifications";
 
 const hasTauri = isLiveTauriRuntime;
+
+function assertDesktopRuntime(): void {
+  if (!hasTauri()) {
+    throw new Error("SOCLens desktop runtime is required.");
+  }
+}
 
 export const notificationsApi = {
   // ── Slack & Microsoft Teams (5 commands) ──────────────────────────
   listNotificationTargets: async (): Promise<NotificationTargetListResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewNotifications");
       return {
         ok: true,
-        targets: DEV_PREVIEW_NOTIFICATION_TARGETS,
+        targets: m.DEV_PREVIEW_NOTIFICATION_TARGETS,
         message: "Loaded notification targets (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<NotificationTargetListResult>("list_notification_targets");
   },
 
@@ -42,7 +44,7 @@ export const notificationsApi = {
     request: SlackNotificationRequest,
     confirmed: boolean,
   ): Promise<NotificationDispatchResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         platform: "slack",
@@ -53,6 +55,7 @@ export const notificationsApi = {
         message: "Delivered Slack Block Kit notification (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<NotificationDispatchResult>("send_slack_notification", {
       request,
       confirmed,
@@ -63,7 +66,7 @@ export const notificationsApi = {
     request: TeamsNotificationRequest,
     confirmed: boolean,
   ): Promise<NotificationDispatchResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         platform: "teams",
@@ -74,6 +77,7 @@ export const notificationsApi = {
         message: "Delivered Microsoft Teams Adaptive Card (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<NotificationDispatchResult>("send_teams_notification", {
       request,
       confirmed,
@@ -86,7 +90,7 @@ export const notificationsApi = {
     channelId?: string;
     confirmed: boolean;
   }): Promise<NotificationDispatchResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         platform: args.platform,
@@ -97,6 +101,7 @@ export const notificationsApi = {
         message: `Test ${args.platform} notification delivered (dev preview).`,
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<NotificationDispatchResult>("send_test_notification", {
       platform: args.platform,
       targetId: args.targetId ?? null,
@@ -108,7 +113,7 @@ export const notificationsApi = {
   evaluateNotificationRouting: async (
     context: RoutingAlertContext,
   ): Promise<NotificationRoutingEvalResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         kill_switch_engaged: false,
@@ -116,6 +121,7 @@ export const notificationsApi = {
         message: "Evaluated Slack/Teams routing rules (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<NotificationRoutingEvalResult>("evaluate_notification_routing", {
       context,
     });
@@ -123,7 +129,11 @@ export const notificationsApi = {
 
   // ── Webhooks, Routing Rules & xMatters (8 commands) ───────────────
   listWebhookTargets: async (): Promise<WebhookTargetSummary[]> => {
-    if (!hasTauri()) return DEV_PREVIEW_WEBHOOK_TARGETS;
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewNotifications");
+      return m.DEV_PREVIEW_WEBHOOK_TARGETS;
+    }
+    assertDesktopRuntime();
     return ipcInvoke<WebhookTargetSummary[]>("list_webhook_targets");
   },
 
@@ -140,7 +150,11 @@ export const notificationsApi = {
   },
 
   listNotificationRules: async (): Promise<NotificationRule[]> => {
-    if (!hasTauri()) return DEV_PREVIEW_NOTIFICATION_RULES;
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewNotifications");
+      return m.DEV_PREVIEW_NOTIFICATION_RULES;
+    }
+    assertDesktopRuntime();
     return ipcInvoke<NotificationRule[]>("list_notification_rules");
   },
 
@@ -148,7 +162,8 @@ export const notificationsApi = {
     profile: string,
     rules: NotificationRule[],
   ): Promise<NotificationRule[]> => {
-    if (!hasTauri()) return rules;
+    if (import.meta.env.DEV && !hasTauri()) return rules;
+    assertDesktopRuntime();
     return ipcInvoke<NotificationRule[]>("save_notification_rules", { profile, rules });
   },
 
@@ -156,7 +171,7 @@ export const notificationsApi = {
     targetId: string,
     confirmed: boolean,
   ): Promise<WebhookDeliveryResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         target_id: targetId,
@@ -170,6 +185,7 @@ export const notificationsApi = {
         payload_preview: '{"event":"soclens.test"}',
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<WebhookDeliveryResult>("test_webhook_target", {
       targetId,
       confirmed,
@@ -181,7 +197,7 @@ export const notificationsApi = {
     context: NotificationContext;
     confirmed: boolean;
   }): Promise<WebhookDeliveryResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return {
         ok: true,
         target_id: args.targetId,
@@ -195,6 +211,7 @@ export const notificationsApi = {
         payload_preview: '{"title":"preview"}',
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<WebhookDeliveryResult>("send_webhook_notification", {
       targetId: args.targetId,
       context: args.context,
@@ -206,9 +223,10 @@ export const notificationsApi = {
     context: NotificationContext,
     confirmed: boolean,
   ): Promise<RuleEvaluationReport> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
       return { kill_switch_active: false, decisions: [], deliveries: [] };
     }
+    assertDesktopRuntime();
     return ipcInvoke<RuleEvaluationReport>("evaluate_notification_rules", {
       context,
       confirmed,
@@ -216,16 +234,18 @@ export const notificationsApi = {
   },
 
   listXMattersRecipients: async (query?: string): Promise<XMattersRecipientsResult> => {
-    if (!hasTauri()) {
+    if (import.meta.env.DEV && !hasTauri()) {
+      const m = await import("./devPreviewNotifications");
       const q = (query || "").trim().toLowerCase();
       return {
         ok: true,
-        recipients: DEV_PREVIEW_XMATTERS_RECIPIENTS.filter(
+        recipients: m.DEV_PREVIEW_XMATTERS_RECIPIENTS.filter(
           (r) => !q || r.target_name.toLowerCase().includes(q),
         ),
         message: "Loaded xMatters recipients (dev preview).",
       };
     }
+    assertDesktopRuntime();
     return ipcInvoke<XMattersRecipientsResult>("list_xmatters_recipients", {
       query: query ?? null,
     });
