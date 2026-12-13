@@ -4,8 +4,8 @@ use crate::email_util::{
     redact_json_value, split_mailbox,
 };
 use crate::http_client::{
-    build_http_client_with_timeout, read_bounded_text, validate_outbound_url, MAX_ERROR_BODY_BYTES,
-    MAX_PAYLOAD_BYTES,
+    build_http_client_with_options, ensure_no_redirect_status, read_bounded_text,
+    validate_outbound_url, HttpClientOptions, MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
 };
 use crate::provider::{
     compute_alert_fingerprint, parse_email_auth_headers, CloseoutWritebackResult,
@@ -41,6 +41,8 @@ pub struct CheckPointEmailConfig {
     pub verify_ssl: bool,
     #[serde(default)]
     pub ca_bundle: Option<String>,
+    #[serde(default)]
+    pub https_proxy: Option<String>,
 }
 
 impl Default for CheckPointEmailConfig {
@@ -52,6 +54,7 @@ impl Default for CheckPointEmailConfig {
             region: default_region(),
             verify_ssl: true,
             ca_bundle: None,
+            https_proxy: None,
         }
     }
 }
@@ -106,6 +109,7 @@ impl CheckPointEmailConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        ensure_no_redirect_status(status, "Check Point Harmony Email auth")?;
         if status >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
@@ -132,11 +136,13 @@ impl CheckPointEmailConnector {
     }
 
     pub async fn check_connection(&self) -> Result<String, ConnectorError> {
-        let client = build_http_client_with_timeout(
-            self.config.verify_ssl,
-            self.config.ca_bundle.as_deref(),
-            10,
-        )?;
+        let client = build_http_client_with_options(&HttpClientOptions {
+            verify_ssl: self.config.verify_ssl,
+            ca_bundle_path: self.config.ca_bundle.as_deref(),
+            https_proxy: self.config.https_proxy.as_deref(),
+            timeout_secs: 10,
+            connect_timeout_secs: 10,
+        })?;
         self.authenticate(&client).await?;
         Ok(format!(
             "Check Point Harmony Email connected ({})",
@@ -149,11 +155,13 @@ impl CheckPointEmailConnector {
         workspace_id: &str,
         limit: usize,
     ) -> Result<Vec<AlertQueueItem>, ConnectorError> {
-        let client = build_http_client_with_timeout(
-            self.config.verify_ssl,
-            self.config.ca_bundle.as_deref(),
-            25,
-        )?;
+        let client = build_http_client_with_options(&HttpClientOptions {
+            verify_ssl: self.config.verify_ssl,
+            ca_bundle_path: self.config.ca_bundle.as_deref(),
+            https_proxy: self.config.https_proxy.as_deref(),
+            timeout_secs: 25,
+            connect_timeout_secs: 10,
+        })?;
         let token = self.authenticate(&client).await?;
         let base = self.config.resolved_base_url();
         let start_date = (Utc::now() - ChronoDuration::days(7)).to_rfc3339();
@@ -166,6 +174,7 @@ impl CheckPointEmailConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        ensure_no_redirect_status(status, "Check Point Harmony Email query")?;
         if status >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
@@ -204,11 +213,13 @@ impl CheckPointEmailConnector {
                 "Check Point event_id cannot be empty.".into(),
             ));
         }
-        let client = build_http_client_with_timeout(
-            self.config.verify_ssl,
-            self.config.ca_bundle.as_deref(),
-            20,
-        )?;
+        let client = build_http_client_with_options(&HttpClientOptions {
+            verify_ssl: self.config.verify_ssl,
+            ca_bundle_path: self.config.ca_bundle.as_deref(),
+            https_proxy: self.config.https_proxy.as_deref(),
+            timeout_secs: 20,
+            connect_timeout_secs: 10,
+        })?;
         let token = self.authenticate(&client).await?;
         let base = self.config.resolved_base_url();
         let res = client
@@ -226,6 +237,7 @@ impl CheckPointEmailConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let status = res.status().as_u16();
+        ensure_no_redirect_status(status, "Check Point Harmony Email action")?;
         if status >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await

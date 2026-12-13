@@ -535,4 +535,43 @@ mod tests {
         assert_eq!(item.title, "HellPot Sensitive Path Probe (/.env)");
         assert!(item.entities.contains(&"198.51.100.42".to_string()));
     }
+
+    #[test]
+    fn distinguishes_missing_vs_empty_workflow_assignee_ids() {
+        use crate::elastic_notes::{parse_elastic_assignee_state, ElasticAssigneeState};
+
+        let missing = json!({ "_id": "e1", "_source": { "kibana.alert.rule.name": "R" } });
+        assert_eq!(
+            parse_elastic_assignee_state(&missing["_source"]),
+            ElasticAssigneeState::Missing
+        );
+        let item_missing = parse_elastic_signal_hit(&missing, "ws", "default");
+        assert!(item_missing.assignee.is_empty());
+        assert!(item_missing
+            .raw_json
+            .get("kibana.alert.workflow_assignee_ids")
+            .is_none());
+
+        let empty = json!({
+            "_id": "e2",
+            "_source": {
+                "kibana.alert.rule.name": "R",
+                "kibana.alert.workflow_assignee_ids": []
+            }
+        });
+        assert_eq!(
+            parse_elastic_assignee_state(&empty["_source"]),
+            ElasticAssigneeState::Unassigned
+        );
+        let item_empty = parse_elastic_signal_hit(&empty, "ws", "default");
+        assert!(item_empty.assignee.is_empty());
+        assert_eq!(
+            item_empty
+                .raw_json
+                .get("kibana.alert.workflow_assignee_ids")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
+    }
 }

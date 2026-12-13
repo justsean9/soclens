@@ -1,4 +1,4 @@
-use super::{StreamDelta, MAX_SSE_BUFFER_BYTES};
+use super::{StreamDelta, StreamDeltaTx, MAX_SSE_BUFFER_BYTES};
 use crate::AiError;
 use soclens_core::redaction::redact_secrets;
 use std::collections::BTreeMap;
@@ -199,14 +199,24 @@ impl OpenAiToolCallAssembler {
             });
         if let Some(ref id) = tc.id {
             let trimmed = id.trim();
-            if entry.id.is_empty() && !trimmed.is_empty() {
-                entry.id = trimmed.to_string();
+            if !trimmed.is_empty() {
+                if entry.id.len().saturating_add(trimmed.len()) > MAX_TOOL_CALL_ID_BYTES {
+                    return Err(AiError::Provider(format!(
+                        "Tool call id exceeded maximum limit ({MAX_TOOL_CALL_ID_BYTES} bytes)."
+                    )));
+                }
+                entry.id.push_str(trimmed);
             }
         }
         if let Some(ref name) = tc.name {
             let trimmed = name.trim();
-            if entry.name.is_empty() && !trimmed.is_empty() {
-                entry.name = trimmed.to_string();
+            if !trimmed.is_empty() {
+                if entry.name.len().saturating_add(trimmed.len()) > MAX_TOOL_CALL_NAME_BYTES {
+                    return Err(AiError::Provider(format!(
+                        "Tool call name exceeded maximum limit ({MAX_TOOL_CALL_NAME_BYTES} bytes)."
+                    )));
+                }
+                entry.name.push_str(trimmed);
             }
         }
         if let Some(ref args_chunk) = tc.arguments {
@@ -246,6 +256,7 @@ impl OpenAiToolCallAssembler {
 #[derive(Debug, Default)]
 pub struct OpenAiSseStreamDecoder {
     raw_buf: Vec<u8>,
+    data_lines: Vec<String>,
     total_stream_bytes: usize,
     saw_done: bool,
     turn_text_truncated: bool,
@@ -260,8 +271,52 @@ impl OpenAiSseStreamDecoder {
         bytes: &[u8],
         delta_tx: &mpsc::UnboundedSender<StreamDelta>,
     ) -> Result<bool, AiError> {
+        let events = self.decode_chunk_events(bytes)?;
+        for ev in events {
+            if self.apply_event_sync(ev, delta_tx)? {
+                return Ok(true);
+            }
+        }
+        Ok(self.saw_done)
+    }
+
+    pub async fn push_chunk_tx(
+        &mut self,
+        bytes: &[u8],
+        delta_tx: &StreamDeltaTx,
+    ) -> Result<bool, AiError> {
+        let events = self.decode_chunk_events(bytes)?;
+        for ev in events {
+            if self.apply_event_async(ev, delta_tx).await? {
+                return Ok(true);
+            }
+        }
+        Ok(self.saw_done)
+    }
+
+    pub fn finish(&mut self, delta_tx: &mpsc::UnboundedSender<StreamDelta>) -> Result<(), AiError> {
+        let events = self.finish_events()?;
+        for ev in events {
+            if self.apply_event_sync(ev, delta_tx)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn finish_tx(&mut self, delta_tx: &StreamDeltaTx) -> Result<(), AiError> {
+        let events = self.finish_events()?;
+        for ev in events {
+            if self.apply_event_async(ev, delta_tx).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_chunk_events(&mut self, bytes: &[u8]) -> Result<Vec<OpenAiSseEvent>, AiError> {
         if self.saw_done {
-            return Ok(true);
+            return Ok(Vec::new());
         }
         let next_total = self.total_stream_bytes.saturating_add(bytes.len());
         if next_total > MAX_SSE_STREAM_BYTES {
@@ -271,6 +326,7 @@ impl OpenAiSseStreamDecoder {
         }
         self.total_stream_bytes = next_total;
 
+        let mut events = Vec::new();
         let mut rest = bytes;
         while let Some(nl_pos) = rest.iter().position(|&b| b == b'\n') {
             let segment = &rest[..nl_pos];
@@ -283,9 +339,9 @@ impl OpenAiSseStreamDecoder {
             let line = String::from_utf8_lossy(&self.raw_buf).into_owned();
             self.raw_buf.clear();
             rest = &rest[nl_pos + 1..];
-            if self.process_line(&line, delta_tx)? {
-                self.saw_done = true;
-                return Ok(true);
+            self.ingest_line(&line, &mut events);
+            if self.saw_done {
+                return Ok(events);
             }
         }
         if self.raw_buf.len().saturating_add(rest.len()) > MAX_SSE_BUFFER_BYTES {
@@ -294,26 +350,69 @@ impl OpenAiSseStreamDecoder {
             )));
         }
         self.raw_buf.extend_from_slice(rest);
-        Ok(false)
+        Ok(events)
     }
 
-    pub fn finish(&mut self, delta_tx: &mpsc::UnboundedSender<StreamDelta>) -> Result<(), AiError> {
+    fn finish_events(&mut self) -> Result<Vec<OpenAiSseEvent>, AiError> {
+        let mut events = Vec::new();
         if !self.saw_done && !self.raw_buf.is_empty() {
             let trailing_bytes = std::mem::take(&mut self.raw_buf);
             let trailing = String::from_utf8_lossy(&trailing_bytes);
-            if !trailing.trim().is_empty() && self.process_line(&trailing, delta_tx)? {
-                self.saw_done = true;
+            if !trailing.trim().is_empty() {
+                self.ingest_line(&trailing, &mut events);
             }
         }
-        Ok(())
+        if !self.saw_done && !self.data_lines.is_empty() {
+            let payload = std::mem::take(&mut self.data_lines).join("\n");
+            let ev = parse_openai_sse_data(&payload);
+            if matches!(ev, OpenAiSseEvent::Done) {
+                self.saw_done = true;
+            }
+            events.push(ev);
+        }
+        Ok(events)
     }
 
-    fn process_line(
+    fn ingest_line(&mut self, raw_line: &str, events: &mut Vec<OpenAiSseEvent>) {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            if !self.data_lines.is_empty() {
+                let payload = std::mem::take(&mut self.data_lines).join("\n");
+                let ev = parse_openai_sse_data(&payload);
+                if matches!(ev, OpenAiSseEvent::Done) {
+                    self.saw_done = true;
+                }
+                events.push(ev);
+            }
+            return;
+        }
+        if line.trim_start().starts_with(':') {
+            return;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix("data:") {
+            let part = rest.strip_prefix(' ').unwrap_or(rest).trim_end();
+            if part == "[DONE]" && self.data_lines.is_empty() {
+                self.saw_done = true;
+                events.push(OpenAiSseEvent::Done);
+                return;
+            }
+            // If a single `data:` line is already complete JSON (standard single-line SSE),
+            // dispatch immediately so callers without trailing blank lines still stream live.
+            if self.data_lines.is_empty() && serde_json::from_str::<serde_json::Value>(part).is_ok()
+            {
+                events.push(parse_openai_sse_data(part));
+            } else {
+                self.data_lines.push(part.to_string());
+            }
+        }
+    }
+
+    fn apply_event_sync(
         &mut self,
-        line: &str,
+        ev: OpenAiSseEvent,
         delta_tx: &mpsc::UnboundedSender<StreamDelta>,
     ) -> Result<bool, AiError> {
-        match parse_openai_sse_line(line) {
+        match ev {
             OpenAiSseEvent::Ignore => Ok(false),
             OpenAiSseEvent::Done => Ok(true),
             OpenAiSseEvent::Error(msg) => Err(AiError::Provider(msg)),
@@ -341,6 +440,40 @@ impl OpenAiSseStreamDecoder {
             }
         }
     }
+
+    async fn apply_event_async(
+        &mut self,
+        ev: OpenAiSseEvent,
+        delta_tx: &StreamDeltaTx,
+    ) -> Result<bool, AiError> {
+        match ev {
+            OpenAiSseEvent::Ignore => Ok(false),
+            OpenAiSseEvent::Done => Ok(true),
+            OpenAiSseEvent::Error(msg) => Err(AiError::Provider(msg)),
+            OpenAiSseEvent::Delta(delta) => {
+                if let Some(reason) = delta.reasoning_content {
+                    delta_tx.send(StreamDelta::Thinking(reason)).await;
+                }
+                if let Some(tok) = delta.content {
+                    if !tok.trim().is_empty() {
+                        self.emitted_text = true;
+                    }
+                    if !self.turn_text_truncated {
+                        if self.turn_text.len().saturating_add(tok.len()) <= MAX_SSE_BUFFER_BYTES {
+                            self.turn_text.push_str(&tok);
+                        } else {
+                            self.turn_text_truncated = true;
+                        }
+                    }
+                    delta_tx.send(StreamDelta::Token(tok)).await;
+                }
+                for tc in &delta.tool_calls {
+                    self.assembler.apply_delta(tc)?;
+                }
+                Ok(false)
+            }
+        }
+    }
 }
 
 /// Parse a single SSE line from an OpenAI-compatible `/chat/completions` stream.
@@ -352,7 +485,11 @@ pub fn parse_openai_sse_line(raw_line: &str) -> OpenAiSseEvent {
     let Some(rest) = line.strip_prefix("data:") else {
         return OpenAiSseEvent::Ignore;
     };
-    let data = rest.trim();
+    parse_openai_sse_data(rest.trim())
+}
+
+fn parse_openai_sse_data(data_raw: &str) -> OpenAiSseEvent {
+    let data = data_raw.trim();
     if data.is_empty() {
         return OpenAiSseEvent::Ignore;
     }

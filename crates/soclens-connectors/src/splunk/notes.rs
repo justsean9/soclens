@@ -428,9 +428,11 @@ impl SplunkConnector {
             .await
         {
             if res.status().is_success() {
-                any_ok = true;
                 if let Ok(Value::Array(rows)) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-                    collected.extend(rows.iter().filter_map(parse_mc_note_item));
+                    if !rows.is_empty() {
+                        any_ok = true;
+                        collected.extend(rows.iter().filter_map(parse_mc_note_item));
+                    }
                 }
             }
         }
@@ -451,9 +453,11 @@ impl SplunkConnector {
                 continue;
             }
             if res.status().is_success() {
-                any_ok = true;
                 if let Ok(Value::Array(rows)) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-                    collected.extend(rows.iter().filter_map(parse_incident_review_row));
+                    if !rows.is_empty() {
+                        any_ok = true;
+                        collected.extend(rows.iter().filter_map(parse_incident_review_row));
+                    }
                 }
             }
             break;
@@ -543,6 +547,8 @@ impl SplunkConnector {
             .unwrap_or_default();
 
         // Fallback 1: MC v2 investigations/bulk_update with investigation_note only (preserves status/disposition/owner).
+        let mut last_status = mc_code;
+        let mut last_detail = mc_detail;
         let bulk_url =
             format!("{base}/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update");
         let bulk_payload =
@@ -555,17 +561,38 @@ impl SplunkConnector {
         {
             let bulk_code = bulk_res.status().as_u16();
             if (200..300).contains(&bulk_code) {
-                let body = read_bounded_text(bulk_res, MAX_PAYLOAD_BYTES).await?;
-                crate::splunk::validate_mc_bulk_update_response(&body)?;
-                return Ok(AlertNote {
-                    id: String::new(),
-                    text: clean_content,
-                    title: clean_title,
-                    author: safe_author,
-                    created_at: Utc::now().to_rfc3339(),
-                    source: "splunk_mc".into(),
-                    kind: "note".into(),
-                });
+                match read_bounded_text(bulk_res, MAX_PAYLOAD_BYTES).await {
+                    Ok(body) => match crate::splunk::validate_mc_bulk_update_response(&body) {
+                        Ok(()) => {
+                            return Ok(AlertNote {
+                                id: String::new(),
+                                text: clean_content,
+                                title: clean_title,
+                                author: safe_author,
+                                created_at: Utc::now().to_rfc3339(),
+                                source: "splunk_mc".into(),
+                                kind: "note".into(),
+                            });
+                        }
+                        Err(ConnectorError::Upstream { status, detail }) => {
+                            last_status = status;
+                            last_detail = detail;
+                        }
+                        Err(e) => {
+                            last_status = 400;
+                            last_detail = e.to_string();
+                        }
+                    },
+                    Err(e) => {
+                        last_status = bulk_code;
+                        last_detail = e.to_string();
+                    }
+                }
+            } else {
+                last_status = bulk_code;
+                last_detail = read_bounded_text(bulk_res, MAX_ERROR_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
             }
         }
 
@@ -601,12 +628,19 @@ impl SplunkConnector {
                         kind: "comment".into(),
                     });
                 }
+                last_status = 400;
+                last_detail = body;
+            } else {
+                last_status = classic_code;
+                last_detail = read_bounded_text(classic_res, MAX_ERROR_BODY_BYTES)
+                    .await
+                    .unwrap_or_default();
             }
         }
 
         Err(ConnectorError::Upstream {
-            status: mc_code,
-            detail: redact_secrets(&mc_detail),
+            status: last_status,
+            detail: redact_secrets(&last_detail),
         })
     }
 }

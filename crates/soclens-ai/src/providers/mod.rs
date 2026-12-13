@@ -26,7 +26,7 @@ pub use streams::{
 use crate::tool_exec::ToolExecutionOutput;
 use crate::AiError;
 use serde::{Deserialize, Serialize};
-use soclens_connectors::http_client::{build_http_client_with_options, HttpClientOptions};
+use soclens_connectors::http_client::build_streaming_http_client;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{SigmaEmbedCard, ToolTrace};
 use std::collections::HashMap;
@@ -107,6 +107,7 @@ pub fn resolve_dedicated_llm_api_key(provider: &str, secrets: &HashMap<String, S
             .map(str::to_string)
     };
     match provider.trim().to_lowercase().as_str() {
+        "openai" => pick("openai_api_key").unwrap_or_default(),
         "gemini" => pick("gemini_api_key").unwrap_or_default(),
         "anthropic" => pick("anthropic_api_key").unwrap_or_default(),
         "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
@@ -163,9 +164,60 @@ pub async fn stream_llm_completion_with_tools(
     .await
 }
 
+/// Channel sender wrapper supporting both bounded (`mpsc::Sender`) and unbounded
+/// (`mpsc::UnboundedSender`) stream consumers.
+#[derive(Clone)]
+pub enum StreamDeltaTx {
+    Bounded(mpsc::Sender<StreamDelta>),
+    Unbounded(mpsc::UnboundedSender<StreamDelta>),
+}
+
+impl StreamDeltaTx {
+    pub async fn send(&self, delta: StreamDelta) {
+        match self {
+            Self::Bounded(tx) => {
+                let _ = tx.send(delta).await;
+            }
+            Self::Unbounded(tx) => {
+                let _ = tx.send(delta);
+            }
+        }
+    }
+}
+
 pub async fn stream_llm_completion_with_policy(
     req: &LlmStreamRequest,
     delta_tx: mpsc::UnboundedSender<StreamDelta>,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_policy_tx(
+        req,
+        StreamDeltaTx::Unbounded(delta_tx),
+        tool_executor,
+        loop_policy,
+    )
+    .await
+}
+
+pub async fn stream_llm_completion_with_policy_bounded(
+    req: &LlmStreamRequest,
+    delta_tx: mpsc::Sender<StreamDelta>,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_policy_tx(
+        req,
+        StreamDeltaTx::Bounded(delta_tx),
+        tool_executor,
+        loop_policy,
+    )
+    .await
+}
+
+async fn stream_llm_completion_with_policy_tx(
+    req: &LlmStreamRequest,
+    delta_tx: StreamDeltaTx,
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
@@ -186,13 +238,13 @@ pub async fn stream_llm_completion_with_policy(
         ));
     }
 
-    let client = build_http_client_with_options(&HttpClientOptions {
-        verify_ssl: safe_req.verify_ssl,
-        ca_bundle_path: safe_req.ca_bundle.as_deref(),
-        https_proxy: safe_req.https_proxy.as_deref(),
-        timeout_secs: 90,
-        connect_timeout_secs: 15,
-    })
+    let client = build_streaming_http_client(
+        safe_req.verify_ssl,
+        safe_req.ca_bundle.as_deref(),
+        safe_req.https_proxy.as_deref(),
+        90,
+        15,
+    )
     .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
 
     match provider.as_str() {

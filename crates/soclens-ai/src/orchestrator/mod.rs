@@ -50,9 +50,24 @@ impl KillSwitchController {
     pub fn register_run(&self, info: ActiveRunInfo) -> CancellationToken {
         let token = CancellationToken::new();
         if let Ok(mut guard) = self.runs.lock() {
+            if self.engaged.load(Ordering::SeqCst) {
+                token.cancel();
+                return token;
+            }
             guard.insert(info.run_id.clone(), (info, token.clone()));
         }
         token
+    }
+
+    pub fn try_register_run(&self, info: ActiveRunInfo) -> Result<CancellationToken, AiError> {
+        let token = CancellationToken::new();
+        if let Ok(mut guard) = self.runs.lock() {
+            if self.engaged.load(Ordering::SeqCst) {
+                return Err(AiError::KillSwitchEngaged);
+            }
+            guard.insert(info.run_id.clone(), (info, token.clone()));
+        }
+        Ok(token)
     }
 
     pub fn unregister_run(&self, run_id: &str) {
@@ -76,6 +91,17 @@ impl KillSwitchController {
             .lock()
             .map(|g| g.values().map(|(i, _)| i.clone()).collect())
             .unwrap_or_default()
+    }
+}
+
+struct ActiveRunGuard<'a> {
+    kill_switch: &'a KillSwitchController,
+    run_id: String,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        self.kill_switch.unregister_run(&self.run_id);
     }
 }
 
@@ -229,13 +255,17 @@ pub async fn execute_dual_chat_turn_with_tools(
     }
 
     let run_id = format!("run_{}", Uuid::new_v4().simple());
-    let cancel_token = kill_switch.register_run(ActiveRunInfo {
+    let cancel_token = kill_switch.try_register_run(ActiveRunInfo {
         run_id: run_id.clone(),
         scope_type: params.scope_type.clone(),
         scope_id: params.scope_id.clone(),
         sub_id: params.sub_id.clone(),
         analyst: params.analyst.clone(),
-    });
+    })?;
+    let _run_guard = ActiveRunGuard {
+        kill_switch,
+        run_id: run_id.clone(),
+    };
 
     let _ = presence_repo::clear_live_chat_state(
         &storage.pool,
@@ -279,7 +309,7 @@ pub async fn execute_dual_chat_turn_with_tools(
         kill_switch,
     )
     .await;
-    kill_switch.unregister_run(&run_id);
+    drop(_run_guard);
 
     // Always clear live state in cleanup AFTER final message persistence.
     let _ = presence_repo::clear_live_chat_state(

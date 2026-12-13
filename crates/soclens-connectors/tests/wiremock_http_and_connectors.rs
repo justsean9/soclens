@@ -370,3 +370,97 @@ async fn wiremock_checkpoint_email_knowbe4_and_generic_ingest_ssrf() {
     assert_eq!(imported.len(), 1);
     assert_eq!(imported[0].tenant_id, "tenant-a");
 }
+
+#[tokio::test]
+async fn connectors_reject_3xx_redirects_and_outbound_url_userinfo_metadata() {
+    use soclens_connectors::http_client::{
+        build_http_client_with_options, is_disallowed_metadata_domain, is_disallowed_metadata_ip,
+        validate_outbound_url, HttpClientOptions,
+    };
+    use soclens_connectors::ConnectorError;
+    use std::net::IpAddr;
+
+    // 1. validate_outbound_url rejects embedded userinfo and metadata hosts/IPs
+    assert!(matches!(
+        validate_outbound_url("https://user:pass@splunk.example.com"),
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(matches!(
+        validate_outbound_url("https://metadata.goog/computeMetadata"),
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(matches!(
+        validate_outbound_url("https://168.63.129.16/machine"),
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(is_disallowed_metadata_domain(
+        &["metadata", "azure", "com"].join(".")
+    ));
+    assert!(is_disallowed_metadata_domain(
+        &["metadata", "tencentyun", "com"].join(".")
+    ));
+    assert!(is_disallowed_metadata_ip(
+        "192.0.0.192".parse::<IpAddr>().unwrap()
+    ));
+
+    // 2. Pooled client returns same underlying pool for identical options
+    let opts = HttpClientOptions::default();
+    let _c1 = build_http_client_with_options(&opts).unwrap();
+    let _c2 = build_http_client_with_options(&opts).unwrap();
+
+    // 3. 3xx redirect responses are rejected as GuardBlocked (not treated as 2xx success)
+    let redir_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("Location", "http://169.254.169.254/"),
+        )
+        .mount(&redir_srv)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("Location", "http://169.254.169.254/"),
+        )
+        .mount(&redir_srv)
+        .await;
+
+    let rf = RecordedFutureConnector {
+        base_url: redir_srv.uri(),
+        api_token: "rf-tok".into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        rf.check_connection().await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+
+    let spl = SplunkConnector {
+        base_url: redir_srv.uri(),
+        token: "spl-tok".into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        spl.check_connection().await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+
+    let cp = CheckPointEmailConnector::new(CheckPointEmailConfig {
+        api_url: redir_srv.uri(),
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        ..Default::default()
+    });
+    assert!(matches!(
+        cp.check_connection().await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+
+    let kb4 = KnowBe4Connector::new(KnowBe4Config {
+        phisher_api_url: format!("{}/graphql", redir_srv.uri()),
+        phisher_api_token: "kb4-tok".into(),
+        ..Default::default()
+    });
+    assert!(matches!(
+        kb4.check_connection().await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+}

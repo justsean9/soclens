@@ -210,6 +210,7 @@ pub async fn poll_custom_http_provider(
         .await
         .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
     let status = res.status().as_u16();
+    crate::http_client::ensure_no_redirect_status(status, "Generic ingest")?;
     if status >= 400 {
         let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
             .await

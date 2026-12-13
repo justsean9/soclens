@@ -4,10 +4,149 @@ pub use crate::http_guards::{
 use crate::ConnectorError;
 use reqwest::{redirect, tls, Certificate, Client, Response};
 use soclens_core::redaction::redact_secrets;
+use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use url::{Host, Url};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClientCacheKey {
+    verify_ssl: bool,
+    ca_bundle_path: Option<String>,
+    https_proxy: Option<String>,
+    timeout_secs: u64,
+    connect_timeout_secs: u64,
+    no_proxy: bool,
+    require_public_ip: bool,
+    allow_loopback_dns: bool,
+    streaming_read_timeout: bool,
+}
+
+static CLIENT_POOL: OnceLock<Mutex<HashMap<ClientCacheKey, Client>>> = OnceLock::new();
+static CA_PEM_CACHE: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
+const MAX_CACHED_CLIENTS: usize = 64;
+
+/// Custom `reqwest::dns::Resolve` implementation that validates every resolved IP
+/// against SSRF metadata/private blocklists on every connection without rebuilding TLS pools.
+#[derive(Debug, Clone, Copy)]
+pub struct SsrfValidatingDnsResolver {
+    pub require_public_ip: bool,
+    pub allow_loopback: bool,
+}
+
+impl reqwest::dns::Resolve for SsrfValidatingDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let require_public_ip = self.require_public_ip;
+        let allow_loopback = self.allow_loopback;
+        Box::pin(async move {
+            let host = name.as_str().to_string();
+            if is_disallowed_metadata_domain(&host) {
+                return Err(Box::new(ConnectorError::GuardBlocked(format!(
+                    "Blocked DNS resolution for disallowed metadata host '{host}'."
+                )))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| {
+                    Box::new(ConnectorError::Http(redact_secrets(&format!(
+                        "DNS resolution failed for '{host}': {e}"
+                    )))) as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .collect();
+            if resolved.is_empty() {
+                return Err(Box::new(ConnectorError::GuardBlocked(format!(
+                    "DNS resolution returned no addresses for '{host}'."
+                )))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &resolved {
+                let ip = addr.ip();
+                let is_loopback = ip.to_canonical().is_loopback();
+                if is_disallowed_metadata_ip(ip) {
+                    return Err(Box::new(ConnectorError::GuardBlocked(format!(
+                        "Host '{host}' resolved to a disallowed metadata/link-local IP address."
+                    )))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                if require_public_ip && !is_public_ip(ip) && !(allow_loopback && is_loopback) {
+                    return Err(Box::new(ConnectorError::GuardBlocked(format!(
+                        "Host '{host}' resolved to a disallowed non-public IP address."
+                    )))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let iter: reqwest::dns::Addrs = Box::new(resolved.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Reject HTTP 3xx redirects as `ConnectorError::GuardBlocked` when `redirect::Policy::none()` is active.
+pub fn ensure_no_redirect_status(status: u16, context: &str) -> Result<(), ConnectorError> {
+    if (300..400).contains(&status) {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Redirect blocked ({status}) for {context}."
+        )));
+    }
+    Ok(())
+}
+
+async fn preload_ca_bundle_async(path: &str) -> Result<Vec<u8>, ConnectorError> {
+    let trimmed = path.trim();
+    if let Some(cached) = CA_PEM_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|g| g.get(trimmed).cloned())
+    {
+        return Ok(cached);
+    }
+    let bytes = tokio::fs::read(trimmed).await.map_err(|e| {
+        ConnectorError::Http(redact_secrets(&format!(
+            "Failed to read CA bundle '{trimmed}': {e}"
+        )))
+    })?;
+    if let Ok(mut guard) = CA_PEM_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        if guard.len() >= MAX_CACHED_CLIENTS {
+            guard.clear();
+        }
+        guard.insert(trimmed.to_string(), bytes.clone());
+    }
+    Ok(bytes)
+}
+
+fn read_ca_bundle_cached_sync(path: &str) -> Result<Vec<u8>, ConnectorError> {
+    let trimmed = path.trim();
+    if let Some(cached) = CA_PEM_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|g| g.get(trimmed).cloned())
+    {
+        return Ok(cached);
+    }
+    let bytes = fs::read(trimmed).map_err(|e| {
+        ConnectorError::Http(redact_secrets(&format!(
+            "Failed to read CA bundle '{trimmed}': {e}"
+        )))
+    })?;
+    if let Ok(mut guard) = CA_PEM_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        if guard.len() >= MAX_CACHED_CLIENTS {
+            guard.clear();
+        }
+        guard.insert(trimmed.to_string(), bytes.clone());
+    }
+    Ok(bytes)
+}
 
 pub const MAX_PAYLOAD_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
@@ -80,11 +219,7 @@ pub(crate) fn configure_client_builder(
         .user_agent("SOCLens-Desktop/4.0");
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
-        let pem = fs::read(path).map_err(|e| {
-            ConnectorError::Http(redact_secrets(&format!(
-                "Failed to read CA bundle '{path}': {e}"
-            )))
-        })?;
+        let pem = read_ca_bundle_cached_sync(path)?;
         let certs = Certificate::from_pem_bundle(&pem).map_err(|e| {
             ConnectorError::Http(redact_secrets(&format!("Invalid CA bundle PEM: {e}")))
         })?;
@@ -127,10 +262,80 @@ pub fn build_http_client_with_options_pinned_no_proxy(
     pinned_addrs: Option<(&str, &[SocketAddr])>,
     no_proxy: bool,
 ) -> Result<Client, ConnectorError> {
+    build_http_client_internal(opts, pinned_addrs, no_proxy, false, true)
+}
+
+fn build_http_client_internal(
+    opts: &HttpClientOptions<'_>,
+    pinned_addrs: Option<(&str, &[SocketAddr])>,
+    no_proxy: bool,
+    require_public_ip: bool,
+    allow_loopback_dns: bool,
+) -> Result<Client, ConnectorError> {
+    let effective_proxy = if no_proxy { None } else { opts.https_proxy };
+    let clean_ca = opts
+        .ca_bundle_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_proxy = effective_proxy
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if pinned_addrs.is_none() {
+        let key = ClientCacheKey {
+            verify_ssl: opts.verify_ssl,
+            ca_bundle_path: clean_ca,
+            https_proxy: clean_proxy,
+            timeout_secs: opts.timeout_secs.max(1),
+            connect_timeout_secs: opts.connect_timeout_secs.max(1),
+            no_proxy,
+            require_public_ip,
+            allow_loopback_dns,
+            streaming_read_timeout: false,
+        };
+        if let Some(cached) = CLIENT_POOL
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&key).cloned())
+        {
+            return Ok(cached);
+        }
+        let mut builder = configure_client_builder(
+            opts.verify_ssl,
+            opts.ca_bundle_path,
+            effective_proxy,
+            opts.timeout_secs,
+            opts.connect_timeout_secs,
+        )?;
+        if no_proxy {
+            builder = builder.no_proxy();
+        }
+        builder = builder.dns_resolver(std::sync::Arc::new(SsrfValidatingDnsResolver {
+            require_public_ip,
+            allow_loopback: allow_loopback_dns,
+        }));
+        let client = builder.build().map_err(|e| {
+            ConnectorError::Http(redact_secrets(&format!("Client build error: {e}")))
+        })?;
+        if let Ok(mut guard) = CLIENT_POOL
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            if guard.len() >= MAX_CACHED_CLIENTS {
+                guard.clear();
+            }
+            guard.insert(key, client.clone());
+        }
+        return Ok(client);
+    }
+
     let mut builder = configure_client_builder(
         opts.verify_ssl,
         opts.ca_bundle_path,
-        if no_proxy { None } else { opts.https_proxy },
+        effective_proxy,
         opts.timeout_secs,
         opts.connect_timeout_secs,
     )?;
@@ -145,14 +350,109 @@ pub fn build_http_client_with_options_pinned_no_proxy(
         .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
 }
 
+/// Build a cached pooled `reqwest::Client` for long-lived SSE/NDJSON streaming requests
+/// using `.read_timeout(...)` (per-chunk idle timeout) instead of a wall-clock `.timeout(...)`.
+pub fn build_streaming_http_client(
+    verify_ssl: bool,
+    ca_bundle_path: Option<&str>,
+    https_proxy: Option<&str>,
+    read_timeout_secs: u64,
+    connect_timeout_secs: u64,
+) -> Result<Client, ConnectorError> {
+    if !verify_ssl {
+        return Err(ConnectorError::GuardBlocked(
+            TLS_VERIFICATION_REQUIRED_MSG.into(),
+        ));
+    }
+    let clean_ca = ca_bundle_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_proxy = https_proxy
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key = ClientCacheKey {
+        verify_ssl,
+        ca_bundle_path: clean_ca,
+        https_proxy: clean_proxy,
+        timeout_secs: read_timeout_secs.max(1),
+        connect_timeout_secs: connect_timeout_secs.max(1),
+        no_proxy: false,
+        require_public_ip: false,
+        allow_loopback_dns: true,
+        streaming_read_timeout: true,
+    };
+    if let Some(cached) = CLIENT_POOL
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&key).cloned())
+    {
+        return Ok(cached);
+    }
+
+    let mut builder = Client::builder()
+        .read_timeout(Duration::from_secs(read_timeout_secs.max(1)))
+        .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
+        .redirect(redirect::Policy::none())
+        .min_tls_version(tls::Version::TLS_1_2)
+        .user_agent("SOCLens-Desktop/4.0")
+        .dns_resolver(std::sync::Arc::new(SsrfValidatingDnsResolver {
+            require_public_ip: false,
+            allow_loopback: true,
+        }));
+
+    if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let pem = read_ca_bundle_cached_sync(path)?;
+        let certs = Certificate::from_pem_bundle(&pem).map_err(|e| {
+            ConnectorError::Http(redact_secrets(&format!("Invalid CA bundle PEM: {e}")))
+        })?;
+        if certs.is_empty() {
+            return Err(ConnectorError::Http(redact_secrets(&format!(
+                "CA bundle '{path}' contained no valid PEM certificates"
+            ))));
+        }
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+
+    if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = validate_https_proxy_url(proxy_raw)?;
+        let proxy = reqwest::Proxy::all(parsed.as_str())
+            .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Invalid proxy URL: {e}"))))?
+            .no_proxy(reqwest::NoProxy::from_env());
+        builder = builder.proxy(proxy);
+    }
+
+    let client = builder
+        .build()
+        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))?;
+    if let Ok(mut guard) = CLIENT_POOL
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        if guard.len() >= MAX_CACHED_CLIENTS {
+            guard.clear();
+        }
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
 pub fn build_http_client_with_timeout(
     verify_ssl: bool,
     ca_bundle_path: Option<&str>,
     timeout_secs: u64,
 ) -> Result<Client, ConnectorError> {
-    configure_client_builder(verify_ssl, ca_bundle_path, None, timeout_secs, 10)?
-        .build()
-        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))
+    build_http_client_with_options(&HttpClientOptions {
+        verify_ssl,
+        ca_bundle_path,
+        https_proxy: None,
+        timeout_secs,
+        connect_timeout_secs: 10,
+    })
 }
 
 /// Returns `true` for localhost / IPv4 loopback / IPv6 loopback (including IPv4-mapped) host strings.
@@ -188,31 +488,16 @@ fn reject_control_or_whitespace(raw: &str, label: &str) -> Result<(), ConnectorE
 }
 
 fn is_disallowed_proxy_ip(ip: IpAddr) -> bool {
+    if is_disallowed_metadata_ip(ip) {
+        return true;
+    }
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.octets()[0] == 0
-                || v4.octets() == [100, 100, 100, 200]
-        }
+        IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_disallowed_proxy_ip(IpAddr::V4(v4));
             }
-            if v6.to_ipv4().is_some() {
-                return true;
-            }
-            let seg = v6.segments();
-            let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
-            let is_aws_imds_v6 = seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_link_local
-                || is_aws_imds_v6
+            v6.to_ipv4().is_some() || v6.is_loopback()
         }
     }
 }
@@ -279,10 +564,8 @@ pub fn validate_https_proxy_url(raw: &str) -> Result<Url, ConnectorError> {
             if bare.is_empty()
                 || bare == "localhost"
                 || bare.ends_with(".localhost")
-                || bare == "metadata"
-                || bare == "metadata.google.internal"
-                || bare == "instance-data"
                 || bare.ends_with(".internal")
+                || is_disallowed_metadata_domain(bare)
             {
                 return Err(ConnectorError::GuardBlocked(
                     "Proxy URL targets a disallowed local or metadata host.".into(),
@@ -334,14 +617,50 @@ pub fn validate_outbound_url_with_loopback(
     let parsed = Url::parse(trimmed).map_err(|e| {
         ConnectorError::GuardBlocked(redact_secrets(&format!("Invalid outbound URL: {e}")))
     })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Outbound URL must not contain embedded credentials.".into(),
+        ));
+    }
     match parsed.host() {
-        Some(Host::Ipv4(v4)) => validate_canonical_parsed_ipv4(trimmed, v4)?,
-        Some(Host::Domain(dom)) if dom.contains('%') => {
-            return Err(ConnectorError::GuardBlocked(
-                "Outbound URL host must not contain percent-encoded characters.".into(),
-            ));
+        Some(Host::Ipv4(v4)) => {
+            validate_canonical_parsed_ipv4(trimmed, v4)?;
+            if is_disallowed_metadata_ip(IpAddr::V4(v4)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Outbound URL cannot target link-local, metadata, or reserved IP addresses."
+                        .into(),
+                ));
+            }
         }
-        _ => {}
+        Some(Host::Ipv6(v6)) => {
+            if is_disallowed_metadata_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Outbound URL cannot target link-local, metadata, NAT64, or reserved IPv6 addresses."
+                        .into(),
+                ));
+            }
+        }
+        Some(Host::Domain(dom)) => {
+            if dom.contains('%') {
+                return Err(ConnectorError::GuardBlocked(
+                    "Outbound URL host must not contain percent-encoded characters.".into(),
+                ));
+            }
+            if is_disallowed_metadata_domain(dom) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Outbound URL targets a disallowed metadata host.".into(),
+                ));
+            }
+            if let Ok(ip) = dom.trim_end_matches('.').parse::<IpAddr>() {
+                if is_disallowed_metadata_ip(ip) {
+                    return Err(ConnectorError::GuardBlocked(
+                        "Outbound URL targets a disallowed metadata or link-local IP address."
+                            .into(),
+                    ));
+                }
+            }
+        }
+        None => {}
     }
     let host = parsed.host_str().ok_or_else(|| {
         ConnectorError::GuardBlocked("Outbound URL must include a valid host.".into())
@@ -373,8 +692,7 @@ fn is_public_ipv4(v4: Ipv4Addr) -> bool {
         || (o[0] == 192 && o[1] == 88 && o[2] == 99)
         || (o[0] == 198 && (o[1] & 0xfe) == 18)
         || o[0] >= 240
-        // Azure WireServer / host metadata endpoint
-        || o == [168, 63, 129, 16];
+        || is_disallowed_metadata_ip(IpAddr::V4(v4));
     !non_public
 }
 
@@ -536,9 +854,7 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
         || bare.ends_with(".local")
         || bare.ends_with(".internal")
         || bare.ends_with(".home.arpa")
-        || bare == "metadata"
-        || bare == "metadata.google.internal"
-        || bare == "instance-data"
+        || is_disallowed_metadata_domain(bare)
     {
         return Err(ConnectorError::GuardBlocked(
             "Blocked outbound enrichment for local or metadata host.".into(),
@@ -818,9 +1134,7 @@ pub fn validate_public_https_url(raw: &str) -> Result<Url, ConnectorError> {
                 || bare.ends_with(".local")
                 || bare.ends_with(".internal")
                 || bare.ends_with(".home.arpa")
-                || bare == "metadata"
-                || bare == "metadata.google.internal"
-                || bare == "instance-data"
+                || is_disallowed_metadata_domain(bare)
             {
                 return Err(ConnectorError::GuardBlocked(
                     "URL targets a disallowed local or metadata host.".into(),
@@ -892,28 +1206,34 @@ pub async fn build_ssrf_pinned_client_with_options(
     raw_url: &str,
     opts: &HttpClientOptions<'_>,
 ) -> Result<(Client, Url), ConnectorError> {
+    if !opts.verify_ssl {
+        return Err(ConnectorError::GuardBlocked(
+            TLS_VERIFICATION_REQUIRED_MSG.into(),
+        ));
+    }
     let parsed = validate_public_https_url(raw_url)?;
+    if let Some(ca_path) = opts.ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = preload_ca_bundle_async(ca_path).await?;
+    }
+    let has_proxy = opts
+        .https_proxy
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let mut builder = configure_client_builder(
-        opts.verify_ssl,
-        opts.ca_bundle_path,
-        opts.https_proxy,
-        opts.timeout_secs,
-        opts.connect_timeout_secs,
-    )?;
 
     match parsed.host() {
         Some(Host::Domain(dom)) => {
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((dom, port))
-                .await
-                .map_err(|e| {
-                    ConnectorError::Http(redact_secrets(&format!(
-                        "DNS resolution failed for '{dom}': {e}"
-                    )))
-                })?
-                .collect();
-            let verified = validate_resolved_addrs(dom, &resolved)?;
-            builder = builder.resolve_to_addrs(dom, &verified);
+            if !has_proxy {
+                let resolved: Vec<SocketAddr> = tokio::net::lookup_host((dom, port))
+                    .await
+                    .map_err(|e| {
+                        ConnectorError::Http(redact_secrets(&format!(
+                            "DNS resolution failed for '{dom}': {e}"
+                        )))
+                    })?
+                    .collect();
+                let _ = validate_resolved_addrs(dom, &resolved)?;
+            }
         }
         Some(Host::Ipv4(v4)) => {
             if !is_public_ip(IpAddr::V4(v4)) {
@@ -936,9 +1256,7 @@ pub async fn build_ssrf_pinned_client_with_options(
         }
     }
 
-    let client = builder
-        .build()
-        .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Client build error: {e}"))))?;
+    let client = build_http_client_internal(opts, None, false, true, false)?;
     Ok((client, parsed))
 }
 
