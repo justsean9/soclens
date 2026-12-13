@@ -12,9 +12,7 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, WebviewWindow, WebviewWindowBuilder};
 use tempfile::TempDir;
 
-pub struct TestWorkspace {
-    dir: TempDir,
-}
+pub struct TestWorkspace(pub std::path::PathBuf, #[allow(dead_code)] TempDir);
 
 impl TestWorkspace {
     pub fn new(prefix: &str) -> Self {
@@ -22,21 +20,22 @@ impl TestWorkspace {
             .prefix(&format!("soclens_{prefix}_"))
             .tempdir()
             .expect("create temp workspace");
-        Self { dir }
+        let path = dir.path().to_path_buf();
+        Self(path, dir)
     }
 
     #[allow(dead_code)]
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        &self.0
     }
 
     #[allow(dead_code)]
     pub fn path_buf(&self) -> std::path::PathBuf {
-        self.dir.path().to_path_buf()
+        self.0.clone()
     }
 
     pub async fn state(&self) -> AppState {
-        AppState::new_for_test(self.dir.path().to_path_buf()).await
+        AppState::new_for_test(self.0.clone()).await
     }
 }
 

@@ -447,7 +447,6 @@ export function setupAppMock(mockInvoke: Mock) {
           profiles: ["default"],
           settings_path: "/home/analyst/.config/soclens/settings.json",
           encryption_summary: "AES-256-GCM-SIV | local_keyfile",
-          migrated_from_legacy: false,
         };
       }
       return null;

@@ -82,13 +82,27 @@ mod notifications_tests;
 #[cfg(test)]
 mod queue_v2_tests;
 #[cfg(test)]
-mod rbac_hydration_rehydrate_tests;
+mod rbac_adversarial_tests;
+#[cfg(test)]
+mod rbac_hydration_hardening_tests;
+#[cfg(test)]
+mod rbac_overlay_poison_tests;
+#[cfg(test)]
+mod rbac_policy_hardening_tests;
 #[cfg(test)]
 mod rbac_policy_tests;
 #[cfg(test)]
-mod rbac_settings_store_tests;
+mod rbac_rehydrate_case_tests;
 #[cfg(test)]
-mod rbac_vault_overlay_tests;
+mod rbac_rehydrate_hardening_tests;
+#[cfg(test)]
+mod rbac_save_settings_hardening_tests;
+#[cfg(test)]
+mod rbac_settings_hardening_tests;
+#[cfg(test)]
+mod rbac_store_hardening_tests;
+#[cfg(test)]
+mod rbac_vault_alias_tests;
 #[cfg(test)]
 mod salesforce_escalate_tests;
 #[cfg(test)]

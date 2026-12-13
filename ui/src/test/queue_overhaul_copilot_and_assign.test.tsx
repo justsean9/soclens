@@ -30,7 +30,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // Row 1 utility button: Link to Event
     const linkBtn = within(dialog).getByRole("button", { name: /Link to Event in Splunk ES/i });
@@ -55,7 +55,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // Open floating Copilot first
     await user.click(within(dialog).getByRole("button", { name: /^Copilot$/i }));
@@ -94,7 +94,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
 
     // Start AI triage on Alert A (alert_es_1)
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("button", { name: /Run AI Triage/i }));
 
     expect(within(dialog).getByRole("button", { name: /Triaging\.\.\./i })).toBeDisabled();
@@ -166,7 +166,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // 1. Success path: updates inspector Owner button immediately to returned Splunk ES owner
     await user.click(within(dialog).getByRole("button", { name: /Assign to Self/i }));
@@ -263,7 +263,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
 
     // 4. Opening alert shows compact Action Dock (not popped up by default); hotkeys (/, e) work cleanly
     await user.click(within(leftPane).getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(leftPane.contains(dialog)).toBe(false);
     const stickyFooter = within(dialog).getByTestId("sticky-closeout-footer");
     expect(within(stickyFooter).getByTestId("dock-close-out-btn")).toBeInTheDocument();

@@ -29,7 +29,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    await screen.findByRole("dialog", { name: "Alert Details" });
+    await screen.findByRole("region", { name: "Alert Details" });
 
     // Open & pin Copilot to Check Point alert, then switch to Splunk ES alert
     await user.click(screen.getByRole("button", { name: /Open AI/i }));
@@ -37,7 +37,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     await user.click(within(floating).getByRole("button", { name: /^Pin$/i }));
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
 
     // Clicking AI Chat unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
@@ -136,7 +136,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
 
     // Destructive safety gate on Check Point Restore
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByTestId("dock-close-out-btn"));
     const closeDialog = await screen.findByTestId("queue-closeout-dialog");
     const approveBtn = within(closeDialog).getByRole("button", { name: /Approve & Close in Check Point Harmony Email/i });
@@ -170,7 +170,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
 
     await user.click(topbarBackBtn);
     await screen.findByText("Unified Security Queue");
-    const restoredDialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const restoredDialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(within(restoredDialog).getByRole("heading", { name: "URGENT: Q4 Vendor Wire Instructions" })).toBeInTheDocument();
   });
 

@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 async fn setup_notif_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.update_snapshot(|snap| {
         let settings = &mut snap.settings;
         settings
@@ -651,7 +651,7 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
 
     // 2. Non-admin cannot import notification_routing_rules_json, and poisoned import targets fail closed.
     st.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
-    let priv_import = dir.0.join("import_routing_rules.json");
+    let priv_import = dir.path_buf().join("import_routing_rules.json");
     std::fs::write(
         &priv_import,
         r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"notification_routing_rules_json":"[{\"id\":\"r-rogue\",\"platform\":\"teams\",\"target_id\":\"default\",\"enabled\":true}]"}}}"#,
@@ -664,7 +664,7 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     assert!(priv_err.contains("Permission denied"), "got: {priv_err}");
 
     st.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
-    let bad_import = dir.0.join("import_poison_proxy.json");
+    let bad_import = dir.path_buf().join("import_poison_proxy.json");
     std::fs::write(
         &bad_import,
         r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"https_proxy":"http://[fd00:ec2::254]:80"}}}"#,

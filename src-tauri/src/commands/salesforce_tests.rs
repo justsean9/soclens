@@ -35,6 +35,9 @@ impl TempDirGuard {
         std::fs::create_dir_all(&p).unwrap();
         Self(p)
     }
+    pub(super) fn path_buf(&self) -> &PathBuf {
+        &self.0
+    }
 }
 impl Drop for TempDirGuard {
     fn drop(&mut self) {

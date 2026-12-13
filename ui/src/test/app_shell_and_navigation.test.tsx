@@ -42,7 +42,7 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     });
     await user.click(screen.getByText("Encoded PowerShell Staging"));
     await waitFor(() => {
-      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Alert Details" })).toBeTruthy();
       expect(screen.getAllByText("ES-NOTABLE-4821").length).toBeGreaterThan(1);
       expect(screen.getByRole("tab", { name: "Details" })).toBeTruthy();
       expect(screen.getByRole("tab", { name: "AI Chat" })).toBeTruthy();
@@ -202,7 +202,7 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
 
     // Open inspector
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("button", { name: /Assign to Self/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("assign_alert_to_self", { alertId: "alert_demo_1" });

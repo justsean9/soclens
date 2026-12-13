@@ -62,7 +62,7 @@ describe("SOCLens App — Profile & Database Regressions", () => {
       if (cmd === "get_structured_settings" && res && typeof res === "object") {
         const typed = res as { settings: Array<Record<string, unknown>> };
         typed.settings = typed.settings.map((s) =>
-          s.key === "rf_llm_model" ? { ...s, value: "custom-legacy-model" } : s,
+          s.key === "rf_llm_model" ? { ...s, value: "custom-prior-model" } : s,
         );
       }
       return res;

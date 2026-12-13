@@ -165,7 +165,7 @@ export function setupQueueOverhaulMock(mockInvoke: Mock) {
           return {
             categories: [{ id: "ai", label: "AI & LLM" }], settings: [], active_profile: "default",
             target_profile: "default", profiles: ["default"], settings_path: "/tmp/settings.json",
-            encryption_summary: "AES-256-GCM-SIV", migrated_from_legacy: false, db_backend: "sqlite",
+            encryption_summary: "AES-256-GCM-SIV", db_backend: "sqlite",
           };
         case "list_ai_models":
           return { default_provider: "openai", default_model: "gpt-4.1", provider_defaults: { openai: "gpt-4.1" }, providers: [{ provider: "openai", ok: true, models: ["gpt-4.1"], base_url: "https://openai.example.com/v1" }] };

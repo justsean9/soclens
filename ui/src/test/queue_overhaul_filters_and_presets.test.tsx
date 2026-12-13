@@ -58,7 +58,7 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Already Closed Lateral Scan Notable"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     // Closeout & Notes MUST NOT be popped up by default
     expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
@@ -93,7 +93,7 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByTestId("dock-close-out-btn"));
     const closeDialog = await screen.findByTestId("queue-closeout-dialog");
 
@@ -136,7 +136,7 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    const dialog = await screen.findByRole("dialog", { name: "Alert Details" });
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("fetch_alert_notes", { alertId: "alert_cp_1" });
