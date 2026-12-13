@@ -386,25 +386,25 @@ const SCHEMA_MIGRATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS schema_migration
     applied_at TEXT NOT NULL
 )";
 
-async fn has_migration(pool: &DbPool, version: i64) -> Result<bool, StorageError> {
-    let found: Option<i64> = match pool {
+async fn has_migration(pool: &DbPool, version: i32) -> Result<bool, StorageError> {
+    let found: bool = match pool {
         DbPool::Sqlite(sq) => {
-            sqlx::query_scalar("SELECT version FROM schema_migrations WHERE version = ?1")
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)")
                 .bind(version)
-                .fetch_optional(sq)
+                .fetch_one(sq)
                 .await?
         }
         DbPool::Postgres(pg) => {
-            sqlx::query_scalar("SELECT version FROM schema_migrations WHERE version = $1")
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)")
                 .bind(version)
-                .fetch_optional(pg)
+                .fetch_one(pg)
                 .await?
         }
     };
-    Ok(found.is_some())
+    Ok(found)
 }
 
-async fn record_migration(pool: &DbPool, version: i64, name: &str) -> Result<(), StorageError> {
+async fn record_migration(pool: &DbPool, version: i32, name: &str) -> Result<(), StorageError> {
     let now = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
@@ -585,4 +585,39 @@ pub async fn seed_defaults_if_empty(engine: &StorageEngine) -> Result<(), Storag
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn has_migration_and_run_migrations_are_idempotent() {
+        let sq = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let pool = DbPool::Sqlite(sq);
+
+        crate::exec_sql(&pool, SCHEMA_MIGRATIONS_DDL).await.unwrap();
+        assert!(!has_migration(&pool, 1).await.unwrap());
+        assert!(!has_migration(&pool, 2).await.unwrap());
+
+        run_migrations(&pool).await.unwrap();
+        assert!(has_migration(&pool, 1).await.unwrap());
+        assert!(has_migration(&pool, 2).await.unwrap());
+        assert!(!has_migration(&pool, 999).await.unwrap());
+
+        // Second run must be a no-op and succeed.
+        run_migrations(&pool).await.unwrap();
+        assert!(has_migration(&pool, 1).await.unwrap());
+        assert!(has_migration(&pool, 2).await.unwrap());
+
+        // Recording an already-recorded migration must be idempotent.
+        record_migration(&pool, 1, "initial_schema_and_backfills")
+            .await
+            .unwrap();
+    }
 }

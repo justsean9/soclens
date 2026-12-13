@@ -149,7 +149,12 @@ pub fn sync_db_backend_file(
     let backend = lookup_ci(profile_map, "db_backend")
         .map(str::to_lowercase)
         .unwrap_or_default();
-    let dsn = lookup_ci(profile_map, "db_dsn").map(str::to_string);
+    let dsn = lookup_ci(profile_map, "db_dsn")
+        .filter(|v| !v.is_empty() && *v != "********")
+        .or_else(|| {
+            lookup_ci(profile_map, "postgres_url").filter(|v| !v.is_empty() && *v != "********")
+        })
+        .map(str::to_string);
 
     if backend.is_empty() {
         // Preserve existing db_backend.json when profile omits db_backend.

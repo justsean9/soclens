@@ -394,6 +394,18 @@ fn sync_db_backend_file_rejects_invalid_dsn_scheme_and_ignores_masked_placeholde
                 .contains("********"),
         "sync_db_backend_file must never write masked '********' into db_backend.json"
     );
+
+    let pg_alias_invalid = HashMap::from([
+        ("db_backend".into(), "postgres".into()),
+        (
+            "postgres_url".into(),
+            "mysql://analyst:pass@db.example.com:3306/soclens".into(),
+        ),
+    ]);
+    assert!(
+        sync_db_backend_file(dir.path(), &pg_alias_invalid).is_err(),
+        "sync_db_backend_file must also validate postgres_url alias when db_dsn is absent"
+    );
 }
 
 #[test]
