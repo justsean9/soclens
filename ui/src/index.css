@@ -841,8 +841,32 @@
   gap: 12px;
 }
 
+.sl-cq-pane {
+  container-type: inline-size;
+}
+
+@keyframes sl-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.sl-skeleton {
+  background: var(--border);
+  animation: sl-skeleton-pulse 1.5s ease-in-out infinite;
+}
+
 /* Deterministic E2E capture & reduced-motion guards */
 @media (prefers-reduced-motion: reduce) {
+  .sl-skeleton {
+    animation: none;
+    opacity: 0.65;
+  }
+
   *,
   *::before,
   *::after {

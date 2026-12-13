@@ -156,7 +156,8 @@ export function StatusBar({
     };
   }, [aiPopoverOpen, displayPopoverOpen]);
 
-  const keysLabel = keysConfigured
+  const effectiveKeysConfigured = keysConfigured || (configuredSecretsCount ?? 0) > 0;
+  const keysLabel = effectiveKeysConfigured
     ? configuredSecretsCount !== null && configuredSecretsCount !== undefined
       ? `Keys Ready (${configuredSecretsCount})`
       : "Keys Ready"
@@ -192,11 +193,11 @@ export function StatusBar({
           onClick={() => onSelectView("settings")}
           title={
             keysTooltip ||
-            "API Keys & Vault status — click to configure in Settings (Alt+3)"
+            "API Keys & Vault status — click to configure in Settings (Alt+5)"
           }
           className={cn(
             "sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition-colors hover:bg-accent",
-            keysConfigured ? "text-ok-bright" : "text-warn-bright",
+            effectiveKeysConfigured ? "text-ok-bright" : "text-warn-bright",
           )}
         >
           <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />

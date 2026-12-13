@@ -405,6 +405,11 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
       showTechnicalKeys: boolOr(own(st, "showTechnicalKeys"), false),
     };
   }
+  if (def.shell.activeView === "logs") {
+    def.shell.activeView = "settings";
+    def.settings.selectedSection = "forensic_logs";
+    def.settings.selectedIntegrationId = null;
+  }
 
   const tl = own(raw, "tools");
   if (isPlainRecord(tl)) {

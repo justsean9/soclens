@@ -36,7 +36,6 @@ import type {
   ViewId,
   WorkspaceSyncEvent,
 } from "./types";
-import { ForensicLogsView } from "./views/ForensicLogsView";
 import { FreeChatView } from "./views/FreeChatView";
 import { KnowledgeView } from "./views/KnowledgeView";
 import { QueueCloseoutView } from "./views/QueueCloseoutView";
@@ -730,32 +729,44 @@ export function App() {
   });
 
   if (!bootstrap) {
+    const isStandaloneBrowser = typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window);
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-xs text-muted-foreground">
         {bootstrapError ? (
           <div className="max-w-lg space-y-3 rounded-lg border border-destructive/60 bg-card p-4 text-foreground shadow-lg">
             <div className="font-semibold text-destructive-bright">
-              Failed to initialize SOCLens Desktop
+              {isStandaloneBrowser
+                ? "SOCLens Native Desktop Runtime Required"
+                : "Failed to initialize SOCLens Desktop"}
             </div>
             <div className="break-words font-mono text-[11px] text-muted-foreground">
-              {bootstrapError}
+              {isStandaloneBrowser
+                ? "Tauri desktop IPC is unavailable in a standalone browser. Launch the SOCLens desktop application to connect to the local vault and backend."
+                : bootstrapError}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={() => void loadBootstrap()}>
+              {isStandaloneBrowser && import.meta.env.DEV && (
+                <Button size="sm" onClick={() => { window.location.search = "?preview=1"; }}>
+                  Open Browser Preview
+                </Button>
+              )}
+              <Button size="sm" variant={isStandaloneBrowser ? "outline" : "default"} onClick={() => void loadBootstrap()}>
                 Retry Bootstrap
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  void soclensApi
-                    .configureDatabaseBackend(undefined)
-                    .then(() => loadBootstrap())
-                    .catch((e) => setBootstrapError(String(e)))
-                }
-              >
-                Fallback to Local SQLite
-              </Button>
+              {!isStandaloneBrowser && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void soclensApi
+                      .configureDatabaseBackend(undefined)
+                      .then(() => loadBootstrap())
+                      .catch((e) => setBootstrapError(String(e)))
+                  }
+                >
+                  Fallback to Local SQLite
+                </Button>
+              )}
             </div>
           </div>
         ) : (
@@ -874,8 +885,11 @@ export function App() {
             }}
             onToggleVisibility={(k, v) => void handleToggleChatVisibility(k, v)}
             onBootstrapRefresh={loadBootstrap}
-            onOpenView={setActiveView}
-            onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); setActiveView("logs"); }}
+            onOpenView={(v) => handleNavigate({ view: v })}
+            onInspectRunInLogs={(runId?: string) => {
+              setLogsRunFilter(runId);
+              handleNavigate({ view: "settings", settingsSection: "forensic_logs" });
+            }}
           />
         )}
 
@@ -930,7 +944,7 @@ export function App() {
               setPendingTileTarget({ scopeType: "queue", scopeId: alertId, subId: threadId, title });
               setActiveView("free-chat");
             }}
-            onOpenView={setActiveView}
+            onOpenView={(v) => handleNavigate({ view: v })}
             onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
             uiZoom={uiZoom}
             currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
@@ -970,6 +984,8 @@ export function App() {
             initialSection={settingsSection}
             initialIntegrationId={settingsIntegrationId}
             navigationRevision={navRevision}
+            logsRunFilter={logsRunFilter}
+            onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
             onSelectTheme={(id) => void handleSelectTheme(id)}
             onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
             onChangeTextScale={(s) => void handleChangeTextScale(s)}
@@ -996,14 +1012,6 @@ export function App() {
           />
         )}
 
-        {activeView === "logs" && (
-          <ForensicLogsView
-            timezone={bootstrap.preferences.timezone}
-            runIdFilter={logsRunFilter}
-            onClearRunFilter={() => setLogsRunFilter(undefined)}
-          />
-        )}
-
         {activeView === "knowledge" && (
           <KnowledgeView
             policy={bootstrap.policy}
@@ -1013,7 +1021,7 @@ export function App() {
             onUpdatePolicy={handleUpdatePolicy}
             onRefreshBootstrap={async () => { await loadBootstrap(); }}
             onStatus={setStatusBanner}
-            onOpenView={setActiveView}
+            onOpenView={(v) => handleNavigate({ view: v })}
             onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
             onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
             onUseInThreatHunt={handleUseInThreatHunt}

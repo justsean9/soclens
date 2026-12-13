@@ -100,14 +100,14 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
   beforeEach(() => setupMockInvoke(true));
 
   describe("1. Non-Admin Analyst Mode", () => {
-    it.each([false, undefined])("hides Admin tab, shows Tools (Alt+6), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
+    it.each([false, undefined])("hides Admin tab, shows Tools (Alt+4), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
       setupMockInvoke(roleFlag);
       render(<App />);
       const header = await screen.findByRole("banner");
       expect(within(header).queryByTitle(/Admin/i)).not.toBeInTheDocument();
-      expect(within(header).getByTitle("Tools (Alt+6)")).toBeInTheDocument();
+      expect(within(header).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
 
-      fireEvent.keyDown(window, { key: "3", altKey: true });
+      fireEvent.keyDown(window, { key: "5", altKey: true });
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toBeInTheDocument());
       expect(screen.queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
 

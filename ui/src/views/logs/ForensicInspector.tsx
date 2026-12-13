@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Copy, Filter } from "lucide-react";
+import { AlertCircle, Check, Copy, Filter, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -12,6 +12,7 @@ export type { NormalizedLogEntry };
 interface ForensicInspectorProps {
   entry: NormalizedLogEntry | null;
   onFilterByRunId: (runId: string) => void;
+  onClose?: () => void;
 }
 
 type CopyTarget = "raw" | "ocsf";
@@ -23,7 +24,7 @@ interface CopyState {
 
 const COPY_FEEDBACK_MS = 1600;
 
-export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorProps) {
+export function ForensicInspector({ entry, onFilterByRunId, onClose }: ForensicInspectorProps) {
   const [tab, setTab] = useState<"overview" | "payload" | "raw">("overview");
   const [copyState, setCopyState] = useState<CopyState | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -165,6 +166,18 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
           <span role="status" aria-live="polite" className="sr-only">
             {liveAnnouncement}
           </span>
+          {onClose && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label="Close inspector"
+              onClick={onClose}
+              className="h-6 w-6 p-0 text-muted-foreground hover:text-bright"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </div>
 
@@ -175,9 +188,9 @@ export function ForensicInspector({ entry, onFilterByRunId }: ForensicInspectorP
       >
         <div className="border-b border-border/50 bg-bar px-3 py-1.5">
           <TabsList>
-            <TabsTrigger value="overview">1. Overview &amp; Provenance</TabsTrigger>
-            <TabsTrigger value="payload">2. Detail &amp; Payload</TabsTrigger>
-            <TabsTrigger value="raw">3. Raw JSON</TabsTrigger>
+            <TabsTrigger value="overview">Overview &amp; Provenance</TabsTrigger>
+            <TabsTrigger value="payload">Detail &amp; Payload</TabsTrigger>
+            <TabsTrigger value="raw">Raw JSON</TabsTrigger>
           </TabsList>
         </div>
 

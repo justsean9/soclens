@@ -59,7 +59,7 @@ describe("ForensicLogsView & JsonCodeBlock", () => {
     expect(screen.queryByRole("button", { name: /^refresh$/i })).not.toBeInTheDocument();
 
     const streamGroup = screen.getByRole("group", { name: "Log streams" });
-    for (const label of ["ALL Streams", "AI_AUDIT", "UI_AUDIT", "APP_RUNTIME", "API_ERROR", "HTTP_WIRE"]) {
+    for (const label of ["All Streams", "AI Audit", "UI Audit", "Runtime", "API Errors", "HTTP Wire"]) {
       expect(
         within(streamGroup).getByRole("button", { name: new RegExp(`^${label}`) }),
       ).toBeInTheDocument();
@@ -119,7 +119,7 @@ describe("ForensicLogsView & JsonCodeBlock", () => {
     const table = screen.getByRole("grid", { name: "Forensic audit log events" });
     await within(table).findByText("spl.guard.blocked");
 
-    await user.click(screen.getByRole("tab", { name: /2\. Detail & Payload/i }));
+    await user.click(screen.getByRole("tab", { name: /Detail & Payload/i }));
 
     const ocsfRegion = await screen.findByRole("region", {
       name: "OCSF v1.3.0 Canonical Mapping JSON",

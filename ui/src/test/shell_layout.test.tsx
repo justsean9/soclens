@@ -258,16 +258,16 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(nav.className).toContain("flex-nowrap");
     expect(nav.className).not.toContain("flex-wrap");
 
-    // Brand + 6 views + right controls in Topbar
+    // Brand + 5 views + right controls in Topbar
     expect(within(header).getByText("SL")).toBeInTheDocument();
     expect(within(header).getByText("SOCLens")).toBeInTheDocument();
     expect(within(header).getByTitle("AI Threat Hunt (Alt+1)")).toBeInTheDocument();
     expect(within(header).getByTitle("Queue & Closeout (Alt+2)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Settings (Alt+3)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Knowledge (Alt+3)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
+    expect(within(header).getByTitle("Settings (Alt+5)")).toBeInTheDocument();
     expect(within(header).queryByTitle(/Admin/i)).toBeNull();
-    expect(within(header).getByTitle("Expanded Logs (Alt+4)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Knowledge (Alt+5)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Tools (Alt+6)")).toBeInTheDocument();
+    expect(within(header).queryByTitle(/Expanded Logs/i)).toBeNull();
     expect(within(header).getByTitle("Open Command Palette (Ctrl/Cmd+K)")).toBeInTheDocument();
     expect(within(header).getByTitle("AI Kill Switch: OFF — click to engage")).toBeInTheDocument();
     expect(within(header).getByRole("button", { name: /alice/i })).toBeInTheDocument();
@@ -304,7 +304,7 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     // Focus enters first menuitem and ArrowDown moves focus to next menuitem
     expect(screen.getByRole("menuitem", { name: /Analyst Identity/i })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("menuitem", { name: /Display Timezone/i })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: /Keyboard Shortcuts/i })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu", { name: "Analyst menu" })).toBeNull();
     expect(userTrigger).toHaveFocus();
@@ -312,6 +312,9 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     await user.click(userTrigger);
     const menu = screen.getByRole("menu", { name: "Analyst menu" });
     expect(within(menu).getByText("alice.soc")).toBeInTheDocument();
+    // Deduplicated Timezone & Nav Toggle should not be in User dropdown
+    expect(within(menu).queryByRole("menuitem", { name: /Display Timezone/i })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: /Switch to Vertical Nav/i })).toBeNull();
     await user.click(within(menu).getByRole("menuitem", { name: /Analyst Identity/i }));
 
     const analystDialog = await screen.findByRole("dialog", { name: "Analyst Identity" });
@@ -325,21 +328,6 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
         expect.objectContaining({
           payload: expect.objectContaining({
             preferences: expect.objectContaining({ manual_analyst_id: "dana.soc" }),
-          }),
-        }),
-      );
-    });
-
-    await user.click(within(header).getByRole("button", { name: /dana\.soc/i }));
-    await user.click(screen.getByRole("menuitem", { name: /Display Timezone/i }));
-    const tzDialog = await screen.findByRole("dialog", { name: "Display Timezone" });
-    await user.click(within(tzDialog).getByRole("button", { name: "US Eastern" }));
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "save_settings",
-        expect.objectContaining({
-          payload: expect.objectContaining({
-            preferences: expect.objectContaining({ timezone: "America/New_York" }),
           }),
         }),
       );
@@ -361,15 +349,11 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     await user.click(within(header).getByRole("button", { name: /alice/i }));
     await user.click(screen.getByRole("menuitem", { name: /^Settings\b/i }));
     await waitFor(() => {
-      expect(within(header).getByTitle("Settings (Alt+3)")).toHaveAttribute(
+      expect(within(header).getByTitle("Settings (Alt+5)")).toHaveAttribute(
         "aria-current",
         "page",
       );
     });
-
-    await user.click(within(header).getByRole("button", { name: /alice/i }));
-    await user.click(screen.getByRole("menuitem", { name: /Switch to Vertical Nav/i }));
-    expect(within(header).getByRole("button", { name: "Menu" })).toBeInTheDocument();
   });
 
   it("wires StatusBar keys link, live clock timezone dialog, upward Display & Zoom popover, and global Refresh", async () => {
@@ -382,7 +366,7 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     // Keys Ready navigates to Settings
     await user.click(within(footer).getByText("Keys Ready (4)"));
     await waitFor(() => {
-      expect(screen.getByTitle("Settings (Alt+3)")).toHaveAttribute("aria-current", "page");
+      expect(screen.getByTitle("Settings (Alt+5)")).toHaveAttribute("aria-current", "page");
     });
 
     // Live clock opens shared Display Timezone dialog
@@ -582,13 +566,12 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     const header = await screen.findByRole("banner");
     const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
 
-    // Alt+1..6 view navigation
+    // Alt+1..5 view navigation
     const viewChecks: Array<[string, string]> = [
       ["2", "Queue & Closeout (Alt+2)"],
-      ["3", "Settings (Alt+3)"],
-      ["4", "Expanded Logs (Alt+4)"],
-      ["5", "Knowledge (Alt+5)"],
-      ["6", "Tools (Alt+6)"],
+      ["3", "Knowledge (Alt+3)"],
+      ["4", "Tools (Alt+4)"],
+      ["5", "Settings (Alt+5)"],
       ["1", "AI Threat Hunt (Alt+1)"],
     ];
     for (const [key, title] of viewChecks) {
@@ -607,12 +590,13 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(
       await screen.findByTitle("Reload Queue alerts from configured connectors"),
     ).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "4", altKey: true });
-    expect(await screen.findByText(/Live Stream:/i)).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "5", altKey: true });
+    fireEvent.keyDown(window, { key: "3", altKey: true });
     expect(
       await screen.findByTitle("Reload SOC Knowledge entries from storage"),
     ).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "5", altKey: true });
+    await user.click(await screen.findByTestId("settings-nav-forensic_logs"));
+    expect(await screen.findByText(/Live Stream:/i)).toBeInTheDocument();
 
     // Ctrl+K Command Palette + global workspace refresh action
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });

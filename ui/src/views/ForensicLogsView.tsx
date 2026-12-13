@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, PanelRightClose, PanelRightOpen, RotateCcw } from "lucide-react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { JsonCodeBlock } from "../components/ui/JsonCodeBlock";
@@ -62,6 +62,9 @@ export function ForensicLogsView({
   const [localRunFilter, setLocalRunFilter] = useState(() => getEphemeralUiState().logsRunFilter);
   const [selectedId, setSelectedId] = useState(() => savedLogsRef.current.selectedId);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(getEphemeralUiState().logsExpandedIds));
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorWidth, setInspectorWidth] = useState(440);
+  const [draggingInspector, setDraggingInspector] = useState(false);
 
   const mountedRef = useRef(true);
   const fetchSeqRef = useRef(0);
@@ -279,6 +282,17 @@ export function ForensicLogsView({
 
   const cellPad = density === "compact" ? "py-1.5" : "py-2";
 
+  function handleResetFilters() {
+    setActiveStream("ALL");
+    setLevelFilter("ALL");
+    setEventFilter("ALL");
+    setModuleFilter("ALL");
+    setSearchText("");
+    setBlockedOnly(false);
+    setLocalRunFilter("");
+    onClearRunFilter?.();
+  }
+
   return (
     <div data-testid="forensic-logs-view" className="flex h-full min-h-0 flex-col bg-background">
       <LogsFilterBar
@@ -324,16 +338,7 @@ export function ForensicLogsView({
               }
             : undefined
         }
-        onReset={() => {
-          setActiveStream("ALL");
-          setLevelFilter("ALL");
-          setEventFilter("ALL");
-          setModuleFilter("ALL");
-          setSearchText("");
-          setBlockedOnly(false);
-          setLocalRunFilter("");
-          onClearRunFilter?.();
-        }}
+        onReset={handleResetFilters}
       />
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
@@ -411,6 +416,22 @@ export function ForensicLogsView({
                 )}
                 {allExpanded ? "Collapse All" : "Expand All"}
               </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={inspectorOpen && filtered.length > 0 ? "default" : "outline"}
+                aria-pressed={inspectorOpen && filtered.length > 0}
+                disabled={filtered.length === 0}
+                className="sl-win98-btn h-6 px-2 text-[10.5px]"
+                onClick={() => setInspectorOpen((prev) => !prev)}
+              >
+                {inspectorOpen && filtered.length > 0 ? (
+                  <PanelRightClose className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
+                )}
+                Inspector
+              </Button>
             </div>
           </div>
 
@@ -446,15 +467,44 @@ export function ForensicLogsView({
                 </TableHeader>
                 <TableBody>
                   {loading && filtered.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-                        Loading forensic audit logs...
-                      </TableCell>
-                    </TableRow>
+                    Array.from({ length: 6 }).map((_, idx) => (
+                      <TableRow key={`skeleton-${idx}`} aria-hidden="true">
+                        <TableCell className={cn("w-9 px-2", cellPad)}>
+                          <div className="sl-skeleton h-5 w-5 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-24 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-4 w-14 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-32 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-20 rounded" />
+                        </TableCell>
+                        <TableCell className={cellPad}>
+                          <div className="sl-skeleton h-3.5 w-48 rounded" />
+                        </TableCell>
+                      </TableRow>
+                    ))
                   ) : filtered.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-                        No forensic log entries match the active stream and filter criteria.
+                        <div className="flex flex-col items-center gap-2">
+                          <span>No forensic log entries match the active stream and filter criteria.</span>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={handleResetFilters}
+                            className="sl-win98-btn h-7 gap-1.5 px-2.5 text-[11px]"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            Reset Filters
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -536,9 +586,7 @@ export function ForensicLogsView({
                                 cellPad,
                               )}
                             >
-                              {n.runId
-                                ? n.runId.slice(0, 14)
-                                : (n.raw.target || "").slice(0, 14) || "—"}
+                              {n.runId ? n.runId.slice(0, 14) : "—"}
                             </TableCell>
                             <TableCell className={cn("max-w-[360px] align-top", cellPad)}>
                               <div
@@ -604,15 +652,45 @@ export function ForensicLogsView({
           </div>
         </section>
 
-        <aside
-          aria-label="Forensic event inspector"
-          className="h-[44%] min-h-[220px] shrink-0 overflow-hidden lg:h-auto lg:w-[44%] lg:min-w-[360px] lg:max-w-[600px]"
-        >
-          <ForensicInspector
-            entry={selectedEntry}
-            onFilterByRunId={(rid) => setLocalRunFilter(rid)}
-          />
-        </aside>
+        {inspectorOpen && filtered.length > 0 && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize forensic inspector"
+              data-dragging={draggingInspector ? "true" : "false"}
+              className="sl-resize-gutter hidden lg:block"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = inspectorWidth;
+                setDraggingInspector(true);
+                const onMove = (ev: MouseEvent) => {
+                  const next = Math.min(640, Math.max(320, startW + (startX - ev.clientX)));
+                  setInspectorWidth(next);
+                };
+                const onUp = () => {
+                  setDraggingInspector(false);
+                  document.removeEventListener("mousemove", onMove);
+                  document.removeEventListener("mouseup", onUp);
+                };
+                document.addEventListener("mousemove", onMove);
+                document.addEventListener("mouseup", onUp);
+              }}
+            />
+            <aside
+              aria-label="Forensic event inspector"
+              style={{ "--inspector-w": `${inspectorWidth}px` } as React.CSSProperties}
+              className="h-[44%] min-h-[220px] shrink-0 overflow-hidden lg:h-auto lg:w-[var(--inspector-w)] lg:min-w-[320px] lg:max-w-[640px]"
+            >
+              <ForensicInspector
+                entry={selectedEntry}
+                onFilterByRunId={(rid) => setLocalRunFilter(rid)}
+                onClose={() => setInspectorOpen(false)}
+              />
+            </aside>
+          </>
+        )}
       </div>
     </div>
   );
