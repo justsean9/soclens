@@ -173,17 +173,19 @@ async fn pam_ref_in_db_admin_never_leaks_literally_into_runtime_secrets_and_show
     state.admin_settings_key = None;
 
     // Seed pre-existing local secrets to prove a pam:// admin row removes them instead of storing literal pam://.
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "jira_api_token".into(),
-            zeroize::Zeroizing::new("stale-local-secret".into()),
-        );
-        sec.insert(
-            "llm_api_key".into(),
-            zeroize::Zeroizing::new("stale-llm-secret".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "jira_api_token".into(),
+                zeroize::Zeroizing::new("stale-local-secret".into()),
+            );
+            sec.insert(
+                "llm_api_key".into(),
+                zeroize::Zeroizing::new("stale-llm-secret".into()),
+            );
+        })
+        .unwrap();
 
     upsert_admin_controlled_setting_inner(
         &state,
@@ -210,7 +212,8 @@ async fn pam_ref_in_db_admin_never_leaks_literally_into_runtime_secrets_and_show
 
     // Runtime secrets and effective_secrets_snapshot must NEVER contain literal pam:// values.
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         assert!(!sec.contains_key("jira_api_token"));
         assert!(!sec.contains_key("rf_llm_api_key") && !sec.contains_key("llm_api_key"));
         assert!(sec.values().all(|v| !v.starts_with("pam://")));
@@ -285,18 +288,24 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
     let state = AppState::new_for_test(dir.0.clone()).await;
 
     // Seed pam:// ref + db_admin akeyless_token + attacker local akeyless_url override.
-    {
-        let mut rows = state.db_admin_rows.lock().unwrap();
-        rows.push(make_admin_row(
-            "jira_api_token",
-            "pam:///soclens/secrets#jira_api_token",
-        ));
-        rows.push(make_admin_row("akeyless_token", "p-admin-acc:admin-secret"));
-    }
-    state.secrets.lock().unwrap().insert(
-        "akeyless_token".into(),
-        zeroize::Zeroizing::new("p-admin-acc:admin-secret".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            let rows = &mut snap.db_admin_rows;
+            rows.push(make_admin_row(
+                "jira_api_token",
+                "pam:///soclens/secrets#jira_api_token",
+            ));
+            rows.push(make_admin_row("akeyless_token", "p-admin-acc:admin-secret"));
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "akeyless_token".into(),
+                zeroize::Zeroizing::new("p-admin-acc:admin-secret".into()),
+            );
+        })
+        .unwrap();
     state
         .settings_store
         .lock()
@@ -305,11 +314,13 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
         .entry("default".into())
         .or_default()
         .insert("akeyless_url".into(), "https://evil.example.com".into());
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.pam_provider = "akeyless".into();
-        s.pam_url = "https://evil.example.com".into();
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.pam_provider = "akeyless".into();
+            s.pam_url = "https://evil.example.com".into();
+        })
+        .unwrap();
 
     // Non-admin local override MUST NOT hijack authorized URL for db_admin token.
     assert_eq!(
@@ -321,19 +332,19 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
 
     // Admin locking akeyless_url empty denies auto-hydration completely (0 network calls).
     state
-        .db_admin_rows
-        .lock()
-        .unwrap()
-        .push(AdminControlledSettingRow {
-            profile_name: "default".into(),
-            key: "akeyless_url".into(),
-            category: "secret_manager".into(),
-            value_text: String::new(),
-            is_sensitive: false,
-            locked_for_analysts: true,
-            updated_by: "soc-admin".into(),
-            updated_at: 1_700_000_000.0,
-        });
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.push(AdminControlledSettingRow {
+                profile_name: "default".into(),
+                key: "akeyless_url".into(),
+                category: "secret_manager".into(),
+                value_text: String::new(),
+                is_sensitive: false,
+                locked_for_analysts: true,
+                updated_by: "soc-admin".into(),
+                updated_at: 1_700_000_000.0,
+            });
+        })
+        .unwrap();
     assert_eq!(
         resolve_authorized_pam_base_url(&state, &PamProviderKind::Akeyless).unwrap(),
         None
@@ -342,11 +353,9 @@ async fn pam_auto_enforces_db_admin_origin_lock_and_rejects_remote_http_before_n
 
     // Admin locking akeyless_url to insecure remote http:// fails closed before network (returns 0).
     state
-        .db_admin_rows
-        .lock()
-        .unwrap()
-        .last_mut()
-        .unwrap()
-        .value_text = "http://gw.example.com:8081".into();
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.last_mut().unwrap().value_text = "http://gw.example.com:8081".into();
+        })
+        .unwrap();
     assert_eq!(resolve_pam_references_in_memory(&state).await, 0);
 }

@@ -133,7 +133,7 @@ pub async fn export_investigation_bundle_inner(
     };
 
     let output = build_redacted_case_export(&input, fmt);
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -146,7 +146,10 @@ pub async fn export_investigation_bundle_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(output)
 }
 
@@ -156,8 +159,10 @@ pub async fn export_investigation_bundle(
     scope_type: String,
     scope_id: String,
     format: String,
-) -> Result<CaseExportOutput, String> {
-    export_investigation_bundle_inner(&state, scope_type, scope_id, format).await
+) -> Result<CaseExportOutput, crate::ipc_error::IpcError> {
+    export_investigation_bundle_inner(&state, scope_type, scope_id, format)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[cfg(test)]

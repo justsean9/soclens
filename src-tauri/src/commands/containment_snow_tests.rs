@@ -28,12 +28,24 @@ async fn setup_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
     let state = AppState::new_for_test(dir.0.clone()).await;
     let (settings, secrets, _) = hydrate_top25();
-    *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets
-        .into_iter()
-        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
-        .collect();
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.containment".into());
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets = secrets
+                .into_iter()
+                .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+                .collect();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.containment".into());
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -75,10 +87,10 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     let state = AppState::new_for_test(dir.0.clone()).await;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
-    let base_settings = state.settings.lock().unwrap().clone();
-    let base_policy = state.policy.lock().unwrap().clone();
-    let base_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_settings = state.snapshot().unwrap().settings.clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let base_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
 
     for (priv_key, priv_val) in [
         ("protected_blocklist_cidrs", "1.1.1.0/24"),
@@ -109,14 +121,16 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     }
 
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields
-            .insert("protected_blocklist_cidrs".into(), "1.1.1.0/24".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields
+                .insert("protected_blocklist_cidrs".into(), "1.1.1.0/24".into());
+        })
+        .unwrap();
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
-    let mut s_mod = state.settings.lock().unwrap().clone();
+    let mut s_mod = state.snapshot().unwrap().settings.clone();
     s_mod
         .custom_fields
         .insert("protected_blocklist_cidrs".into(), "".into());
@@ -135,7 +149,7 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     .unwrap_err()
     .contains("Permission denied"));
 
-    let mut s_rem = state.settings.lock().unwrap().clone();
+    let mut s_rem = state.snapshot().unwrap().settings.clone();
     s_rem.custom_fields.remove("protected_blocklist_cidrs");
     assert!(save_settings_inner(
         &state,
@@ -152,7 +166,7 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     .unwrap_err()
     .contains("Permission denied"));
 
-    let mut s_ok = state.settings.lock().unwrap().clone();
+    let mut s_ok = state.snapshot().unwrap().settings.clone();
     s_ok.custom_fields
         .insert("soclens_timezone".into(), "UTC".into());
     assert!(save_settings_inner(
@@ -181,24 +195,26 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
 async fn closeout_containment_via_execute_provider_action_enforces_guards_and_persists_blocks() {
     let (_dir, st) = setup_state("containment_e2e").await;
     let tok = synthetic_openai_key();
-    {
-        let mut s = st.settings.lock().unwrap();
+    st.update_snapshot(|snap| {
+        let s = &mut snap.settings;
         s.custom_fields
             .insert("protected_blocklist_cidrs".into(), "1.1.1.0/24".into());
         s.custom_fields
             .insert("protected_email_domains".into(), "corp.example".into());
         s.custom_fields
             .insert("max_ip_block_duration_days".into(), "60".into());
-    }
-    {
-        let mut rows = st.db_admin_rows.lock().unwrap();
+    })
+    .unwrap();
+    st.update_snapshot(|snap| {
+        let rows = &mut snap.db_admin_rows;
         rows.push(admin_row(
             "protected_blocklist_cidrs",
             "2606:4700:4700::/48",
         ));
         rows.push(admin_row("protected_email_domains", "partner.example.org"));
         rows.push(admin_row("max_ip_block_duration_days", "14"));
-    }
+    })
+    .unwrap();
 
     let mock = MockJsonTransport::new();
     mock.set_handler(|req| {
@@ -282,7 +298,10 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     }
 
     // 1. Unverified "system" identity denied directly by `execute_provider_action_inner` BEFORE network.
-    st.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("system".into());
+    })
+    .unwrap();
     let denied_err = execute_provider_action_inner(
         &st,
         "alert_cf_1".into(),
@@ -298,7 +317,10 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     assert!(denied_err.contains("Permission denied"));
 
     // 2. Unconfirmed containment action denied directly by `execute_provider_action_inner` BEFORE network.
-    st.preferences.lock().unwrap().manual_analyst_id = Some("analyst.containment".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("analyst.containment".into());
+    })
+    .unwrap();
     let unconf_err = execute_provider_action_inner(
         &st,
         "alert_cf_1".into(),
@@ -556,7 +578,7 @@ async fn servicenow_change_request_confirmation_ipc_and_escalate_change_dispatch
     assert!(deny_err.contains("Confirmation required"));
     assert!(mock.recorded_requests().is_empty());
 
-    let settings = st.settings.lock().unwrap().clone();
+    let settings = st.snapshot().unwrap().settings.clone();
     let secrets = st.effective_secrets_snapshot().unwrap();
     let snow_alert = AlertQueueItem {
         id: "alert_snow_chg_1".into(),

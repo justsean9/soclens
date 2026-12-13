@@ -317,8 +317,10 @@ pub async fn servicenow_search_records(
     table: Option<String>,
     query: Option<String>,
     limit: Option<usize>,
-) -> Result<ServiceNowSearchResult, String> {
-    servicenow_search_records_with_transport(&state, table, query, limit, None).await
+) -> Result<ServiceNowSearchResult, crate::ipc_error::IpcError> {
+    servicenow_search_records_with_transport(&state, table, query, limit, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -326,24 +328,30 @@ pub async fn servicenow_get_record(
     state: State<'_, AppState>,
     table: Option<String>,
     sys_id_or_number: String,
-) -> Result<ServiceNowRecordDetailResult, String> {
-    servicenow_get_record_with_transport(&state, table, sys_id_or_number, None).await
+) -> Result<ServiceNowRecordDetailResult, crate::ipc_error::IpcError> {
+    servicenow_get_record_with_transport(&state, table, sys_id_or_number, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn servicenow_create_record(
     state: State<'_, AppState>,
     input: ServiceNowCreateInput,
-) -> Result<ServiceNowCreateRecordResult, String> {
-    servicenow_create_record_with_transport(&state, input, None).await
+) -> Result<ServiceNowCreateRecordResult, crate::ipc_error::IpcError> {
+    servicenow_create_record_with_transport(&state, input, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn servicenow_update_record(
     state: State<'_, AppState>,
     input: ServiceNowUpdateInput,
-) -> Result<ServiceNowUpdateRecordResult, String> {
-    servicenow_update_record_with_transport(&state, input, None).await
+) -> Result<ServiceNowUpdateRecordResult, crate::ipc_error::IpcError> {
+    servicenow_update_record_with_transport(&state, input, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -351,14 +359,18 @@ pub async fn servicenow_assign_to_me(
     state: State<'_, AppState>,
     table: Option<String>,
     sys_id: String,
-) -> Result<ServiceNowUpdateRecordResult, String> {
-    servicenow_assign_to_me_with_transport(&state, table, sys_id, None).await
+) -> Result<ServiceNowUpdateRecordResult, crate::ipc_error::IpcError> {
+    servicenow_assign_to_me_with_transport(&state, table, sys_id, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn servicenow_refresh_hydration_cache(
     state: State<'_, AppState>,
     table: Option<String>,
-) -> Result<ServiceNowHydrateOptionsResult, String> {
-    servicenow_refresh_hydration_cache_with_transport(&state, table, None).await
+) -> Result<ServiceNowHydrateOptionsResult, crate::ipc_error::IpcError> {
+    servicenow_refresh_hydration_cache_with_transport(&state, table, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

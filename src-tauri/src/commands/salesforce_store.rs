@@ -171,11 +171,11 @@ pub fn list_salesforce_instances_inner(
     state: &AppState,
 ) -> Result<Vec<SalesforceInstanceSummary>, String> {
     let _ = resolve_verified_identity(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let db_rows = state
-        .db_admin_rows
-        .lock()
+        .snapshot()
         .map_err(|_| "Admin policy state unavailable.".to_string())?
+        .db_admin_rows
         .clone();
     let sensitive_keys = crate::hydration::sensitive_keys_from_db_rows(&db_rows);
     let mask_primary = |key: &str, value: String| -> String {
@@ -350,12 +350,10 @@ pub async fn save_salesforce_instances_inner(
     };
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows.clone();
-    }
+    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let sensitive_keys = crate::hydration::sensitive_keys_from_db_rows(&db_rows);
     let target_baseline = if target_profile == active_profile_name {
         merge_runtime_baseline(&existing_profile, &runtime_settings)
@@ -1017,7 +1015,7 @@ pub async fn save_salesforce_instances_inner(
     )
     .await?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -1032,7 +1030,10 @@ pub async fn save_salesforce_instances_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     get_bootstrap_state_inner(state).await
 }

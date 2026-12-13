@@ -172,38 +172,23 @@ pub(crate) async fn commit_profile_runtime_state(
     ) = {
         let store_g = state.settings_store.lock().map_err(|e| e.to_string())?;
         let enc_g = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        let brand_g = state.branding.lock().map_err(|e| e.to_string())?;
-        let pol_g = state.policy.lock().map_err(|e| e.to_string())?;
-        let pref_g = state.preferences.lock().map_err(|e| e.to_string())?;
-        let _db_g = state
-            .db_admin_rows
-            .lock()
-            .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
-        let set_g = state.settings.lock().map_err(|e| e.to_string())?;
-        let sec_g = state.secrets.lock().map_err(|e| e.to_string())?;
-        let pam_g = state
-            .pam_secrets
-            .lock()
-            .map_err(|_| "PAM secrets state unavailable.".to_string())?;
-        let src_g = state
-            .secret_sources
-            .lock()
-            .map_err(|_| "Secret sources state unavailable.".to_string())?;
+        let snap = state.snapshot()?;
 
         let next_store = inputs.new_store.unwrap_or_else(|| store_g.clone());
         let next_enc = inputs
             .new_encryption_summary
             .unwrap_or_else(|| enc_g.clone());
-        let next_brand = inputs.kv_branding.unwrap_or_else(|| brand_g.clone());
-        let mut next_pol = inputs.kv_policy.unwrap_or_else(|| pol_g.clone());
-        let mut next_pref = inputs.kv_prefs.unwrap_or_else(|| pref_g.clone());
-        let mut next_set = set_g.clone();
-        let mut next_sec: HashMap<String, String> = sec_g
+        let next_brand = inputs.kv_branding.unwrap_or_else(|| snap.branding.clone());
+        let mut next_pol = inputs.kv_policy.unwrap_or_else(|| snap.policy.clone());
+        let mut next_pref = inputs.kv_prefs.unwrap_or_else(|| snap.preferences.clone());
+        let mut next_set = snap.settings.clone();
+        let mut next_sec: HashMap<String, String> = snap
+            .secrets
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().to_string()))
             .collect();
-        let mut next_pam = pam_g.clone();
-        let mut next_src = src_g.clone();
+        let mut next_pam = snap.pam_secrets.clone();
+        let mut next_src = snap.secret_sources.clone();
 
         let eff = apply_effective_to_runtime_with_vault(
             inputs.local_profile,
@@ -247,43 +232,29 @@ pub(crate) async fn commit_profile_runtime_state(
     {
         let mut store_g = state.settings_store.lock().map_err(|e| e.to_string())?;
         let mut enc_g = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        let mut brand_g = state.branding.lock().map_err(|e| e.to_string())?;
-        let mut pol_g = state.policy.lock().map_err(|e| e.to_string())?;
-        let mut pref_g = state.preferences.lock().map_err(|e| e.to_string())?;
-        let mut db_g = state
-            .db_admin_rows
-            .lock()
-            .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
-        let mut set_g = state.settings.lock().map_err(|e| e.to_string())?;
-        let mut sec_g = state.secrets.lock().map_err(|e| e.to_string())?;
-        let mut pam_g = state
-            .pam_secrets
-            .lock()
-            .map_err(|_| "PAM secrets state unavailable.".to_string())?;
-        let mut src_g = state
-            .secret_sources
-            .lock()
-            .map_err(|_| "Secret sources state unavailable.".to_string())?;
-
         *store_g = next_store;
         *enc_g = saved_summary.unwrap_or(next_enc);
-        *brand_g = next_brand;
-        *pol_g = next_pol;
-        *pref_g = next_pref;
-        *db_g = inputs.db_rows.to_vec();
-        *set_g = next_set;
-        *sec_g = next_sec
+    }
+    state.update_snapshot(|snap| {
+        snap.branding = next_brand;
+        snap.policy = next_pol;
+        snap.preferences = next_pref;
+        snap.db_admin_rows = inputs.db_rows.to_vec();
+        snap.settings = next_set;
+        snap.secrets = next_sec
             .into_iter()
             .map(|(k, v)| (k, Zeroizing::new(v)))
             .collect();
-        *pam_g = next_pam;
-        *src_g = next_src;
+        snap.pam_secrets = next_pam;
+        snap.secret_sources = next_src;
         if apply_kill_switch {
-            state.kill_switch.set_engaged(pol_g.kill_switch_engaged);
+            state
+                .kill_switch
+                .set_engaged(snap.policy.kill_switch_engaged);
         } else {
-            pol_g.kill_switch_engaged = state.kill_switch.is_engaged();
+            snap.policy.kill_switch_engaged = state.kill_switch.is_engaged();
         }
-    }
+    })?;
     state.invalidate_es_schema_cache();
     Ok(eff)
 }

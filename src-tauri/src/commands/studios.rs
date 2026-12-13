@@ -48,12 +48,12 @@ use zeroize::Zeroizing;
 pub async fn convert_sigma(
     yaml: String,
     profile: SigmaConversionProfile,
-) -> Result<Vec<SigmaConversionOutput>, String> {
-    convert_sigma_yaml(&yaml, &profile).map_err(|e| e.to_string())
+) -> Result<Vec<SigmaConversionOutput>, crate::ipc_error::IpcError> {
+    convert_sigma_yaml(&yaml, &profile).map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
 
 #[tauri::command]
-pub async fn list_sigma_library() -> Result<Vec<SigmaLibraryEntry>, String> {
+pub async fn list_sigma_library() -> Result<Vec<SigmaLibraryEntry>, crate::ipc_error::IpcError> {
     Ok(list_starter_rules())
 }
 
@@ -69,8 +69,10 @@ pub async fn scan_sigma_folder_inner(
 pub async fn scan_sigma_folder(
     state: State<'_, AppState>,
     folder_path: String,
-) -> Result<Vec<SigmaLibraryEntry>, String> {
-    scan_sigma_folder_inner(&state, folder_path).await
+) -> Result<Vec<SigmaLibraryEntry>, crate::ipc_error::IpcError> {
+    scan_sigma_folder_inner(&state, folder_path)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn export_sigma_bulk_inner(
@@ -102,8 +104,10 @@ pub async fn export_sigma_bulk(
     input_dir: String,
     output_dir: String,
     profile: SigmaConversionProfile,
-) -> Result<BulkExportReport, String> {
-    export_sigma_bulk_inner(&state, input_dir, output_dir, profile).await
+) -> Result<BulkExportReport, crate::ipc_error::IpcError> {
+    export_sigma_bulk_inner(&state, input_dir, output_dir, profile)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn dry_run_splunk_query_inner(
@@ -115,7 +119,7 @@ pub async fn dry_run_splunk_query_inner(
         Ok(q) => q,
         Err(e) => {
             let err_msg = redact_secrets(&e.to_string());
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -125,28 +129,34 @@ pub async fn dry_run_splunk_query_inner(
                     &format!("Blocked SPL dry-run: {err_msg}"),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(err_msg);
         }
     };
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let (_, https_proxy) = resolve_connector_http_options(&settings);
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_splunk_connector(&settings, &secrets);
     if conn.base_url.trim().is_empty() || !conn.has_auth() {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(&actor, "splunk_dry_run", "splunk", "validated", &validated),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Ok(serde_json::json!({
             "validated_readonly_spl": validated,
             "note": "Read-only SPL guardrail passed. Configure Splunk URL & token in Settings to execute live."
         }));
     }
     if !crate::commands::connectors::is_connector_enabled("splunk", &settings, &secrets) {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -156,7 +166,10 @@ pub async fn dry_run_splunk_query_inner(
                 "Splunk integration is disabled",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err("Splunk integration is disabled by admin policy.".into());
     }
 
@@ -174,7 +187,7 @@ pub async fn dry_run_splunk_query_inner(
     {
         Ok(res) => {
             let count = res.results.len();
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -187,7 +200,10 @@ pub async fn dry_run_splunk_query_inner(
                     ),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             Ok(serde_json::json!({
                 "executed_query": res.executed_query,
                 "count": count,
@@ -196,7 +212,7 @@ pub async fn dry_run_splunk_query_inner(
         }
         Err(e) => {
             let err_msg = redact_secrets(&e.to_string());
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -206,7 +222,10 @@ pub async fn dry_run_splunk_query_inner(
                     &format!("Dry-run failed: {err_msg}"),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             Err(err_msg)
         }
     }
@@ -216,8 +235,10 @@ pub async fn dry_run_splunk_query_inner(
 pub async fn dry_run_splunk_query(
     state: State<'_, AppState>,
     spl: String,
-) -> Result<serde_json::Value, String> {
-    dry_run_splunk_query_inner(&state, spl).await
+) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    dry_run_splunk_query_inner(&state, spl)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 fn check_host_public_for_external_lookup(host_raw: &str) -> Result<(), String> {
@@ -324,7 +345,7 @@ pub async fn lookup_ioc_intel_inner(
 ) -> Result<OsintLookupBundle, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
     if let Err(reason) = validate_indicator_for_external_lookup(&indicator) {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -334,7 +355,10 @@ pub async fn lookup_ioc_intel_inner(
                 &reason,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Ok(OsintLookupBundle {
             indicator: redact_secrets(indicator.trim()),
             kind: "blocked".into(),
@@ -348,7 +372,7 @@ pub async fn lookup_ioc_intel_inner(
     }
 
     let secrets = state.effective_secrets_snapshot()?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !crate::commands::connectors::is_connector_enabled("osint", &settings, &secrets) {
         return Err(
             "OSINT Enrichment integration is disabled. Enable it in Settings -> Integrations Hub."
@@ -415,8 +439,10 @@ pub async fn lookup_ioc_intel_inner(
 pub async fn lookup_ioc_intel(
     state: State<'_, AppState>,
     indicator: String,
-) -> Result<OsintLookupBundle, String> {
-    lookup_ioc_intel_inner(&state, indicator).await
+) -> Result<OsintLookupBundle, crate::ipc_error::IpcError> {
+    lookup_ioc_intel_inner(&state, indicator)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub(crate) fn pam_saved_secret_key(provider: &PamProviderKind) -> &'static str {
@@ -479,20 +505,15 @@ pub(crate) fn resolve_authorized_pam_base_url(
     let mut locked_db_url: Option<String> = None;
     let mut unlocked_db_url: Option<String> = None;
     let mut has_db_url_row = false;
-    let mut secret_from_db_admin = {
-        let src_guard = state
-            .secret_sources
-            .lock()
-            .map_err(|_| "Secret sources state unavailable.".to_string())?;
-        crate::state_persistence::lookup_ci(&src_guard, secret_key).is_some_and(|s| s == "db_admin")
-    };
+    let snap = state
+        .snapshot()
+        .map_err(|_| "Admin settings state unavailable.".to_string())?;
+    let mut secret_from_db_admin =
+        crate::state_persistence::lookup_ci(&snap.secret_sources, secret_key)
+            .is_some_and(|s| s == "db_admin");
 
     {
-        let rows = state
-            .db_admin_rows
-            .lock()
-            .map_err(|_| "Admin settings state unavailable.".to_string())?;
-        for row in rows.iter() {
+        for row in snap.db_admin_rows.iter() {
             let k = row.key.trim();
             if k.eq_ignore_ascii_case(secret_key)
                 && (row.locked_for_analysts || !row.value_text.trim().is_empty())
@@ -540,10 +561,7 @@ pub(crate) fn resolve_authorized_pam_base_url(
         return Ok(Some(db_url));
     }
     {
-        let settings = state
-            .settings
-            .lock()
-            .map_err(|_| "Settings state unavailable.".to_string())?;
+        let settings = &snap.settings;
         if !settings.pam_url.trim().is_empty()
             && pam_provider_matches_strict(&settings.pam_provider, provider)
         {
@@ -583,18 +601,15 @@ fn lookup_saved_pam_token(
     state: &AppState,
     secret_key: &str,
 ) -> Result<Option<Zeroizing<String>>, String> {
-    let from_pam = {
-        let pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
-        crate::state_persistence::lookup_ci_zeroizing(&pam, secret_key)
-            .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
-            .map(|s| Zeroizing::new(s.to_string()))
-    };
+    let snap = state.snapshot()?;
+    let from_pam = crate::state_persistence::lookup_ci_zeroizing(&snap.pam_secrets, secret_key)
+        .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
+        .map(|s| Zeroizing::new(s.to_string()));
     if from_pam.is_some() {
         return Ok(from_pam);
     }
-    let sec = state.secrets.lock().map_err(|e| e.to_string())?;
     Ok(
-        crate::state_persistence::lookup_ci_zeroizing(&sec, secret_key)
+        crate::state_persistence::lookup_ci_zeroizing(&snap.secrets, secret_key)
             .filter(|s| !crate::pam_auto::has_pam_ref_prefix(s))
             .map(|s| Zeroizing::new(s.to_string())),
     )
@@ -609,27 +624,20 @@ fn is_pam_token_admin_controlled(state: &AppState, secret_key: &str) -> Result<b
                 .map(|a| a.to_ascii_lowercase()),
         )
         .collect();
-    let db_controlled = state
-        .db_admin_rows
-        .lock()
-        .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?
-        .iter()
-        .any(|r| {
-            let rk = r.key.trim().to_ascii_lowercase();
-            aliases.contains(&rk) && (r.locked_for_analysts || !r.value_text.trim().is_empty())
-        });
+    let snap = state
+        .snapshot()
+        .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?;
+    let db_controlled = snap.db_admin_rows.iter().any(|r| {
+        let rk = r.key.trim().to_ascii_lowercase();
+        aliases.contains(&rk) && (r.locked_for_analysts || !r.value_text.trim().is_empty())
+    });
     if db_controlled {
         return Ok(true);
     }
-    let src_controlled = state
-        .secret_sources
-        .lock()
-        .map_err(|_| "Permission denied: secret source state unavailable.".to_string())?
-        .iter()
-        .any(|(k, v)| {
-            aliases.contains(&k.trim().to_ascii_lowercase())
-                && matches!(v.as_str(), "db_admin" | "pam_ref")
-        });
+    let src_controlled = snap.secret_sources.iter().any(|(k, v)| {
+        aliases.contains(&k.trim().to_ascii_lowercase())
+            && matches!(v.as_str(), "db_admin" | "pam_ref")
+    });
     Ok(src_controlled)
 }
 
@@ -647,7 +655,7 @@ pub async fn hydrate_pam_secrets_inner(
     let actor = resolve_verified_identity(state)?.analyst_id;
     if verify_ssl == Some(false) {
         let err = soclens_secrets::http::TLS_VERIFICATION_REQUIRED_MSG.to_string();
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -657,7 +665,10 @@ pub async fn hydrate_pam_secrets_inner(
                 &err,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(err);
     }
     refresh_active_db_admin_rows(state).await?;
@@ -673,7 +684,7 @@ pub async fn hydrate_pam_secrets_inner(
             ));
         }
         if let Err(err) = validate_saved_pam_origin(state, &provider, &base_url) {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -683,14 +694,17 @@ pub async fn hydrate_pam_secrets_inner(
                     &err,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(err);
         }
         if !is_admin && is_pam_token_admin_controlled(state, secret_key)? {
             let err = format!(
                 "Permission denied: administrator-controlled PAM token `{secret_key}` cannot be used directly."
             );
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -700,7 +714,10 @@ pub async fn hydrate_pam_secrets_inner(
                     &err,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(err);
         }
         lookup_saved_pam_token(state, secret_key)?.ok_or_else(|| {
@@ -710,8 +727,8 @@ pub async fn hydrate_pam_secrets_inner(
         })?
     };
     let http_opts = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        let (ca_bundle, https_proxy) = resolve_connector_http_options(&s);
+        let snap = state.snapshot()?;
+        let (ca_bundle, https_proxy) = resolve_connector_http_options(&snap.settings);
         PamHttpOptions {
             ca_bundle,
             https_proxy,
@@ -731,9 +748,9 @@ pub async fn hydrate_pam_secrets_inner(
 
     if !is_admin {
         let locked_keys: std::collections::HashSet<String> = state
-            .db_admin_rows
-            .lock()
+            .snapshot()
             .map_err(|_| "Permission denied: administrator policy state unavailable.".to_string())?
+            .db_admin_rows
             .iter()
             .filter(|r| r.locked_for_analysts)
             .flat_map(|r| {
@@ -757,7 +774,7 @@ pub async fn hydrate_pam_secrets_inner(
                     .into_iter()
                     .any(|a| locked_keys.contains(&a.to_ascii_lowercase()));
             if collides {
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -766,8 +783,9 @@ pub async fn hydrate_pam_secrets_inner(
                         "denied",
                         &format!("Non-admin attempted to overwrite locked setting `{k_lc}` via PAM hydration"),
                     ),
-                )
-                .await;
+                ).await {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 return Err(format!(
                     "Permission denied: setting `{k_lc}` is locked by administrator policy."
                 ));
@@ -776,7 +794,7 @@ pub async fn hydrate_pam_secrets_inner(
     }
 
     let count = state.apply_pam_secrets_in_memory_scoped(fetched, is_admin)?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -786,7 +804,10 @@ pub async fn hydrate_pam_secrets_inner(
             &format!("Hydrated {count} secret(s) into process memory only (zero disk persistence)"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(count)
 }
 
@@ -798,7 +819,7 @@ pub async fn hydrate_pam_secrets(
     auth_token: String,
     secret_path: String,
     verify_ssl: Option<bool>,
-) -> Result<usize, String> {
+) -> Result<usize, crate::ipc_error::IpcError> {
     hydrate_pam_secrets_inner(
         &state,
         provider,
@@ -808,6 +829,7 @@ pub async fn hydrate_pam_secrets(
         verify_ssl,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn start_copilot_oauth_inner(
@@ -816,8 +838,8 @@ pub async fn start_copilot_oauth_inner(
     client_id: String,
 ) -> Result<DeviceCodePrompt, String> {
     let (ca_bundle, https_proxy) = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        resolve_connector_http_options(&s)
+        let snap = state.snapshot()?;
+        resolve_connector_http_options(&snap.settings)
     };
     start_device_code_flow_with_http_options(
         &tenant_id,
@@ -835,8 +857,10 @@ pub async fn start_copilot_oauth(
     state: State<'_, AppState>,
     tenant_id: String,
     client_id: String,
-) -> Result<DeviceCodePrompt, String> {
-    start_copilot_oauth_inner(&state, tenant_id, client_id).await
+) -> Result<DeviceCodePrompt, crate::ipc_error::IpcError> {
+    start_copilot_oauth_inner(&state, tenant_id, client_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 fn validate_model_discovery_base_url(
@@ -904,7 +928,7 @@ pub async fn list_ai_models_inner(
     base_url: Option<String>,
     probe: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if let Some(ref custom_url) = base_url {
         validate_model_discovery_base_url(provider.as_deref(), custom_url, &settings)?;
     }
@@ -925,8 +949,10 @@ pub async fn list_ai_models(
     provider: Option<String>,
     base_url: Option<String>,
     probe: Option<bool>,
-) -> Result<serde_json::Value, String> {
-    list_ai_models_inner(&state, provider, base_url, probe).await
+) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    list_ai_models_inner(&state, provider, base_url, probe)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -942,6 +968,8 @@ pub async fn sync_connectors_now<R: tauri::Runtime>(
 pub async fn test_connector_health(
     state: State<'_, AppState>,
     live: Option<bool>,
-) -> Result<Vec<serde_json::Value>, String> {
-    test_connector_health_mode_inner(&state, live.unwrap_or(true)).await
+) -> Result<Vec<serde_json::Value>, crate::ipc_error::IpcError> {
+    test_connector_health_mode_inner(&state, live.unwrap_or(true))
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

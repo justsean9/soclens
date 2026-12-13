@@ -54,10 +54,10 @@ fn base_payload(
     pass: Option<String>,
 ) -> SaveSettingsPayload {
     SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets,
         vault_passphrase: pass,
     }
@@ -117,7 +117,12 @@ async fn medium2_wrong_passphrase_save_settings_fails_closed_without_wiping_vaul
             .map(|z| z.as_str()),
         Some("correct-pass-1")
     );
-    assert!(state.settings.lock().unwrap().splunk_base_url.is_empty());
+    assert!(state
+        .snapshot()
+        .unwrap()
+        .settings
+        .splunk_base_url
+        .is_empty());
 
     // Original secrets remain intact on disk under the real passphrase.
     let intact = load_encrypted_secrets(
@@ -275,7 +280,7 @@ async fn low1_to_low6_defense_in_depth_regressions() {
     )
     .await
     .unwrap();
-    assert!(state.pam_secrets.lock().unwrap().is_empty());
+    assert!(state.snapshot().unwrap().pam_secrets.is_empty());
     assert_eq!(
         state
             .effective_secrets_snapshot()
@@ -388,9 +393,9 @@ async fn low1_to_low6_defense_in_depth_regressions() {
     let dir2 = TempDir::new("low3_poison");
     let state2 = AppState::new_for_test(dir2.path().to_path_buf()).await;
     clear_rbac_overrides(&state2);
-    let set_arc = state2.settings.clone();
+    let set_arc = state2.runtime_snapshot.clone();
     let _ = std::thread::spawn(move || {
-        let _g = set_arc.lock().unwrap();
+        let _g = set_arc.write().unwrap();
         panic!("intentional settings poison");
     })
     .join();

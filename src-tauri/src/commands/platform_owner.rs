@@ -32,11 +32,14 @@ fn first_custom_field(settings: &ConnectorSettings, keys: &[&str]) -> Option<Str
 }
 
 async fn record_assign_error_audit(state: &AppState, actor: &str, alert_id: &str, msg: &str) {
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(actor, "alert_assigned", alert_id, "error", msg),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 }
 
 /// Ordered list of personal profile override keys checked for `source`,
@@ -83,7 +86,7 @@ pub(crate) fn resolve_sync_self_owner(
     state: &AppState,
     source: &AlertSource,
 ) -> Result<String, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if let Some(raw) = first_custom_field(&settings, profile_user_keys_for_source(source)) {
         return validate_owner_value(&raw);
     }
@@ -102,7 +105,7 @@ pub(crate) async fn dispatch_assign_alert_owner(
     sync_owner: &str,
     analyst_id: &str,
 ) -> Result<(String, bool), String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let ext_id = item.external_id.trim();
@@ -400,7 +403,11 @@ mod tests {
     async fn resolve_sync_self_owner_covers_all_platforms_and_rejects_bad_values() {
         let dir = TempDirGuard::new("platform_owner_res");
         let state = AppState::new_for_test(dir.0.clone()).await;
-        state.preferences.lock().unwrap().manual_analyst_id = Some("local.analyst".into());
+        state
+            .update_snapshot(|snap| {
+                snap.preferences.manual_analyst_id = Some("local.analyst".into());
+            })
+            .unwrap();
 
         // Fallback to verified analyst identity when no per-platform override is configured
         for src in [
@@ -420,23 +427,25 @@ mod tests {
         }
 
         // Per-platform overrides take precedence
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.custom_fields
-                .insert("dfir_iris_user".into(), "iris.analyst".into());
-            s.custom_fields
-                .insert("opencti_user".into(), "octi.analyst".into());
-            s.custom_fields
-                .insert("elastic_username".into(), "elastic.fallback".into());
-            s.custom_fields
-                .insert("elastic_user".into(), "elastic.primary".into());
-            s.custom_fields
-                .insert("misp_user".into(), "misp@example.com".into());
-            s.custom_fields
-                .insert("s1_user".into(), "s1.analyst".into());
-            s.custom_fields
-                .insert("grafana_user".into(), "graf.analyst".into());
-        }
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.custom_fields
+                    .insert("dfir_iris_user".into(), "iris.analyst".into());
+                s.custom_fields
+                    .insert("opencti_user".into(), "octi.analyst".into());
+                s.custom_fields
+                    .insert("elastic_username".into(), "elastic.fallback".into());
+                s.custom_fields
+                    .insert("elastic_user".into(), "elastic.primary".into());
+                s.custom_fields
+                    .insert("misp_user".into(), "misp@example.com".into());
+                s.custom_fields
+                    .insert("s1_user".into(), "s1.analyst".into());
+                s.custom_fields
+                    .insert("grafana_user".into(), "graf.analyst".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_sync_self_owner(&state, &AlertSource::DfirIris).unwrap(),
             "iris.analyst"
@@ -463,13 +472,15 @@ mod tests {
         );
 
         // "unassigned" is ignored and falls back to analyst_id; control chars fail closed
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.custom_fields
-                .insert("misp_user".into(), "unassigned".into());
-            s.custom_fields
-                .insert("dfir_iris_user".into(), "bad\r\nowner".into());
-        }
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.custom_fields
+                    .insert("misp_user".into(), "unassigned".into());
+                s.custom_fields
+                    .insert("dfir_iris_user".into(), "bad\r\nowner".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_sync_self_owner(&state, &AlertSource::Misp).unwrap(),
             "local.analyst"
@@ -477,17 +488,19 @@ mod tests {
         assert!(resolve_sync_self_owner(&state, &AlertSource::DfirIris).is_err());
 
         // Universal profile_user_<id> keys work across all AlertSource variants and validate strictly.
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.custom_fields
-                .insert("profile_user_wazuh".into(), "wazuh.analyst".into());
-            s.custom_fields.insert(
-                "profile_user_crowdstrike".into(),
-                "cs.analyst@example.com".into(),
-            );
-            s.custom_fields
-                .insert("profile_user_servicenow".into(), "bad\u{200B}owner".into());
-        }
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.custom_fields
+                    .insert("profile_user_wazuh".into(), "wazuh.analyst".into());
+                s.custom_fields.insert(
+                    "profile_user_crowdstrike".into(),
+                    "cs.analyst@example.com".into(),
+                );
+                s.custom_fields
+                    .insert("profile_user_servicenow".into(), "bad\u{200B}owner".into());
+            })
+            .unwrap();
         assert_eq!(
             resolve_sync_self_owner(&state, &AlertSource::Wazuh).unwrap(),
             "wazuh.analyst"
@@ -503,24 +516,30 @@ mod tests {
     async fn dfir_iris_and_opencti_assign_fail_closed_when_unmatched_without_override() {
         let dir = TempDirGuard::new("platform_owner_fail_closed");
         let state = AppState::new_for_test(dir.0.clone()).await;
-        state.preferences.lock().unwrap().manual_analyst_id = Some("local.analyst".into());
+        state
+            .update_snapshot(|snap| {
+                snap.preferences.manual_analyst_id = Some("local.analyst".into());
+            })
+            .unwrap();
 
-        {
-            let mut s = state.settings.lock().unwrap();
-            s.custom_fields
-                .insert("dfir_iris_base_url".into(), "https://127.0.0.1:1".into());
-            s.custom_fields
-                .insert("opencti_base_url".into(), "https://127.0.0.1:1".into());
-            let mut sec = state.secrets.lock().unwrap();
-            sec.insert(
-                "dfir_iris_api_key".into(),
-                zeroize::Zeroizing::new("iris-test-key".into()),
-            );
-            sec.insert(
-                "opencti_api_token".into(),
-                zeroize::Zeroizing::new("octi-test-token".into()),
-            );
-        }
+        state
+            .update_snapshot(|snap| {
+                let s = &mut snap.settings;
+                s.custom_fields
+                    .insert("dfir_iris_base_url".into(), "https://127.0.0.1:1".into());
+                s.custom_fields
+                    .insert("opencti_base_url".into(), "https://127.0.0.1:1".into());
+                let sec = &mut snap.secrets;
+                sec.insert(
+                    "dfir_iris_api_key".into(),
+                    zeroize::Zeroizing::new("iris-test-key".into()),
+                );
+                sec.insert(
+                    "opencti_api_token".into(),
+                    zeroize::Zeroizing::new("octi-test-token".into()),
+                );
+            })
+            .unwrap();
 
         let iris_item = AlertQueueItem {
             id: "iris_fail_1".into(),

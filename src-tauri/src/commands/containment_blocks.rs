@@ -90,7 +90,7 @@ pub async fn list_containment_blocks_inner(
     .await
     .map_err(|e| redact_secrets(&e.to_string()))?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &identity.analyst_id,
@@ -105,7 +105,10 @@ pub async fn list_containment_blocks_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     Ok(rows)
 }
@@ -118,7 +121,7 @@ pub async fn list_containment_blocks(
     status_filter: Option<String>,
     provider_filter: Option<String>,
     limit: Option<i64>,
-) -> Result<Vec<ContainmentBlockRecord>, String> {
+) -> Result<Vec<ContainmentBlockRecord>, crate::ipc_error::IpcError> {
     list_containment_blocks_inner(
         &state,
         workspace_id,
@@ -128,6 +131,7 @@ pub async fn list_containment_blocks(
         limit,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn expire_containment_blocks_with_transport(
@@ -156,7 +160,7 @@ pub async fn expire_containment_blocks_with_transport(
     .await
     .map_err(|e| redact_secrets(&e.to_string()))?;
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cf = build_cloudflare_connector(&settings, &secrets);
     let cf_configured =
@@ -244,7 +248,7 @@ pub async fn expire_containment_blocks_with_transport(
     } else {
         "error"
     };
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -255,8 +259,9 @@ pub async fn expire_containment_blocks_with_transport(
                 "scanned={scanned} expired={expired_count} upstream_deleted={upstream_deleted_count} failed={failed_count}"
             ),
         ),
-    )
-    .await;
+    ).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     Ok(ExpireContainmentBlocksResult {
         workspace_id: ws,
@@ -275,7 +280,8 @@ pub async fn expire_containment_blocks(
     workspace_id: Option<String>,
     tenant_id: Option<String>,
     limit: Option<i64>,
-) -> Result<ExpireContainmentBlocksResult, String> {
+) -> Result<ExpireContainmentBlocksResult, crate::ipc_error::IpcError> {
     expire_containment_blocks_with_transport(&state, workspace_id, tenant_id, limit, None, None)
         .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

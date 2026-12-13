@@ -104,7 +104,7 @@ pub(crate) async fn reject_locked_overrides(
     for k in clear_keys {
         let clean = k.trim();
         if locked_map.contains_key(&clean.to_ascii_lowercase()) {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     actor,
@@ -114,7 +114,10 @@ pub(crate) async fn reject_locked_overrides(
                     &format!("Non-admin attempted to clear locked setting `{clean}`"),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(format!(
                 "Permission denied: setting `{clean}` is locked by administrator policy."
             ));
@@ -134,7 +137,7 @@ pub(crate) async fn reject_locked_overrides(
                 trimmed != locked.value.as_str()
             };
             if violates {
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         actor,
@@ -144,7 +147,10 @@ pub(crate) async fn reject_locked_overrides(
                         &format!("Non-admin attempted to override locked setting `{key}`"),
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 return Err(format!(
                     "Permission denied: setting `{key}` is locked by administrator policy."
                 ));
@@ -177,7 +183,7 @@ pub(crate) async fn validate_settings_store_update(
         if deny_active_profile_change_for_non_admin
             && incoming.active_profile != prev_active_profile
         {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     actor,
@@ -190,7 +196,10 @@ pub(crate) async fn validate_settings_store_update(
                     ),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(
                 "Permission denied: administrator role is required to switch active profile."
                     .into(),

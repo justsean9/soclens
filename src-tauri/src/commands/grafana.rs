@@ -129,8 +129,8 @@ pub(crate) fn resolve_target_grafana_config(
 #[tauri::command]
 pub async fn list_grafana_instances(
     state: State<'_, AppState>,
-) -> Result<Vec<GrafanaInstanceSummary>, String> {
-    list_grafana_instances_inner(&state)
+) -> Result<Vec<GrafanaInstanceSummary>, crate::ipc_error::IpcError> {
+    list_grafana_instances_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -139,8 +139,10 @@ pub async fn save_grafana_instances(
     profile: String,
     instances: Vec<GrafanaInstanceInput>,
     instance_secrets: Option<HashMap<String, GrafanaInstanceSecretInput>>,
-) -> Result<BootstrapState, String> {
-    save_grafana_instances_inner(&state, profile, instances, instance_secrets, true).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    save_grafana_instances_inner(&state, profile, instances, instance_secrets, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn test_grafana_connection_with_transport(
@@ -149,7 +151,7 @@ pub async fn test_grafana_connection_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<GrafanaConnectionTestReport, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !connector_not_disabled(&settings, "grafana_enabled") {
         return Err("Grafana integration is disabled by admin policy.".into());
     }
@@ -236,7 +238,7 @@ pub async fn test_grafana_connection_with_transport(
     }
 
     let ok = !results.is_empty() && results.iter().all(|r| r.ok);
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -250,7 +252,10 @@ pub async fn test_grafana_connection_with_transport(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(GrafanaConnectionTestReport { ok, results })
 }
 
@@ -258,8 +263,10 @@ pub async fn test_grafana_connection_with_transport(
 pub async fn test_grafana_connection(
     state: State<'_, AppState>,
     instance_id: Option<String>,
-) -> Result<GrafanaConnectionTestReport, String> {
-    test_grafana_connection_with_transport(&state, instance_id, None).await
+) -> Result<GrafanaConnectionTestReport, crate::ipc_error::IpcError> {
+    test_grafana_connection_with_transport(&state, instance_id, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn query_grafana_loki_with_transport(
@@ -272,7 +279,7 @@ pub async fn query_grafana_loki_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<LokiQueryResult, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let target = cfg.instance_id.clone();
@@ -289,7 +296,7 @@ pub async fn query_grafana_loki_with_transport(
         None => client.query_loki(&req).await,
     }
     .map_err(|e| redact_secrets(&e.to_string()));
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -302,7 +309,10 @@ pub async fn query_grafana_loki_with_transport(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     res
 }
 
@@ -314,7 +324,7 @@ pub async fn query_grafana_loki(
     datasource_uid: Option<String>,
     lookback_minutes: Option<u64>,
     limit: Option<usize>,
-) -> Result<LokiQueryResult, String> {
+) -> Result<LokiQueryResult, crate::ipc_error::IpcError> {
     query_grafana_loki_with_transport(
         &state,
         instance_id,
@@ -325,6 +335,7 @@ pub async fn query_grafana_loki(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -340,7 +351,7 @@ pub async fn query_grafana_promql_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<PromQueryResult, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let target = cfg.instance_id.clone();
@@ -359,7 +370,7 @@ pub async fn query_grafana_promql_with_transport(
         None => client.query_promql(&req).await,
     }
     .map_err(|e| redact_secrets(&e.to_string()));
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -372,7 +383,10 @@ pub async fn query_grafana_promql_with_transport(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     res
 }
 
@@ -387,7 +401,7 @@ pub async fn query_grafana_promql(
     lookback_minutes: Option<u64>,
     step_secs: Option<u64>,
     baseline_offset_secs: Option<u64>,
-) -> Result<PromQueryResult, String> {
+) -> Result<PromQueryResult, crate::ipc_error::IpcError> {
     query_grafana_promql_with_transport(
         &state,
         instance_id,
@@ -400,6 +414,7 @@ pub async fn query_grafana_promql(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn search_grafana_dashboards_with_transport(
@@ -411,7 +426,7 @@ pub async fn search_grafana_dashboards_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<Vec<GrafanaDashboardSummary>, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let target = cfg.instance_id.clone();
@@ -435,7 +450,7 @@ pub async fn search_grafana_dashboards_with_transport(
         }
     }
     .map_err(|e| redact_secrets(&e.to_string()));
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -445,7 +460,10 @@ pub async fn search_grafana_dashboards_with_transport(
             "Searched Grafana dashboards (read-only)",
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     res
 }
 
@@ -456,8 +474,10 @@ pub async fn search_grafana_dashboards(
     query: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
-) -> Result<Vec<GrafanaDashboardSummary>, String> {
-    search_grafana_dashboards_with_transport(&state, instance_id, query, tag, limit, None).await
+) -> Result<Vec<GrafanaDashboardSummary>, crate::ipc_error::IpcError> {
+    search_grafana_dashboards_with_transport(&state, instance_id, query, tag, limit, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn get_grafana_dashboard_with_transport(
@@ -467,7 +487,7 @@ pub async fn get_grafana_dashboard_with_transport(
     tx_opt: Option<&dyn HttpJsonTransport>,
 ) -> Result<GrafanaDashboardDetail, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let target = cfg.instance_id.clone();
@@ -477,7 +497,7 @@ pub async fn get_grafana_dashboard_with_transport(
         None => client.get_dashboard(&uid).await,
     }
     .map_err(|e| redact_secrets(&e.to_string()));
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -487,7 +507,10 @@ pub async fn get_grafana_dashboard_with_transport(
             &format!("Fetched Grafana dashboard UID '{}'", uid.trim()),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     res
 }
 
@@ -496,8 +519,10 @@ pub async fn get_grafana_dashboard(
     state: State<'_, AppState>,
     instance_id: Option<String>,
     uid: String,
-) -> Result<GrafanaDashboardDetail, String> {
-    get_grafana_dashboard_with_transport(&state, instance_id, uid, None).await
+) -> Result<GrafanaDashboardDetail, crate::ipc_error::IpcError> {
+    get_grafana_dashboard_with_transport(&state, instance_id, uid, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,7 +536,7 @@ pub fn build_grafana_deep_link_inner(
     to_ms: Option<i64>,
     vars: Option<HashMap<String, String>>,
 ) -> Result<String, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let cfg = resolve_target_grafana_config(&settings, &secrets, instance_id.as_deref())?;
     let base = cfg
@@ -561,7 +586,7 @@ pub async fn build_grafana_deep_link(
     from_ms: Option<i64>,
     to_ms: Option<i64>,
     vars: Option<HashMap<String, String>>,
-) -> Result<String, String> {
+) -> Result<String, crate::ipc_error::IpcError> {
     build_grafana_deep_link_inner(
         &state,
         instance_id,
@@ -572,4 +597,5 @@ pub async fn build_grafana_deep_link(
         to_ms,
         vars,
     )
+    .map_err(crate::ipc_error::IpcError::from)
 }

@@ -114,7 +114,7 @@ fn resolve_secret_source(
 
 pub fn list_webhook_targets_inner(state: &AppState) -> Result<Vec<WebhookTargetSummary>, String> {
     let _ = resolve_verified_identity(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !crate::commands::connectors::connector_not_disabled(&settings, "webhooks_enabled") {
         return Ok(Vec::new());
     }
@@ -205,12 +205,10 @@ pub async fn save_webhook_targets_inner(
         );
         (active_name, active_map, existing)
     };
-    let runtime_settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows.clone();
-    }
+    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
@@ -252,11 +250,14 @@ pub async fn save_webhook_targets_inner(
             .map_err(|e| format!("Validation error: {e}"))?;
         if (t.allow_private_network || t.allow_insecure_http) && !is_admin {
             let msg = "Permission denied: administrator role is required to enable allow_private_network or allow_insecure_http on webhook targets.".to_string();
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(&actor, "save_webhook_targets", &id_clean, "denied", &msg),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(msg);
         }
         let raw_url = t.url.trim();
@@ -323,7 +324,7 @@ pub async fn save_webhook_targets_inner(
                 .any(|t| is_prot(t) && !prev_targets.iter().any(|b| b == t))
         {
             let msg = "Permission denied: administrator role is required to modify or delete privileged or rule-referenced webhook targets.".to_string();
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -333,7 +334,10 @@ pub async fn save_webhook_targets_inner(
                     &msg,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(msg);
         }
     }
@@ -387,11 +391,14 @@ pub async fn save_webhook_targets_inner(
                     || protected_ids.contains(&id))
             {
                 let msg = "Permission denied: administrator role is required to modify secrets of privileged or rule-referenced webhook targets.".to_string();
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(&actor, "save_webhook_targets", &id, "denied", &msg),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 return Err(msg);
             }
             let mut apply_sec = |clear: bool, val: Option<&str>, key: String| {
@@ -517,7 +524,7 @@ pub async fn save_webhook_targets_inner(
     )
     .await?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -532,14 +539,17 @@ pub async fn save_webhook_targets_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     get_bootstrap_state_inner(state).await
 }
 
 pub fn list_notification_rules_inner(state: &AppState) -> Result<Vec<NotificationRule>, String> {
     let _ = resolve_verified_identity(state)?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !crate::commands::connectors::connector_not_disabled(&settings, "webhooks_enabled") {
         return Ok(Vec::new());
     }
@@ -583,9 +593,7 @@ pub async fn save_notification_rules_inner(
     };
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = current_db_rows.clone();
-    }
+    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
     let actor = require_admin(state, "save_notification_rules").await?;
     let raw = if rules.is_empty() {
         String::new()
@@ -605,7 +613,7 @@ pub async fn save_notification_rules_inner(
     if let Some(locked_val) = locked_policy.values.get("webhook_rules_json") {
         if locked_val.trim() != canonical.trim() {
             let msg = "Permission denied: setting `webhook_rules_json` is locked by administrator policy.".to_string();
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -615,7 +623,10 @@ pub async fn save_notification_rules_inner(
                     &msg,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(msg);
         }
     }
@@ -645,7 +656,7 @@ pub async fn save_notification_rules_inner(
     )
     .await?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -655,7 +666,10 @@ pub async fn save_notification_rules_inner(
             &format!("Saved {} notification routing rule(s)", validated.len()),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     Ok(validated)
 }

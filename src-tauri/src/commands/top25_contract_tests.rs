@@ -233,7 +233,11 @@ async fn closeout_top25_enforces_rbac_misp_github_confirmations_and_redaction() 
     };
 
     let okta = mk(AlertSource::Okta, "okta-evt-1");
-    state.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("system".into());
+        })
+        .unwrap();
     let denied = dispatch_top25_writeback(
         &state,
         &settings,
@@ -249,7 +253,11 @@ async fn closeout_top25_enforces_rbac_misp_github_confirmations_and_redaction() 
     .unwrap();
     assert!(!denied.0 && denied.1.contains("Permission denied"));
 
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.soc".into());
+        })
+        .unwrap();
     let unconf = dispatch_top25_writeback(
         &state,
         &settings,

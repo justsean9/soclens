@@ -23,13 +23,8 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::BootstrapState;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use tauri::State;
-
-fn global_cooldown_tracker() -> &'static Mutex<NotificationCooldownTracker> {
-    static TRACKER: OnceLock<Mutex<NotificationCooldownTracker>> = OnceLock::new();
-    TRACKER.get_or_init(|| Mutex::new(NotificationCooldownTracker::new()))
-}
 
 fn default_true() -> bool {
     true
@@ -130,7 +125,7 @@ pub struct XMattersRecipientsResult {
 }
 
 fn resolve_target_by_id(state: &AppState, target_id: &str) -> Result<WebhookTargetConfig, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !connector_not_disabled(&settings, "webhooks_enabled") {
         return Err("Outbound webhooks are disabled in Settings.".into());
     }
@@ -150,8 +145,8 @@ fn resolve_target_by_id(state: &AppState, target_id: &str) -> Result<WebhookTarg
 #[tauri::command]
 pub async fn list_webhook_targets(
     state: State<'_, AppState>,
-) -> Result<Vec<WebhookTargetSummary>, String> {
-    list_webhook_targets_inner(&state)
+) -> Result<Vec<WebhookTargetSummary>, crate::ipc_error::IpcError> {
+    list_webhook_targets_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -160,15 +155,17 @@ pub async fn save_webhook_targets(
     profile: String,
     targets: Vec<WebhookTargetInput>,
     target_secrets: Option<HashMap<String, WebhookTargetSecretInput>>,
-) -> Result<BootstrapState, String> {
-    save_webhook_targets_inner(&state, profile, targets, target_secrets, true).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    save_webhook_targets_inner(&state, profile, targets, target_secrets, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn list_notification_rules(
     state: State<'_, AppState>,
-) -> Result<Vec<NotificationRule>, String> {
-    list_notification_rules_inner(&state)
+) -> Result<Vec<NotificationRule>, crate::ipc_error::IpcError> {
+    list_notification_rules_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -176,8 +173,10 @@ pub async fn save_notification_rules(
     state: State<'_, AppState>,
     profile: String,
     rules: Vec<NotificationRule>,
-) -> Result<Vec<NotificationRule>, String> {
-    save_notification_rules_inner(&state, profile, rules, true).await
+) -> Result<Vec<NotificationRule>, crate::ipc_error::IpcError> {
+    save_notification_rules_inner(&state, profile, rules, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn test_webhook_target_with_transport(
@@ -190,21 +189,27 @@ pub async fn test_webhook_target_with_transport(
     let actor = resolve_verified_actor(state, "webhook_test_sent", &clean_target).await?;
     if confirmed != Some(true) {
         let msg = "Confirmation required: sending a live webhook test requires explicit analyst confirmation.".to_string();
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(&actor, "webhook_test_sent", &clean_target, "denied", &msg),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(msg);
     }
     let target = match resolve_target_by_id(state, &clean_target) {
         Ok(t) => t,
         Err(msg) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(&actor, "webhook_test_sent", &clean_target, "denied", &msg),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(msg);
         }
     };
@@ -219,7 +224,7 @@ pub async fn test_webhook_target_with_transport(
     };
     match res {
         Ok(report) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -229,16 +234,22 @@ pub async fn test_webhook_target_with_transport(
                     &format!("status={} signed={}", report.status_code, report.signed),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             Ok(report)
         }
         Err(err) => {
             let msg = redact_secrets(&err.to_string());
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(&actor, "webhook_test_sent", &target.id, "error", &msg),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             Err(msg)
         }
     }
@@ -249,8 +260,10 @@ pub async fn test_webhook_target(
     state: State<'_, AppState>,
     target_id: String,
     confirmed: Option<bool>,
-) -> Result<WebhookDeliveryResult, String> {
-    test_webhook_target_with_transport(&state, target_id, confirmed, None).await
+) -> Result<WebhookDeliveryResult, crate::ipc_error::IpcError> {
+    test_webhook_target_with_transport(&state, target_id, confirmed, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn send_webhook_notification_with_transport(
@@ -264,7 +277,7 @@ pub async fn send_webhook_notification_with_transport(
     let actor = resolve_verified_actor(state, "webhook_notification_sent", &clean_target).await?;
     if confirmed != Some(true) {
         let msg = "Confirmation required: outbound webhook notification dispatch requires explicit analyst confirmation.".to_string();
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -274,12 +287,15 @@ pub async fn send_webhook_notification_with_transport(
                 &msg,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(msg);
     }
     if context.title.trim().is_empty() && context.summary.trim().is_empty() {
         let msg = "Validation error: notification title or summary cannot be empty.".to_string();
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -289,14 +305,17 @@ pub async fn send_webhook_notification_with_transport(
                 &msg,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(msg);
     }
     context.analyst = actor.clone();
     let target = match resolve_target_by_id(state, &clean_target) {
         Ok(t) => t,
         Err(msg) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -306,7 +325,10 @@ pub async fn send_webhook_notification_with_transport(
                     &msg,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(msg);
         }
     };
@@ -321,7 +343,7 @@ pub async fn send_webhook_notification_with_transport(
     };
     match res {
         Ok(report) => {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -334,12 +356,15 @@ pub async fn send_webhook_notification_with_transport(
                     ),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             Ok(report)
         }
         Err(err) => {
             let msg = redact_secrets(&err.to_string());
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -349,7 +374,10 @@ pub async fn send_webhook_notification_with_transport(
                     &msg,
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             Err(msg)
         }
     }
@@ -361,8 +389,10 @@ pub async fn send_webhook_notification(
     target_id: String,
     context: NotificationContext,
     confirmed: Option<bool>,
-) -> Result<WebhookDeliveryResult, String> {
-    send_webhook_notification_with_transport(&state, target_id, context, confirmed, None).await
+) -> Result<WebhookDeliveryResult, crate::ipc_error::IpcError> {
+    send_webhook_notification_with_transport(&state, target_id, context, confirmed, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn evaluate_notification_rules_with_transport(
@@ -381,7 +411,7 @@ pub async fn evaluate_notification_rules_with_transport(
     let actor = resolve_verified_actor(state, "notification_rule_evaluated", &event_target).await?;
     if confirmed != Some(true) {
         let msg = "Confirmation required: evaluating and dispatching notification rules requires explicit analyst confirmation.".to_string();
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -391,13 +421,16 @@ pub async fn evaluate_notification_rules_with_transport(
                 &msg,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(msg);
     }
     context.analyst = actor.clone();
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     if !connector_not_disabled(&settings, "webhooks_enabled") {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -407,7 +440,10 @@ pub async fn evaluate_notification_rules_with_transport(
                 "Outbound webhooks are disabled in Settings.",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Ok(RuleEvaluationReport::default());
     }
     let kill_switch_active = state.kill_switch.is_engaged();
@@ -424,7 +460,7 @@ pub async fn evaluate_notification_rules_with_transport(
             Err(err) => {
                 let msg =
                     redact_secrets(&format!("Invalid webhook_rules_json configuration: {err}"));
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -434,7 +470,10 @@ pub async fn evaluate_notification_rules_with_transport(
                         &msg,
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 return Err(format!("Validation error: {msg}"));
             }
         }
@@ -444,7 +483,7 @@ pub async fn evaluate_notification_rules_with_transport(
         guard.evaluate_at(&rules, &context, kill_switch_active, Utc::now())
     };
     if decisions.is_empty() {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -454,7 +493,10 @@ pub async fn evaluate_notification_rules_with_transport(
                 "Evaluated notification rules: 0 rules matched",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
     }
 
     let secrets = state.effective_secrets_snapshot()?;
@@ -465,9 +507,10 @@ pub async fn evaluate_notification_rules_with_transport(
         WebhookDispatcher::new()
     };
     let mut deliveries = Vec::new();
+    let mut dispatch_jobs: Vec<(String, WebhookTargetConfig)> = Vec::new();
     for dec in &decisions {
         if let Some(ref reason) = dec.suppressed_reason {
-            let _ = audit_repo::append_audit_log(
+            if let Err(e) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -477,12 +520,15 @@ pub async fn evaluate_notification_rules_with_transport(
                     &format!("reason={reason} event_key={}", context.event_key),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Failed to append notification_rule_suppressed audit: {e}");
+            }
             continue;
         }
         for tid in &dec.target_ids {
             let Some(target) = targets.iter().find(|t| t.id.eq_ignore_ascii_case(tid)) else {
-                let _ = audit_repo::append_audit_log(
+                if let Err(e) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -495,49 +541,92 @@ pub async fn evaluate_notification_rules_with_transport(
                         ),
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Failed to append notification_rule_dispatched audit: {e}");
+                }
                 continue;
             };
-            let res = match tx_override {
-                Some(tx) => dispatcher.send_with(tx, target, &context).await,
-                None => dispatcher.send(target, &context).await,
-            };
-            match res {
-                Ok(rep) => {
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &actor,
-                            "notification_rule_dispatched",
-                            &format!("{}:{}", dec.rule_id, target.id),
-                            "ok",
-                            &format!("event_key={} status={}", context.event_key, rep.status_code),
-                        ),
-                    )
-                    .await;
-                    deliveries.push(rep);
+            dispatch_jobs.push((dec.rule_id.clone(), target.clone()));
+        }
+    }
+
+    let dispatch_results: Vec<(
+        String,
+        WebhookTargetConfig,
+        Result<WebhookDeliveryResult, soclens_connectors::ConnectorError>,
+    )> = if let Some(tx) = tx_override {
+        let mut out = Vec::with_capacity(dispatch_jobs.len());
+        for (rule_id, target) in dispatch_jobs {
+            let res = dispatcher.send_with(tx, &target, &context).await;
+            out.push((rule_id, target, res));
+        }
+        out
+    } else {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, (rule_id, target)) in dispatch_jobs.into_iter().enumerate() {
+            let d = dispatcher.clone();
+            let ctx = context.clone();
+            set.spawn(async move {
+                let res = d.send(&target, &ctx).await;
+                (idx, rule_id, target, res)
+            });
+        }
+        let mut collected = Vec::with_capacity(set.len());
+        while let Some(joined) = set.join_next().await {
+            if let Ok(item) = joined {
+                collected.push(item);
+            }
+        }
+        collected.sort_by_key(|(idx, _, _, _)| *idx);
+        collected
+            .into_iter()
+            .map(|(_, rule_id, target, res)| (rule_id, target, res))
+            .collect()
+    };
+
+    for (rule_id, target, res) in dispatch_results {
+        match res {
+            Ok(rep) => {
+                if let Err(e) = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "notification_rule_dispatched",
+                        &format!("{}:{}", rule_id, target.id),
+                        "ok",
+                        &format!("event_key={} status={}", context.event_key, rep.status_code),
+                    ),
+                )
+                .await
+                {
+                    eprintln!("[soclens] Failed to append notification_rule_dispatched audit: {e}");
                 }
-                Err(err) => {
-                    let msg = redact_secrets(&err.to_string());
-                    let _ = audit_repo::append_audit_log(
-                        &state.storage.pool,
-                        &redacted_audit_log(
-                            &actor,
-                            "notification_rule_dispatched",
-                            &format!("{}:{}", dec.rule_id, target.id),
-                            "error",
-                            &msg,
-                        ),
-                    )
-                    .await;
-                    deliveries.push(WebhookDeliveryResult {
-                        ok: false,
-                        target_id: target.id.clone(),
-                        target_name: target.name.clone(),
-                        detail: msg,
-                        ..WebhookDeliveryResult::default()
-                    });
+                deliveries.push(rep);
+            }
+            Err(err) => {
+                let msg = redact_secrets(&err.to_string());
+                if let Err(e) = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "notification_rule_dispatched",
+                        &format!("{}:{}", rule_id, target.id),
+                        "error",
+                        &msg,
+                    ),
+                )
+                .await
+                {
+                    eprintln!("[soclens] Failed to append notification_rule_dispatched audit: {e}");
                 }
+                deliveries.push(WebhookDeliveryResult {
+                    ok: false,
+                    target_id: target.id.clone(),
+                    target_name: target.name.clone(),
+                    detail: msg,
+                    ..WebhookDeliveryResult::default()
+                });
             }
         }
     }
@@ -554,15 +643,16 @@ pub async fn evaluate_notification_rules(
     state: State<'_, AppState>,
     context: NotificationContext,
     confirmed: Option<bool>,
-) -> Result<RuleEvaluationReport, String> {
+) -> Result<RuleEvaluationReport, crate::ipc_error::IpcError> {
     evaluate_notification_rules_with_transport(
         &state,
         context,
         confirmed,
-        global_cooldown_tracker(),
+        &state.webhook_cooldowns,
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn list_xmatters_recipients_with_transport(
@@ -577,13 +667,13 @@ pub async fn list_xmatters_recipients_with_transport(
         q.trim()
     };
     let actor = resolve_verified_actor(state, "xmatters_recipients_listed", target_query).await?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_xmatters_connector(&settings, &secrets);
     if !conn.config.has_credentials() || !connector_not_disabled(&settings, "xmatters_enabled") {
         let msg =
             "xMatters REST credentials are not configured or connector is disabled.".to_string();
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -593,21 +683,30 @@ pub async fn list_xmatters_recipients_with_transport(
                 &msg,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Ok(XMattersRecipientsResult {
             ok: false,
             recipients: Vec::new(),
             message: msg,
         });
     }
-    let groups_res = match tx_override {
-        Some(tx) => conn.search_groups_with(tx, &q, 20).await,
-        None => conn.search_groups(&q, 20).await,
-    };
-    let people_res = match tx_override {
-        Some(tx) => conn.search_people_with(tx, &q, 20).await,
-        None => conn.search_people(&q, 20).await,
-    };
+    let (groups_res, people_res) = tokio::join!(
+        async {
+            match tx_override {
+                Some(tx) => conn.search_groups_with(tx, &q, 20).await,
+                None => conn.search_groups(&q, 20).await,
+            }
+        },
+        async {
+            match tx_override {
+                Some(tx) => conn.search_people_with(tx, &q, 20).await,
+                None => conn.search_people(&q, 20).await,
+            }
+        }
+    );
     let groups_err = groups_res
         .as_ref()
         .err()
@@ -622,7 +721,7 @@ pub async fn list_xmatters_recipients_with_transport(
             groups_err.as_deref().unwrap_or(""),
             people_err.as_deref().unwrap_or("")
         );
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -632,7 +731,10 @@ pub async fn list_xmatters_recipients_with_transport(
                 &detail,
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Ok(XMattersRecipientsResult {
             ok: false,
             recipients: Vec::new(),
@@ -667,7 +769,7 @@ pub async fn list_xmatters_recipients_with_transport(
         "ok"
     };
     let msg = format!("Loaded {} xMatters recipient(s).", recipients.len());
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -677,7 +779,10 @@ pub async fn list_xmatters_recipients_with_transport(
             &msg,
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(XMattersRecipientsResult {
         ok: true,
         message: msg,
@@ -689,6 +794,8 @@ pub async fn list_xmatters_recipients_with_transport(
 pub async fn list_xmatters_recipients(
     state: State<'_, AppState>,
     query: Option<String>,
-) -> Result<XMattersRecipientsResult, String> {
-    list_xmatters_recipients_with_transport(&state, query, None).await
+) -> Result<XMattersRecipientsResult, crate::ipc_error::IpcError> {
+    list_xmatters_recipients_with_transport(&state, query, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

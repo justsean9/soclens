@@ -264,20 +264,22 @@ async fn tauri_command_inner_handlers_end_to_end() {
     assert!(!assigned.assignee.is_empty());
     assert!(!assigned.unread);
 
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.llm_provider = "gemini".into();
-        s.splunk_base_url = "https://splunk.example.org:8089".into();
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "gemini_api_key".into(),
-            zeroize::Zeroizing::new("demo-gemini-key".into()),
-        );
-        sec.insert(
-            "splunk_token".into(),
-            zeroize::Zeroizing::new("demo-splunk-tok".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.llm_provider = "gemini".into();
+            s.splunk_base_url = "https://splunk.example.org:8089".into();
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "gemini_api_key".into(),
+                zeroize::Zeroizing::new("demo-gemini-key".into()),
+            );
+            sec.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("demo-splunk-tok".into()),
+            );
+        })
+        .unwrap();
     let health = test_connector_health_inner(&state).await.unwrap();
     assert_eq!(health.len(), 6);
     let ids: Vec<&str> = health
@@ -405,13 +407,15 @@ async fn query_relevant_learnings_global_scope_and_title_redaction() {
 async fn real_command_handlers_structured_settings_db_fallback_and_send_chat() {
     let dir = TestDir::new("real_cmds");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "vault_only_secret".into(),
-            zeroize::Zeroizing::new("preserved-vault-secret".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "vault_only_secret".into(),
+                zeroize::Zeroizing::new("preserved-vault-secret".into()),
+            );
+        })
+        .unwrap();
 
     let err = save_structured_settings_inner(
         &state,
@@ -450,9 +454,9 @@ async fn real_command_handlers_structured_settings_db_fallback_and_send_chat() {
     assert_eq!(boot.settings.llm_provider, "gemini");
     assert_eq!(
         state
-            .secrets
-            .lock()
+            .snapshot()
             .unwrap()
+            .secrets
             .get("vault_only_secret")
             .map(|s| s.as_str()),
         Some("preserved-vault-secret")
@@ -514,17 +518,19 @@ async fn save_structured_settings_ignores_untouched_empty_draft_secrets_and_clea
     let dir = TestDir::new("draft_secrets");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
 
-    {
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "splunk_token".into(),
-            zeroize::Zeroizing::new("pam-splunk-tok".into()),
-        );
-        sec.insert(
-            "gemini_api_key".into(),
-            zeroize::Zeroizing::new("vault-gemini-tok".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("pam-splunk-tok".into()),
+            );
+            sec.insert(
+                "gemini_api_key".into(),
+                zeroize::Zeroizing::new("vault-gemini-tok".into()),
+            );
+        })
+        .unwrap();
 
     save_structured_settings_inner(
         &state,
@@ -540,7 +546,8 @@ async fn save_structured_settings_ignores_untouched_empty_draft_secrets_and_clea
     .await
     .unwrap();
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         assert_eq!(
             sec.get("splunk_token").map(|s| s.as_str()),
             Some("pam-splunk-tok")
@@ -570,7 +577,8 @@ async fn save_structured_settings_ignores_untouched_empty_draft_secrets_and_clea
     .await
     .unwrap();
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         assert!(!sec.contains_key("splunk_token"));
         assert!(!sec.contains_key("gemini_api_key"));
     }

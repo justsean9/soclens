@@ -34,7 +34,7 @@ pub async fn update_channel_sharing_inner(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -47,7 +47,10 @@ pub async fn update_channel_sharing_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("channels_updated", "channel", &channel_id, "default");
@@ -60,8 +63,10 @@ pub async fn update_channel_sharing(
     channel_id: String,
     share_scope: ShareScope,
     shared_with: Vec<String>,
-) -> Result<Channel, String> {
-    update_channel_sharing_inner(&state, channel_id, share_scope, shared_with).await
+) -> Result<Channel, crate::ipc_error::IpcError> {
+    update_channel_sharing_inner(&state, channel_id, share_scope, shared_with)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn list_known_analysts_inner(state: &AppState) -> Result<Vec<String>, String> {
@@ -72,8 +77,12 @@ pub async fn list_known_analysts_inner(state: &AppState) -> Result<Vec<String>, 
 }
 
 #[tauri::command]
-pub async fn list_known_analysts(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    list_known_analysts_inner(&state).await
+pub async fn list_known_analysts(
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, crate::ipc_error::IpcError> {
+    list_known_analysts_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn list_chat_groups_inner(state: &AppState) -> Result<Vec<ChatGroup>, String> {
@@ -84,8 +93,12 @@ pub async fn list_chat_groups_inner(state: &AppState) -> Result<Vec<ChatGroup>, 
 }
 
 #[tauri::command]
-pub async fn list_chat_groups(state: State<'_, AppState>) -> Result<Vec<ChatGroup>, String> {
-    list_chat_groups_inner(&state).await
+pub async fn list_chat_groups(
+    state: State<'_, AppState>,
+) -> Result<Vec<ChatGroup>, crate::ipc_error::IpcError> {
+    list_chat_groups_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn create_chat_group_inner(
@@ -123,8 +136,10 @@ pub async fn create_chat_group(
     name: String,
     color: Option<String>,
     is_shared: Option<bool>,
-) -> Result<ChatGroup, String> {
-    create_chat_group_inner(&state, name, color, is_shared).await
+) -> Result<ChatGroup, crate::ipc_error::IpcError> {
+    create_chat_group_inner(&state, name, color, is_shared)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn update_chat_group_inner(
@@ -173,8 +188,10 @@ pub async fn update_chat_group(
     color: Option<String>,
     is_collapsed: Option<bool>,
     sort_order: Option<i32>,
-) -> Result<ChatGroup, String> {
-    update_chat_group_inner(&state, group_id, name, color, is_collapsed, sort_order).await
+) -> Result<ChatGroup, crate::ipc_error::IpcError> {
+    update_chat_group_inner(&state, group_id, name, color, is_collapsed, sort_order)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Result<(), String> {
@@ -183,7 +200,7 @@ pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Resu
     groups_repo::delete_chat_group_as(&state.storage.pool, &group_id, &actor, is_admin)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -193,7 +210,10 @@ pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Resu
             &format!("Deleted chat group `{group_id}` (admin={is_admin})"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("group_updated", "group", &group_id, "default");
@@ -204,8 +224,13 @@ pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Resu
 }
 
 #[tauri::command]
-pub async fn delete_chat_group(state: State<'_, AppState>, group_id: String) -> Result<(), String> {
-    delete_chat_group_inner(&state, group_id).await
+pub async fn delete_chat_group(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<(), crate::ipc_error::IpcError> {
+    delete_chat_group_inner(&state, group_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn assign_channel_group_inner(
@@ -229,8 +254,10 @@ pub async fn assign_channel_group(
     state: State<'_, AppState>,
     channel_id: String,
     group_id: Option<String>,
-) -> Result<Channel, String> {
-    assign_channel_group_inner(&state, channel_id, group_id).await
+) -> Result<Channel, crate::ipc_error::IpcError> {
+    assign_channel_group_inner(&state, channel_id, group_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn rename_channel_inner(
@@ -244,7 +271,7 @@ pub async fn rename_channel_inner(
         channels_repo::rename_channel_as(&state.storage.pool, &channel_id, &actor, is_admin, &name)
             .await
             .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -254,7 +281,10 @@ pub async fn rename_channel_inner(
             &format!("Renamed channel `{channel_id}` (admin={is_admin})"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("channel_updated", "channel", &channel_id, "default");
@@ -266,8 +296,10 @@ pub async fn rename_channel(
     state: State<'_, AppState>,
     channel_id: String,
     name: String,
-) -> Result<Channel, String> {
-    rename_channel_inner(&state, channel_id, name).await
+) -> Result<Channel, crate::ipc_error::IpcError> {
+    rename_channel_inner(&state, channel_id, name)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn rename_alert_thread_inner(
@@ -289,7 +321,7 @@ pub async fn rename_alert_thread_inner(
         is_admin || (!owner.is_empty() && owner.eq_ignore_ascii_case(actor.trim()))
     };
     if !authorized {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -299,7 +331,10 @@ pub async fn rename_alert_thread_inner(
                 "Unauthorized attempt to rename alert triage thread",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(
             "Permission denied: only the thread creator or an administrator may rename this triage thread."
                 .into(),
@@ -319,8 +354,10 @@ pub async fn rename_alert_thread(
     state: State<'_, AppState>,
     thread_id: String,
     title: String,
-) -> Result<AlertTriageThread, String> {
-    rename_alert_thread_inner(&state, thread_id, title).await
+) -> Result<AlertTriageThread, crate::ipc_error::IpcError> {
+    rename_alert_thread_inner(&state, thread_id, title)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn auto_name_chat_inner(
@@ -445,8 +482,10 @@ pub async fn auto_name_chat(
     scope_id: String,
     sub_id: String,
     force: Option<bool>,
-) -> Result<String, String> {
-    auto_name_chat_inner(&state, scope_type, scope_id, sub_id, force).await
+) -> Result<String, crate::ipc_error::IpcError> {
+    auto_name_chat_inner(&state, scope_type, scope_id, sub_id, force)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub fn list_available_tools_for_state(
@@ -479,9 +518,9 @@ pub fn list_available_tools_inner(
     state: &AppState,
     include_policy_disabled: bool,
 ) -> Result<Vec<ToolDefinition>, String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
-    let policy = state.policy.lock().map_err(|e| e.to_string())?.clone();
+    let policy = state.snapshot()?.policy.clone();
     Ok(list_available_tools_for_state(
         &settings,
         &secrets,
@@ -494,8 +533,9 @@ pub fn list_available_tools_inner(
 pub async fn list_available_tools(
     state: State<'_, AppState>,
     include_policy_disabled: Option<bool>,
-) -> Result<Vec<ToolDefinition>, String> {
+) -> Result<Vec<ToolDefinition>, crate::ipc_error::IpcError> {
     list_available_tools_inner(&state, include_policy_disabled.unwrap_or(false))
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn get_chat_tool_config_inner(
@@ -517,8 +557,10 @@ pub async fn get_chat_tool_config(
     scope_type: String,
     scope_id: String,
     sub_id: String,
-) -> Result<ChatToolConfig, String> {
-    get_chat_tool_config_inner(&state, scope_type, scope_id, sub_id).await
+) -> Result<ChatToolConfig, crate::ipc_error::IpcError> {
+    get_chat_tool_config_inner(&state, scope_type, scope_id, sub_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn set_chat_tool_config_inner(
@@ -543,7 +585,7 @@ pub async fn set_chat_tool_config_inner(
     state
         .storage
         .emit_sync("tool_config_updated", &scope_type, &scope_id, &sub_id);
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -557,7 +599,10 @@ pub async fn set_chat_tool_config_inner(
             &serde_json::to_string(&saved).unwrap_or_default(),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(saved)
 }
 
@@ -568,8 +613,10 @@ pub async fn set_chat_tool_config(
     scope_id: String,
     sub_id: String,
     config: ChatToolConfig,
-) -> Result<ChatToolConfig, String> {
-    set_chat_tool_config_inner(&state, scope_type, scope_id, sub_id, config).await
+) -> Result<ChatToolConfig, crate::ipc_error::IpcError> {
+    set_chat_tool_config_inner(&state, scope_type, scope_id, sub_id, config)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_channel_inner(state: &AppState, channel_id: String) -> Result<(), String> {
@@ -586,7 +633,7 @@ pub async fn delete_channel_inner(state: &AppState, channel_id: String) -> Resul
     state
         .storage
         .emit_sync("channels_updated", "channel", &channel_id, "default");
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -596,13 +643,21 @@ pub async fn delete_channel_inner(state: &AppState, channel_id: String) -> Resul
             &format!("Deleted channel {channel_id} (admin={is_admin})"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn delete_channel(state: State<'_, AppState>, channel_id: String) -> Result<(), String> {
-    delete_channel_inner(&state, channel_id).await
+pub async fn delete_channel(
+    state: State<'_, AppState>,
+    channel_id: String,
+) -> Result<(), crate::ipc_error::IpcError> {
+    delete_channel_inner(&state, channel_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn clear_channel_messages_inner(
@@ -614,7 +669,7 @@ pub async fn clear_channel_messages_inner(
     channels_repo::clear_channel_messages_as(&state.storage.pool, &channel_id, &actor, is_admin)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -624,7 +679,10 @@ pub async fn clear_channel_messages_inner(
             &format!("Cleared messages in channel `{channel_id}` (admin={is_admin})"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("chat_message_created", "channel", &channel_id, "default");
@@ -635,8 +693,10 @@ pub async fn clear_channel_messages_inner(
 pub async fn clear_channel_messages(
     state: State<'_, AppState>,
     channel_id: String,
-) -> Result<(), String> {
-    clear_channel_messages_inner(&state, channel_id).await
+) -> Result<(), crate::ipc_error::IpcError> {
+    clear_channel_messages_inner(&state, channel_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn duplicate_channel_inner(
@@ -657,8 +717,10 @@ pub async fn duplicate_channel_inner(
 pub async fn duplicate_channel(
     state: State<'_, AppState>,
     channel_id: String,
-) -> Result<Channel, String> {
-    duplicate_channel_inner(&state, channel_id).await
+) -> Result<Channel, crate::ipc_error::IpcError> {
+    duplicate_channel_inner(&state, channel_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn set_channel_pinned_inner(
@@ -682,8 +744,10 @@ pub async fn set_channel_pinned(
     state: State<'_, AppState>,
     channel_id: String,
     pinned: bool,
-) -> Result<Channel, String> {
-    set_channel_pinned_inner(&state, channel_id, pinned).await
+) -> Result<Channel, crate::ipc_error::IpcError> {
+    set_channel_pinned_inner(&state, channel_id, pinned)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> Result<(), String> {
@@ -701,7 +765,7 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
         is_admin || (!owner.is_empty() && owner.eq_ignore_ascii_case(actor.trim()))
     };
     if !authorized {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -711,7 +775,10 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
                 "Unauthorized attempt to delete alert triage thread",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(
             "Permission denied: only the thread creator or an administrator may delete this triage thread."
                 .into(),
@@ -728,7 +795,7 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
     let deleted = queue_repo::delete_triage_thread(&state.storage.pool, &thread_id)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -741,7 +808,10 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("thread_updated", "queue", &deleted.alert_id, &deleted.id);
@@ -752,8 +822,10 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
 pub async fn delete_alert_thread(
     state: State<'_, AppState>,
     thread_id: String,
-) -> Result<(), String> {
-    delete_alert_thread_inner(&state, thread_id).await
+) -> Result<(), crate::ipc_error::IpcError> {
+    delete_alert_thread_inner(&state, thread_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub fn list_chat_skills_inner() -> Vec<ChatSkillDefinition> {
@@ -761,7 +833,7 @@ pub fn list_chat_skills_inner() -> Vec<ChatSkillDefinition> {
 }
 
 #[tauri::command]
-pub async fn list_chat_skills() -> Result<Vec<ChatSkillDefinition>, String> {
+pub async fn list_chat_skills() -> Result<Vec<ChatSkillDefinition>, crate::ipc_error::IpcError> {
     Ok(list_chat_skills_inner())
 }
 
@@ -784,6 +856,8 @@ pub async fn mark_channel_read_inner(
 pub async fn mark_channel_read(
     state: State<'_, AppState>,
     channel_id: String,
-) -> Result<Channel, String> {
-    mark_channel_read_inner(&state, channel_id).await
+) -> Result<Channel, crate::ipc_error::IpcError> {
+    mark_channel_read_inner(&state, channel_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

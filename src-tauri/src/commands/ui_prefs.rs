@@ -143,7 +143,7 @@ pub async fn save_ui_prefs(
     follow_os_appearance: Option<bool>,
     preferred_dark_theme: Option<String>,
     preferred_light_theme: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), crate::ipc_error::IpcError> {
     save_ui_prefs_with_theme_sync_inner(
         &state,
         theme_id,
@@ -155,6 +155,7 @@ pub async fn save_ui_prefs(
         preferred_light_theme,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn save_queue_ui_prefs_inner(
@@ -199,8 +200,10 @@ pub async fn save_queue_ui_prefs_inner(
 pub async fn save_queue_ui_prefs(
     state: State<'_, AppState>,
     prefs: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    save_queue_ui_prefs_inner(&state, prefs).await
+) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    save_queue_ui_prefs_inner(&state, prefs)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 /// Merge and persist non-sensitive workspace UI layout & navigation state under `ui_prefs.workspace_ui_state`.
@@ -262,8 +265,10 @@ pub async fn save_workspace_ui_state_inner(
 pub async fn save_workspace_ui_state(
     state: State<'_, AppState>,
     ui_state: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    save_workspace_ui_state_inner(&state, ui_state).await
+) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    save_workspace_ui_state_inner(&state, ui_state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, String> {
@@ -298,6 +303,10 @@ pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, S
 }
 
 #[tauri::command]
-pub async fn get_ui_prefs(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    get_ui_prefs_inner(&state).await
+pub async fn get_ui_prefs(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    get_ui_prefs_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

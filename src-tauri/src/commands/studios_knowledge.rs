@@ -25,14 +25,14 @@ pub async fn list_knowledge(
     state: State<'_, AppState>,
     tenant_id: Option<String>,
     status_filter: Option<String>,
-) -> Result<Vec<SocLearningEntry>, String> {
+) -> Result<Vec<SocLearningEntry>, crate::ipc_error::IpcError> {
     knowledge_repo::query_relevant_learnings(
         &state.storage.pool,
         tenant_id.as_deref(),
         status_filter.as_deref(),
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
 
 pub async fn review_knowledge_item_inner(
@@ -55,8 +55,8 @@ pub async fn review_knowledge_item_inner(
     knowledge_repo::update_learning_status(&state.storage.pool, clean_id, &clean_status)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
-    let _ = audit_repo::append_audit_log(
+    state.schedule_entity_map_rebuild();
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -66,7 +66,10 @@ pub async fn review_knowledge_item_inner(
             &format!("Updated knowledge item `{clean_id}` status to `{clean_status}`"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", clean_id, "default");
@@ -78,16 +81,20 @@ pub async fn review_knowledge_item(
     state: State<'_, AppState>,
     id: String,
     status: String,
-) -> Result<(), String> {
-    review_knowledge_item_inner(&state, id, status).await
+) -> Result<(), crate::ipc_error::IpcError> {
+    review_knowledge_item_inner(&state, id, status)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
-pub async fn list_audit_logs(state: State<'_, AppState>) -> Result<Vec<ForensicAuditLog>, String> {
+pub async fn list_audit_logs(
+    state: State<'_, AppState>,
+) -> Result<Vec<ForensicAuditLog>, crate::ipc_error::IpcError> {
     let _actor = require_admin(&state, "list_audit_logs").await?;
     audit_repo::list_audit_logs(&state.storage.pool, 200)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
 
 pub async fn list_personas_inner(state: &AppState) -> Result<Vec<Persona>, String> {
@@ -97,8 +104,12 @@ pub async fn list_personas_inner(state: &AppState) -> Result<Vec<Persona>, Strin
 }
 
 #[tauri::command]
-pub async fn list_personas(state: State<'_, AppState>) -> Result<Vec<Persona>, String> {
-    list_personas_inner(&state).await
+pub async fn list_personas(
+    state: State<'_, AppState>,
+) -> Result<Vec<Persona>, crate::ipc_error::IpcError> {
+    list_personas_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn upsert_persona_inner(
@@ -118,7 +129,7 @@ pub async fn upsert_persona_inner(
     channels_repo::upsert_persona(&state.storage.pool, &persona)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -132,7 +143,13 @@ pub async fn upsert_persona_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    state
+        .storage
+        .emit_sync("personas_updated", "persona", &persona.id, "default");
     Ok(persona)
 }
 
@@ -140,8 +157,10 @@ pub async fn upsert_persona_inner(
 pub async fn upsert_persona(
     state: State<'_, AppState>,
     persona: Persona,
-) -> Result<Persona, String> {
-    upsert_persona_inner(&state, persona).await
+) -> Result<Persona, crate::ipc_error::IpcError> {
+    upsert_persona_inner(&state, persona)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -167,7 +186,7 @@ pub async fn add_knowledge_entry_inner(
         || contains_prompt_injection(&clean_title)
         || contains_prompt_injection(&clean_lesson)
     {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -177,7 +196,10 @@ pub async fn add_knowledge_entry_inner(
                 "Blocked prompt-injection pattern in manual knowledge entry",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(
             "Security policy blocked knowledge entry: prompt-injection pattern detected.".into(),
         );
@@ -268,7 +290,7 @@ pub async fn add_knowledge_entry_inner(
     if entry.status.eq_ignore_ascii_case("approved") {
         let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &entry).await;
     }
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -278,7 +300,13 @@ pub async fn add_knowledge_entry_inner(
             &format!("Added knowledge entry for tenant `{}`", entry.tenant_id),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    state
+        .storage
+        .emit_sync("knowledge_updated", "knowledge", &entry.id, "default");
     Ok(entry)
 }
 
@@ -293,7 +321,7 @@ pub async fn add_knowledge_entry(
     lesson: String,
     tags: Vec<String>,
     status: Option<String>,
-) -> Result<SocLearningEntry, String> {
+) -> Result<SocLearningEntry, crate::ipc_error::IpcError> {
     add_knowledge_entry_inner(
         &state,
         tenant_id,
@@ -305,6 +333,7 @@ pub async fn add_knowledge_entry(
         status,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn update_knowledge_entry_inner(
@@ -336,7 +365,7 @@ pub async fn update_knowledge_entry_inner(
         || contains_prompt_injection(&clean_title)
         || contains_prompt_injection(&clean_lesson)
     {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
@@ -346,7 +375,10 @@ pub async fn update_knowledge_entry_inner(
                 "Blocked prompt-injection pattern in knowledge entry edit",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err(
             "Security policy blocked knowledge update: prompt-injection pattern detected.".into(),
         );
@@ -413,9 +445,9 @@ pub async fn update_knowledge_entry_inner(
     if updated.status.eq_ignore_ascii_case("approved") {
         let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &updated).await;
     } else if existing.status.eq_ignore_ascii_case("approved") {
-        let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
+        state.schedule_entity_map_rebuild();
     }
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -428,7 +460,10 @@ pub async fn update_knowledge_entry_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", &updated.id, "default");
@@ -443,8 +478,10 @@ pub async fn update_knowledge_entry(
     title: String,
     lesson: String,
     tags: Vec<String>,
-) -> Result<SocLearningEntry, String> {
-    update_knowledge_entry_inner(&state, id, category, title, lesson, tags).await
+) -> Result<SocLearningEntry, crate::ipc_error::IpcError> {
+    update_knowledge_entry_inner(&state, id, category, title, lesson, tags)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn commit_learning_proposals_inner(
@@ -481,7 +518,7 @@ pub async fn commit_learning_proposals_inner(
             || contains_prompt_injection(&item.lesson)
             || contains_prompt_injection(&item.rationale)
         {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
@@ -491,7 +528,10 @@ pub async fn commit_learning_proposals_inner(
                     "Blocked prompt-injection pattern in learning proposal commit",
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(
                 "Security policy blocked learning proposal: prompt-injection pattern detected."
                     .into(),
@@ -592,7 +632,7 @@ pub async fn commit_learning_proposals_inner(
         .await
         .map_err(|e| e.to_string())?;
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -602,7 +642,10 @@ pub async fn commit_learning_proposals_inner(
             &format!("Committed {} SOC learning(s)", saved_entries.len()),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     state
         .storage
@@ -623,8 +666,10 @@ pub async fn commit_learning_proposals(
     message_id: String,
     items: Vec<ProposedLearningItem>,
     target_status: Option<String>,
-) -> Result<CommitLearningProposalsResult, String> {
-    commit_learning_proposals_inner(&state, message_id, items, target_status).await
+) -> Result<CommitLearningProposalsResult, crate::ipc_error::IpcError> {
+    commit_learning_proposals_inner(&state, message_id, items, target_status)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn dismiss_learning_proposal_inner(
@@ -655,6 +700,8 @@ pub async fn dismiss_learning_proposal_inner(
 pub async fn dismiss_learning_proposal(
     state: State<'_, AppState>,
     message_id: String,
-) -> Result<LearningProposalCard, String> {
-    dismiss_learning_proposal_inner(&state, message_id).await
+) -> Result<LearningProposalCard, crate::ipc_error::IpcError> {
+    dismiss_learning_proposal_inner(&state, message_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

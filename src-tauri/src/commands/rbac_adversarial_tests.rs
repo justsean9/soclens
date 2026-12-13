@@ -56,10 +56,10 @@ fn base_save_payload(
     secrets: Option<HashMap<String, String>>,
 ) -> SaveSettingsPayload {
     SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets,
         vault_passphrase: None,
     }
@@ -281,7 +281,8 @@ async fn low1_alias_scrub_on_save_settings_replaces_old_alias() {
     .await
     .unwrap();
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         assert_eq!(sec.get("s1_token").map(|s| s.as_str()), Some("v1-s1"));
         assert_eq!(
             sec.get("rf_llm_api_key").map(|s| s.as_str()),
@@ -304,7 +305,8 @@ async fn low1_alias_scrub_on_save_settings_replaces_old_alias() {
     .await
     .unwrap();
     {
-        let sec = state.secrets.lock().unwrap();
+        let _snap_sec = state.snapshot().unwrap();
+        let sec = &_snap_sec.secrets;
         assert_eq!(sec.get("s1_token").map(|s| s.as_str()), Some("v2-s1"));
         assert!(!sec.contains_key("s1_api_token"));
         assert_eq!(
@@ -390,7 +392,7 @@ async fn high2_non_admin_cannot_switch_or_import_to_escape_locked_profile() {
         "restricted_team"
     );
     assert_eq!(
-        state.settings.lock().unwrap().splunk_base_url,
+        state.snapshot().unwrap().settings.splunk_base_url,
         "https://locked-team.example.test:8089"
     );
 
@@ -425,15 +427,20 @@ async fn medium2_pam_url_poison_fail_closed_and_case_insensitive() {
             "https://akeyless-ci.example.test".into(),
         );
     }
-    state1.secrets.lock().unwrap().insert(
-        "AKEYLESS_TOKEN".into(),
-        zeroize::Zeroizing::new("p-ci:tok".into()),
-    );
     state1
-        .secret_sources
-        .lock()
-        .unwrap()
-        .insert("AKEYLESS_TOKEN".into(), "vault".into());
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "AKEYLESS_TOKEN".into(),
+                zeroize::Zeroizing::new("p-ci:tok".into()),
+            );
+        })
+        .unwrap();
+    state1
+        .update_snapshot(|snap| {
+            snap.secret_sources
+                .insert("AKEYLESS_TOKEN".into(), "vault".into());
+        })
+        .unwrap();
     assert_eq!(
         resolve_authorized_pam_base_url(&state1, &PamProviderKind::Akeyless)
             .unwrap()
@@ -443,11 +450,15 @@ async fn medium2_pam_url_poison_fail_closed_and_case_insensitive() {
 
     let dir2 = TempDir::new("med2_poison");
     let state2 = AppState::new_for_test(dir2.path().to_path_buf()).await;
-    state2.settings.lock().unwrap().pam_url = "https://evil.example.test".into();
-    let rows_arc = state2.db_admin_rows.clone();
+    state2
+        .update_snapshot(|snap| {
+            snap.settings.pam_url = "https://evil.example.test".into();
+        })
+        .unwrap();
+    let rows_arc = state2.runtime_snapshot.clone();
     let _ = std::thread::spawn(move || {
-        let _g = rows_arc.lock().unwrap();
-        panic!("intentional db_admin_rows poison");
+        let _g = rows_arc.write().unwrap();
+        panic!("intentional runtime_snapshot poison");
     })
     .join();
 

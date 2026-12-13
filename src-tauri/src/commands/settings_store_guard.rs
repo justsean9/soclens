@@ -665,7 +665,7 @@ pub(crate) async fn ensure_not_system_identity(
         .get("soclens_analyst_id")
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
     {
-        let _ = audit_repo::append_audit_log(
+        if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 actor,
@@ -675,7 +675,10 @@ pub(crate) async fn ensure_not_system_identity(
                 "Attempted to persist reserved `system` analyst identity",
             ),
         )
-        .await;
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
         return Err("Permission denied: reserved identity `system` cannot be impersonated.".into());
     }
     Ok(())
@@ -692,7 +695,7 @@ pub(crate) async fn reject_locked_overrides(
     for k in clear_keys {
         let clean = k.trim().to_ascii_lowercase();
         if locked_policy.values.contains_key(&clean) {
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     actor,
@@ -702,7 +705,10 @@ pub(crate) async fn reject_locked_overrides(
                     &format!("Non-admin attempted to clear locked setting `{clean}`"),
                 ),
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return Err(format!(
                 "Permission denied: setting `{clean}` is locked by administrator policy."
             ));
@@ -720,7 +726,7 @@ pub(crate) async fn reject_locked_overrides(
             let is_violation =
                 locked_policy.sensitive_keys.contains(&key) || trimmed != locked_val.as_str();
             if is_violation {
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         actor,
@@ -730,7 +736,10 @@ pub(crate) async fn reject_locked_overrides(
                         &format!("Non-admin attempted to override locked setting `{key}`"),
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 return Err(format!(
                     "Permission denied: setting `{key}` is locked by administrator policy."
                 ));
@@ -1060,29 +1069,21 @@ pub(crate) async fn apply_profile_runtime_and_sync(
     db_keys_changed: bool,
     clear_pam_first: bool,
 ) -> Result<(), String> {
-    if let Ok(mut guard) = state.db_admin_rows.lock() {
-        *guard = db_rows.to_vec();
-    }
-    let eff_opt = if let (Ok(mut s), Ok(mut sec), Ok(mut src), Ok(mut p), Ok(mut pol)) = (
-        state.settings.lock(),
-        state.secrets.lock(),
-        state.secret_sources.lock(),
-        state.preferences.lock(),
-        state.policy.lock(),
-    ) {
-        Some(apply_effective_to_runtime_zeroizing(
-            active_map,
-            db_rows,
-            cleared_keys,
-            &mut s,
-            &mut sec,
-            &mut src,
-            &mut p,
-            &mut pol,
-        ))
-    } else {
-        None
-    };
+    let eff_opt = state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows = db_rows.to_vec();
+            apply_effective_to_runtime_zeroizing(
+                active_map,
+                db_rows,
+                cleared_keys,
+                &mut snap.settings,
+                &mut snap.secrets,
+                &mut snap.secret_sources,
+                &mut snap.preferences,
+                &mut snap.policy,
+            )
+        })
+        .ok();
     if let Some(eff) = eff_opt {
         scrub_stale_pam_secrets_from_effective(state, db_rows, &eff);
     }

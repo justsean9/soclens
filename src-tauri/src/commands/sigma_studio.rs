@@ -146,7 +146,9 @@ pub async fn sigma_transpile_inner(
         results.len()
     );
     let rec = redacted_audit_log(&actor, "sigma_transpile", "sigma_studio", status, &msg);
-    let _ = audit_repo::append_audit_log(&state.storage.pool, &rec).await;
+    if let Err(err) = audit_repo::append_audit_log(&state.storage.pool, &rec).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     Ok(SigmaTranspileResponse {
         rule_title,
@@ -161,8 +163,10 @@ pub async fn sigma_transpile(
     yaml: String,
     targets: Vec<Dialect>,
     pipeline: Option<String>,
-) -> Result<SigmaTranspileResponse, String> {
-    sigma_transpile_inner(&state, yaml, targets, pipeline).await
+) -> Result<SigmaTranspileResponse, crate::ipc_error::IpcError> {
+    sigma_transpile_inner(&state, yaml, targets, pipeline)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 async fn sigma_validate_live_exec(
@@ -221,7 +225,9 @@ async fn sigma_validate_live_exec(
         status,
         &detail,
     );
-    let _ = audit_repo::append_audit_log(&state.storage.pool, &rec).await;
+    if let Err(err) = audit_repo::append_audit_log(&state.storage.pool, &rec).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(res)
 }
 
@@ -243,8 +249,10 @@ pub async fn sigma_validate_live(
     query: String,
     earliest: Option<String>,
     latest: Option<String>,
-) -> Result<SigmaLiveValidationResult, String> {
-    sigma_validate_live_exec(&state, target, query, earliest, latest, None).await
+) -> Result<SigmaLiveValidationResult, crate::ipc_error::IpcError> {
+    sigma_validate_live_exec(&state, target, query, earliest, latest, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 async fn sigma_validation_targets_exec(
@@ -283,7 +291,9 @@ async fn sigma_validation_targets_exec(
         "ok",
         &msg,
     );
-    let _ = audit_repo::append_audit_log(&state.storage.pool, &rec).await;
+    if let Err(err) = audit_repo::append_audit_log(&state.storage.pool, &rec).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(vec![sp_st, lk_st])
 }
 
@@ -298,6 +308,8 @@ pub async fn sigma_validation_targets_with_transport(
 #[tauri::command]
 pub async fn sigma_validation_targets(
     state: State<'_, AppState>,
-) -> Result<Vec<SigmaValidationTargetStatus>, String> {
-    sigma_validation_targets_exec(&state, None).await
+) -> Result<Vec<SigmaValidationTargetStatus>, crate::ipc_error::IpcError> {
+    sigma_validation_targets_exec(&state, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

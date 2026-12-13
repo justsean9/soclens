@@ -31,7 +31,7 @@ pub(crate) fn validate_opt_table(table: Option<&str>) -> Result<Option<&'static 
 pub(crate) fn load_snow_connector(
     state: &AppState,
 ) -> Result<(ConnectorSettings, ServiceNowConnector, bool), String> {
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_servicenow_connector(&settings, &secrets);
     let ready =

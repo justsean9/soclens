@@ -36,8 +36,10 @@ pub async fn list_knowledge_entities(
     kind: Option<String>,
     query: Option<String>,
     limit: Option<i64>,
-) -> Result<Vec<SocEntity>, String> {
-    list_knowledge_entities_inner(&state, tenant_id, kind, query, limit).await
+) -> Result<Vec<SocEntity>, crate::ipc_error::IpcError> {
+    list_knowledge_entities_inner(&state, tenant_id, kind, query, limit)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn list_knowledge_edges_inner(
@@ -59,8 +61,10 @@ pub async fn list_knowledge_edges(
     state: State<'_, AppState>,
     tenant_id: Option<String>,
     limit: Option<i64>,
-) -> Result<Vec<SocEntityEdge>, String> {
-    list_knowledge_edges_inner(&state, tenant_id, limit).await
+) -> Result<Vec<SocEntityEdge>, crate::ipc_error::IpcError> {
+    list_knowledge_edges_inner(&state, tenant_id, limit)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn get_entity_neighborhood_inner(
@@ -82,8 +86,10 @@ pub async fn get_entity_neighborhood(
     state: State<'_, AppState>,
     entity_id: String,
     tenant_id: Option<String>,
-) -> Result<Option<EntityNeighborhood>, String> {
-    get_entity_neighborhood_inner(&state, entity_id, tenant_id).await
+) -> Result<Option<EntityNeighborhood>, crate::ipc_error::IpcError> {
+    get_entity_neighborhood_inner(&state, entity_id, tenant_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn rebuild_knowledge_entity_map_inner(
@@ -93,7 +99,7 @@ pub async fn rebuild_knowledge_entity_map_inner(
     let report = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -109,7 +115,10 @@ pub async fn rebuild_knowledge_entity_map_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", "entity_map", "default");
@@ -119,8 +128,10 @@ pub async fn rebuild_knowledge_entity_map_inner(
 #[tauri::command]
 pub async fn rebuild_knowledge_entity_map(
     state: State<'_, AppState>,
-) -> Result<EntityMapRebuildReport, String> {
-    rebuild_knowledge_entity_map_inner(&state).await
+) -> Result<EntityMapRebuildReport, crate::ipc_error::IpcError> {
+    rebuild_knowledge_entity_map_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Result<(), String> {
@@ -138,8 +149,8 @@ pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Resul
             redact_secrets(clean_id)
         ));
     }
-    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
-    let _ = audit_repo::append_audit_log(
+    state.schedule_entity_map_rebuild();
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -149,7 +160,10 @@ pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Resul
             &format!("Deleted knowledge entry `{clean_id}`"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", clean_id, "default");
@@ -157,8 +171,13 @@ pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn delete_knowledge_entry(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    delete_knowledge_entry_inner(&state, id).await
+pub async fn delete_knowledge_entry(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), crate::ipc_error::IpcError> {
+    delete_knowledge_entry_inner(&state, id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn consolidate_knowledge_base_inner(
@@ -171,7 +190,7 @@ pub async fn consolidate_knowledge_base_inner(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -183,8 +202,9 @@ pub async fn consolidate_knowledge_base_inner(
                 report.noise_pruned, report.duplicates_merged, report.remaining_entries
             ),
         ),
-    )
-    .await;
+    ).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", "consolidated", "default");
@@ -194,8 +214,10 @@ pub async fn consolidate_knowledge_base_inner(
 #[tauri::command]
 pub async fn consolidate_knowledge_base(
     state: State<'_, AppState>,
-) -> Result<KnowledgeConsolidationReport, String> {
-    consolidate_knowledge_base_inner(&state).await
+) -> Result<KnowledgeConsolidationReport, crate::ipc_error::IpcError> {
+    consolidate_knowledge_base_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[cfg(test)]
@@ -428,6 +450,7 @@ mod tests {
         delete_knowledge_entry_inner(&state, added.id)
             .await
             .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let after_del =
             list_knowledge_entities_inner(&state, Some("acme".into()), None, None, None)
                 .await

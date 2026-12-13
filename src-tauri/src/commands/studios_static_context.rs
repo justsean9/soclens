@@ -13,7 +13,9 @@ use soclens_core::static_context::{
     StaticContextImportReport, StaticContextKind,
 };
 use soclens_core::SocLearningEntry;
-use soclens_storage::{audit_repo, entity_repo, knowledge_repo, static_context_repo};
+#[cfg(test)]
+use soclens_storage::entity_repo;
+use soclens_storage::{audit_repo, knowledge_repo, static_context_repo};
 use tauri::State;
 use uuid::Uuid;
 
@@ -26,8 +28,10 @@ pub async fn list_static_context(
     kind: Option<String>,
     query: Option<String>,
     limit: Option<i64>,
-) -> Result<Vec<StaticContextEntry>, String> {
-    list_static_context_inner(&state, tenant_id, kind, query, limit).await
+) -> Result<Vec<StaticContextEntry>, crate::ipc_error::IpcError> {
+    list_static_context_inner(&state, tenant_id, kind, query, limit)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn list_static_context_inner(
@@ -81,7 +85,7 @@ pub async fn upsert_static_context_inner(
         Err(e) => {
             let msg = redact_secrets(&e.to_string());
             if msg.to_ascii_lowercase().contains("prompt-injection") {
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &state.storage.pool,
                     &redacted_audit_log(
                         &actor,
@@ -91,7 +95,10 @@ pub async fn upsert_static_context_inner(
                         "Blocked prompt-injection pattern in static SOC reference entry",
                     ),
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
             }
             return Err(msg);
         }
@@ -99,8 +106,8 @@ pub async fn upsert_static_context_inner(
     static_context_repo::upsert_static_context(&state.storage.pool, &clean)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;
-    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
-    let _ = audit_repo::append_audit_log(
+    state.schedule_entity_map_rebuild();
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -115,7 +122,10 @@ pub async fn upsert_static_context_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("static_context_updated", "knowledge", &clean.id, "default");
@@ -126,8 +136,10 @@ pub async fn upsert_static_context_inner(
 pub async fn upsert_static_context(
     state: State<'_, AppState>,
     entry: StaticContextEntry,
-) -> Result<StaticContextEntry, String> {
-    upsert_static_context_inner(&state, entry).await
+) -> Result<StaticContextEntry, crate::ipc_error::IpcError> {
+    upsert_static_context_inner(&state, entry)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn delete_static_context_inner(state: &AppState, id: String) -> Result<(), String> {
@@ -139,8 +151,8 @@ pub async fn delete_static_context_inner(state: &AppState, id: String) -> Result
     static_context_repo::delete_static_context(&state.storage.pool, clean_id)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;
-    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
-    let _ = audit_repo::append_audit_log(
+    state.schedule_entity_map_rebuild();
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -150,7 +162,10 @@ pub async fn delete_static_context_inner(state: &AppState, id: String) -> Result
             &format!("Deleted static reference entry `{clean_id}`"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("static_context_updated", "knowledge", clean_id, "default");
@@ -158,8 +173,13 @@ pub async fn delete_static_context_inner(state: &AppState, id: String) -> Result
 }
 
 #[tauri::command]
-pub async fn delete_static_context(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    delete_static_context_inner(&state, id).await
+pub async fn delete_static_context(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), crate::ipc_error::IpcError> {
+    delete_static_context_inner(&state, id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn import_static_context_bulk_inner(
@@ -219,8 +239,8 @@ pub async fn import_static_context_bulk_inner(
         }
     }
     report.imported = persisted;
-    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
-    let _ = audit_repo::append_audit_log(
+    state.schedule_entity_map_rebuild();
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -232,8 +252,9 @@ pub async fn import_static_context_bulk_inner(
                 report.imported, report.skipped
             ),
         ),
-    )
-    .await;
+    ).await {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state.storage.emit_sync(
         "static_context_updated",
         "knowledge",
@@ -249,8 +270,10 @@ pub async fn import_static_context_bulk(
     format: String,
     tenant_id: String,
     raw_content: String,
-) -> Result<StaticContextImportReport, String> {
-    import_static_context_bulk_inner(&state, format, tenant_id, raw_content).await
+) -> Result<StaticContextImportReport, crate::ipc_error::IpcError> {
+    import_static_context_bulk_inner(&state, format, tenant_id, raw_content)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn list_entity_suggestions_inner(
@@ -285,8 +308,10 @@ pub async fn list_entity_suggestions(
     tenant_id: Option<String>,
     status: Option<String>,
     limit: Option<i64>,
-) -> Result<Vec<EntityMappingSuggestion>, String> {
-    list_entity_suggestions_inner(&state, tenant_id, status, limit).await
+) -> Result<Vec<EntityMappingSuggestion>, crate::ipc_error::IpcError> {
+    list_entity_suggestions_inner(&state, tenant_id, status, limit)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn resolve_entity_suggestion_inner(
@@ -432,8 +457,8 @@ pub async fn resolve_entity_suggestion_inner(
     suggestion.status = new_status.to_string();
     suggestion.updated_at = Utc::now();
 
-    let _ = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool).await;
-    let _ = audit_repo::append_audit_log(
+    state.schedule_entity_map_rebuild();
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -446,7 +471,10 @@ pub async fn resolve_entity_suggestion_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     state
         .storage
         .emit_sync("knowledge_updated", "knowledge", clean_id, "default");
@@ -537,9 +565,10 @@ pub async fn resolve_entity_suggestion(
     action: String,
     custom_entry: Option<StaticContextEntry>,
     custom_lesson: Option<String>,
-) -> Result<EntityMappingSuggestion, String> {
+) -> Result<EntityMappingSuggestion, crate::ipc_error::IpcError> {
     resolve_entity_suggestion_inner(&state, suggestion_id, action, custom_entry, custom_lesson)
         .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[cfg(test)]
@@ -712,6 +741,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resolved.status, "accepted");
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 
         let entities: Vec<SocEntity> =
             entity_repo::list_entities(&state.storage.pool, Some("acme"), None, None, 100)

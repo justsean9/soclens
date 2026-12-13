@@ -1,6 +1,6 @@
 use super::{
     bind_queue_tenant_scope, resolve_effective_llm_request_with_tools, ChatTurnParams,
-    KillSwitchController,
+    KillSwitchController, StreamDeltaCallback,
 };
 use crate::naming::{generate_chat_title, slugify_title};
 use crate::providers::{
@@ -38,11 +38,15 @@ pub(super) async fn apply_stream_delta_audit(
     tool_calls: &mut Vec<soclens_core::ToolTrace>,
     matched_findings: &mut Vec<String>,
     sigma_card: &mut Option<SigmaEmbedCard>,
+    on_delta: Option<&StreamDeltaCallback>,
 ) -> bool {
     match delta {
         StreamDelta::ToolTrace(mut trace) => {
             trace.tool_name = redact_secrets(&trace.tool_name);
             trace.summary = redact_secrets(&trace.summary);
+            if let Some(cb) = on_delta {
+                cb(StreamDelta::ToolTrace(trace.clone()));
+            }
             live.tool_events.push(trace.clone());
             tool_calls.push(trace);
             true
@@ -50,7 +54,7 @@ pub(super) async fn apply_stream_delta_audit(
         StreamDelta::GuardRejection(mut trace) => {
             trace.tool_name = redact_secrets(&trace.tool_name);
             trace.summary = redact_secrets(&trace.summary);
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &storage.pool,
                 &ForensicAuditLog {
                     id: format!("aud_{}", Uuid::new_v4().simple()),
@@ -68,7 +72,13 @@ pub(super) async fn apply_stream_delta_audit(
                     created_at: Utc::now(),
                 },
             )
-            .await;
+            .await
+            {
+                eprintln!("[soclens-ai] Failed to append ai_tool_call audit log: {err}");
+            }
+            if let Some(cb) = on_delta {
+                cb(StreamDelta::GuardRejection(trace.clone()));
+            }
             live.tool_events.push(trace.clone());
             tool_calls.push(trace);
             true
@@ -76,11 +86,17 @@ pub(super) async fn apply_stream_delta_audit(
         StreamDelta::MatchedFinding(mf) => {
             let clean_mf = redact_secrets(&mf);
             if !matched_findings.contains(&clean_mf) {
+                if let Some(cb) = on_delta {
+                    cb(StreamDelta::MatchedFinding(clean_mf.clone()));
+                }
                 matched_findings.push(clean_mf);
             }
             false
         }
         StreamDelta::SigmaCard(card) => {
+            if let Some(cb) = on_delta {
+                cb(StreamDelta::SigmaCard(card.clone()));
+            }
             *sigma_card = Some(card);
             false
         }
@@ -137,6 +153,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_inner_turn(
     storage: &StorageEngine,
     params: &ChatTurnParams,
@@ -145,6 +162,7 @@ pub(super) async fn run_inner_turn(
     live: &mut LiveChatState,
     cancel_token: &CancellationToken,
     kill_switch: &KillSwitchController,
+    on_delta: Option<&StreamDeltaCallback>,
 ) -> Result<ChatMessage, AiError> {
     if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
         return Err(AiError::KillSwitchEngaged);
@@ -206,6 +224,23 @@ pub(super) async fn run_inner_turn(
         matched_findings = outcome.matched_findings;
         sigma_card = outcome.sigma_card;
         learning_proposal = outcome.learning_proposal;
+        if let Some(cb) = on_delta {
+            if !thinking_buf.is_empty() {
+                cb(StreamDelta::Thinking(redact_secrets(&thinking_buf)));
+            }
+            for trace in &tool_calls {
+                cb(StreamDelta::ToolTrace(trace.clone()));
+            }
+            for mf in &matched_findings {
+                cb(StreamDelta::MatchedFinding(mf.clone()));
+            }
+            if let Some(card) = &sigma_card {
+                cb(StreamDelta::SigmaCard(card.clone()));
+            }
+            if !content_buf.is_empty() {
+                cb(StreamDelta::Token(redact_secrets(&content_buf)));
+            }
+        }
     } else {
         let mut effective_params = base_params;
         effective_params.prompt = clean_prompt.clone();
@@ -389,6 +424,11 @@ pub(super) async fn run_inner_turn(
             let mut content_truncated = false;
             let mut first_think = true;
             let mut first_tok = true;
+            let flush_interval = if on_delta.is_some() {
+                Duration::from_millis(750)
+            } else {
+                Duration::from_millis(250)
+            };
 
             loop {
                 tokio::select! {
@@ -404,6 +444,11 @@ pub(super) async fn run_inner_turn(
                         match delta {
                             StreamDelta::Thinking(t) => {
                                 let clean = thinking_redactor.push(&t);
+                                if !clean.is_empty() {
+                                    if let Some(cb) = on_delta {
+                                        cb(StreamDelta::Thinking(clean.clone()));
+                                    }
+                                }
                                 if !thinking_truncated {
                                     if thinking_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
                                         thinking_buf.push_str(&clean);
@@ -418,6 +463,11 @@ pub(super) async fn run_inner_turn(
                             }
                             StreamDelta::Token(tok) => {
                                 let clean = redactor.push(&tok);
+                                if !clean.is_empty() {
+                                    if let Some(cb) = on_delta {
+                                        cb(StreamDelta::Token(clean.clone()));
+                                    }
+                                }
                                 if !content_truncated {
                                     if content_buf.len().saturating_add(clean.len()) <= MAX_CHAT_TURN_BUFFER_BYTES {
                                         content_buf.push_str(&clean);
@@ -440,11 +490,12 @@ pub(super) async fn run_inner_turn(
                                     &mut tool_calls,
                                     &mut matched_findings,
                                     &mut sigma_card,
+                                    on_delta,
                                 )
                                 .await;
                             }
                         }
-                        if force_flush || last_flush.elapsed() >= Duration::from_millis(250) {
+                        if force_flush || last_flush.elapsed() >= flush_interval {
                             let clean_thinking = redact_secrets(thinking_buf.trim());
                             live.thinking = if clean_thinking.is_empty() { vec![] } else { vec![clean_thinking] };
                             live.content = content_buf.clone();
@@ -457,12 +508,22 @@ pub(super) async fn run_inner_turn(
                 }
             }
             let think_tail = thinking_redactor.finish();
+            if !think_tail.is_empty() {
+                if let Some(cb) = on_delta {
+                    cb(StreamDelta::Thinking(think_tail.clone()));
+                }
+            }
             if !thinking_truncated
                 && thinking_buf.len().saturating_add(think_tail.len()) <= MAX_CHAT_TURN_BUFFER_BYTES
             {
                 thinking_buf.push_str(&think_tail);
             }
             let content_tail = redactor.finish();
+            if !content_tail.is_empty() {
+                if let Some(cb) = on_delta {
+                    cb(StreamDelta::Token(content_tail.clone()));
+                }
+            }
             if !content_truncated
                 && content_buf.len().saturating_add(content_tail.len())
                     <= MAX_CHAT_TURN_BUFFER_BYTES
@@ -483,7 +544,7 @@ pub(super) async fn run_inner_turn(
                 } else {
                     content_buf = format!("{}\n\n---\n{error_block}", content_buf.trim_end());
                 }
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &storage.pool,
                     &ForensicAuditLog {
                         id: format!("aud_{}", Uuid::new_v4().simple()),
@@ -498,13 +559,16 @@ pub(super) async fn run_inner_turn(
                         created_at: Utc::now(),
                     },
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
             }
             if content_buf.trim().is_empty() {
                 let fallback = format!(
                     "**AI Error ({req_provider} / {req_model}):** The model returned an empty response with no text output. Check Expanded Logs or try another model."
                 );
-                let _ = audit_repo::append_audit_log(
+                if let Err(err) = audit_repo::append_audit_log(
                     &storage.pool,
                     &ForensicAuditLog {
                         id: format!("aud_{}", Uuid::new_v4().simple()),
@@ -519,7 +583,10 @@ pub(super) async fn run_inner_turn(
                         created_at: Utc::now(),
                     },
                 )
-                .await;
+                .await
+                {
+                    eprintln!("[soclens] Forensic audit write failed: {err}");
+                }
                 content_buf = fallback;
             }
         } else if !params.enable_tools || !effective_cfg.tools_enabled {
@@ -529,6 +596,10 @@ pub(super) async fn run_inner_turn(
             content_buf =
                 "**[Ask-Only Mode — Tool execution is disabled for this turn; configure OpenAI, Anthropic, Gemini, Ollama, or Microsoft Copilot in Settings for live LLM reasoning]**"
                     .to_string();
+            if let Some(cb) = on_delta {
+                cb(StreamDelta::Thinking(thinking_buf.clone()));
+                cb(StreamDelta::Token(content_buf.clone()));
+            }
         } else {
             let iocs = extract_iocs(&effective_params.prompt);
             let ioc_note = if iocs.is_empty() {
@@ -554,6 +625,13 @@ pub(super) async fn run_inner_turn(
                  - Try `/spl <query>` to validate read-only Splunk SPL.\n\
                  - Try `/help` to list all `/` skills and `@` personas.{skill_note}"
             );
+            if let Some(cb) = on_delta {
+                cb(StreamDelta::Thinking(thinking_buf.clone()));
+                for mf in &matched_findings {
+                    cb(StreamDelta::MatchedFinding(mf.clone()));
+                }
+                cb(StreamDelta::Token(content_buf.clone()));
+            }
         }
     }
 
@@ -668,6 +746,7 @@ mod tests {
             &mut live,
             &cancel,
             &ks,
+            None,
         )
         .await
         .unwrap();
@@ -702,6 +781,7 @@ mod tests {
             &mut traces,
             &mut findings,
             &mut card,
+            None,
         )
         .await;
         let logs_after_exec = audit_repo::list_audit_logs(&engine.pool, 20).await.unwrap();
@@ -724,6 +804,7 @@ mod tests {
             &mut traces,
             &mut findings,
             &mut card,
+            None,
         )
         .await;
         let logs_after_guard = audit_repo::list_audit_logs(&engine.pool, 20).await.unwrap();
@@ -737,6 +818,82 @@ mod tests {
         assert!(!guard_logs[0].detail.contains(&secret));
         assert!(traces.iter().all(|t| !t.tool_name.contains(&secret)));
 
+        let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
+    }
+
+    #[tokio::test]
+    async fn execute_dual_chat_turn_with_stream_emits_deltas_for_channel_and_queue() {
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("soclens_stream_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = StorageEngine::connect_sqlite(&dir.join("stream.db"))
+            .await
+            .unwrap();
+        let ks = KillSwitchController::default();
+
+        for scope in ["channel", "queue"] {
+            let scope_id = if scope == "queue" {
+                let item = soclens_core::AlertQueueItem {
+                    id: "alert_stream_1".into(),
+                    source: soclens_core::AlertSource::SplunkEs,
+                    external_id: "EXT-1".into(),
+                    title: "Test".into(),
+                    severity: "high".into(),
+                    status: "new".into(),
+                    tenant_id: "default".into(),
+                    ..Default::default()
+                };
+                queue_repo::upsert_queue_item(&engine.pool, &item)
+                    .await
+                    .unwrap();
+                "alert_stream_1"
+            } else {
+                "ch_general_hunt"
+            };
+            let events: Arc<Mutex<Vec<StreamDelta>>> = Arc::new(Mutex::new(Vec::new()));
+            let events_ref = events.clone();
+            let cb: StreamDeltaCallback = Arc::new(move |d| {
+                events_ref.lock().unwrap().push(d);
+            });
+            let params = ChatTurnParams {
+                scope_type: scope.into(),
+                scope_id: scope_id.into(),
+                sub_id: "default".into(),
+                analyst: "alice".into(),
+                tenant_id: "default".into(),
+                prompt: "Check 8.8.8.8".into(),
+                persona_system_prompt: String::new(),
+                settings: ConnectorSettings::default(),
+                secrets: HashMap::new(),
+                policy: AIPolicyConfig::default(),
+                sigma_profile: SigmaConversionProfile::default(),
+                provider_override: None,
+                model_override: None,
+                reasoning_effort: None,
+                enable_tools: true,
+            };
+            let msg = crate::orchestrator::execute_dual_chat_turn_with_stream(
+                &engine,
+                &ks,
+                params,
+                None,
+                Some(cb),
+            )
+            .await
+            .unwrap();
+            assert!(!msg.content.is_empty());
+            let captured = events.lock().unwrap();
+            assert!(
+                captured
+                    .iter()
+                    .any(|e| matches!(e, StreamDelta::Thinking(_))),
+                "expected Thinking delta for {scope}"
+            );
+            assert!(
+                captured.iter().any(|e| matches!(e, StreamDelta::Token(_))),
+                "expected Token delta for {scope}"
+            );
+        }
         let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
     }
 }

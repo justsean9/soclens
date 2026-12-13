@@ -128,29 +128,22 @@ fn parse_pam_provider(raw: &str) -> Option<PamProviderKind> {
 /// Enforces `db_admin` lock & `secret_sources` origin-binding; returns `0` with zero network
 /// I/O when no refs, PAM credentials, or authorized base URL exist.
 pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
-    let grouped = match state.db_admin_rows.lock() {
-        Ok(rows) => collect_deduped_pam_refs(&rows),
-        Err(_) => return 0,
+    let Ok(snap) = state.snapshot() else {
+        return 0;
     };
+    let grouped = collect_deduped_pam_refs(&snap.db_admin_rows);
     if grouped.is_empty() {
         return 0;
     }
 
-    let (provider, http_opts) = match state.settings.lock() {
-        Ok(s) => {
-            let Some(prov) = parse_pam_provider(&s.pam_provider) else {
-                return 0;
-            };
-            let (ca_bundle, https_proxy) = resolve_connector_http_options(&s);
-            (
-                prov,
-                PamHttpOptions {
-                    ca_bundle,
-                    https_proxy,
-                },
-            )
-        }
-        Err(_) => return 0,
+    let Some(prov) = parse_pam_provider(&snap.settings.pam_provider) else {
+        return 0;
+    };
+    let (ca_bundle, https_proxy) = resolve_connector_http_options(&snap.settings);
+    let provider = prov;
+    let http_opts = PamHttpOptions {
+        ca_bundle,
+        https_proxy,
     };
 
     let base_url = match resolve_authorized_pam_base_url(state, &provider) {
@@ -164,11 +157,12 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
             return 0;
         }
     };
-    let Some(auth_token) = state.secrets.lock().ok().and_then(|sec| {
-        crate::state_persistence::lookup_ci_zeroizing(&sec, pam_saved_secret_key(&provider))
-            .filter(|s| !has_pam_ref_prefix(s))
-            .map(|tok| Zeroizing::new(tok.to_string()))
-    }) else {
+    let Some(auth_token) = crate::state_persistence::lookup_ci_zeroizing(
+        &snap.secrets,
+        pam_saved_secret_key(&provider),
+    )
+    .filter(|s| !has_pam_ref_prefix(s))
+    .map(|tok| Zeroizing::new(tok.to_string())) else {
         return 0;
     };
 

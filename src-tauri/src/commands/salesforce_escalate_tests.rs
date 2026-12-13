@@ -37,12 +37,13 @@ async fn setup_sf_escalate_state(prefix: &str) -> (TempDirGuard, AppState) {
     .await
     .unwrap();
     state
-        .settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("salesforce_enabled".into(), "true".into());
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.sf".into());
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("salesforce_enabled".into(), "true".into());
+            snap.preferences.manual_analyst_id = Some("analyst.sf".into());
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -76,7 +77,10 @@ async fn salesforce_escalate_and_close_enforces_rbac_confirmation_and_prevalidat
     let mock = MockJsonTransport::new();
 
     // 1. Unverified/system actor denied
-    st.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("system".into());
+    })
+    .unwrap();
     let base = SalesforceEscalateAndCloseInput {
         alert_id: "al_sf_1".into(),
         subject: "Escalated PowerShell Alert".into(),
@@ -94,7 +98,10 @@ async fn salesforce_escalate_and_close_enforces_rbac_confirmation_and_prevalidat
     assert!(mock.recorded_requests().is_empty());
 
     // 2. Unconfirmed Salesforce write denied before any HTTP call
-    st.preferences.lock().unwrap().manual_analyst_id = Some("analyst.sf".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("analyst.sf".into());
+    })
+    .unwrap();
     let unconf_sf = SalesforceEscalateAndCloseInput {
         confirmed_salesforce: Some(false),
         ..base.clone()
@@ -125,11 +132,12 @@ async fn salesforce_escalate_and_close_enforces_rbac_confirmation_and_prevalidat
     );
 
     // 4. Disabled salesforce_enabled fails closed
-    st.settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("salesforce_enabled".into(), "false".into());
+    st.update_snapshot(|snap| {
+        snap.settings
+            .custom_fields
+            .insert("salesforce_enabled".into(), "false".into());
+    })
+    .unwrap();
     assert!(
         escalate_to_salesforce_and_close_source_with_transport(&st, base, Some(&mock))
             .await

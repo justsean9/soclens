@@ -15,6 +15,19 @@ pub async fn toggle_kill_switch_for_tray(state: &AppState) -> Result<bool, Strin
     apply_kill_switch_state(state, next, &actor, "tray_menu").await
 }
 
+pub fn update_tray_kill_switch(state: &AppState, engaged: bool) {
+    let tooltip = if engaged {
+        "SOCLens — AI Kill Switch ENGAGED"
+    } else {
+        "SOCLens — Native Desktop"
+    };
+    if let Ok(guard) = state.tray_icon.lock() {
+        if let Some(tray) = guard.as_ref() {
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+    }
+}
+
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItem::with_id(app, "show", "Open SOCLens", true, None::<&str>)?;
     let ks_i = MenuItem::with_id(
@@ -26,10 +39,19 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let quit_i = MenuItem::with_id(app, "quit", "Quit SOCLens", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_i, &ks_i, &quit_i])?;
+    let initial_engaged = app
+        .try_state::<AppState>()
+        .map(|s| s.kill_switch.is_engaged())
+        .unwrap_or(false);
+    let initial_tooltip = if initial_engaged {
+        "SOCLens — AI Kill Switch ENGAGED"
+    } else {
+        "SOCLens — Native Desktop"
+    };
 
-    let mut builder = TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
-        .tooltip("SOCLens — Native Desktop")
+        .tooltip(initial_tooltip)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
             "kill_switch" => {
@@ -67,7 +89,12 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
-    let _ = builder.build(app)?;
+    let tray = builder.build(app)?;
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(mut guard) = st.tray_icon.lock() {
+            *guard = Some(tray);
+        }
+    }
     Ok(())
 }
 

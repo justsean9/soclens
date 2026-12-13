@@ -88,7 +88,11 @@ async fn import_one(
 async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
     let dir = TempDirGuard::new("qv2_e2e");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.zero".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.zero".into());
+        })
+        .unwrap();
     state.rbac.lock().unwrap().role_override = Some(crate::commands::rbac::CallerRole::Admin);
 
     let cfg = custom_cfg("custom_mail_gw", "https://tap.example.com/v2/siem/all");
@@ -585,17 +589,19 @@ async fn destructive_action_confirmation_and_bulk_downgrade_guards() {
     )
     .await
     .unwrap();
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.custom_fields
-            .insert("checkpoint_email_client_id".into(), "cid-test".into());
-        s.custom_fields
-            .insert("checkpoint_email_enabled".into(), "true".into());
-        state.secrets.lock().unwrap().insert(
-            "checkpoint_email_client_secret".into(),
-            zeroize::Zeroizing::new("sec-test".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.custom_fields
+                .insert("checkpoint_email_client_id".into(), "cid-test".into());
+            s.custom_fields
+                .insert("checkpoint_email_enabled".into(), "true".into());
+            snap.secrets.insert(
+                "checkpoint_email_client_secret".into(),
+                zeroize::Zeroizing::new("sec-test".into()),
+            );
+        })
+        .unwrap();
     let bulk = bulk_closeout_alerts_inner(
         &state,
         vec![alert2.id.clone()],
@@ -646,11 +652,19 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
 
     let dir = TempDirGuard::new("qv2_health");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets
-        .into_iter()
-        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
-        .collect();
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets = secrets
+                .into_iter()
+                .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+                .collect();
+        })
+        .unwrap();
     let health = test_connector_health_mode_inner(&state, false)
         .await
         .unwrap();
@@ -685,7 +699,11 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
 async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() {
     let dir = TempDirGuard::new("qv2_notes_es");
     let state = AppState::new_for_test(dir.0.clone()).await;
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.notes".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.notes".into());
+        })
+        .unwrap();
 
     let alert = AlertQueueItem {
         id: "splunk_note_test_1".into(),
@@ -806,14 +824,15 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
     assert_eq!(fetched.notes.len(), 2);
 
     // Live EsClosingSchema cache injection into list_alert_providers_inner + invalidation.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://splunk.example.test:8089".into();
-        state.secrets.lock().unwrap().insert(
-            "splunk_token".into(),
-            zeroize::Zeroizing::new("demo-splunk-tok".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = "https://splunk.example.test:8089".into();
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("demo-splunk-tok".into()),
+            );
+        })
+        .unwrap();
     let schema = parse_reviewstatuses_payload(
         &serde_json::json!({
             "entry": [

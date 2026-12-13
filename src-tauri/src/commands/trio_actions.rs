@@ -105,11 +105,14 @@ pub(crate) async fn log_trio_audit(
     status: &str,
     detail: &str,
 ) {
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(actor, action, target, status, detail),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 }
 
 fn clean_scale_digit(raw: Option<&str>, field: &str) -> Result<Option<String>, String> {
@@ -158,7 +161,7 @@ pub async fn escalate_alert_to_servicenow_with_transport(
     let clean_urg = clean_scale_digit(urgency.as_deref(), "urgency")?;
     let clean_imp = clean_scale_digit(impact.as_deref(), "impact")?;
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_servicenow_connector(&settings, &secrets);
     let effective_table = validated_table
@@ -276,7 +279,7 @@ pub async fn escalate_alert_to_servicenow(
     urgency: Option<String>,
     impact: Option<String>,
     confirmed: Option<bool>,
-) -> Result<ServiceNowEscalationResult, String> {
+) -> Result<ServiceNowEscalationResult, crate::ipc_error::IpcError> {
     escalate_alert_to_servicenow_with_transport(
         &state,
         alert_id,
@@ -289,14 +292,17 @@ pub async fn escalate_alert_to_servicenow(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn get_xmatters_on_call(
     state: State<'_, AppState>,
     group: Option<String>,
-) -> Result<XMattersOnCallResult, String> {
-    get_xmatters_on_call_with_transport(&state, group, None).await
+) -> Result<XMattersOnCallResult, crate::ipc_error::IpcError> {
+    get_xmatters_on_call_with_transport(&state, group, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -309,7 +315,7 @@ pub async fn page_on_call_xmatters(
     priority: String,
     create_incident: bool,
     confirmed: Option<bool>,
-) -> Result<XMattersPageResult, String> {
+) -> Result<XMattersPageResult, crate::ipc_error::IpcError> {
     page_on_call_xmatters_with_transport(
         &state,
         alert_id,
@@ -321,13 +327,16 @@ pub async fn page_on_call_xmatters(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn list_slack_channels(
     state: State<'_, AppState>,
-) -> Result<SlackChannelListResult, String> {
-    list_slack_channels_with_transport(&state, None).await
+) -> Result<SlackChannelListResult, crate::ipc_error::IpcError> {
+    list_slack_channels_with_transport(&state, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
@@ -342,7 +351,7 @@ pub async fn slack_escalate_or_war_room(
     invite_users: Option<Vec<String>>,
     summary: String,
     confirmed: Option<bool>,
-) -> Result<SlackEscalateResult, String> {
+) -> Result<SlackEscalateResult, crate::ipc_error::IpcError> {
     slack_escalate_or_war_room_with_transport(
         &state,
         alert_id,
@@ -356,4 +365,5 @@ pub async fn slack_escalate_or_war_room(
         None,
     )
     .await
+    .map_err(crate::ipc_error::IpcError::from)
 }

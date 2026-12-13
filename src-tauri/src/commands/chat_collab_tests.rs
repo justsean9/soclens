@@ -37,8 +37,11 @@ impl Drop for TestDir {
 }
 
 fn set_analyst(state: &AppState, analyst: &str) {
-    let mut prefs = state.preferences.lock().unwrap();
-    prefs.manual_analyst_id = Some(analyst.to_string());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some(analyst.to_string());
+        })
+        .unwrap();
 }
 
 #[tokio::test]
@@ -787,11 +790,10 @@ async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
     // 3. Policy disabled_tools is excluded when include_policy_disabled=false, included when true,
     //    while disabled integrations (e.g. grafana) stay excluded in BOTH modes.
     state
-        .policy
-        .lock()
-        .unwrap()
-        .disabled_tools
-        .push("splunk_search".into());
+        .update_snapshot(|snap| {
+            snap.policy.disabled_tools.push("splunk_search".into());
+        })
+        .unwrap();
     let tools_filtered = list_available_tools_inner(&state, false).unwrap();
     assert_eq!(tools_filtered.len(), 17);
     assert!(!tools_filtered.iter().any(|t| t.name == "splunk_search"));
@@ -856,24 +858,26 @@ async fn disabled_integrations_block_dry_run_grafana_webhooks_writebacks_and_sen
     save_structured_settings_inner(&state, "default".into(), cfg_updates, vec![], false)
         .await
         .unwrap();
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.splunk_base_url = "https://splunk.example.com:8089".into();
-        s.s1_base_url = "https://s1.example.com".into();
-        let mut sec = state.secrets.lock().unwrap();
-        sec.insert(
-            "splunk_token".into(),
-            zeroize::Zeroizing::new("tok-splunk".into()),
-        );
-        sec.insert(
-            "s1_api_token".into(),
-            zeroize::Zeroizing::new("tok-s1".into()),
-        );
-        sec.insert(
-            "rf_api_token".into(),
-            zeroize::Zeroizing::new("tok-rf".into()),
-        );
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.splunk_base_url = "https://splunk.example.com:8089".into();
+            s.s1_base_url = "https://s1.example.com".into();
+            let sec = &mut snap.secrets;
+            sec.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("tok-splunk".into()),
+            );
+            sec.insert(
+                "s1_api_token".into(),
+                zeroize::Zeroizing::new("tok-s1".into()),
+            );
+            sec.insert(
+                "rf_api_token".into(),
+                zeroize::Zeroizing::new("tok-rf".into()),
+            );
+        })
+        .unwrap();
 
     // 1. dry_run_splunk_query fails closed when splunk_enabled=false.
     let dry_err = crate::commands::studios::dry_run_splunk_query_inner(
@@ -962,9 +966,9 @@ async fn disabled_integrations_block_dry_run_grafana_webhooks_writebacks_and_sen
     .await
     .unwrap();
     let host_after = state
-        .settings
-        .lock()
+        .snapshot()
         .unwrap()
+        .settings
         .custom_fields
         .get("splunk_host")
         .cloned()

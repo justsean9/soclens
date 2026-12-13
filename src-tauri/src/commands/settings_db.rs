@@ -45,11 +45,11 @@ pub async fn apply_kill_switch_state(
 ) -> Result<bool, String> {
     let _commit_guard = state.runtime_commit_gate.lock().await;
     state.kill_switch.set_engaged(engaged);
-    let policy_json = {
-        let mut p = state.policy.lock().map_err(|e| e.to_string())?;
-        p.kill_switch_engaged = engaged;
-        serde_json::to_string(&*p).map_err(|e| e.to_string())?
-    };
+    crate::tray::update_tray_kill_switch(state, engaged);
+    let policy_json = state.update_snapshot(|snap| {
+        snap.policy.kill_switch_engaged = engaged;
+        serde_json::to_string(&snap.policy).map_err(|e| e.to_string())
+    })??;
     audit_repo::set_kv_setting(&state.storage.pool, "ai_policy", &policy_json)
         .await
         .map_err(|e| e.to_string())?;
@@ -57,7 +57,7 @@ pub async fn apply_kill_switch_state(
         .storage
         .emit_sync("policy_updated", "policy", "kill_switch", "default");
     let status = if engaged { "engaged" } else { "disengaged" };
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             actor,
@@ -67,7 +67,10 @@ pub async fn apply_kill_switch_state(
             &format!("AI Kill Switch {status} via {origin}"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(engaged)
 }
 
@@ -77,8 +80,13 @@ pub async fn set_kill_switch_inner(state: &AppState, engaged: bool) -> Result<bo
 }
 
 #[tauri::command]
-pub async fn set_kill_switch(state: State<'_, AppState>, engaged: bool) -> Result<bool, String> {
-    set_kill_switch_inner(&state, engaged).await
+pub async fn set_kill_switch(
+    state: State<'_, AppState>,
+    engaged: bool,
+) -> Result<bool, crate::ipc_error::IpcError> {
+    set_kill_switch_inner(&state, engaged)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[derive(Deserialize)]
@@ -287,7 +295,9 @@ pub async fn save_settings_inner(
     let sensitive_keys = sensitive_keys_from_db_rows(&db_rows);
     let mut clean_prefs = payload.preferences.clone();
     if !sensitive_keys.is_empty() {
-        if let Ok(cur_s) = state.settings.lock() {
+        if let Ok(snap) = state.snapshot() {
+            let cur_s = &snap.settings;
+            let cur_p = &snap.preferences;
             for k in &sensitive_keys {
                 if clean_settings
                     .custom_fields
@@ -380,8 +390,6 @@ pub async fn save_settings_inner(
             ] {
                 restore_field(uk, &mut clean_settings.pam_url, &cur_s.pam_url);
             }
-        }
-        if let Ok(cur_p) = state.preferences.lock() {
             if sensitive_keys.contains("soclens_timezone")
                 && clean_prefs.timezone.trim() == "********"
             {
@@ -438,16 +446,8 @@ pub async fn save_settings_inner(
         }
     }
 
-    // Fail closed if any required runtime state mutex is poisoned BEFORE writing vault/local files.
-    if state.settings.is_poisoned()
-        || state.secrets.is_poisoned()
-        || state.secret_sources.is_poisoned()
-        || state.preferences.is_poisoned()
-        || state.policy.is_poisoned()
-        || state.branding.is_poisoned()
-        || state.settings_store.is_poisoned()
-        || state.pam_secrets.is_poisoned()
-    {
+    // Fail closed if any required runtime state lock is poisoned BEFORE writing vault/local files.
+    if state.runtime_snapshot.is_poisoned() || state.settings_store.is_poisoned() {
         return Err("Permission denied: runtime state unavailable.".into());
     }
 
@@ -514,8 +514,9 @@ pub async fn save_settings_inner(
                         vault_passphrase.as_deref().map(|s| s.as_str().to_string()),
                     )
                     .await?;
-                let guard = state.secrets.lock().map_err(|e| e.to_string())?;
-                let src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
+                let snap = state.snapshot()?;
+                let guard = &snap.secrets;
+                let src_guard = &snap.secret_sources;
                 let initial = guard
                     .iter()
                     .filter(|(k, _)| {
@@ -569,55 +570,57 @@ pub async fn save_settings_inner(
                 .commit_vault_master_key_async(&pass, persist_passphrase)
                 .await;
 
-            let mut guard = state.secrets.lock().map_err(|e| e.to_string())?;
-            let mut pam_guard = state
-                .pam_secrets
-                .lock()
-                .map_err(|_| "PAM secrets state unavailable.".to_string())?;
-            let mut src_guard = state.secret_sources.lock().map_err(|e| e.to_string())?;
-            for k in &updated_keys {
-                if let Some(v) = candidate.0.get(k) {
-                    guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
-                    src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
-                    vault_rotated_keys.push(k.clone());
-                    for alias in secret_key_aliases(k) {
-                        guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
-                        src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
-                        vault_rotated_keys.push(alias.to_ascii_lowercase());
-                    }
-                    let mut runtime_keys: Vec<&str> = SECRET_KEY_PAIRS
-                        .iter()
-                        .filter(|(spec, _)| *spec == k)
-                        .map(|(_, runtime)| *runtime)
-                        .collect();
-                    let mut spec_key_match: Option<&str> = SECRET_KEY_PAIRS
-                        .iter()
-                        .find(|(spec, runtime)| *spec == k || *runtime == k)
-                        .map(|(spec, _)| *spec);
-                    if k == "rf_llm_api_key" || k == "llm_api_key" {
-                        runtime_keys.push("rf_llm_api_key");
-                        runtime_keys.push("llm_api_key");
-                        spec_key_match = Some("rf_llm_api_key");
-                    }
-                    if runtime_keys.is_empty() {
-                        guard.insert(k.clone(), Zeroizing::new(v.clone()));
-                    } else {
-                        for rk in runtime_keys {
-                            guard.insert(rk.to_string(), Zeroizing::new(v.clone()));
+            state.update_snapshot(|snap| {
+                let guard = &mut snap.secrets;
+                let src_guard = &mut snap.secret_sources;
+                for k in &updated_keys {
+                    if let Some(v) = candidate.0.get(k) {
+                        guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                        src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(k));
+                        vault_rotated_keys.push(k.clone());
+                        for alias in secret_key_aliases(k) {
+                            guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
+                            src_guard.retain(|sk, _| !sk.trim().eq_ignore_ascii_case(alias));
+                            vault_rotated_keys.push(alias.to_ascii_lowercase());
                         }
+                        let mut runtime_keys: Vec<&str> = SECRET_KEY_PAIRS
+                            .iter()
+                            .filter(|(spec, _)| *spec == k)
+                            .map(|(_, runtime)| *runtime)
+                            .collect();
+                        let mut spec_key_match: Option<&str> = SECRET_KEY_PAIRS
+                            .iter()
+                            .find(|(spec, runtime)| *spec == k || *runtime == k)
+                            .map(|(spec, _)| *spec);
+                        if k == "rf_llm_api_key" || k == "llm_api_key" {
+                            runtime_keys.push("rf_llm_api_key");
+                            runtime_keys.push("llm_api_key");
+                            spec_key_match = Some("rf_llm_api_key");
+                        }
+                        if runtime_keys.is_empty() {
+                            guard.insert(k.clone(), Zeroizing::new(v.clone()));
+                        } else {
+                            for rk in runtime_keys {
+                                guard.insert(rk.to_string(), Zeroizing::new(v.clone()));
+                            }
+                        }
+                        let src_key = spec_key_match.unwrap_or(k.as_str()).to_string();
+                        src_guard.insert(src_key, "vault".to_string());
                     }
-                    let src_key = spec_key_match.unwrap_or(k.as_str()).to_string();
-                    src_guard.insert(src_key, "vault".to_string());
                 }
-            }
-            scrub_pam_maps_for_saved_keys(&updated_keys, &db_rows, &mut pam_guard, &mut src_guard);
+                scrub_pam_maps_for_saved_keys(
+                    &updated_keys,
+                    &db_rows,
+                    &mut snap.pam_secrets,
+                    &mut snap.secret_sources,
+                );
+            })?;
         }
     }
 
-    {
-        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-        *s = clean_settings.clone();
-    }
+    state.update_snapshot(|snap| {
+        snap.settings = clean_settings.clone();
+    })?;
     let (stale_removed, next_store, out_map) = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let active = if store.active_profile.trim().is_empty() {
@@ -674,54 +677,42 @@ pub async fn save_settings_inner(
     }
     state.invalidate_es_schema_cache();
     if is_admin {
-        {
-            let mut p = state.policy.lock().map_err(|e| e.to_string())?;
-            *p = payload.policy.clone();
-        }
-        {
-            let mut b = state.branding.lock().map_err(|e| e.to_string())?;
-            *b = payload.branding.clone();
-        }
         state
             .kill_switch
             .set_engaged(payload.policy.kill_switch_engaged);
     }
-    {
-        let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
-        *pr = clean_prefs.clone();
-    }
 
     // Re-apply authoritative DB policy rows over runtime state so newly locked DB values
     // cannot be shadowed by stale in-memory state in shared DB mode.
-    let (eff, effective_prefs) = {
-        let mut pol = state.policy.lock().map_err(|e| e.to_string())?;
-        let mut pr = state.preferences.lock().map_err(|e| e.to_string())?;
-        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-        let mut sec = state.secrets.lock().map_err(|e| e.to_string())?;
-        let mut sec_plain: HashMap<String, String> = sec
+    let (eff, effective_prefs) = state.update_snapshot(|snap| {
+        if is_admin {
+            snap.policy = payload.policy.clone();
+            snap.branding = payload.branding.clone();
+        }
+        snap.preferences = clean_prefs.clone();
+        let mut sec_plain: HashMap<String, String> = snap
+            .secrets
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().to_string()))
             .collect();
-        let mut pam = state.pam_secrets.lock().map_err(|e| e.to_string())?;
-        let mut src = state.secret_sources.lock().map_err(|e| e.to_string())?;
         let eff = apply_effective_to_runtime(
             &active_profile_map,
             &db_rows,
             &[],
-            &mut s,
+            &mut snap.settings,
             &mut sec_plain,
-            &mut src,
-            &mut pr,
-            &mut pol,
+            &mut snap.secret_sources,
+            &mut snap.preferences,
+            &mut snap.policy,
         );
-        *sec = sec_plain
+        snap.secrets = sec_plain
             .into_iter()
             .map(|(k, v)| (k, Zeroizing::new(v)))
             .collect();
-        scrub_pam_maps_for_locked_rows(&db_rows, &mut pam, &mut src);
-        clean_settings = s.clone();
-        (eff, pr.clone())
-    };
+        scrub_pam_maps_for_locked_rows(&db_rows, &mut snap.pam_secrets, &mut snap.secret_sources);
+        clean_settings = snap.settings.clone();
+        (eff, snap.preferences.clone())
+    })?;
     scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
 
     // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
@@ -774,7 +765,7 @@ pub async fn save_settings_inner(
         .map_err(|e| e.to_string())?;
     }
 
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -787,7 +778,10 @@ pub async fn save_settings_inner(
             ),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     get_bootstrap_state_inner(state).await
@@ -797,8 +791,10 @@ pub async fn save_settings_inner(
 pub async fn save_settings(
     state: State<'_, AppState>,
     payload: SaveSettingsPayload,
-) -> Result<BootstrapState, String> {
-    save_settings_inner(&state, payload).await
+) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    save_settings_inner(&state, payload)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn test_database_connection_impl_zeroizing(
@@ -908,7 +904,7 @@ pub async fn test_database_connection_with_state(
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
     let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -918,7 +914,10 @@ pub async fn test_database_connection_with_state(
             detail,
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
     Ok(result)
 }
 
@@ -927,8 +926,10 @@ pub async fn test_database_connection(
     state: State<'_, AppState>,
     postgres_url: Option<String>,
     db_backend: Option<String>,
-) -> Result<serde_json::Value, String> {
-    test_database_connection_with_state(&state, postgres_url, db_backend).await
+) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    test_database_connection_with_state(&state, postgres_url, db_backend)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 pub async fn configure_database_backend_inner(
@@ -968,7 +969,8 @@ pub async fn configure_database_backend_inner(
     let (next_store, next_settings) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let _es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        let snap = state.snapshot()?;
+        let s = &snap.settings;
 
         let mut next_store = store.clone();
         let active = next_store.active_profile.clone();
@@ -1015,15 +1017,16 @@ pub async fn configure_database_backend_inner(
     {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         *store = next_store;
         if let Some(summary) = new_summary {
             *es = summary;
         }
-        *s = next_settings;
     }
+    state.update_snapshot(|snap| {
+        snap.settings = next_settings;
+    })?;
     let _ = persist_runtime_settings_kv(state).await;
-    let _ = audit_repo::append_audit_log(
+    if let Err(err) = audit_repo::append_audit_log(
         &state.storage.pool,
         &redacted_audit_log(
             &actor,
@@ -1033,7 +1036,10 @@ pub async fn configure_database_backend_inner(
             &format!("Configured database backend selector to `{backend_val}`"),
         ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
 
     Ok(if cleaned.is_some() {
         "PostgreSQL verified & saved (restart SOCLens to switch active pool).".into()
@@ -1046,6 +1052,8 @@ pub async fn configure_database_backend_inner(
 pub async fn configure_database_backend(
     state: State<'_, AppState>,
     postgres_url: Option<String>,
-) -> Result<String, String> {
-    configure_database_backend_inner(&state, postgres_url, true).await
+) -> Result<String, crate::ipc_error::IpcError> {
+    configure_database_backend_inner(&state, postgres_url, true)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

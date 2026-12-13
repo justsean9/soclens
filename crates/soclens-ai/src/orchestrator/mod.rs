@@ -184,6 +184,9 @@ pub async fn prepare_normal_turn_llm_request(
     Ok((effective_params, req))
 }
 
+pub use crate::providers::StreamDelta;
+pub type StreamDeltaCallback = std::sync::Arc<dyn Fn(StreamDelta) + Send + Sync>;
+
 /// Unified Dual-Chat execution engine used identically by both Hunt Channels/DMs
 /// (`scope_type = "channel"`) and Queue Alert Triage Threads (`scope_type = "queue"`).
 pub async fn execute_dual_chat_turn(
@@ -191,7 +194,7 @@ pub async fn execute_dual_chat_turn(
     kill_switch: &KillSwitchController,
     params: ChatTurnParams,
 ) -> Result<ChatMessage, AiError> {
-    execute_dual_chat_turn_with_tools(storage, kill_switch, params, None).await
+    execute_dual_chat_turn_with_stream(storage, kill_switch, params, None, None).await
 }
 
 pub async fn execute_dual_chat_turn_with_tools(
@@ -199,6 +202,17 @@ pub async fn execute_dual_chat_turn_with_tools(
     kill_switch: &KillSwitchController,
     params: ChatTurnParams,
     tool_config_override: Option<ChatToolConfig>,
+) -> Result<ChatMessage, AiError> {
+    execute_dual_chat_turn_with_stream(storage, kill_switch, params, tool_config_override, None)
+        .await
+}
+
+pub async fn execute_dual_chat_turn_with_stream(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: ChatTurnParams,
+    tool_config_override: Option<ChatToolConfig>,
+    on_delta: Option<StreamDeltaCallback>,
 ) -> Result<ChatMessage, AiError> {
     if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
         return Err(AiError::KillSwitchEngaged);
@@ -307,6 +321,7 @@ pub async fn execute_dual_chat_turn_with_tools(
         &mut live,
         &cancel_token,
         kill_switch,
+        on_delta.as_ref(),
     )
     .await;
     drop(_run_guard);

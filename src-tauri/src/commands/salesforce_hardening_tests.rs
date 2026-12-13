@@ -30,10 +30,10 @@ use std::collections::HashMap;
 
 fn payload_from_state(state: &AppState) -> SaveSettingsPayload {
     SaveSettingsPayload {
-        settings: state.settings.lock().unwrap().clone(),
-        policy: state.policy.lock().unwrap().clone(),
-        preferences: state.preferences.lock().unwrap().clone(),
-        branding: state.branding.lock().unwrap().clone(),
+        settings: state.snapshot().unwrap().settings.clone(),
+        policy: state.snapshot().unwrap().policy.clone(),
+        preferences: state.snapshot().unwrap().preferences.clone(),
+        branding: state.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     }
@@ -66,7 +66,7 @@ async fn splunk_ca_bundle_policy_locks_all_ca_aliases_and_masks_bootstrap() {
     let boot = get_bootstrap_state_inner(&state).await.unwrap();
     assert_eq!(boot.settings.splunk_ca_bundle, "********");
     assert_eq!(
-        state.settings.lock().unwrap().splunk_ca_bundle,
+        state.snapshot().unwrap().settings.splunk_ca_bundle,
         "/etc/ssl/corp-splunk-ca.pem"
     );
 
@@ -248,15 +248,23 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
     .unwrap();
 
     // End-to-end check that declarative FP comment denial skips learning too.
-    let mut s_tok = state.settings.lock().unwrap().clone();
+    let mut s_tok = state.snapshot().unwrap().settings.clone();
     s_tok
         .custom_fields
         .insert("salesforce_auth_mode".into(), "bearer_token".into());
-    *state.settings.lock().unwrap() = s_tok;
-    state.secrets.lock().unwrap().insert(
-        "salesforce_access_token".into(),
-        zeroize::Zeroizing::new("tok-decl-deny".into()),
-    );
+    state
+        .update_snapshot(|snap| {
+            snap.settings = s_tok;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "salesforce_access_token".into(),
+                zeroize::Zeroizing::new("tok-decl-deny".into()),
+            );
+        })
+        .unwrap();
     let tx = MockJsonTransport::new();
     tx.enqueue(
         RequestMatcher::new(

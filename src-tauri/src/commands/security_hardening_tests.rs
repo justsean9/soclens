@@ -167,10 +167,10 @@ async fn non_admin_rejected_on_all_privileged_ipc_commands_and_locked_save_setti
         .contains("Permission denied"));
 
     // Non-admin save_settings cannot alter policy, branding, locked settings, or locked secrets.
-    let base_settings = state.settings.lock().unwrap().clone();
-    let base_policy = state.policy.lock().unwrap().clone();
-    let base_prefs = state.preferences.lock().unwrap().clone();
-    let base_branding = state.branding.lock().unwrap().clone();
+    let base_settings = state.snapshot().unwrap().settings.clone();
+    let base_policy = state.snapshot().unwrap().policy.clone();
+    let base_prefs = state.snapshot().unwrap().preferences.clone();
+    let base_branding = state.snapshot().unwrap().branding.clone();
 
     let mut mutated_policy = base_policy.clone();
     mutated_policy.kill_switch_engaged = true;
@@ -663,11 +663,13 @@ async fn filesystem_containment_and_ai_model_origin_validation_enforced() {
     }
 
     // AI model discovery rejects arbitrary/untrusted origins and allows official/saved HTTPS origins.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.llm_provider = "openai".into();
-        s.llm_base_url = "https://llm-gateway.example.com/v1".into();
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.llm_provider = "openai".into();
+            s.llm_base_url = "https://llm-gateway.example.com/v1".into();
+        })
+        .unwrap();
     assert!(list_ai_models_inner(
         &state,
         Some("openai".into()),
@@ -711,10 +713,12 @@ async fn filesystem_containment_and_ai_model_origin_validation_enforced() {
     .await
     .is_ok());
     // When no custom base URL is configured for `openai`, its official HTTPS origin is permitted.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.llm_base_url.clear();
-    }
+    state
+        .update_snapshot(|snap| {
+            let s = &mut snap.settings;
+            s.llm_base_url.clear();
+        })
+        .unwrap();
     assert!(list_ai_models_inner(
         &state,
         Some("openai".into()),
@@ -736,7 +740,7 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
     let engaged = toggle_kill_switch_for_tray(&state).await.unwrap();
     assert!(engaged);
     assert!(state.kill_switch.is_engaged());
-    assert!(state.policy.lock().unwrap().kill_switch_engaged);
+    assert!(state.snapshot().unwrap().policy.kill_switch_engaged);
 
     let db_policy_raw = audit_repo::get_kv_setting(&state.storage.pool, "ai_policy")
         .await
@@ -764,11 +768,13 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
         rbac.db_session_user = Some("pg_verified_analyst".into());
         rbac.db_role_is_admin = false;
     }
-    {
-        let mut prefs = state.preferences.lock().unwrap();
-        prefs.timezone = "Europe/London".into();
-        prefs.manual_analyst_id = Some("spoofed_admin".into());
-    }
+    state
+        .update_snapshot(|snap| {
+            let prefs = &mut snap.preferences;
+            prefs.timezone = "Europe/London".into();
+            prefs.manual_analyst_id = Some("spoofed_admin".into());
+        })
+        .unwrap();
 
     let id = resolve_verified_identity(&state).unwrap();
     assert_eq!(id.analyst_id, "pg_verified_analyst");
@@ -797,7 +803,11 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
         let mut rbac = state.rbac.lock().unwrap();
         rbac.shared_db_mode = false;
     }
-    state.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("system".into());
+        })
+        .unwrap();
     assert!(resolve_verified_identity(&state)
         .unwrap_err()
         .contains("cannot be impersonated"));
@@ -921,7 +931,11 @@ async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist
     );
 
     // 2. Local SQLite manual non-owner -> (false, "analyst") and privileged write denied.
-    state.preferences.lock().unwrap().manual_analyst_id = Some("other_analyst".into());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("other_analyst".into());
+        })
+        .unwrap();
     let bs = get_bootstrap_state_inner(&state).await.unwrap();
     let structured = get_structured_settings_inner(&state, None).await.unwrap();
     assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
@@ -956,7 +970,11 @@ async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist
         rbac.db_session_user = Some("pg_analyst".into());
         rbac.db_role_is_admin = false;
     }
-    state.preferences.lock().unwrap().manual_analyst_id = Some(os_owner.clone());
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some(os_owner.clone());
+        })
+        .unwrap();
     let bs = get_bootstrap_state_inner(&state).await.unwrap();
     let structured = get_structured_settings_inner(&state, None).await.unwrap();
     assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));
@@ -996,10 +1014,18 @@ async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist
     // 5b. Shared mode: allowlisted pg_allowlisted_admin is granted admin, even after clearing
     // cached db_admin_rows and calling get_bootstrap_state_inner FIRST (no stale cache).
     state.rbac.lock().unwrap().db_session_user = Some("pg_allowlisted_admin".into());
-    state.db_admin_rows.lock().unwrap().clear();
+    state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.clear();
+        })
+        .unwrap();
     let bs = get_bootstrap_state_inner(&state).await.unwrap();
     assert_eq!((bs.is_admin, bs.caller_role.as_str()), (true, "admin"));
-    state.db_admin_rows.lock().unwrap().clear();
+    state
+        .update_snapshot(|snap| {
+            snap.db_admin_rows.clear();
+        })
+        .unwrap();
     let structured = get_structured_settings_inner(&state, None).await.unwrap();
     assert_eq!(
         (structured.is_admin, structured.caller_role.as_str()),
@@ -1013,7 +1039,11 @@ async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist
         rbac.db_session_user = None;
         rbac.db_role_is_admin = false;
     }
-    state.preferences.lock().unwrap().manual_analyst_id = None;
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = None;
+        })
+        .unwrap();
     let bs = get_bootstrap_state_inner(&state).await.unwrap();
     let structured = get_structured_settings_inner(&state, None).await.unwrap();
     assert_eq!((bs.is_admin, bs.caller_role.as_str()), (false, "analyst"));

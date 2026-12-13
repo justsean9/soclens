@@ -71,7 +71,7 @@ pub async fn get_alert_event_url_inner(
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?
         .ok_or_else(|| format!("Not found: alert '{clean_id}' not found."))?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let custom_providers = load_custom_providers(&state.storage.pool).await;
 
     match build_alert_event_url(&alert, &settings, &custom_providers) {
@@ -98,7 +98,7 @@ where
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?
         .ok_or_else(|| format!("Not found: alert '{clean_id}' not found."))?;
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let custom_providers = load_custom_providers(&state.storage.pool).await;
 
     let built = match build_alert_event_url(&alert, &settings, &custom_providers) {
@@ -147,16 +147,20 @@ pub async fn open_alert_event_url_inner(
 pub async fn get_alert_event_url(
     state: State<'_, AppState>,
     alert_id: String,
-) -> Result<Option<String>, String> {
-    get_alert_event_url_inner(&state, alert_id).await
+) -> Result<Option<String>, crate::ipc_error::IpcError> {
+    get_alert_event_url_inner(&state, alert_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn open_alert_event_url(
     state: State<'_, AppState>,
     alert_id: String,
-) -> Result<String, String> {
-    open_alert_event_url_inner(&state, alert_id).await
+) -> Result<String, crate::ipc_error::IpcError> {
+    open_alert_event_url_inner(&state, alert_id)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[cfg(test)]
@@ -166,9 +170,7 @@ mod tests {
     use chrono::Utc;
     use serde_json::json;
     use soclens_ai::orchestrator::KillSwitchController;
-    use soclens_core::{
-        AIPolicyConfig, AlertQueueItem, AlertSource, AppPreferences, ConnectorSettings, UiBranding,
-    };
+    use soclens_core::{AlertQueueItem, AlertSource, ConnectorSettings};
     use soclens_secrets::settings_store::SettingsStore;
     use soclens_storage::{audit_repo, StorageEngine};
     use std::collections::HashMap;
@@ -195,18 +197,16 @@ mod tests {
         let dir = TempDirGuard::new("event_links");
         let db = dir.0.join("event_links.db");
         let storage = StorageEngine::connect_sqlite(&db).await.expect("sqlite");
+        let mut snap = crate::state::RuntimeSnapshot {
+            settings,
+            ..Default::default()
+        };
+        snap.recompute_effective();
         let state = AppState {
             workspace_dir: dir.0.clone(),
             storage,
             kill_switch: KillSwitchController::default(),
-            policy: Arc::new(Mutex::new(AIPolicyConfig::default())),
-            preferences: Arc::new(Mutex::new(AppPreferences::default())),
-            branding: Arc::new(Mutex::new(UiBranding::default())),
-            settings: Arc::new(Mutex::new(settings)),
-            secrets: Arc::new(Mutex::new(HashMap::new())),
-            pam_secrets: Arc::new(Mutex::new(HashMap::new())),
-            secret_sources: Arc::new(Mutex::new(HashMap::new())),
-            db_admin_rows: Arc::new(Mutex::new(Vec::new())),
+            runtime_snapshot: Arc::new(std::sync::RwLock::new(Arc::new(snap))),
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: dir.0.join("settings.json").display().to_string(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
@@ -217,6 +217,14 @@ mod tests {
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
+            notification_cooldowns: Arc::new(Mutex::new(
+                soclens_connectors::teams::NotificationCooldownTracker::new(),
+            )),
+            webhook_cooldowns: Arc::new(Mutex::new(
+                soclens_connectors::webhooks::NotificationCooldownTracker::new(),
+            )),
+            tray_icon: Arc::new(Mutex::new(None)),
+            entity_rebuild_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             settings_load_error: Arc::new(Mutex::new(None)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),

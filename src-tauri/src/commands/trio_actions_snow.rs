@@ -136,7 +136,7 @@ pub async fn escalate_to_servicenow_and_close_source_with_transport(
         }
     }
 
-    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_servicenow_connector(&settings, &secrets);
     if !conn.config.has_credentials() || !connector_not_disabled(&settings, "servicenow_enabled") {
@@ -359,93 +359,28 @@ pub async fn hydrate_servicenow_options(
     query: Option<String>,
     account_sys_id: Option<String>,
     limit: Option<usize>,
-) -> Result<ServiceNowHydrateOptionsResult, String> {
+) -> Result<ServiceNowHydrateOptionsResult, crate::ipc_error::IpcError> {
     hydrate_servicenow_options_with_transport(&state, table, query, account_sys_id, limit, None)
         .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
 pub async fn get_servicenow_catalog_item(
     state: State<'_, AppState>,
     cat_item_sys_id: String,
-) -> Result<ServiceNowCatalogItemDetailResult, String> {
-    get_servicenow_catalog_item_with_transport(&state, cat_item_sys_id, None).await
+) -> Result<ServiceNowCatalogItemDetailResult, crate::ipc_error::IpcError> {
+    get_servicenow_catalog_item_with_transport(&state, cat_item_sys_id, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn escalate_to_servicenow_and_close_source(
     state: State<'_, AppState>,
-    alert_id: String,
-    table: String,
-    short_description: String,
-    description: String,
-    ai_description: Option<String>,
-    work_notes: Option<String>,
-    account_sys_id: Option<String>,
-    contact_sys_id: Option<String>,
-    caller_sys_id: Option<String>,
-    requested_for_sys_id: Option<String>,
-    product_sys_id: Option<String>,
-    cmdb_ci_sys_id: Option<String>,
-    assignment_group_sys_id: Option<String>,
-    assigned_to_sys_id: Option<String>,
-    category: Option<String>,
-    subcategory: Option<String>,
-    contact_type: Option<String>,
-    urgency: Option<String>,
-    impact: Option<String>,
-    cat_item_sys_id: Option<String>,
-    catalog_variables: Option<BTreeMap<String, String>>,
-    extra_fields: Option<BTreeMap<String, String>>,
-    close_source: bool,
-    source_action_id: Option<String>,
-    source_status: Option<String>,
-    source_disposition: Option<String>,
-    confirmed_snow: Option<bool>,
-    confirmed_source: Option<bool>,
-    change_type: Option<String>,
-    justification: Option<String>,
-    backout_plan: Option<String>,
-    implementation_plan: Option<String>,
-    test_plan: Option<String>,
-    risk_impact_analysis: Option<String>,
-) -> Result<ServiceNowEscalateAndCloseResult, String> {
-    let input = SnowEscalateAndCloseInput {
-        alert_id,
-        table,
-        short_description,
-        description,
-        ai_description,
-        work_notes,
-        account_sys_id,
-        contact_sys_id,
-        caller_sys_id,
-        requested_for_sys_id,
-        product_sys_id,
-        cmdb_ci_sys_id,
-        assignment_group_sys_id,
-        assigned_to_sys_id,
-        category,
-        subcategory,
-        contact_type,
-        urgency,
-        impact,
-        cat_item_sys_id,
-        change_type,
-        justification,
-        backout_plan,
-        implementation_plan,
-        test_plan,
-        risk_impact_analysis,
-        catalog_variables,
-        extra_fields,
-        close_source,
-        source_action_id,
-        source_status,
-        source_disposition,
-        confirmed_snow,
-        confirmed_source,
-    };
-    escalate_to_servicenow_and_close_source_with_transport(&state, input, None).await
+    input: SnowEscalateAndCloseInput,
+) -> Result<ServiceNowEscalateAndCloseResult, crate::ipc_error::IpcError> {
+    escalate_to_servicenow_and_close_source_with_transport(&state, input, None)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
 }

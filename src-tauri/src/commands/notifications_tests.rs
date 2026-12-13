@@ -31,8 +31,8 @@ use std::collections::HashMap;
 async fn setup_notif_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
     let state = AppState::new_for_test(dir.0.clone()).await;
-    {
-        let mut settings = state.settings.lock().unwrap();
+    state.update_snapshot(|snap| {
+        let settings = &mut snap.settings;
         settings
             .custom_fields
             .insert("slack_enabled".into(), "true".into());
@@ -50,9 +50,9 @@ async fn setup_notif_state(prefix: &str) -> (TempDirGuard, AppState) {
             "notification_routing_rules_json".into(),
             r#"[{"id":"rule-crit","name":"Critical Teams","enabled":true,"platform":"teams","target_id":"soc-ir","severities":["critical"],"cooldown_secs":60}]"#.into(),
         );
-    }
-    {
-        let mut secrets = state.secrets.lock().unwrap();
+    }).unwrap();
+    state.update_snapshot(|snap| {
+        let secrets = &mut snap.secrets;
         secrets.insert(
             "slack_webhook_url".into(),
             zeroize::Zeroizing::new(format!(
@@ -68,8 +68,12 @@ async fn setup_notif_state(prefix: &str) -> (TempDirGuard, AppState) {
             "teams_target_soc-ir_webhook_url".into(),
             zeroize::Zeroizing::new("https://prod-02.westus.logic.example.com:443/workflows/def456/triggers/manual/paths/invoke?sig=MockIrSig9876543210".into()),
         );
-    }
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.notify".into());
+    }).unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.notify".into());
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -108,7 +112,10 @@ async fn notification_ipc_enforces_rbac_confirmation_and_ai_forbidden_methods() 
     ));
 
     // Unverified/system actor denied
-    st.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("system".into());
+    })
+    .unwrap();
     let sl_req = SlackNotificationRequest {
         title: "Alert".into(),
         summary: "Summary".into(),
@@ -121,7 +128,10 @@ async fn notification_ipc_enforces_rbac_confirmation_and_ai_forbidden_methods() 
     );
 
     // Verified actor without explicit confirmation denied + audited
-    st.preferences.lock().unwrap().manual_analyst_id = Some("analyst.notify".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("analyst.notify".into());
+    })
+    .unwrap();
     let sl_err = send_slack_notification_with_transport(&st, sl_req, Some(false), None)
         .await
         .unwrap_err();
@@ -404,10 +414,10 @@ async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
     // or save_structured_settings (fail closed + audited).
     st.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
     let mut edit_payload = SaveSettingsPayload {
-        settings: st.settings.lock().unwrap().clone(),
-        policy: st.policy.lock().unwrap().clone(),
-        preferences: st.preferences.lock().unwrap().clone(),
-        branding: st.branding.lock().unwrap().clone(),
+        settings: st.snapshot().unwrap().settings.clone(),
+        policy: st.snapshot().unwrap().policy.clone(),
+        preferences: st.snapshot().unwrap().preferences.clone(),
+        branding: st.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -419,10 +429,10 @@ async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
     assert!(edit_err.contains("Permission denied"));
 
     let mut del_payload = SaveSettingsPayload {
-        settings: st.settings.lock().unwrap().clone(),
-        policy: st.policy.lock().unwrap().clone(),
-        preferences: st.preferences.lock().unwrap().clone(),
-        branding: st.branding.lock().unwrap().clone(),
+        settings: st.snapshot().unwrap().settings.clone(),
+        policy: st.snapshot().unwrap().policy.clone(),
+        preferences: st.snapshot().unwrap().preferences.clone(),
+        branding: st.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -450,10 +460,10 @@ async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
     // Admin CAN update notification_routing_rules_json, while invalid targets/URLs still fail closed.
     st.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
     let mut bad_url_payload = SaveSettingsPayload {
-        settings: st.settings.lock().unwrap().clone(),
-        policy: st.policy.lock().unwrap().clone(),
-        preferences: st.preferences.lock().unwrap().clone(),
-        branding: st.branding.lock().unwrap().clone(),
+        settings: st.snapshot().unwrap().settings.clone(),
+        policy: st.snapshot().unwrap().policy.clone(),
+        preferences: st.snapshot().unwrap().preferences.clone(),
+        branding: st.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -467,10 +477,10 @@ async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
         .contains("Validation error"));
 
     let mut admin_ok = SaveSettingsPayload {
-        settings: st.settings.lock().unwrap().clone(),
-        policy: st.policy.lock().unwrap().clone(),
-        preferences: st.preferences.lock().unwrap().clone(),
-        branding: st.branding.lock().unwrap().clone(),
+        settings: st.snapshot().unwrap().settings.clone(),
+        policy: st.snapshot().unwrap().policy.clone(),
+        preferences: st.snapshot().unwrap().preferences.clone(),
+        branding: st.snapshot().unwrap().branding.clone(),
         secrets: None,
         vault_passphrase: None,
     };
@@ -567,14 +577,14 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
 
     // 1. Canonicalized slack_targets_json / teams_targets_json persist cleanly on both save paths;
     //    Unicode-escaped secrets, unknown fields, and SSRF https_proxy are rejected on save.
-    let mut base_settings = st.settings.lock().unwrap().clone();
+    let mut base_settings = st.snapshot().unwrap().settings.clone();
     base_settings.custom_fields.insert(
         "slack_targets_json".into(),
         r#" [ { "id" : "OPS-Sec" , "name" : " Ops Sec " , "delivery_mode" : "webhook" , "enabled" : true } ] "#.into(),
     );
-    let policy = st.policy.lock().unwrap().clone();
-    let prefs = st.preferences.lock().unwrap().clone();
-    let branding = st.branding.lock().unwrap().clone();
+    let policy = st.snapshot().unwrap().policy.clone();
+    let prefs = st.snapshot().unwrap().preferences.clone();
+    let branding = st.snapshot().unwrap().branding.clone();
     let ok = save_settings_inner(
         &st,
         SaveSettingsPayload {
@@ -603,9 +613,9 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     assert!(saved_sl.contains("\"delivery_mode\":\"incoming_webhook\""));
     // Uppercase secret key normalized to lowercase in vault/state.
     assert!(st
-        .secrets
-        .lock()
+        .snapshot()
         .unwrap()
+        .secrets
         .contains_key("slack_target_ops-sec_webhook_url"));
 
     // Poisoned target JSON and SSRF https_proxy rejected via save_settings_inner & save_structured_settings_inner.
@@ -766,13 +776,16 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     st.kill_switch.set_engaged(false);
 
     // Configured Slack target delivery_mode ("incoming_webhook") pins dispatch even if a bot token also exists.
-    st.secrets.lock().unwrap().insert(
-        "slack_target_ops-sec_bot_token".into(),
-        zeroize::Zeroizing::new(format!(
-            "{}-111111111111-222222222222-modepin01",
-            concat!("xox", "b")
-        )),
-    );
+    st.update_snapshot(|snap| {
+        snap.secrets.insert(
+            "slack_target_ops-sec_bot_token".into(),
+            zeroize::Zeroizing::new(format!(
+                "{}-111111111111-222222222222-modepin01",
+                concat!("xox", "b")
+            )),
+        );
+    })
+    .unwrap();
     mock.enqueue(
         RequestMatcher::new(HttpMethod::Post, "hooks.slack.example.com"),
         MockResponse::Status(200, "ok".into()),
@@ -794,10 +807,13 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
     assert_eq!(pinned_res.delivery_mode, "incoming_webhook");
 
     // Configured Teams target delivery_mode ("workflow_webhook") pins dispatch and blocks cross-mode overrides.
-    st.secrets.lock().unwrap().insert(
-        "teams_target_soc-ir_graph_token".into(),
-        zeroize::Zeroizing::new("mock-unused-graph-token-01".into()),
-    );
+    st.update_snapshot(|snap| {
+        snap.secrets.insert(
+            "teams_target_soc-ir_graph_token".into(),
+            zeroize::Zeroizing::new("mock-unused-graph-token-01".into()),
+        );
+    })
+    .unwrap();
     let pinned_tm_err = send_teams_notification_with_transport(
         &st,
         TeamsNotificationRequest {
@@ -834,14 +850,18 @@ async fn slack_delivery_mode_defaults_to_webhook_and_supports_bot_alternative() 
         "{}-111111111111-222222222222-modealt01",
         concat!("xox", "b")
     );
-    st.secrets
-        .lock()
-        .unwrap()
-        .insert("slack_bot_token".into(), zeroize::Zeroizing::new(bot_tok));
-    st.settings.lock().unwrap().custom_fields.insert(
-        "slack_default_escalation_channel_id".into(),
-        "C01SOCALERT".into(),
-    );
+    st.update_snapshot(|snap| {
+        snap.secrets
+            .insert("slack_bot_token".into(), zeroize::Zeroizing::new(bot_tok));
+    })
+    .unwrap();
+    st.update_snapshot(|snap| {
+        snap.settings.custom_fields.insert(
+            "slack_default_escalation_channel_id".into(),
+            "C01SOCALERT".into(),
+        );
+    })
+    .unwrap();
 
     // 1. Even when BOTH webhook and bot token are configured, default slack_delivery_mode is incoming_webhook.
     let listed_wh = list_notification_targets_inner(&st).await.unwrap();
@@ -876,11 +896,12 @@ async fn slack_delivery_mode_defaults_to_webhook_and_supports_bot_alternative() 
     assert_eq!(wh_res.delivery_mode, "incoming_webhook");
 
     // 2. Switching slack_delivery_mode to bot_api updates target summary and uses chat.postMessage.
-    st.settings
-        .lock()
-        .unwrap()
-        .custom_fields
-        .insert("slack_delivery_mode".into(), "bot_api".into());
+    st.update_snapshot(|snap| {
+        snap.settings
+            .custom_fields
+            .insert("slack_delivery_mode".into(), "bot_api".into());
+    })
+    .unwrap();
     let listed_bot = list_notification_targets_inner(&st).await.unwrap();
     let sl_bot = listed_bot
         .targets

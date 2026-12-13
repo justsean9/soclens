@@ -77,7 +77,7 @@ pub(crate) async fn dispatch_fetch_alert_notes(
     state: &AppState,
     alert: &AlertQueueItem,
 ) -> Option<Vec<AlertNote>> {
-    let settings = state.settings.lock().ok()?.clone();
+    let settings = state.snapshot().ok()?.settings.clone();
     let secrets = state.effective_secrets_snapshot().ok()?;
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let ext_id = alert.external_id.trim();
@@ -199,7 +199,7 @@ pub(crate) async fn dispatch_add_alert_note(
     actor: &str,
     clean_note: &str,
 ) -> (bool, String, AlertNote) {
-    let Ok(settings) = state.settings.lock().map(|g| g.clone()) else {
+    let Ok(settings) = state.snapshot().map(|s| s.settings.clone()) else {
         return (
             false,
             "Saved note locally (settings lock unavailable).".into(),

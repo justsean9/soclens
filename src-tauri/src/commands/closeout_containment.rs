@@ -92,7 +92,7 @@ async fn save_blk(
                 "{}; local containment block persistence failed (external_rule_id={ext_clean}): {err_clean}",
                 redact_secrets(&wb.message)
             );
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 &ctx.state.storage.pool,
                 &redacted_audit_log(
                     ctx.actor,
@@ -103,8 +103,9 @@ async fn save_blk(
                         "provider={provider} workspace={workspace_id} tenant={tenant_id} external_rule_id={ext_clean} err={err_clean}"
                     ),
                 ),
-            )
-            .await;
+            ).await {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             (false, msg)
         }
     }
@@ -229,7 +230,7 @@ async fn finish_unblock(
         }
         if let Some(err_clean) = storage_err {
             let ext_clean = redact_secrets(rule_id);
-            let _ = audit_repo::append_audit_log(
+            if let Err(err) = audit_repo::append_audit_log(
                 pool,
                 &redacted_audit_log(
                     ctx.actor,
@@ -240,8 +241,9 @@ async fn finish_unblock(
                         "provider={provider} workspace={workspace_id} tenant={tenant_id} external_rule_id={ext_clean} err={err_clean}"
                     ),
                 ),
-            )
-            .await;
+            ).await {
+                eprintln!("[soclens] Forensic audit write failed: {err}");
+            }
             return (
                 false,
                 format!(

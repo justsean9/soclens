@@ -13,12 +13,24 @@ async fn setup_trio_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
     let state = AppState::new_for_test(dir.0.clone()).await;
     let (settings, secrets, _) = hydrate_top25();
-    *state.settings.lock().unwrap() = settings;
-    *state.secrets.lock().unwrap() = secrets
-        .into_iter()
-        .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
-        .collect();
-    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.trio".into());
+    state
+        .update_snapshot(|snap| {
+            snap.settings = settings;
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.secrets = secrets
+                .into_iter()
+                .map(|(k, v)| (k, zeroize::Zeroizing::new(v)))
+                .collect();
+        })
+        .unwrap();
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.trio".into());
+        })
+        .unwrap();
     (dir, state)
 }
 
@@ -46,10 +58,16 @@ async fn trio_ipc_enforces_rbac_validation_and_backend_confirmation_gates() {
             None,
         )
     };
-    st.preferences.lock().unwrap().manual_analyst_id = Some("system".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("system".into());
+    })
+    .unwrap();
     assert!(sn(None, None, Some(true)).await.is_err());
 
-    st.preferences.lock().unwrap().manual_analyst_id = Some("analyst.trio".into());
+    st.update_snapshot(|snap| {
+        snap.preferences.manual_analyst_id = Some("analyst.trio".into());
+    })
+    .unwrap();
     assert!(sn(Some("sys_user"), None, Some(true)).await.is_err());
     assert!(sn(None, Some("9"), Some(true)).await.is_err());
     assert!(page_on_call_xmatters_with_transport(
