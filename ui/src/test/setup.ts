@@ -1,10 +1,13 @@
 import "@testing-library/jest-dom/vitest";
-import { configure } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { cleanup, configure } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
 
 configure({ asyncUtilTimeout: 4000 });
 
 afterEach(async () => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.useRealTimers();
   if (typeof window !== "undefined") {
     try { window.localStorage.clear(); } catch { /* ignore */ }
     try { window.sessionStorage.clear(); } catch { /* ignore */ }

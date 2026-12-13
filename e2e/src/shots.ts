@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 export interface ShotDefinition {
   id: string;
@@ -20,10 +20,9 @@ export const SHOT_LIST: readonly ShotDefinition[] = [
     prepare: async (page) => {
       await page.getByTestId("queue-view").waitFor({ state: "visible" });
       const firstRow = page.locator("[data-testid^='queue-row-']").first();
-      if (await firstRow.count()) {
-        await firstRow.click();
-        await page.getByTestId("queue-inspector-drawer").waitFor({ state: "visible" });
-      }
+      await expect(firstRow).toBeVisible();
+      await firstRow.click();
+      await page.getByTestId("queue-inspector-drawer").waitFor({ state: "visible" });
     },
   },
   {
@@ -99,10 +98,9 @@ export const SHOT_LIST: readonly ShotDefinition[] = [
     prepare: async (page) => {
       await page.getByTestId("queue-view").waitFor({ state: "visible" });
       const firstRow = page.locator("[data-testid^='queue-row-']").first();
-      if (await firstRow.count()) {
-        await firstRow.click();
-        await page.getByTestId("queue-inspector-drawer").waitFor({ state: "visible" });
-      }
+      await expect(firstRow).toBeVisible();
+      await firstRow.click();
+      await page.getByTestId("queue-inspector-drawer").waitFor({ state: "visible" });
     },
   },
   {

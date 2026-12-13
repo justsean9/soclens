@@ -26,7 +26,7 @@ use soclens_storage::{audit_repo, containment_blocks_repo, queue_repo};
 
 async fn setup_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf()).await;
     let (settings, secrets, _) = hydrate_top25();
     state
         .update_snapshot(|snap| {
@@ -84,7 +84,7 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     }
 
     let dir = TempDirGuard::new("rbac_priv_cf");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf()).await;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     let base_settings = state.snapshot().unwrap().settings.clone();

@@ -18,7 +18,7 @@ use soclens_storage::{audit_repo, queue_repo, DbPool};
 
 async fn setup_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf()).await;
     let (settings, secrets, _) = hydrate_top25();
     state
         .update_snapshot(|snap| {

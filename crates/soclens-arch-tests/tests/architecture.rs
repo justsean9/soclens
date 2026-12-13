@@ -136,8 +136,13 @@ fn zero_external_cdn_urls_in_ui() {
         if !p.is_file() {
             continue;
         }
-        let s = p.to_string_lossy();
-        if s.contains("node_modules") || s.contains("/dist/") || s.contains(".test.") {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.contains("node_modules")
+            || s.contains("/dist/")
+            || s.contains("/coverage/")
+            || s.contains("/src/test/")
+            || s.contains(".test.")
+        {
             continue;
         }
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -244,8 +249,13 @@ fn zero_dangerous_dom_sinks_in_ui() {
         if !p.is_file() {
             continue;
         }
-        let s = p.to_string_lossy();
-        if s.contains("node_modules") || s.contains("/dist/") || s.contains(".test.") {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.contains("node_modules")
+            || s.contains("/dist/")
+            || s.contains("/coverage/")
+            || s.contains("/src/test/")
+            || s.contains(".test.")
+        {
             continue;
         }
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");

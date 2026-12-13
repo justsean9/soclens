@@ -6,32 +6,8 @@ use crate::commands::rbac::CallerRole;
 use crate::state::AppState;
 use soclens_storage::audit_repo;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "soclens_theme_test_{prefix}_{}",
-            Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TempDir;
 async fn test_state(role: CallerRole) -> (TempDir, AppState) {
     let dir = TempDir::new("custom_themes");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;

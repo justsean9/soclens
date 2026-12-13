@@ -15,29 +15,8 @@ use crate::state_persistence::write_db_backend_kind;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::AIPolicyConfig;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
-struct TempTestDir(PathBuf);
-
-impl TempTestDir {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempTestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TempTestDir;
 #[tokio::test]
 async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
     let dir = TempTestDir::new("hydration");

@@ -20,7 +20,7 @@ const CASE_HEX: &str = "66666666666666666666666666666666";
 
 async fn setup_snow_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let (mut settings, secrets, _) = hydrate_top25();
     settings.custom_fields.insert(
         "servicenow_default_assignment_group".into(),

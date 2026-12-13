@@ -1,4 +1,4 @@
-mod top25_support;
+use super::top25_support;
 
 use serde_json::{json, Value};
 use soclens_ai::tool_exec::{

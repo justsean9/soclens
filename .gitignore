@@ -7,6 +7,9 @@
 /e2e/test-results/
 /e2e/playwright-report/
 /ui/dist/
+/ui/coverage/
+/lcov.info
+/mutants.out/
 /dist/
 /build/
 /bundles/

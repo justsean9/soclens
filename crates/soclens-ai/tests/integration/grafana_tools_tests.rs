@@ -1,4 +1,4 @@
-mod top25_support;
+use super::top25_support;
 
 use serde_json::{json, Map, Value};
 use soclens_ai::learning::discover_grafana_tenant_and_unmapped_labels;

@@ -42,7 +42,7 @@ fn payload_from_state(state: &AppState) -> SaveSettingsPayload {
 #[tokio::test]
 async fn splunk_ca_bundle_policy_locks_all_ca_aliases_and_masks_bootstrap() {
     let dir = TempDirGuard::new("splunk_ca_alias_lock");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     upsert_admin_controlled_setting_inner(
         &state,
@@ -120,7 +120,7 @@ async fn splunk_ca_bundle_policy_locks_all_ca_aliases_and_masks_bootstrap() {
             && (sw_err.contains("locked") || sw_err.contains("administrator role")),
         "got: {sw_err}"
     );
-    let imp_path = dir.0.join("imp_ca.json");
+    let imp_path = dir.path_buf().join("imp_ca.json");
     std::fs::write(
         &imp_path,
         r#"{"schema_version":2,"active_profile":"imp","profiles":{"imp":{"ca_bundle":"/tmp/imp.pem"}}}"#,
@@ -137,7 +137,7 @@ async fn splunk_ca_bundle_policy_locks_all_ca_aliases_and_masks_bootstrap() {
 
     // Reverse lock: locking `ca_bundle` blocks `splunk_ca_bundle` custom_fields smuggling too.
     let dir2 = TempDirGuard::new("ca_locks_splunk_cf");
-    let state2 = AppState::new_for_test(dir2.0.clone()).await;
+    let state2 = AppState::new_for_test(dir2.path_buf().clone()).await;
     upsert_admin_controlled_setting_inner(
         &state2,
         None,
@@ -166,7 +166,7 @@ async fn splunk_ca_bundle_policy_locks_all_ca_aliases_and_masks_bootstrap() {
 async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_fp_denials() {
     // 1. Declarative cross-clause FP denials (`[MEDIUM-1]`) must abort FP learning cleanly.
     let dir = TempDirGuard::new("sf_round6_sec");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 2. Non-sensitive `"********"` placeholders fail closed (`[MEDIUM-3]`).
     for non_sens_key in [
@@ -325,7 +325,7 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
 #[tokio::test]
 async fn salesforce_named_json_and_defaulted_fields_zero_oracle() {
     let dir = TempDirGuard::new("sf_zero_oracle_edge");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let secret_emea_url = "https://secret-emea.my.salesforce.example.com";
     let mut primary = sample_sf_instance("primary", "https://us.my.salesforce.example.com");
@@ -536,7 +536,7 @@ async fn salesforce_named_json_and_defaulted_fields_zero_oracle() {
             .unwrap_err()
             .contains("Permission denied")
     );
-    let imp_name_path = dir.0.join("imp_name_probe.json");
+    let imp_name_path = dir.path_buf().join("imp_name_probe.json");
     std::fs::write(
         &imp_name_path,
         r#"{"schema_version":2,"active_profile":"imp_nm","profiles":{"imp_nm":{"salesforce_name":"Classified Gov Org"}}}"#,
@@ -580,7 +580,7 @@ async fn salesforce_named_json_and_defaulted_fields_zero_oracle() {
     // 5. [MEDIUM-1] (cross-profile): Non-default active profile `corp_prod` with profile-scoped
     // locked secret & sensitive URL must deny BOTH wrong and exact URL guesses targeting `probe`.
     let dir2 = TempDirGuard::new("sf_cross_prof_oracle");
-    let st2 = AppState::new_for_test(dir2.0.clone()).await;
+    let st2 = AppState::new_for_test(dir2.path_buf().clone()).await;
     let corp_secret_url = "https://hidden-corp.my.salesforce.example.com";
     save_salesforce_instances_inner(
         &st2,
@@ -637,7 +637,7 @@ async fn salesforce_named_json_and_defaulted_fields_zero_oracle() {
 #[tokio::test]
 async fn salesforce_sensitive_operational_scrubbing_web_url_strip_and_mask_rejections() {
     let dir = TempDirGuard::new("sf_ops_scrub");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let mut prim = sample_sf_instance("primary", "https://hidden-api.my.salesforce.example.com");
     prim.login_url = "https://hidden-login.my.salesforce.example.com".into();

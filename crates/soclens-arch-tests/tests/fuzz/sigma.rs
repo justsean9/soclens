@@ -1,3 +1,5 @@
+use proptest::prelude::*;
+use sigma_studio::{transpile_yaml_all, Dialect, TranspileOptions};
 use soclens_sigma::parser::{parse_condition, MAX_SIGMA_YAML_BYTES};
 use soclens_sigma::{
     convert_sigma_yaml, export_directory_to_splunk, parse_sigma_collection, sanitize_bucket_name,
@@ -340,21 +342,74 @@ detection:\n\
     );
 
     // Backticks inside Sigma values must be neutralized so Splunk never expands macros in strings.
-    let backtick_yaml = "\
-title: Backtick Literal Rule\n\
-detection:\n\
-  kw:\n\
-    - 'raw`evil_macro`tail'\n\
-  sel:\n\
-    CommandLine|contains: 'prefix`notable`suffix'\n\
-  condition: kw or sel\n";
-    if let Ok(outputs) = convert_sigma_yaml(backtick_yaml, &profile) {
-        for out in outputs {
-            assert!(
-                !out.spl.contains('`'),
-                "Emitted SPL must neutralize backticks in string literals: {}",
-                out.spl
-            );
+    let backtick_yaml = r#"title: Backtick Literal Rule
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  sel:
+    CommandLine|contains: 'prefix`notable`suffix'
+  condition: sel
+"#;
+    let outputs = convert_sigma_yaml(backtick_yaml, &profile)
+        .expect("valid backtick Sigma YAML must compile");
+    for out in outputs {
+        assert!(
+            !out.spl.contains('`'),
+            "Emitted SPL must neutralize backticks in string literals: {}",
+            out.spl
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn proptest_sigma_and_studio_compile_valid_yaml_safely(
+        title in "[a-zA-Z0-9 _-]{3,32}",
+        val in "[a-zA-Z0-9_./\\\\:-]{2,32}",
+        modifier_idx in 0usize..3,
+    ) {
+        let modifier = ["contains", "startswith", "endswith"][modifier_idx];
+        let yaml = format!(
+            "title: '{}'\nlogsource:\n  product: windows\n  category: process_creation\ndetection:\n  sel:\n    CommandLine|{modifier}: '{}'\n  condition: sel\n",
+            title.replace('\'', "''"),
+            val.replace('\'', "''")
+        );
+
+        let profile = SigmaConversionProfile::default();
+        let compiled = convert_sigma_yaml(&yaml, &profile)
+            .expect("structurally valid Sigma YAML must compile in soclens-sigma");
+        prop_assert_eq!(compiled.len(), 1);
+        assert_s1ql_quotes_balanced(&compiled[0].s1ql);
+        prop_assert!(!compiled[0].spl.contains('`'));
+
+        let studio_out = transpile_yaml_all(
+            &yaml,
+            &[Dialect::Spl, Dialect::S1ql],
+            &TranspileOptions::default(),
+        )
+        .expect("structurally valid Sigma YAML must compile in sigma-studio");
+        prop_assert_eq!(studio_out.len(), 2);
+        assert_s1ql_quotes_balanced(&studio_out[1].query);
+    }
+
+    #[test]
+    fn proptest_sigma_arbitrary_yaml_never_panics(raw in "\\PC{0,256}") {
+        let parsed = parse_sigma_collection(&raw);
+        if raw.trim().is_empty() {
+            prop_assert!(parsed.is_err());
+        } else if let Ok(rules) = parsed {
+            prop_assert!(!rules.is_empty());
+        }
+
+        let transpiled = transpile_yaml_all(&raw, &[Dialect::Spl], &TranspileOptions::default());
+        if raw.trim().is_empty() {
+            prop_assert!(transpiled.is_err());
+        } else if let Ok(outs) = transpiled {
+            prop_assert_eq!(outs.len(), 1);
+            prop_assert!(!outs[0].query.contains('`'));
         }
     }
 }

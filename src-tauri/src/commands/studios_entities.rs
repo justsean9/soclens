@@ -227,27 +227,8 @@ mod tests {
     use crate::commands::studios_knowledge::add_knowledge_entry_inner;
     use chrono::Utc;
     use soclens_core::SocLearningEntry;
-    use std::path::PathBuf;
-    use uuid::Uuid;
 
-    struct TestDir(PathBuf);
-    impl TestDir {
-        fn new(prefix: &str) -> Self {
-            let p = std::env::temp_dir()
-                .join(format!("soclens_ent_{prefix}_{}", Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
+    use crate::commands::test_support::TestWorkspace as TestDir;
     #[tokio::test]
     async fn privileged_entity_and_consolidation_commands_fail_closed_for_non_admin() {
         let dir = TestDir::new("non_admin");

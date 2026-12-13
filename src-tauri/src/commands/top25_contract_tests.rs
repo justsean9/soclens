@@ -13,23 +13,8 @@ use soclens_core::{
 };
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use uuid::Uuid;
 
-pub(crate) struct TempDirGuard(pub(crate) PathBuf);
-impl TempDirGuard {
-    pub(crate) fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+pub(crate) use crate::commands::test_support::TestWorkspace as TempDirGuard;
 pub(crate) fn synthetic_openai_key() -> String {
     ["sk-proj-", "top25secret9876543210abcdef123456"].concat()
 }
@@ -220,7 +205,7 @@ async fn configured_ids_toggles_offline_health_and_lib_registration() {
 #[tokio::test]
 async fn closeout_top25_enforces_rbac_misp_github_confirmations_and_redaction() {
     let dir = TempDirGuard::new("top25_closeout");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let (settings, secrets, _) = hydrate_top25();
     let tok = synthetic_openai_key();
     let mk = |src: AlertSource, ext: &str| AlertQueueItem {

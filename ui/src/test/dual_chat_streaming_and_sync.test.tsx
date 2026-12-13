@@ -63,7 +63,8 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     const channelLiveStates: unknown[] = [];
     const queueLiveStates: unknown[] = [];
 
-    tauriCtrl.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    tauriCtrl.invoke.mockImplementation(async (cmd: string, rawArgs?: unknown) => {
+      const args = rawArgs as Record<string, unknown> | undefined;
       if (cmd === "get_bootstrap_state") return boot;
       if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
       if (cmd === "list_custom_themes") return { personal: [], org_themes: [] };
