@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppModals } from "./components/shell/AppModals";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
@@ -112,19 +112,34 @@ export function App() {
   const [queueLiveStates, setQueueLiveStates] = useState<LiveChatState[]>([]);
 
   const activeViewRef = useRef(activeView);
-  activeViewRef.current = activeView;
   const activeChannelRef = useRef(activeChannelId);
-  activeChannelRef.current = activeChannelId;
   const focusedQueueContextRef = useRef(focusedQueueContext);
-  focusedQueueContextRef.current = focusedQueueContext;
   const pendingQueueThreadIdRef = useRef<string | null>(null);
   const selectedAlertIdRef = useRef(selectedAlert?.id ?? "");
-  selectedAlertIdRef.current = selectedAlert?.id ?? "";
   const activeQueueThreadRef = useRef(activeQueueThreadId);
-  activeQueueThreadRef.current = activeQueueThreadId;
   const isAdminRef = useRef(false);
-  isAdminRef.current = bootstrap?.is_admin === true;
   const startupSyncTriggeredRef = useRef(false);
+
+  useLayoutEffect(() => {
+    activeViewRef.current = activeView;
+    activeChannelRef.current = activeChannelId;
+    focusedQueueContextRef.current = focusedQueueContext;
+    selectedAlertIdRef.current = selectedAlert?.id ?? "";
+    activeQueueThreadRef.current = activeQueueThreadId;
+    isAdminRef.current = bootstrap?.is_admin === true;
+  }, [activeView, activeChannelId, focusedQueueContext, selectedAlert?.id, activeQueueThreadId, bootstrap?.is_admin]);
+
+  useEffect(() => {
+    const titles: Record<ViewId, string> = {
+      "free-chat": "AI Threat Hunt",
+      "queue-chat": "Queue & Closeout",
+      settings: "Settings",
+      logs: "Expanded Logs",
+      knowledge: "Knowledge",
+      tools: "Tools",
+    };
+    document.title = `${titles[activeView]} — SOCLens`;
+  }, [activeView]);
 
   const loadPendingKnowledge = useCallback(async () => {
     try {
@@ -739,7 +754,7 @@ export function App() {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-xs text-muted-foreground">
         {bootstrapError ? (
-          <div className="max-w-lg space-y-3 rounded-lg border border-destructive/60 bg-card p-4 text-foreground shadow-lg">
+          <div role="alert" className="max-w-lg space-y-3 rounded-lg border border-destructive/60 bg-card p-4 text-foreground shadow-lg">
             <div className="font-semibold text-destructive-bright">
               Failed to initialize SOCLens Desktop
             </div>
@@ -765,7 +780,7 @@ export function App() {
             </div>
           </div>
         ) : (
-          <span>Loading SOCLens Native Desktop...</span>
+          <span role="status" aria-live="polite">Loading SOCLens Native Desktop...</span>
         )}
       </div>
     );
@@ -781,6 +796,9 @@ export function App() {
       data-active-theme={activeThemeId}
       className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
     >
+      <a href="#app-main" className="sl-skip-link">
+        Skip to main content
+      </a>
       <Topbar
         activeView={activeView}
         navLayout={navLayout}
@@ -824,6 +842,7 @@ export function App() {
       {statusBanner && (
         <div
           role="status"
+          aria-live={isErrorBannerMessage(statusBanner) ? "assertive" : "polite"}
           className={
             isErrorBannerMessage(statusBanner)
               ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright"
@@ -835,7 +854,8 @@ export function App() {
         </div>
       )}
 
-      <main data-testid="app-main" className="min-h-0 flex-1 overflow-hidden">
+      <main id="app-main" tabIndex={-1} data-testid="app-main" className="min-h-0 flex-1 overflow-hidden focus:outline-none">
+        <h1 className="sr-only">SOCLens — {activeView}</h1>
         {activeView === "free-chat" && (
           <FreeChatView
             channels={bootstrap.channels ?? []}
@@ -1081,7 +1101,7 @@ export function App() {
         onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
         onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
         onStopRun={handleStopRun}
-        onSaveDesktopPrefs={(prefs) => void handleSaveDesktopPrefs(prefs)}
+        onSaveDesktopPrefs={(prefs) => handleSaveDesktopPrefs(prefs)}
       />
     </div>
   );

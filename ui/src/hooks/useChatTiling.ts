@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resolveTileSlotAssignments } from "../components/chat/tileLayout";
 import {
   loadWorkspaceUiState,
@@ -72,9 +72,11 @@ export function useChatTiling(
   } | null>(() => initialTilingRef.current.preMaximizeSnapshot);
 
   const panesRef = useRef(tiledPanes);
-  panesRef.current = tiledPanes;
   const activePaneRef = useRef(activePaneId);
-  activePaneRef.current = activePaneId;
+  useLayoutEffect(() => {
+    panesRef.current = tiledPanes;
+    activePaneRef.current = activePaneId;
+  });
   const userMutatedRef = useRef(false);
   const hydratingRef = useRef(false);
   const lastPersistedRef = useRef<string>(
@@ -113,80 +115,84 @@ export function useChatTiling(
   // Keep single-pane or channel-backed panes valid when channels list loads/updates
   useEffect(() => {
     const validIds = new Set(channels.map((c) => c.id));
-    setTiledPanes((prev) => {
-      if (channels.length === 0) {
-        const next = prev.filter((p) => p.scopeType === "queue" && p.scopeId);
+    const prev = panesRef.current;
+    if (channels.length === 0) {
+      const next = prev.filter((p) => p.scopeType === "queue" && p.scopeId);
+      if (next.length !== prev.length) {
+        setTiledPanes(next);
         if (next.length === 0) {
           setActivePaneId("");
           setLayoutPreset("1");
         }
-        return next.length === prev.length ? prev : next;
       }
+      return;
+    }
 
-      // Auto-close tiles whose channel was deleted
-      const surviving = prev.filter(
-        (p) => !(p.scopeType === "channel" && p.scopeId && !validIds.has(p.scopeId)),
-      );
-      const removedAny = surviving.length !== prev.length;
+    const surviving = prev.filter(
+      (p) => !(p.scopeType === "channel" && p.scopeId && !validIds.has(p.scopeId)),
+    );
+    const removedAny = surviving.length !== prev.length;
 
-      if (surviving.length === 0) {
-        const target =
-          (activeThreadId && validIds.has(activeThreadId) ? activeThreadId : "") ||
-          channels[0]?.id ||
-          "";
-        if (!target) return [];
-        const p: ChatTilePane = {
-          paneId: makePaneId(),
-          scopeType: "channel",
-          scopeId: target,
-          subId: "default",
-        };
-        setActivePaneId(p.paneId);
-        setLayoutPreset("1");
-        return [p];
+    if (surviving.length === 0) {
+      const target =
+        (activeThreadId && validIds.has(activeThreadId) ? activeThreadId : "") ||
+        channels[0]?.id ||
+        "";
+      if (!target) {
+        setTiledPanes([]);
+        return;
       }
+      const p: ChatTilePane = {
+        paneId: makePaneId(),
+        scopeType: "channel",
+        scopeId: target,
+        subId: "default",
+      };
+      setTiledPanes([p]);
+      setActivePaneId(p.paneId);
+      setLayoutPreset("1");
+      return;
+    }
 
-      if (surviving.length === 1 && surviving[0].scopeType === "channel") {
-        const wanted =
-          (activeThreadId && validIds.has(activeThreadId) ? activeThreadId : "") ||
-          channels[0]?.id ||
-          "";
-        if (wanted && surviving[0].scopeId !== wanted) {
-          const updated = [{ ...surviving[0], scopeId: wanted }];
-          if (removedAny) {
-            setActivePaneId(updated[0].paneId);
-            setLayoutPreset("1");
-          }
-          return updated;
+    if (surviving.length === 1 && surviving[0].scopeType === "channel") {
+      const wanted =
+        (activeThreadId && validIds.has(activeThreadId) ? activeThreadId : "") ||
+        channels[0]?.id ||
+        "";
+      if (wanted && surviving[0].scopeId !== wanted) {
+        const updated = [{ ...surviving[0], scopeId: wanted }];
+        setTiledPanes(updated);
+        if (removedAny) {
+          setActivePaneId(updated[0].paneId);
+          setLayoutPreset("1");
         }
+        return;
       }
+    }
 
-      if (removedAny) {
-        if (!surviving.some((p) => p.paneId === activePaneRef.current)) {
-          setActivePaneId(surviving[0]?.paneId ?? "");
-        }
-        if (surviving.length <= 1) setLayoutPreset("1");
-        return surviving;
+    if (removedAny) {
+      setTiledPanes(surviving);
+      if (!surviving.some((p) => p.paneId === activePaneRef.current)) {
+        setActivePaneId(surviving[0]?.paneId ?? "");
       }
-      return prev;
-    });
+      if (surviving.length <= 1) setLayoutPreset("1");
+    }
   }, [channels, activeThreadId]);
 
   // Handle pinning a queue thread or external target into the tile workspace
   useEffect(() => {
     if (!pendingTileTarget || !pendingTileTarget.scopeId) return;
     setPreMaximizeSnapshot(null);
-    setTiledPanes((prev) => {
-      const existing = prev.find(
-        (p) =>
-          p.scopeType === pendingTileTarget.scopeType &&
-          p.scopeId === pendingTileTarget.scopeId &&
-          p.subId === pendingTileTarget.subId,
-      );
-      if (existing) {
-        setActivePaneId(existing.paneId);
-        return prev;
-      }
+    const prev = panesRef.current;
+    const existing = prev.find(
+      (p) =>
+        p.scopeType === pendingTileTarget.scopeType &&
+        p.scopeId === pendingTileTarget.scopeId &&
+        p.subId === pendingTileTarget.subId,
+    );
+    if (existing) {
+      setActivePaneId(existing.paneId);
+    } else {
       const nextPane: ChatTilePane = {
         paneId: makePaneId(),
         scopeType: pendingTileTarget.scopeType,
@@ -194,10 +200,10 @@ export function useChatTiling(
         subId: pendingTileTarget.subId,
         titleOverride: pendingTileTarget.title,
       };
+      setTiledPanes([...prev, nextPane]);
       setActivePaneId(nextPane.paneId);
       setLayoutPreset("auto");
-      return [...prev, nextPane];
-    });
+    }
     onConsumePendingTile?.();
   }, [pendingTileTarget, onConsumePendingTile]);
 
@@ -226,14 +232,15 @@ export function useChatTiling(
       const current = panesRef.current;
       if (current.length <= 1) {
         onSelectThread(channelId);
-        setTiledPanes((prev) => {
-          if (prev.length === 1) {
-            return [{ ...prev[0], scopeType: "channel", scopeId: channelId, subId: "default", titleOverride: undefined }];
-          }
+        if (current.length === 1) {
+          setTiledPanes([
+            { ...current[0], scopeType: "channel", scopeId: channelId, subId: "default", titleOverride: undefined },
+          ]);
+        } else {
           const p: ChatTilePane = { paneId: makePaneId(), scopeType: "channel", scopeId: channelId, subId: "default" };
+          setTiledPanes([p]);
           setActivePaneId(p.paneId);
-          return [p];
-        });
+        }
         return;
       }
       // Multi-tile mode: focus existing pane if open, else replace focused pane
@@ -365,43 +372,45 @@ export function useChatTiling(
   const closeTilePane = useCallback(
     (paneId: string) => {
       setPreMaximizeSnapshot(null);
-      setTiledPanes((prev) => {
-        const target = prev.find((p) => p.paneId === paneId);
-        if (prev.length <= 1 && target?.scopeType !== "queue") return prev;
-        const idx = prev.findIndex((p) => p.paneId === paneId);
-        const next = prev.filter((p) => p.paneId !== paneId);
-        if (next.length === 0) {
-          const fallbackId = activeThreadId || channels[0]?.id || "";
-          if (fallbackId) {
-            const fallbackPane: ChatTilePane = {
-              paneId: makePaneId(),
-              scopeType: "channel",
-              scopeId: fallbackId,
-              subId: "default",
-            };
-            setActivePaneId(fallbackPane.paneId);
-            setLayoutPreset("1");
-            return [fallbackPane];
-          }
-          setActivePaneId("");
+      const prev = panesRef.current;
+      const target = prev.find((p) => p.paneId === paneId);
+      if (prev.length <= 1 && target?.scopeType !== "queue") return;
+      const idx = prev.findIndex((p) => p.paneId === paneId);
+      const next = prev.filter((p) => p.paneId !== paneId);
+      if (next.length === 0) {
+        const fallbackId = activeThreadId || channels[0]?.id || "";
+        if (fallbackId) {
+          const fallbackPane: ChatTilePane = {
+            paneId: makePaneId(),
+            scopeType: "channel",
+            scopeId: fallbackId,
+            subId: "default",
+          };
+          setTiledPanes([fallbackPane]);
+          setActivePaneId(fallbackPane.paneId);
           setLayoutPreset("1");
-          return [];
+          return;
         }
-        if (activePaneRef.current === paneId) {
-          const adjacent = next[Math.min(idx, next.length - 1)] ?? next[0];
-          if (adjacent) {
-            setActivePaneId(adjacent.paneId);
-            if (adjacent.scopeType === "channel" && adjacent.scopeId) {
-              onSelectThread(adjacent.scopeId);
-            }
+        setTiledPanes([]);
+        setActivePaneId("");
+        setLayoutPreset("1");
+        return;
+      }
+      if (activePaneRef.current === paneId) {
+        const adjacent = next[Math.min(idx, next.length - 1)] ?? next[0];
+        if (adjacent) {
+          setActivePaneId(adjacent.paneId);
+          if (adjacent.scopeType === "channel" && adjacent.scopeId) {
+            onSelectThread(adjacent.scopeId);
           }
         }
-        if (next.length === 1) {
-          setLayoutPreset("1");
-          return [{ ...next[0], gridSlot: undefined }];
-        }
-        return next;
-      });
+      }
+      if (next.length === 1) {
+        setLayoutPreset("1");
+        setTiledPanes([{ ...next[0], gridSlot: undefined }]);
+        return;
+      }
+      setTiledPanes(next);
     },
     [activeThreadId, channels, onSelectThread],
   );
@@ -472,30 +481,29 @@ export function useChatTiling(
           openSinglePane(chat.scopeType, chat.scopeId, chat.subId, chat.titleOverride);
           return;
         }
-        setTiledPanes((prev) => {
-          const deduplicated = prev.filter(
-            (p) =>
-              p.paneId === targetPaneId ||
-              !(
-                p.scopeType === chat.scopeType &&
-                p.scopeId === chat.scopeId &&
-                p.subId === chat.subId
-              ),
-          );
-          const next = deduplicated.map((p) =>
-            p.paneId === targetPaneId
-              ? {
-                  ...p,
-                  scopeType: chat.scopeType,
-                  scopeId: chat.scopeId,
-                  subId: chat.subId,
-                  titleOverride: chat.titleOverride,
-                }
-              : p,
-          );
-          if (next.length <= 1) setLayoutPreset("1");
-          return next;
-        });
+        const prev = panesRef.current;
+        const deduplicated = prev.filter(
+          (p) =>
+            p.paneId === targetPaneId ||
+            !(
+              p.scopeType === chat.scopeType &&
+              p.scopeId === chat.scopeId &&
+              p.subId === chat.subId
+            ),
+        );
+        const next = deduplicated.map((p) =>
+          p.paneId === targetPaneId
+            ? {
+                ...p,
+                scopeType: chat.scopeType,
+                scopeId: chat.scopeId,
+                subId: chat.subId,
+                titleOverride: chat.titleOverride,
+              }
+            : p,
+        );
+        setTiledPanes(next);
+        if (next.length <= 1) setLayoutPreset("1");
         setActivePaneId(targetPaneId);
         if (chat.scopeType === "channel") onSelectThread(chat.scopeId);
         return;
@@ -509,30 +517,26 @@ export function useChatTiling(
         titleOverride: chat.titleOverride,
       };
 
-      setTiledPanes((prev) => {
-        const base = prev
-          .filter(
-            (p) =>
-              !(
-                p.scopeType === chat.scopeType &&
-                p.scopeId === chat.scopeId &&
-                p.subId === chat.subId
-              ),
-          )
-          .map((p) => ({ ...p, gridSlot: undefined }));
-        const targetIdx = targetPaneId
-          ? base.findIndex((p) => p.paneId === targetPaneId)
-          : -1;
-        let next: ChatTilePane[];
-        if (targetIdx === -1) {
-          next = [...base, nextPane];
-        } else {
-          const insertAt = zone === "left" ? targetIdx : targetIdx + 1;
-          next = [...base.slice(0, insertAt), nextPane, ...base.slice(insertAt)];
-        }
-        setLayoutPreset(next.length <= 1 ? "1" : "auto");
-        return next;
-      });
+      const prev = panesRef.current;
+      const base = prev
+        .filter(
+          (p) =>
+            !(
+              p.scopeType === chat.scopeType &&
+              p.scopeId === chat.scopeId &&
+              p.subId === chat.subId
+            ),
+        )
+        .map((p) => ({ ...p, gridSlot: undefined }));
+      const targetIdx = targetPaneId
+        ? base.findIndex((p) => p.paneId === targetPaneId)
+        : -1;
+      const next =
+        targetIdx === -1
+          ? [...base, nextPane]
+          : [...base.slice(0, zone === "left" ? targetIdx : targetIdx + 1), nextPane, ...base.slice(zone === "left" ? targetIdx : targetIdx + 1)];
+      setTiledPanes(next);
+      setLayoutPreset(next.length <= 1 ? "1" : "auto");
       setActivePaneId(nextPane.paneId);
       if (chat.scopeType === "channel") onSelectThread(chat.scopeId);
     },
@@ -600,27 +604,28 @@ export function useChatTiling(
     ) => {
       if (!chat.scopeId || targetSlot < 0) return;
       setPreMaximizeSnapshot(null);
-      const newPaneId = makePaneId();
-      let focusedId = newPaneId;
-      setTiledPanes((prev) => {
-        const { paneSlots } = resolveTileSlotAssignments(prev, totalSlots);
-        const existing = prev.find(
-          (p) =>
-            p.scopeType === chat.scopeType &&
-            p.scopeId === chat.scopeId &&
-            p.subId === chat.subId,
-        );
-        if (existing) {
-          focusedId = existing.paneId;
-          const currentSlot = paneSlots.get(existing.paneId);
-          return prev.map((p) => {
+      const prev = panesRef.current;
+      const { paneSlots } = resolveTileSlotAssignments(prev, totalSlots);
+      const existing = prev.find(
+        (p) =>
+          p.scopeType === chat.scopeType &&
+          p.scopeId === chat.scopeId &&
+          p.subId === chat.subId,
+      );
+      if (existing) {
+        const currentSlot = paneSlots.get(existing.paneId);
+        setTiledPanes(
+          prev.map((p) => {
             if (p.paneId === existing.paneId) return { ...p, gridSlot: targetSlot };
             if (paneSlots.get(p.paneId) === targetSlot) {
               return { ...p, gridSlot: currentSlot };
             }
             return { ...p, gridSlot: paneSlots.get(p.paneId) ?? p.gridSlot };
-          });
-        }
+          }),
+        );
+        setActivePaneId(existing.paneId);
+      } else {
+        const newPaneId = makePaneId();
         const pinned = prev.map((p) => ({
           ...p,
           gridSlot: paneSlots.get(p.paneId) ?? p.gridSlot,
@@ -633,9 +638,9 @@ export function useChatTiling(
           titleOverride: chat.titleOverride,
           gridSlot: targetSlot,
         };
-        return [...pinned, nextPane];
-      });
-      setActivePaneId(focusedId);
+        setTiledPanes([...pinned, nextPane]);
+        setActivePaneId(newPaneId);
+      }
       setLayoutPreset("auto");
       if (chat.scopeType === "channel") onSelectThread(chat.scopeId);
     },

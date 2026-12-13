@@ -93,6 +93,12 @@ export function Topbar({
   }, [userMenuOpen]);
 
   useEffect(() => {
+    if (!verticalNavOpen) return;
+    const first = verticalNavRef.current?.querySelector<HTMLButtonElement>("button");
+    first?.focus();
+  }, [verticalNavOpen]);
+
+  useEffect(() => {
     if (!aiPopoverOpen && !userMenuOpen && !verticalNavOpen) return;
     function onDocClick(e: MouseEvent) {
       const target = e.target as Node;
@@ -115,10 +121,12 @@ export function Topbar({
       if (e.key === "Escape") {
         e.stopPropagation();
         const restoreUserFocus = userMenuOpen;
+        const restoreVertFocus = verticalNavOpen;
         setAiPopoverOpen(false);
         setUserMenuOpen(false);
         if (verticalNavOpen) onToggleVerticalMenu();
         if (restoreUserFocus) userMenuTriggerRef.current?.focus();
+        else if (restoreVertFocus) verticalMenuBtnRef.current?.focus();
       }
     }
     document.addEventListener("mousedown", onDocClick);
@@ -315,12 +323,15 @@ export function Topbar({
           type="button"
           variant="outline"
           size="xs"
+          aria-label="Open Command Palette"
           className="sl-win98-btn sl-cmd-trigger h-7 shrink-0 gap-1.5 border-border-strong/80 bg-deep/75 px-2 text-foreground hover:border-border-strong hover:text-bright"
           onClick={onOpenCommandPalette}
           title="Open Command Palette (Ctrl/Cmd+K)"
         >
           <Search className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <kbd className="font-mono text-[0.65625rem] font-semibold leading-none">⌘K</kbd>
+          <kbd className="font-mono text-[0.65625rem] font-semibold leading-none">
+            {typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K"}
+          </kbd>
         </Button>
 
         {activeRuns.length > 0 && (
@@ -338,7 +349,7 @@ export function Topbar({
               }}
               title="Active AI sessions — click to open or stop"
             >
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" aria-hidden="true" />
               <span>AI Active ({activeRuns.length})</span>
             </Button>
 
@@ -461,7 +472,7 @@ export function Topbar({
                     type="button"
                     role="menuitem"
                     onClick={() => { setUserMenuOpen(false); onClick(); }}
-                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
+                    className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                   >
                     <span className="inline-flex items-center gap-2">
                       <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -481,7 +492,7 @@ export function Topbar({
                   type="button"
                   role="menuitem"
                   onClick={() => { setUserMenuOpen(false); onToggleNavOrientation(); }}
-                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus:outline-none"
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                 >
                   {navLayout === "horizontal" ? (
                     <PanelLeft className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />

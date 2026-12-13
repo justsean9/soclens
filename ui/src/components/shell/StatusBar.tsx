@@ -6,6 +6,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  X,
   ZoomIn,
 } from "lucide-react";
 import {
@@ -68,7 +69,9 @@ export function StatusBar({
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
   const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
   const aiPopoverRef = useRef<HTMLDivElement | null>(null);
+  const aiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const displayPopoverRef = useRef<HTMLDivElement | null>(null);
+  const displayTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -99,8 +102,12 @@ export function StatusBar({
     function onDocKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.stopPropagation();
+        const restoreAi = aiPopoverOpen;
+        const restoreDisplay = displayPopoverOpen;
         setAiPopoverOpen(false);
         setDisplayPopoverOpen(false);
+        if (restoreDisplay) displayTriggerRef.current?.focus();
+        else if (restoreAi) aiTriggerRef.current?.focus();
       }
     }
     document.addEventListener("mousedown", onDocClick);
@@ -153,7 +160,7 @@ export function StatusBar({
         anyPopoverOpen ? "z-[45]" : "z-30",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="sl-scroll-thin flex min-w-0 items-center gap-2 overflow-x-auto">
         <span
           className="sl-status-pane inline-flex items-center gap-1 whitespace-nowrap font-mono text-[0.65625rem] text-muted-foreground"
           title="Active Profile and Storage"
@@ -174,7 +181,7 @@ export function StatusBar({
             "API Keys & Vault status — click to configure in Settings (Alt+3)"
           }
           className={cn(
-            "sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition-colors hover:bg-accent",
+            "sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition-colors hover:bg-accent",
             keysConfigured ? "text-ok-bright" : "text-warn-bright",
           )}
         >
@@ -187,6 +194,7 @@ export function StatusBar({
         {activeRuns.length > 0 ? (
           <div className="relative flex items-center" ref={aiPopoverRef}>
             <button
+              ref={aiTriggerRef}
               type="button"
               aria-expanded={aiPopoverOpen}
               aria-controls="statusbarActiveAiPopover"
@@ -195,9 +203,9 @@ export function StatusBar({
                 setAiPopoverOpen((prev) => !prev);
               }}
               title="Active AI sessions — click to open or stop"
-              className="sl-status-item sl-status-pane inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded px-1.5 font-medium text-cyan-bright transition-colors hover:bg-accent"
+              className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded px-1.5 font-medium text-cyan-bright transition-colors hover:bg-accent"
             >
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" aria-hidden="true" />
               <span>AI: {activeRuns.length} running</span>
             </button>
 
@@ -229,7 +237,7 @@ export function StatusBar({
           type="button"
           onClick={onOpenTimezoneDialog}
           title="Active display timezone — click to configure"
-          className="sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-foreground transition-colors hover:bg-accent hover:text-bright"
+          className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-foreground transition-colors hover:bg-accent hover:text-bright"
         >
           <span>{formattedTime}</span>
           <span className="text-muted-foreground">{tzAbbr}</span>
@@ -239,6 +247,7 @@ export function StatusBar({
 
         <div className="relative flex items-center" ref={displayPopoverRef}>
           <button
+            ref={displayTriggerRef}
             type="button"
             aria-expanded={displayPopoverOpen}
             aria-controls="statusbarDisplayPopover"
@@ -247,7 +256,7 @@ export function StatusBar({
               setDisplayPopoverOpen((prev) => !prev);
             }}
             title="Display zoom, text size & navigation layout (Ctrl/Cmd + +/-/0)"
-            className="sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
+            className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
           >
             <ZoomIn className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{formatZoomPercent(uiZoom)}</span>
@@ -260,23 +269,38 @@ export function StatusBar({
               aria-label="Display & Zoom"
               className="sl-popover absolute bottom-full right-0 z-50 mb-1.5 flex w-64 flex-col gap-2.5 rounded-lg border border-border-strong bg-popover p-3 shadow-2xl"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[0.6875rem] font-bold text-bright">Display &amp; Zoom</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onResetDisplayScale) {
-                      onResetDisplayScale();
-                    } else {
-                      onChangeUiZoom?.(DEFAULT_UI_ZOOM);
-                      onChangeTextScale?.(DEFAULT_TEXT_SCALE);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 text-[0.625rem] text-muted-foreground hover:text-bright"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
-                  Reset
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onResetDisplayScale) {
+                        onResetDisplayScale();
+                      } else {
+                        onChangeUiZoom?.(DEFAULT_UI_ZOOM);
+                        onChangeTextScale?.(DEFAULT_TEXT_SCALE);
+                      }
+                    }}
+                    className="inline-flex min-h-[24px] items-center gap-1 rounded px-1.5 text-[0.625rem] text-muted-foreground hover:bg-accent hover:text-bright"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                    Reset
+                  </button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Close display settings"
+                    className="h-6 w-6 px-0"
+                    onClick={() => {
+                      setDisplayPopoverOpen(false);
+                      displayTriggerRef.current?.focus();
+                    }}
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2">
@@ -290,13 +314,14 @@ export function StatusBar({
                     disabled={uiZoom <= UI_ZOOM_STEPS[0]}
                     aria-label="Zoom out"
                   >
-                    <Minus className="h-3 w-3" />
+                    <Minus className="h-3 w-3" aria-hidden="true" />
                   </Button>
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
                     className="min-w-[48px] font-mono"
+                    aria-label="Reset UI zoom to 100%"
                     title="Reset UI zoom to 100%"
                     onClick={() => onChangeUiZoom?.(DEFAULT_UI_ZOOM)}
                   >
@@ -310,7 +335,7 @@ export function StatusBar({
                     disabled={uiZoom >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]}
                     aria-label="Zoom in"
                   >
-                    <Plus className="h-3 w-3" />
+                    <Plus className="h-3 w-3" aria-hidden="true" />
                   </Button>
                 </div>
               </div>
@@ -388,7 +413,7 @@ export function StatusBar({
           disabled={refreshing}
           onClick={onRefresh}
           title="Workspace Sync — re-hydrate DB settings and pull live alerts from configured connectors"
-          className="sl-status-item sl-status-pane inline-flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium text-foreground transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-50"
+          className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium text-foreground transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-50"
         >
           <RefreshCw className={cn("h-3 w-3 shrink-0", refreshing && "animate-spin")} aria-hidden="true" />
           <span>{refreshing ? "Refreshing..." : "Refresh"}</span>

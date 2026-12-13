@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Square } from "lucide-react";
+import { Square, X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import type { ActiveRunInfo, ViewId } from "../../types";
 import { Button } from "../ui/button";
@@ -60,7 +60,19 @@ export function ActiveRunsPopover({
     >
       <div className="flex items-center justify-between text-[0.71875rem] font-bold text-bright">
         <span>Running AI Sessions ({activeRuns.length})</span>
-        <span className="font-mono text-[0.625rem] text-dim">Native IPC</span>
+        <div className="flex items-center gap-1.5">
+          <span className="font-mono text-[0.625rem] text-dim">Native IPC</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label="Close active AI sessions"
+            className="h-6 w-6 px-0"
+            onClick={onClose}
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </Button>
+        </div>
       </div>
       <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
         {activeRuns.map((run) => {
@@ -108,7 +120,7 @@ export function ActiveRunsPopover({
                     disabled={isStopping}
                     onClick={() => void handleStopClick(run.run_id)}
                   >
-                    <Square className="h-2.5 w-2.5 fill-current" />
+                    <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                     {isStopping ? "Stopping…" : "Stop"}
                   </Button>
                 </div>
