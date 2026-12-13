@@ -84,46 +84,6 @@ async fn seed_alert(state: &AppState, id: &str, source: AlertSource, ext_id: &st
         .unwrap();
 }
 
-#[test]
-fn lib_rs_registers_snow_commands_and_camel_case_contracts() {
-    let lib_src = include_str!("../lib.rs");
-    for cmd in [
-        "commands::trio_actions_snow::hydrate_servicenow_options",
-        "commands::trio_actions_snow::get_servicenow_catalog_item",
-        "commands::trio_actions_snow::escalate_to_servicenow_and_close_source",
-    ] {
-        assert!(lib_src.contains(cmd), "lib.rs missing '{cmd}'");
-    }
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct HydrateArgs {
-        table: Option<String>,
-        query: Option<String>,
-        account_sys_id: Option<String>,
-        limit: Option<usize>,
-    }
-    let ha: HydrateArgs = serde_json::from_value(json!({
-        "table": "sn_customerservice_case",
-        "query": "acme",
-        "accountSysId": ACCT_HEX,
-        "limit": 20
-    }))
-    .unwrap();
-    assert_eq!(ha.table.as_deref(), Some("sn_customerservice_case"));
-    assert_eq!(ha.query.as_deref(), Some("acme"));
-    assert_eq!(ha.account_sys_id.as_deref(), Some(ACCT_HEX));
-    assert_eq!(ha.limit, Some(20));
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct CatArgs {
-        cat_item_sys_id: String,
-    }
-    let ca: CatArgs = serde_json::from_value(json!({ "catItemSysId": CAT_HEX })).unwrap();
-    assert_eq!(ca.cat_item_sys_id, CAT_HEX);
-}
-
 #[tokio::test]
 async fn csm_case_escalate_and_close_source_persists_exact_closing_note_and_redacts() {
     let (_dir, st) = setup_snow_state("snow_csm_e2e").await;

@@ -1,6 +1,10 @@
 use chrono::Utc;
-use soclens_core::{Channel, ChannelKind, ChatToolConfig, ShareScope, SocLearningEntry};
-use soclens_storage::{channels_repo, knowledge_repo, presence_repo, queue_repo, StorageEngine};
+use soclens_core::{
+    Channel, ChannelKind, ChatToolConfig, LiveChatState, ShareScope, SocLearningEntry,
+};
+use soclens_storage::{
+    audit_repo, channels_repo, knowledge_repo, presence_repo, queue_repo, DbPool, StorageEngine,
+};
 use tempfile::TempDir;
 
 #[tokio::test]
@@ -113,4 +117,143 @@ async fn seeds_sqlite_and_enforces_tenant_and_owner_rules() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_multithread_concurrent_writes_transaction_rollback_presence_kv_and_unread() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("concurrent.db");
+    let engine = StorageEngine::connect_sqlite(&db_path).await.unwrap();
+
+    // Seed channel for unread tests
+    let ch = Channel {
+        id: "ch_conc".into(),
+        workspace_id: "ws_default".into(),
+        slug: "conc-hunt".into(),
+        name: "conc-hunt".into(),
+        kind: ChannelKind::HuntChannel,
+        is_shared: true,
+        share_scope: ShareScope::Team,
+        shared_with: Vec::new(),
+        group_id: None,
+        sort_order: 1,
+        is_pinned: false,
+        auto_named: false,
+        title_locked: true,
+        tool_config: ChatToolConfig::default(),
+        owner: "alice".into(),
+        topic: "Concurrency".into(),
+        persona_id: None,
+        unread_count: 0,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    channels_repo::upsert_channel(&engine.pool, &ch)
+        .await
+        .unwrap();
+
+    // Concurrent readers + writers across 8 spawned tasks on multi_thread runtime
+    let mut handles = Vec::new();
+    for i in 0..8usize {
+        let pool = engine.pool.clone();
+        handles.push(tokio::spawn(async move {
+            audit_repo::set_kv_setting(&pool, &format!("conc_k_{i}"), &format!("\"{i}\""))
+                .await
+                .expect("concurrent set_kv_setting");
+            channels_repo::increment_channel_unread(&pool, "ch_conc")
+                .await
+                .expect("concurrent increment_channel_unread");
+            let _ = queue_repo::list_queue_items(&pool, "ws_default")
+                .await
+                .expect("concurrent list_queue_items");
+        }));
+    }
+    for h in handles {
+        h.await.expect("spawned task must not panic");
+    }
+
+    let read_ch = channels_repo::mark_channel_read(&engine.pool, "ch_conc")
+        .await
+        .expect("mark_channel_read");
+    assert_eq!(read_ch.unread_count, 0);
+
+    // KV round-trip & update
+    assert_eq!(
+        audit_repo::get_kv_setting(&engine.pool, "conc_k_7")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("\"7\"")
+    );
+    audit_repo::set_kv_setting(&engine.pool, "conc_k_7", "\"updated\"")
+        .await
+        .unwrap();
+    assert_eq!(
+        audit_repo::get_kv_setting(&engine.pool, "conc_k_7")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("\"updated\"")
+    );
+
+    // Presence upsert -> list -> clear round-trip
+    let live = LiveChatState {
+        scope_type: "channel".into(),
+        scope_id: "ch_conc".into(),
+        sub_id: "default".into(),
+        analyst: "alice".into(),
+        kind: "typing".into(),
+        status: "running".into(),
+        question: "triage".into(),
+        run_id: Some("run_1".into()),
+        content: "investigating".into(),
+        thinking: vec!["step1".into()],
+        tool_events: vec![],
+        updated_at: Utc::now(),
+    };
+    presence_repo::upsert_live_chat_state(&engine.pool, &live)
+        .await
+        .unwrap();
+    let states =
+        presence_repo::list_live_chat_states(&engine.pool, "channel", "ch_conc", "default")
+            .await
+            .unwrap();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].analyst, "alice");
+    presence_repo::clear_live_chat_state(
+        &engine.pool,
+        "channel",
+        "ch_conc",
+        "default",
+        "alice",
+        "typing",
+    )
+    .await
+    .unwrap();
+    let after_clear =
+        presence_repo::list_live_chat_states(&engine.pool, "channel", "ch_conc", "default")
+            .await
+            .unwrap();
+    assert!(after_clear.is_empty());
+
+    // Transaction rollback test
+    if let DbPool::Sqlite(sq) = &engine.pool {
+        let mut tx = sq.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO app_kv_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind("rolled_back_key")
+        .bind("\"should_not_exist\"")
+        .bind(Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+    }
+    assert_eq!(
+        audit_repo::get_kv_setting(&engine.pool, "rolled_back_key")
+            .await
+            .unwrap(),
+        None
+    );
 }

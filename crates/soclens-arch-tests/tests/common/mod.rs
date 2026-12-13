@@ -1,6 +1,10 @@
+#![allow(dead_code)]
+
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use syn::visit::{self, Visit};
+use syn::{Attribute, ExprPath, File, FnArg, Item, ItemFn, ItemMod, Pat, Type};
 use walkdir::WalkDir;
 
 pub fn repo_root() -> PathBuf {
@@ -18,7 +22,11 @@ pub fn is_test_rs_path(path: &Path) -> bool {
         return true;
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "tests.rs" || name.ends_with("_tests.rs") || name.contains("_tests_")
+    name == "tests.rs"
+        || name == "test_support.rs"
+        || name.ends_with("_tests.rs")
+        || name.ends_with("_test.rs")
+        || name.contains("_tests_")
 }
 
 pub fn production_rs_files(root: &Path) -> Vec<PathBuf> {
@@ -256,4 +264,180 @@ pub fn assert_contains_all(haystack: &str, label: &str, needles: &[&str]) {
             "{label} missing required invariant '{needle}'"
         );
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct TauriParam {
+    pub rust_name: String,
+    pub camel_name: String,
+    pub is_optional: bool,
+    pub is_tauri_injected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TauriCommandInfo {
+    pub fn_name: String,
+    pub params: Vec<TauriParam>,
+}
+
+fn has_cfg_test_attr(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let mut is_test = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("test") {
+                is_test = true;
+            } else if meta.path.is_ident("all") {
+                let _ = meta.parse_nested_meta(|inner| {
+                    if inner.path.is_ident("test") {
+                        is_test = true;
+                    }
+                    Ok(())
+                });
+            }
+            Ok(())
+        });
+        is_test
+    })
+}
+
+fn is_tauri_command_attr(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        let segs: Vec<String> = attr
+            .path()
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        segs == ["tauri", "command"] || segs == ["command"]
+    })
+}
+
+pub fn snake_to_camel(snake: &str) -> String {
+    let mut out = String::new();
+    let mut upper_next = false;
+    for ch in snake.chars() {
+        if ch == '_' {
+            upper_next = true;
+        } else if upper_next {
+            for uc in ch.to_uppercase() {
+                out.push(uc);
+            }
+            upper_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn type_last_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        Type::Reference(tr) => type_last_ident(&tr.elem),
+        _ => None,
+    }
+}
+
+fn collect_tauri_commands_from_items(items: &[Item], out: &mut Vec<TauriCommandInfo>) {
+    for item in items {
+        match item {
+            Item::Fn(func) => {
+                if has_cfg_test_attr(&func.attrs) || !is_tauri_command_attr(&func.attrs) {
+                    continue;
+                }
+                let mut params = Vec::new();
+                for arg in &func.sig.inputs {
+                    if let FnArg::Typed(pat_ty) = arg {
+                        let rust_name = match &*pat_ty.pat {
+                            Pat::Ident(pi) => pi.ident.to_string(),
+                            _ => continue,
+                        };
+                        let last = type_last_ident(&pat_ty.ty).unwrap_or_default();
+                        let is_tauri_injected = matches!(
+                            last.as_str(),
+                            "State" | "AppHandle" | "Window" | "WebviewWindow"
+                        );
+                        let is_optional = last == "Option";
+                        params.push(TauriParam {
+                            camel_name: snake_to_camel(&rust_name),
+                            rust_name,
+                            is_optional,
+                            is_tauri_injected,
+                        });
+                    }
+                }
+                out.push(TauriCommandInfo {
+                    fn_name: func.sig.ident.to_string(),
+                    params,
+                });
+            }
+            Item::Mod(m) => {
+                if has_cfg_test_attr(&m.attrs) {
+                    continue;
+                }
+                if let Some((_, inner)) = &m.content {
+                    collect_tauri_commands_from_items(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn extract_tauri_commands(src: &str) -> Vec<TauriCommandInfo> {
+    let Ok(parsed) = syn::parse_file(src) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_tauri_commands_from_items(&parsed.items, &mut out);
+    out
+}
+
+struct ReqwestCallVisitor {
+    banned: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for ReqwestCallVisitor {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if has_cfg_test_attr(&node.attrs) {
+            return;
+        }
+        visit::visit_item_fn(self, node);
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        if has_cfg_test_attr(&node.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
+        let segs: Vec<String> = node
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        let joined = segs.join("::");
+        if matches!(
+            joined.as_str(),
+            "reqwest::Client::new" | "reqwest::Client::default" | "reqwest::get"
+        ) {
+            self.banned.push(joined);
+        }
+        visit::visit_expr_path(self, node);
+    }
+}
+
+pub fn find_banned_reqwest_calls(src: &str) -> Vec<String> {
+    let Ok(parsed): Result<File, _> = syn::parse_file(src) else {
+        return Vec::new();
+    };
+    let mut visitor = ReqwestCallVisitor { banned: Vec::new() };
+    visitor.visit_file(&parsed);
+    visitor.banned
 }

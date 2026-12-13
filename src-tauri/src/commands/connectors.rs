@@ -491,8 +491,8 @@ pub async fn sync_connectors_detailed_inner(
 }
 
 #[tauri::command]
-pub async fn sync_connectors_detailed(
-    app: AppHandle,
+pub async fn sync_connectors_detailed<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<ConnectorSyncReport, String> {
     let report = sync_connectors_detailed_inner(&state).await?;

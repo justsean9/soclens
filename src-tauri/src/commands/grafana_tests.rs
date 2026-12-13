@@ -5,7 +5,9 @@
 use crate::commands::connectors_extra::configured_builtin_provider_ids;
 use crate::commands::grafana::{
     build_grafana_deep_link_inner, dispatch_grafana_writeback_with_transport,
-    list_grafana_instances_inner, save_grafana_instances_inner,
+    get_grafana_dashboard_with_transport, list_grafana_instances_inner,
+    query_grafana_loki_with_transport, query_grafana_promql_with_transport,
+    save_grafana_instances_inner, search_grafana_dashboards_with_transport,
     test_grafana_connection_with_transport, GrafanaInstanceInput, GrafanaInstanceSecretInput,
 };
 use crate::commands::grafana_sync::append_grafana_health_cards;
@@ -524,21 +526,6 @@ async fn connection_test_deep_links_health_reserved_slugs_and_lib_registration()
         validate_custom_auth_secret_key("my_custom_feed", "grafana_instance_prod_api_token")
             .is_err()
     );
-
-    // All 8 Grafana IPC commands registered in lib.rs.
-    let lib_src = include_str!("../lib.rs");
-    for cmd in [
-        "commands::grafana::list_grafana_instances",
-        "commands::grafana::save_grafana_instances",
-        "commands::grafana::test_grafana_connection",
-        "commands::grafana::query_grafana_loki",
-        "commands::grafana::query_grafana_promql",
-        "commands::grafana::search_grafana_dashboards",
-        "commands::grafana::get_grafana_dashboard",
-        "commands::grafana::build_grafana_deep_link",
-    ] {
-        assert!(lib_src.contains(cmd), "lib.rs missing '{cmd}'");
-    }
 }
 
 #[tokio::test]
@@ -765,4 +752,120 @@ async fn knowledge_learning_policy_defaults_manual_only_and_rejects_prompt_injec
             || err.to_ascii_lowercase().contains("blocked"),
         "expected prompt-injection rejection, got: {err}"
     );
+}
+
+#[tokio::test]
+async fn query_grafana_loki_promql_search_and_get_dashboard_audit_and_redact() {
+    let dir = TempDirGuard::new("grafana_queries");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
+
+    let tok = synthetic_secret_token();
+    let mut secrets = HashMap::new();
+    secrets.insert(
+        "default".into(),
+        GrafanaInstanceSecretInput {
+            api_token: Some(tok.clone()),
+            password: None,
+            clear_token: false,
+            clear_password: false,
+        },
+    );
+    save_grafana_instances_inner(
+        &state,
+        "default".into(),
+        vec![sample_instance("default", "https://grafana.sim-corp.test")],
+        Some(secrets),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let fixture = MockGrafanaFixture::new();
+    {
+        let mut st = fixture.state.lock().unwrap();
+        st.expected_auth = Some(format!("Bearer {tok}"));
+        st.expected_org_id = Some("1".into());
+    }
+
+    let loki = query_grafana_loki_with_transport(
+        &state,
+        Some("default".into()),
+        r#"{app="auth-gw"}"#.into(),
+        Some("loki-main".into()),
+        Some(15),
+        Some(10),
+        Some(&fixture.transport),
+    )
+    .await
+    .expect("loki query should succeed");
+    assert_eq!(loki.datasource_uid, "loki-main");
+
+    let prom = query_grafana_promql_with_transport(
+        &state,
+        Some("default".into()),
+        "up".into(),
+        Some("prom-main".into()),
+        Some(false),
+        Some(15),
+        None,
+        None,
+        Some(&fixture.transport),
+    )
+    .await
+    .expect("promql query should succeed");
+    assert_eq!(prom.datasource_uid, "prom-main");
+
+    let search = search_grafana_dashboards_with_transport(
+        &state,
+        Some("default".into()),
+        Some("auth".into()),
+        None,
+        Some(10),
+        Some(&fixture.transport),
+    )
+    .await
+    .expect("dashboard search should succeed");
+    assert!(!search.is_empty());
+
+    let dash = get_grafana_dashboard_with_transport(
+        &state,
+        Some("default".into()),
+        search[0].uid.clone(),
+        Some(&fixture.transport),
+    )
+    .await
+    .expect("get dashboard should succeed");
+    assert_eq!(dash.uid, search[0].uid);
+
+    // Unknown instance fails closed without leaking secrets.
+    let err = query_grafana_loki_with_transport(
+        &state,
+        Some("missing-inst".into()),
+        r#"{app="auth-gw"}"#.into(),
+        None,
+        None,
+        None,
+        Some(&fixture.transport),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.contains(&tok), "error leaked secret token");
+
+    // Verify all 4 audit actions were recorded.
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+        .await
+        .unwrap();
+    for action in [
+        "grafana_loki_query",
+        "grafana_promql_query",
+        "grafana_search_dashboards",
+        "grafana_get_dashboard",
+    ] {
+        assert!(
+            logs.iter().any(|l| l.action == action && l.status == "ok"),
+            "missing ok audit log for {action}"
+        );
+    }
 }

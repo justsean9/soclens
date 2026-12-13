@@ -98,6 +98,9 @@ impl StorageEngine {
         sqlx::query("PRAGMA journal_mode=WAL;")
             .execute(&pool)
             .await?;
+        sqlx::query("PRAGMA busy_timeout = 5000;")
+            .execute(&pool)
+            .await?;
         fs_perms::restrict_sqlite_sidecars(db_path)?;
         let (events_tx, _) = broadcast::channel(256);
         let engine = Self {

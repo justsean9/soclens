@@ -16,3 +16,6 @@ soclens-guards = { path = "../soclens-guards" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[lints]
+workspace = true
