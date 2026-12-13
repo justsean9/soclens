@@ -102,7 +102,13 @@ pub fn parse_s1_threat_row(
         site_name: site_name.clone(),
         username: rstr(row, &["/agentDetectionInfo/agentLastLoggedInUserName"]),
         process_name: rstr(row, &["/threatInfo/originatorProcess"]),
-        parent_process: cmdline.clone(),
+        parent_process: rstr(
+            row,
+            &[
+                "/threatInfo/parentProcessName",
+                "/threatInfo/initiatingProcessName",
+            ],
+        ),
         command_line: cmdline,
         file_path: file_path.clone(),
         sha256: sha256.clone(),

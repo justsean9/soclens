@@ -451,6 +451,14 @@ pub fn parse_github_alert_to_queue_item(
         facts,
         ..Default::default()
     };
+    let state = {
+        let s = json_str_at(&scrubbed, &["/state"]).to_ascii_lowercase();
+        if s.is_empty() {
+            "open".into()
+        } else {
+            s
+        }
+    };
     let mut item = AlertQueueItem {
         id: format!("ghsec_{ks}_{num}"),
         workspace_id: ws.into(),
@@ -458,7 +466,7 @@ pub fn parse_github_alert_to_queue_item(
         external_id: ext_id,
         title: redact_secrets(&title),
         severity: sev.into(),
-        status: "open".into(),
+        status: state,
         entities,
         summary: redact_secrets(&summary),
         occurred_at: json_rfc3339_at(&scrubbed, &["/created_at", "/updated_at"]),

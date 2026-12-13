@@ -387,7 +387,7 @@ pub fn parse_sentinel_incident_row(row: &Value, ws_id: &str, sentinel_ws: &str) 
     ));
     let sev = p(&["/properties/severity"]).to_ascii_lowercase();
     let severity = match sev.as_str() {
-        "high" | "low" => sev,
+        "critical" | "high" | "low" => sev,
         "informational" => "info".into(),
         _ => "medium".into(),
     };

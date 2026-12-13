@@ -249,7 +249,15 @@ pub fn parse_eml_to_alert(
             "Imported .eml from {sender_email} (SPF={}, DKIM={}, DMARC={})",
             auth.spf, auth.dkim, auth.dmarc
         )),
-        raw_json: json!({ "format": "eml", "headers_count": headers.len() }),
+        raw_json: crate::email_util::redact_json_value(&json!({
+            "format": "eml",
+            "headers_count": headers.len(),
+            "headers": headers,
+            "subject": subject,
+            "sender": sender_email,
+            "recipients": recipients,
+            "body_preview": body_preview,
+        })),
         occurred_at: Utc::now(),
         updated_at: Utc::now(),
         unread: true,

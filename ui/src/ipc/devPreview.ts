@@ -720,6 +720,46 @@ function installDevPreviewIpc(): void {
     test_database_connection: () => ({ ok: true, dialect: "sqlite", detail: "Preview SQLite in-memory" }),
     hydrate_pam_secrets: () => 0,
     start_copilot_oauth: () => ({ user_code: "DEMO-1234", verification_uri: "login.example.com/device", message: "Preview mode" }),
+    list_provider_field_mappings: (a) => {
+      const pid = typeof a.providerId === "string" ? a.providerId.trim().toLowerCase() : "";
+      const list = (w.__SOCLENS_DEV_FIELD_MAPPINGS__ as Array<Record<string, unknown>> | undefined) ?? [];
+      if (!pid) return structuredClone(list);
+      return structuredClone(list.filter((m) => m.provider_id === pid || m.provider_id === "*"));
+    },
+    upsert_provider_field_mapping: (a) => {
+      const inp = (a.input as Record<string, unknown>) ?? {};
+      const list = ((w.__SOCLENS_DEV_FIELD_MAPPINGS__ as Array<Record<string, unknown>> | undefined) ??= []);
+      const pid = String(inp.provider_id ?? "*").trim().toLowerCase();
+      const fp = String(inp.field_path ?? "").trim();
+      const idx = list.findIndex((m) => m.id === inp.id || (m.provider_id === pid && String(m.field_path).toLowerCase() === fp.toLowerCase()));
+      const ts = new Date().toISOString();
+      const row = {
+        id: idx >= 0 ? list[idx].id : String(inp.id ?? `fm_${Date.now()}`),
+        provider_id: pid,
+        field_path: fp,
+        display_label: String(inp.display_label ?? fp).trim(),
+        target_section: String(inp.target_section ?? "overview"),
+        semantic_type: String(inp.semantic_type ?? "plain"),
+        description: String(inp.description ?? ""),
+        locked_for_analysts: Boolean(inp.locked_for_analysts),
+        created_by: idx >= 0 ? list[idx].created_by : bootstrap.identity.analyst_id,
+        updated_by: bootstrap.identity.analyst_id,
+        created_at: idx >= 0 ? list[idx].created_at : ts,
+        updated_at: ts,
+      };
+      if (idx >= 0) list[idx] = row; else list.push(row);
+      emitSyncEvent("field_mappings_updated", { scope_type: "provider", scope_id: pid, sub_id: String(row.id) });
+      return structuredClone(row);
+    },
+    delete_provider_field_mapping: (a) => {
+      const id = String(a.id ?? "");
+      const list = ((w.__SOCLENS_DEV_FIELD_MAPPINGS__ as Array<Record<string, unknown>> | undefined) ??= []);
+      const idx = list.findIndex((m) => m.id === id);
+      if (idx < 0) return false;
+      const [removed] = list.splice(idx, 1);
+      emitSyncEvent("field_mappings_updated", { scope_type: "provider", scope_id: String(removed.provider_id ?? "*"), sub_id: id });
+      return true;
+    },
   };
 
   const w = window as unknown as Record<string, unknown>;

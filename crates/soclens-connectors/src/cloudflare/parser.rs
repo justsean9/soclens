@@ -64,7 +64,7 @@ pub fn parse_cloudflare_event_to_alert(row: &Value, ws: &str, zone_id: &str) -> 
     let facts = vec![
         mk("Zone ID", zone_id.trim().into(), "overview"),
         mk("WAF Action", action, "network"),
-        mk("Source", src, "network"),
+        mk("WAF Service", src, "network"),
         mk("ASN", asn, "network"),
     ];
     let fp = compute_alert_fingerprint(&AlertSource::Cloudflare, "global", &[&ext_id, &ip, &rule]);

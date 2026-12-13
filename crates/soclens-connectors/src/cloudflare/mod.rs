@@ -25,7 +25,7 @@ type Tx<'a> = &'a dyn HttpJsonTransport;
 
 const DEFAULT_CF_BASE: &str = "https://api.cloudflare.com/client/v4";
 const VALID_MODES: &str = "block,challenge,whitelist,js_challenge,managed_challenge";
-const Q_FW_EVENTS: &str = "query ListFirewallEvents($zoneTag: String, $filter: FirewallEventsAdaptiveFilter_InputObject, $limit: Int!) { viewer { zones(filter: { zoneTag: $zoneTag }) { firewallEventsAdaptive(filter: $filter, limit: $limit, orderBy: [datetime_DESC]) { rayName datetime action source ruleId clientIP clientCountryName clientASNDescription clientRequestHTTPHost clientRequestPath userAgent } } } }";
+const Q_FW_EVENTS: &str = "query ListFirewallEvents($zoneTag: String, $filter: FirewallEventsAdaptiveFilter_InputObject, $limit: Int!) { viewer { zones(filter: { zoneTag: $zoneTag }) { firewallEventsAdaptive(filter: $filter, limit: $limit, orderBy: [datetime_DESC]) { rayName datetime action source ruleId rulesetId description clientIP clientAsn clientASNDescription clientCountryName clientRequestHTTPHost clientRequestHTTPMethodName clientRequestPath clientRequestQuery clientRequestHTTPProtocol userAgent edgeResponseStatus originResponseStatus edgeColoName } } } }";
 
 fn d_true() -> bool {
     true

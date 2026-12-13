@@ -28,10 +28,11 @@ use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::AlertQueueItem;
 
-pub(crate) const INC_FIELDS: &str = "sys_id,number,short_description,description,state,priority,impact,urgency,category,subcategory,contact_type,assignment_group,assigned_to,caller_id,cmdb_ci,company,close_code,close_notes,sys_created_on,sys_updated_on";
-pub(crate) const CASE_FIELDS: &str = "sys_id,number,short_description,description,state,priority,impact,urgency,category,subcategory,contact_type,account,contact,consumer,product,asset,cmdb_ci,assignment_group,assigned_to,resolution_code,close_notes,cause,correlation_id,entitlement,contract,sys_class_name,sys_created_on,sys_updated_on";
-pub(crate) const RITM_FIELDS: &str = "sys_id,number,request,cat_item,requested_for,company,requested_for.company,quantity,short_description,description,state,stage,approval,priority,impact,urgency,assignment_group,assigned_to,cmdb_ci,close_notes,correlation_id,sys_created_on,sys_updated_on";
-pub(crate) const CHANGE_FIELDS: &str = "sys_id,number,short_description,description,type,state,priority,impact,urgency,risk,category,assignment_group,assigned_to,requested_by,cmdb_ci,company,justification,backout_plan,implementation_plan,test_plan,risk_impact_analysis,close_code,close_notes,sys_created_on,sys_updated_on";
+pub(crate) const INC_FIELDS: &str = "sys_id,number,short_description,description,state,priority,impact,urgency,severity,category,subcategory,contact_type,assignment_group,assigned_to,caller_id,opened_by,opened_at,resolved_at,closed_at,sla_due,business_service,cmdb_ci,company,close_code,close_notes,comments_and_work_notes,sys_tags,sys_created_on,sys_updated_on";
+pub(crate) const SIR_FIELDS: &str = "sys_id,number,short_description,description,state,substate,priority,impact,urgency,severity,risk_score,business_impact,category,subcategory,contact_type,assignment_group,assigned_to,caller_id,affected_user,requested_by,source,attack_vector,mitre_tactic,mitre_technique,source_ip,dest_ip,malware_hash,opened_at,resolved_at,closed_at,sla_due,cmdb_ci,company,close_code,close_notes,comments_and_work_notes,sys_tags,sys_created_on,sys_updated_on";
+pub(crate) const CASE_FIELDS: &str = "sys_id,number,short_description,description,state,priority,impact,urgency,category,subcategory,contact_type,account,contact,consumer,product,asset,cmdb_ci,assignment_group,assigned_to,opened_at,resolved_at,closed_at,sla_due,resolution_code,close_notes,cause,correlation_id,entitlement,contract,comments_and_work_notes,sys_class_name,sys_created_on,sys_updated_on";
+pub(crate) const RITM_FIELDS: &str = "sys_id,number,request,cat_item,requested_for,company,requested_for.company,quantity,short_description,description,state,stage,approval,priority,impact,urgency,assignment_group,assigned_to,opened_at,due_date,cmdb_ci,close_notes,comments_and_work_notes,correlation_id,sys_created_on,sys_updated_on";
+pub(crate) const CHANGE_FIELDS: &str = "sys_id,number,short_description,description,type,state,priority,impact,urgency,risk,category,assignment_group,assigned_to,requested_by,cmdb_ci,company,justification,backout_plan,implementation_plan,test_plan,risk_impact_analysis,start_date,end_date,close_code,close_notes,comments_and_work_notes,sys_created_on,sys_updated_on";
 pub(crate) const CI_FIELDS: &str = "sys_id,name,sys_class_name,ip_address,fqdn,host_name,os,install_status,operational_status,environment,owned_by,support_group";
 pub(crate) const USER_FIELDS: &str =
     "sys_id,user_name,name,first_name,last_name,email,active,title,department,company,phone";
@@ -40,6 +41,7 @@ const JOURNAL_FIELDS: &str = "sys_id,element,value,sys_created_by,sys_created_on
 
 pub(crate) fn fields_for_table(table: &str) -> &'static str {
     match table {
+        "sn_si_incident" => SIR_FIELDS,
         "sn_customerservice_case" => CASE_FIELDS,
         "sc_req_item" => RITM_FIELDS,
         "change_request" => CHANGE_FIELDS,

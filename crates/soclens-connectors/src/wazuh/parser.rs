@@ -154,7 +154,6 @@ pub fn parse_wazuh_alert_hit(hit: &Value, workspace_id: &str) -> AlertQueueItem 
         username: usr,
         file_path: fpth,
         sha256: sha,
-        classification: rid,
         ..Default::default()
     };
     let net = NetworkEvidence {
@@ -172,6 +171,16 @@ pub fn parse_wazuh_alert_hit(hit: &Value, workspace_id: &str) -> AlertQueueItem 
         observables,
         ..Default::default()
     };
+    let mut merged_raw = s.clone();
+    if let (Some(dst), Some(src_obj)) = (merged_raw.as_object_mut(), hit.as_object()) {
+        for meta_key in ["_index", "_id", "_score"] {
+            if !dst.contains_key(meta_key) {
+                if let Some(v) = src_obj.get(meta_key) {
+                    dst.insert(meta_key.to_string(), v.clone());
+                }
+            }
+        }
+    }
     AlertQueueItem {
         id: format!("wazuh_{ext}"),
         workspace_id: workspace_id.into(),
@@ -181,7 +190,7 @@ pub fn parse_wazuh_alert_hit(hit: &Value, workspace_id: &str) -> AlertQueueItem 
         severity: sev.into(),
         entities,
         summary,
-        raw_json: redact_json_value(s),
+        raw_json: redact_json_value(&merged_raw),
         occurred_at: ts,
         source_label: "Wazuh".into(),
         source_category: "siem".into(),

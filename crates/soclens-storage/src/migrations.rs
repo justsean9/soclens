@@ -264,6 +264,22 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         updated_at TEXT NOT NULL
     )",
     "CREATE INDEX IF NOT EXISTS idx_soc_entity_suggestions_tenant_status ON soc_entity_suggestions (tenant_id, status)",
+    "CREATE TABLE IF NOT EXISTS provider_field_mappings (
+        id TEXT PRIMARY KEY,
+        provider_id TEXT NOT NULL,
+        field_path TEXT NOT NULL,
+        field_path_lc TEXT NOT NULL,
+        display_label TEXT NOT NULL,
+        target_section TEXT NOT NULL,
+        semantic_type TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        locked_for_analysts INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_field_mappings_key ON provider_field_mappings (provider_id, field_path_lc)",
 ];
 
 const SQLITE_ALTER_COLUMNS: &[&str] = &[

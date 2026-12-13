@@ -9,6 +9,7 @@ pub mod channels_repo;
 pub mod containment_blocks_repo;
 pub mod e2e_seed;
 pub mod entity_repo;
+pub mod field_mappings_repo;
 pub mod fs_perms;
 pub mod groups_repo;
 pub mod knowledge_repo;

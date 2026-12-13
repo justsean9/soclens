@@ -341,3 +341,53 @@ export interface SampleIngestPayload {
   description: string;
   payload: string;
 }
+
+export type FieldTargetSection =
+  | "overview"
+  | "telemetry"
+  | "entities"
+  | "risk_mitre"
+  | "compliance"
+  | "custom_pinned"
+  | "hidden_internal";
+
+export type FieldSemanticType =
+  | "plain"
+  | "badge"
+  | "ioc_ip"
+  | "ioc_domain"
+  | "ioc_user"
+  | "ioc_host"
+  | "ioc_hash"
+  | "ioc_url"
+  | "tenant"
+  | "query"
+  | "timestamp"
+  | "ticket_ref"
+  | "json_block";
+
+export interface ProviderFieldMapping {
+  id: string;
+  provider_id: string;
+  field_path: string;
+  display_label: string;
+  target_section: FieldTargetSection | string;
+  semantic_type: FieldSemanticType | string;
+  description: string;
+  locked_for_analysts: boolean;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertProviderFieldMappingInput {
+  id?: string;
+  provider_id: string;
+  field_path: string;
+  display_label: string;
+  target_section: FieldTargetSection | string;
+  semantic_type: FieldSemanticType | string;
+  description?: string;
+  locked_for_analysts?: boolean;
+}

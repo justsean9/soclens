@@ -85,64 +85,90 @@ export function AiTriageCloseoutCard({
 
   return (
     <div className="space-y-2.5">
-      {/* Zone A: Hero AI Verdict, Confidence & Auditable Reasoning */}
-      <Card className={cn("sl-card overflow-hidden border p-3", vStyle.ring)}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Zone A: Slim Untriaged Strip OR Full Hero AI Verdict */}
+      {!isReady ? (
+        <Card
+          data-testid="ai-verdict-untriaged-strip"
+          className="sl-card flex flex-wrap items-center justify-between gap-2 border-border/60 bg-surface/65 px-3 py-2"
+        >
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-dim">
               <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />AI Verdict
             </span>
-            <Badge variant={vStyle.badge} className="font-mono text-[10.5px] tracking-wide">{vStyle.label}</Badge>
-            {isReady && (
+            <Badge variant="meta" className="font-mono text-[10px] tracking-wide">
+              {triage?.status === "triaging" || triaging ? "TRIAGING" : "UNTRIAGED"}
+            </Badge>
+            <span className="text-[11px] text-muted-foreground">
+              Correlate evidence, check tenant SOC memory, and pre-draft a closeout note.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={triaging}
+            onClick={() => void onRunAiTriage(true)}
+            title="Run AI triage & draft verified closeout note (r)"
+          >
+            <RefreshCw className={cn("h-3 w-3", triaging && "animate-spin")} />
+            {triaging ? "Triaging..." : "Run AI Triage"}
+          </Button>
+        </Card>
+      ) : (
+        <Card className={cn("sl-card overflow-hidden border p-3", vStyle.ring)}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-dim">
+                <Sparkles className="h-3.5 w-3.5 text-cyan-bright" />AI Verdict
+              </span>
+              <Badge variant={vStyle.badge} className="font-mono text-[10.5px] tracking-wide">{vStyle.label}</Badge>
               <div className="flex items-center gap-1.5" title={`AI confidence: ${confidence}%`}>
                 <div className="h-1.5 w-20 overflow-hidden rounded-full bg-deep/90">
                   <div className={cn("h-full rounded-full transition-all", vStyle.bar)} style={{ width: `${confidence}%` }} />
                 </div>
                 <span className="font-mono text-[11px] font-semibold text-bright">{confidence}%</span>
               </div>
-            )}
-            {triage?.triaged_at && <span className="text-[10.5px] text-dim">{formatAgeShort(triage.triaged_at)}</span>}
+              {triage?.triaged_at && <span className="text-[10.5px] text-dim">{formatAgeShort(triage.triaged_at)}</span>}
+            </div>
+            <Button type="button" size="xs" variant="outline" disabled={triaging} onClick={() => void onRunAiTriage(true)} title="Re-run AI triage & refresh pre-drafted closeout (r)">
+              <RefreshCw className={cn("h-3 w-3", triaging && "animate-spin")} />
+              {triaging ? "Triaging..." : "Re-Triage"}
+            </Button>
           </div>
-          <Button type="button" size="xs" variant="outline" disabled={triaging} onClick={() => void onRunAiTriage(true)} title="Re-run AI triage & refresh pre-drafted closeout (r)">
-            <RefreshCw className={cn("h-3 w-3", triaging && "animate-spin")} />
-            {triaging ? "Triaging..." : isReady ? "Re-Triage" : "Run AI Triage"}
-          </Button>
-        </div>
 
-        <p className="sl-prose-cap mt-2 text-xs leading-relaxed text-foreground">
-          {isReady && triage.executive_summary
-            ? renderCleanInlineText(triage.executive_summary)
-            : alert.summary
-              ? renderCleanInlineText(alert.summary)
-              : "Click Run AI Triage to correlate evidence, check tenant SOC memory, and pre-draft a verified closeout note."}
-        </p>
+          {triage.executive_summary && (
+            <p className="sl-prose-cap mt-2 text-xs leading-relaxed text-foreground">
+              {renderCleanInlineText(triage.executive_summary)}
+            </p>
+          )}
 
-        {reasoningSteps.length > 0 && (
-          <div className="mt-2.5 border-t border-border/60 pt-2">
-            <button type="button" aria-expanded={stepsExpanded} onClick={() => setStepsExpanded((v) => !v)}
-              className="flex w-full items-center justify-between text-left text-[11px] font-semibold text-muted-foreground transition-colors hover:text-bright">
-              <span className="inline-flex items-center gap-1.5">
-                {stepsExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                AI Investigation Steps ({reasoningSteps.length})
-              </span>
-              {!stepsExpanded && <span className="hidden truncate font-normal text-dim sm:inline">{reasoningSteps.slice(0, 3).map((s) => s.label).join(" · ")}</span>}
-            </button>
-            {stepsExpanded && (
-              <div className="mt-2 space-y-1.5">
-                {reasoningSteps.map((step, idx) => (
-                  <div key={`${step.label}-${idx}`} className="flex items-start gap-2 rounded border border-border/60 bg-deep/70 px-2.5 py-1.5 text-[11.5px]">
-                    <StepIcon outcome={step.outcome} />
-                    <div className="min-w-0 flex-1">
-                      <span className="font-semibold text-bright">{step.label}: </span>
-                      <span className="text-muted-foreground">{renderCleanInlineText(step.detail)}</span>
+          {reasoningSteps.length > 0 && (
+            <div className="mt-2.5 border-t border-border/60 pt-2">
+              <button type="button" aria-expanded={stepsExpanded} onClick={() => setStepsExpanded((v) => !v)}
+                className="flex w-full items-center justify-between text-left text-[11px] font-semibold text-muted-foreground transition-colors hover:text-bright">
+                <span className="inline-flex items-center gap-1.5">
+                  {stepsExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  AI Investigation Steps ({reasoningSteps.length})
+                </span>
+                {!stepsExpanded && <span className="hidden truncate font-normal text-dim sm:inline">{reasoningSteps.slice(0, 3).map((s) => s.label).join(" · ")}</span>}
+              </button>
+              {stepsExpanded && (
+                <div className="mt-2 space-y-1.5">
+                  {reasoningSteps.map((step, idx) => (
+                    <div key={`${step.label}-${idx}`} className="flex items-start gap-2 rounded border border-border/60 bg-deep/70 px-2.5 py-1.5 text-[11.5px]">
+                      <StepIcon outcome={step.outcome} />
+                      <div className="min-w-0 flex-1">
+                        <span className="font-semibold text-bright">{step.label}: </span>
+                        <span className="text-muted-foreground">{renderCleanInlineText(step.detail)}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
 
       {evidenceSlot}
 

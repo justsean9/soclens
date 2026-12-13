@@ -1,20 +1,29 @@
 import { useMemo, useState } from "react";
 import {
-  AlertTriangle, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Cpu, ExternalLink, FileText,
-  Globe, Link2, Mail, MessageSquare, Network, Paperclip, Search, Shield, ShieldAlert, ShieldCheck,
+  AlertTriangle, ArrowRight, Check, ChevronDown, ChevronRight, Copy, Cpu, FileText,
+  Globe, Link2, Mail, MessageSquare, Network, Paperclip, Search, ShieldAlert, ShieldCheck,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { useProviderFieldMappings } from "../../hooks/useProviderFieldMappings";
 import { cn } from "../../lib/utils";
 import type {
-  AlertQueueItem, EmailEvidence, EndpointEvidence, NetworkEvidence, NormalizedObservable, ProviderDescriptor,
+  AlertQueueItem, EmailEvidence, EndpointEvidence, NetworkEvidence, NormalizedObservable,
+  ProviderDescriptor, ProviderFieldMapping,
 } from "../../types";
+import { DynamicFieldsExplorer } from "./inspector/DynamicFieldsExplorer";
+import { FieldMappingPopover } from "./inspector/FieldMappingPopover";
+import { FieldMappingsManagerModal } from "./inspector/FieldMappingsManagerModal";
+import { resolveProviderBlueprint } from "./inspector/providerLayouts";
+import { computeClaimedNativePaths, ProviderNativeSections } from "./inspector/ProviderNativeSections";
+import { extractMappedObservables, flattenRawJson, lookupJsonPath } from "./inspector/rawJsonExplorer";
 
 export interface SourceEvidenceCardProps {
   alert: AlertQueueItem;
   provider: ProviderDescriptor;
   mode?: "summary" | "full";
+  isAdmin?: boolean;
   onPivotToHunt: (query: string) => void;
   onAskCopilot: (prompt: string) => void;
   onOpenInSource?: (alertId: string) => void;
@@ -230,7 +239,7 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
     ["Process", endpoint.parent_process ? `${endpoint.parent_process} → ${endpoint.process_name || "?"}` : endpoint.process_name || ""],
     ["File Path", endpoint.file_path || ""],
     ["SHA-256", endpoint.sha256 || endpoint.sha1 || ""],
-    ["Mitigation", endpoint.mitigation_status || endpoint.classification || ""],
+    ["Mitigation", endpoint.mitigation_status || ""],
   ].filter(([, v]) => Boolean(v)) as Array<[string, string]>;
 
   return (
@@ -270,6 +279,9 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
 }
 
 function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
+  if (!network.src_ip && !network.dest_ip && !(network.mitre_techniques && network.mitre_techniques.length > 0)) {
+    return null;
+  }
   return (
     <Card className="sl-card overflow-hidden border-border/60 bg-card">
       <div className="flex items-center justify-between border-b border-border/45 bg-surface/75 px-3 py-2">
@@ -297,15 +309,46 @@ function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
   );
 }
 
-export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotToHunt, onAskCopilot, onOpenInSource }: SourceEvidenceCardProps) {
+export function SourceEvidenceCard({
+  alert,
+  provider,
+  mode = "summary",
+  isAdmin = true,
+  onPivotToHunt,
+  onAskCopilot,
+  onOpenInSource,
+}: SourceEvidenceCardProps) {
   const [activeObsKey, setActiveObsKey] = useState<string | null>(null);
   const [copiedObs, setCopiedObs] = useState<string | null>(null);
+  const [mappingTarget, setMappingTarget] = useState<{
+    fieldPath: string;
+    existing?: ProviderFieldMapping;
+  } | null>(null);
+  const [managerOpen, setManagerOpen] = useState(false);
+
+  const { mappings, allMappings, upsertMapping, deleteMapping } = useProviderFieldMappings(provider.id);
 
   const evidence = alert.evidence ?? null;
   const cardType = evidence?.ui_card_type || provider.ui_card_type || "generic_kv";
+  const blueprint = useMemo(() => resolveProviderBlueprint(provider.id), [provider.id]);
+
+  const { fields: flattenedFields, truncated } = useMemo(
+    () => flattenRawJson(alert.raw_json, provider.id, mappings),
+    [alert.raw_json, provider.id, mappings],
+  );
+
+  const claimedPaths = useMemo(
+    () => computeClaimedNativePaths(alert, blueprint, flattenedFields),
+    [alert, blueprint, flattenedFields],
+  );
+
+  const mappedObservables = useMemo(
+    () => extractMappedObservables(flattenedFields),
+    [flattenedFields],
+  );
 
   const observables = useMemo<NormalizedObservable[]>(() => {
-    const out: NormalizedObservable[] = [...(evidence?.observables ?? [])];
+    const out: NormalizedObservable[] = [...(evidence?.observables ?? []), ...mappedObservables];
     const seen = new Set(out.map((o) => o.value.toLowerCase()));
     for (const ent of alert.entities) {
       if (!ent || seen.has(ent.toLowerCase())) continue;
@@ -313,24 +356,15 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
       out.push({ kind: inferKind(ent), value: ent, role: "entity", reputation: null, detail: null });
     }
     return out;
-  }, [evidence?.observables, alert.entities]);
-
-  const overviewFacts = useMemo(() => {
-    const base = [
-      { label: "Event ID", value: alert.external_id },
-      { label: "Tenant / Site", value: alert.tenant_id || "—" },
-      { label: "Source", value: alert.source_label || provider.display_name },
-      { label: "Owner", value: alert.assignee || "unassigned" },
-    ];
-    for (const f of evidence?.facts ?? []) {
-      if (!base.some((b) => b.label.toLowerCase() === f.label.toLowerCase())) base.push({ label: f.label, value: f.value });
-    }
-    return base;
-  }, [alert.external_id, alert.tenant_id, alert.source_label, alert.assignee, provider.display_name, evidence?.facts]);
+  }, [evidence?.observables, mappedObservables, alert.entities]);
 
   const rfRiskScore = useMemo(() => {
     const raw = alert.raw_json as Record<string, unknown> | undefined;
-    const score = raw?.risk_score ?? raw?.riskScore ?? raw?.score;
+    const score =
+      raw?.risk_score ??
+      raw?.riskScore ??
+      raw?.score ??
+      lookupJsonPath(raw, "panel_status.risk_score");
     return typeof score === "number" ? Math.max(0, Math.min(100, score)) : null;
   }, [alert.raw_json]);
 
@@ -355,35 +389,16 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
         </Card>
       )}
 
-      <Card className="sl-card overflow-hidden border-border/60 bg-card">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/45 bg-surface/75 px-3 py-2 text-xs font-bold text-bright">
-          <span className="inline-flex items-center gap-1.5">
-            <Shield className="h-3.5 w-3.5 text-accent-soft" />{provider.display_name} Finding Overview
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[10.5px] font-normal text-dim">{alert.external_id}</span>
-            {onOpenInSource && alert.source !== "demo" && (
-              <button
-                type="button"
-                onClick={() => onOpenInSource(alert.id)}
-                title={`Open this event in ${provider.display_name}`}
-                className="inline-flex items-center gap-1 rounded border border-border bg-deep px-1.5 py-0.5 text-[10.5px] font-medium text-cyan-bright transition-colors hover:border-cyan/60 hover:bg-hover hover:text-bright"
-              >
-                <span>Open in {provider.display_name}</span>
-                <ExternalLink className="h-2.5 w-2.5" />
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="grid grid-cols-1 gap-px bg-border/50 text-xs sm:grid-cols-2">
-          {overviewFacts.slice(0, mode === "full" ? 24 : 8).map((f) => (
-            <div key={f.label} className="bg-card px-3 py-2">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">{f.label}</div>
-              <div className="mt-0.5 break-all font-mono text-[11px] text-bright">{f.value}</div>
-            </div>
-          ))}
-        </div>
-      </Card>
+      <ProviderNativeSections
+        alert={alert}
+        provider={provider}
+        blueprint={blueprint}
+        flattenedFields={flattenedFields}
+        onPivotToHunt={onPivotToHunt}
+        onAskCopilot={onAskCopilot}
+        onOpenInSource={onOpenInSource}
+        onOpenMapField={(fieldPath, existing) => setMappingTarget({ fieldPath, existing })}
+      />
 
       {observables.length > 0 && (
         <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
@@ -441,6 +456,43 @@ export function SourceEvidenceCard({ alert, provider, mode = "summary", onPivotT
           </div>
         </Card>
       )}
+      <DynamicFieldsExplorer
+        fields={flattenedFields}
+        claimedPaths={claimedPaths}
+        truncated={truncated}
+        tenantId={alert.tenant_id || "global"}
+        externalId={alert.external_id}
+        mode={mode}
+        onPivotToHunt={onPivotToHunt}
+        onAskCopilot={onAskCopilot}
+        onOpenMapField={(fieldPath, existing) => setMappingTarget({ fieldPath, existing })}
+        onOpenManageMappings={() => setManagerOpen(true)}
+      />
+
+      {mappingTarget && (
+        <FieldMappingPopover
+          open
+          providerId={provider.id}
+          providerDisplayName={provider.display_name}
+          fieldPath={mappingTarget.fieldPath}
+          existing={mappingTarget.existing}
+          isAdmin={isAdmin}
+          onClose={() => setMappingTarget(null)}
+          onSave={upsertMapping}
+        />
+      )}
+
+      <FieldMappingsManagerModal
+        open={managerOpen}
+        mappings={allMappings}
+        isAdmin={isAdmin}
+        onClose={() => setManagerOpen(false)}
+        onEdit={(m) => {
+          setManagerOpen(false);
+          setMappingTarget({ fieldPath: m.field_path, existing: m });
+        }}
+        onDelete={deleteMapping}
+      />
     </div>
   );
 }

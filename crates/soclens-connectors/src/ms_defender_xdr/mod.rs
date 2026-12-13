@@ -230,6 +230,7 @@ impl MsDefenderXdrConnector {
         let mut req = Self::bearer(HttpMethod::Get, url, &tok);
         req.query
             .push(("$top".into(), top.clamp(1, 200).to_string()));
+        req.query.push(("$expand".into(), "alerts".into()));
         let json = self
             .send_ok_with_token(req, &tok, tx)
             .await?

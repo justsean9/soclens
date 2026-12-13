@@ -221,11 +221,13 @@ pub fn parse_es_notable_row(
         .or_else(|| get_field_ci(row, "finding_id"))
         .or_else(|| get_field_ci(row, "_cd"))
         .unwrap_or_else(|| "unknown".into());
-    let title = get_field_ci(row, "rule_title")
-        .or_else(|| get_field_ci(row, "title"))
-        .or_else(|| get_field_ci(row, "rule_name"))
-        .or_else(|| get_field_ci(row, "search_name"))
-        .unwrap_or_else(|| "Splunk ES Notable".into());
+    let title = redact_secrets(
+        &get_field_ci(row, "rule_title")
+            .or_else(|| get_field_ci(row, "title"))
+            .or_else(|| get_field_ci(row, "rule_name"))
+            .or_else(|| get_field_ci(row, "search_name"))
+            .unwrap_or_else(|| "Splunk ES Notable".into()),
+    );
     let severity = get_field_ci(row, "urgency")
         .or_else(|| get_field_ci(row, "severity"))
         .unwrap_or_else(|| "medium".into())
@@ -302,11 +304,13 @@ pub fn parse_es_notable_row(
         "src",
         "dest",
         "host",
+        "asset",
         "dvc",
         "user",
         "orig_host",
         "risk_object",
         "entity",
+        "target_users",
     ] {
         if let Some(val) = get_field_ci(row, key) {
             if !entities.iter().any(|e| e == &val) {
@@ -315,9 +319,11 @@ pub fn parse_es_notable_row(
         }
     }
 
-    let summary = get_field_ci(row, "rule_description")
-        .or_else(|| get_field_ci(row, "rule_name"))
-        .unwrap_or_else(|| "Synced from Splunk Enterprise Security Incident Review".into());
+    let summary = redact_secrets(
+        &get_field_ci(row, "rule_description")
+            .or_else(|| get_field_ci(row, "rule_name"))
+            .unwrap_or_else(|| "Synced from Splunk Enterprise Security Incident Review".into()),
+    );
     let occurred_at = parse_splunk_time(get_field_ci(row, "_time"));
 
     let src_ip = get_field_ci(row, "src_ip")
@@ -374,20 +380,27 @@ pub fn parse_es_notable_row(
         .unwrap_or_default();
     let cmd_line = get_field_ci(row, "command_line")
         .or_else(|| get_field_ci(row, "CommandLine"))
+        .or_else(|| get_field_ci(row, "commands"))
         .unwrap_or_default();
-    let endpoint_ev = (!proc_name.is_empty() || !cmd_line.is_empty() || !parent_proc.is_empty())
-        .then(|| EndpointEvidence {
-            hostname: get_field_ci(row, "asset")
-                .or_else(|| get_field_ci(row, "orig_host"))
-                .or_else(|| get_field_ci(row, "host"))
-                .unwrap_or_else(|| dest_ip.clone()),
-            username: get_field_ci(row, "user").unwrap_or_default(),
-            process_name: proc_name.clone(),
-            parent_process: parent_proc,
-            command_line: redact_secrets(&cmd_line),
-            sha256: get_field_ci(row, "sha256").unwrap_or_default(),
-            ..EndpointEvidence::default()
-        });
+    let file_hash = get_field_ci(row, "sha256")
+        .or_else(|| get_field_ci(row, "hashes"))
+        .unwrap_or_default();
+    let endpoint_ev = (!proc_name.is_empty()
+        || !cmd_line.is_empty()
+        || !parent_proc.is_empty()
+        || !file_hash.is_empty())
+    .then(|| EndpointEvidence {
+        hostname: get_field_ci(row, "asset")
+            .or_else(|| get_field_ci(row, "orig_host"))
+            .or_else(|| get_field_ci(row, "host"))
+            .unwrap_or_else(|| dest_ip.clone()),
+        username: get_field_ci(row, "user").unwrap_or_default(),
+        process_name: proc_name.clone(),
+        parent_process: parent_proc,
+        command_line: redact_secrets(&cmd_line),
+        sha256: file_hash.clone(),
+        ..EndpointEvidence::default()
+    });
     let mut observables = Vec::new();
     let push_obs = |obs: &mut Vec<NormalizedObservable>, raw: &str, role: &str, detail: &str| {
         if raw.trim().is_empty() {
@@ -437,12 +450,7 @@ pub fn parse_es_notable_row(
             detail: "MITRE ATT&CK".into(),
         });
     }
-    let facts = vec![
-        EvidenceFact {
-            label: "Tenant".into(),
-            value: tenant_id.clone(),
-            group: "overview".into(),
-        },
+    let mut facts = vec![
         EvidenceFact {
             label: "Rule".into(),
             value: rule_name.clone(),
@@ -454,6 +462,27 @@ pub fn parse_es_notable_row(
             group: "siem".into(),
         },
     ];
+    if let Some(sec_dom) = get_field_ci(row, "security_domain") {
+        facts.push(EvidenceFact {
+            label: "Security Domain".into(),
+            value: sec_dom,
+            group: "siem".into(),
+        });
+    }
+    if let Some(risk_score) = get_field_ci(row, "risk_score") {
+        facts.push(EvidenceFact {
+            label: "Risk Score".into(),
+            value: risk_score,
+            group: "siem".into(),
+        });
+    }
+    if let Some(asset_name) = get_field_ci(row, "asset") {
+        facts.push(EvidenceFact {
+            label: "Asset".into(),
+            value: asset_name,
+            group: "siem".into(),
+        });
+    }
     let fingerprint = compute_alert_fingerprint(
         &AlertSource::SplunkEs,
         &tenant_id,
@@ -473,7 +502,7 @@ pub fn parse_es_notable_row(
         tenant_id,
         entities,
         summary,
-        raw_json: row.clone(),
+        raw_json: crate::email_util::redact_json_value(row),
         occurred_at,
         updated_at: Utc::now(),
         unread: true,
@@ -635,5 +664,24 @@ mod tests {
         assert_eq!(item.status, "new");
         assert_ne!(item.disposition, "false_positive");
         assert!(item.entities.iter().any(|e| e == "cmd.exe"));
+    }
+
+    #[test]
+    fn redacts_secrets_in_notable_title_summary_and_raw_json() {
+        let row = serde_json::json!({
+            "event_id": "sec-notable-1",
+            "rule_title": "Leaked Bearer super_secret_tok_9999999999",
+            "rule_description": "Saw Authorization: Bearer canary_secret_val_1234567890 in command",
+            "urgency": "high",
+            "status": "1",
+            "commands": format!("curl -H '{}: {}' https://example.com", "Authorization", "Bearer secret_cmd_tok_8888888888")
+        });
+        let item = parse_es_notable_row(&row, "ws_default", &[]);
+        assert!(!item.title.contains("super_secret_tok_9999999999"));
+        assert!(!item.summary.contains("canary_secret_val_1234567890"));
+        let raw_s = item.raw_json.to_string();
+        assert!(!raw_s.contains("super_secret_tok_9999999999"));
+        assert!(!raw_s.contains("canary_secret_val_1234567890"));
+        assert!(!raw_s.contains("secret_cmd_tok_8888888888"));
     }
 }

@@ -179,7 +179,7 @@ impl KnowBe4Connector {
         workspace_id: &str,
         limit: usize,
     ) -> Result<Vec<AlertQueueItem>, ConnectorError> {
-        let query = "query FetchPhisherMessages($per: Int!) { phisherMessages(per: $per) { nodes { id subject from reportedBy category actionStatus severity reportedAt headers { header data } attachments { filename contentType size sha256 } links { url targetUrl } tags { name } phishmlReport { confidenceClean confidenceSpam confidenceThreat } } } }";
+        let query = "query FetchPhisherMessages($per: Int!) { phisherMessages(per: $per) { nodes { id subject from replyTo cc reportedBy pabReported category actionStatus pipelineStatus severity reportedAt sentAt headers { header data } attachments { filename contentType size sha256 } links { url targetUrl } tags { name } comments { body createdAt } rules { id name description matchedCount } phishmlReport { confidenceClean confidenceSpam confidenceThreat } } } }";
         let body = self
             .phisher_graphql(query, json!({ "per": limit.clamp(1, 100) }), 25)
             .await?;

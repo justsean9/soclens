@@ -37,6 +37,7 @@ import type {
   Persona,
   ProposedLearningItem,
   ProviderDescriptor,
+  ProviderFieldMapping,
   QueueUiPrefs,
   ServiceNowCatalogItemDetailResult,
   ServiceNowEscalateAndCloseRequest,
@@ -62,6 +63,7 @@ import type {
   SyncConnectorsReport,
   ToolDefinition,
   UiBranding,
+  UpsertProviderFieldMappingInput,
   XMattersOnCallResult,
   XMattersPageRequest,
   XMattersPageResult,
@@ -654,4 +656,12 @@ export const soclensApi = {
     if (args.vars !== undefined) payload.vars = args.vars;
     return ipcInvoke<string>("build_grafana_deep_link", payload);
   },
+  listProviderFieldMappings: (providerId?: string) =>
+    providerId
+      ? ipcInvoke<ProviderFieldMapping[]>("list_provider_field_mappings", { providerId })
+      : ipcInvoke<ProviderFieldMapping[]>("list_provider_field_mappings", {}),
+  upsertProviderFieldMapping: (input: UpsertProviderFieldMappingInput) =>
+    ipcInvoke<ProviderFieldMapping>("upsert_provider_field_mapping", { input }),
+  deleteProviderFieldMapping: (id: string) =>
+    ipcInvoke<boolean>("delete_provider_field_mapping", { id }),
 };

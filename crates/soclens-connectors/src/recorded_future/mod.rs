@@ -304,12 +304,12 @@ pub fn parse_rf_v3_alert(row: &serde_json::Value, workspace_id: &str) -> AlertQu
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
-    let title = row
-        .get("title")
-        .and_then(|v| v.as_str())
-        .or_else(|| row.pointer("/rule/name").and_then(|v| v.as_str()))
-        .unwrap_or("Recorded Future Alert")
-        .to_string();
+    let title = soclens_core::redaction::redact_secrets(
+        row.get("title")
+            .and_then(|v| v.as_str())
+            .or_else(|| row.pointer("/rule/name").and_then(|v| v.as_str()))
+            .unwrap_or("Recorded Future Alert"),
+    );
     let priority = row
         .pointer("/review/priority")
         .or_else(|| row.get("priority"))
@@ -400,8 +400,10 @@ pub fn parse_rf_v3_alert(row: &serde_json::Value, workspace_id: &str) -> AlertQu
         assignee,
         tenant_id: "global".into(),
         entities,
-        summary: format!("Recorded Future Rule: {rule_name}"),
-        raw_json: row.clone(),
+        summary: soclens_core::redaction::redact_secrets(&format!(
+            "Recorded Future Rule: {rule_name}"
+        )),
+        raw_json: crate::email_util::redact_json_value(row),
         occurred_at,
         updated_at: Utc::now(),
         unread: true,
@@ -429,12 +431,12 @@ pub fn parse_rf_playbook_alert(row: &serde_json::Value, workspace_id: &str) -> A
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
-    let title = row
-        .get("title")
-        .or_else(|| row.pointer("/panel_status/entity_name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("Recorded Future Playbook Alert")
-        .to_string();
+    let title = soclens_core::redaction::redact_secrets(
+        row.get("title")
+            .or_else(|| row.pointer("/panel_status/entity_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Recorded Future Playbook Alert"),
+    );
     let priority = row
         .get("priority")
         .or_else(|| row.pointer("/panel_status/priority"))
@@ -538,8 +540,10 @@ pub fn parse_rf_playbook_alert(row: &serde_json::Value, workspace_id: &str) -> A
         assignee,
         tenant_id: "global".into(),
         entities,
-        summary: format!("RF Playbook ({category}) • Risk Score: {risk_score}"),
-        raw_json: row.clone(),
+        summary: soclens_core::redaction::redact_secrets(&format!(
+            "RF Playbook ({category}) • Risk Score: {risk_score}"
+        )),
+        raw_json: crate::email_util::redact_json_value(row),
         occurred_at,
         updated_at: Utc::now(),
         unread: true,

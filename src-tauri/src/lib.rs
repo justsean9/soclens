@@ -212,6 +212,9 @@ pub fn run() {
             commands::custom_themes::save_org_custom_theme,
             commands::custom_themes::delete_org_custom_theme,
             commands::case_export::export_investigation_bundle,
+            commands::field_mappings::list_provider_field_mappings,
+            commands::field_mappings::upsert_provider_field_mapping,
+            commands::field_mappings::delete_provider_field_mapping,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

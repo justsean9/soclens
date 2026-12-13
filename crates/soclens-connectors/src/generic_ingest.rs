@@ -424,7 +424,12 @@ fn parse_custom_provider_value(
                 entities,
                 summary: redact_secrets(&dot_string(row, &fm.summary)),
                 raw_json: redact_json_value(row),
-                occurred_at: Utc::now(),
+                occurred_at: {
+                    let ts_raw = dot_string(row, &fm.occurred_at);
+                    chrono::DateTime::parse_from_rfc3339(&ts_raw)
+                        .map(|d| d.with_timezone(&Utc))
+                        .unwrap_or_else(|_| Utc::now())
+                },
                 updated_at: Utc::now(),
                 unread: true,
                 source_label: label.clone(),

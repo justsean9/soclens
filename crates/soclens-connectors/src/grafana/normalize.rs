@@ -344,7 +344,6 @@ pub(crate) fn alert_to_queue_item(
             endpoint: Some(EndpointEvidence {
                 hostname: host,
                 username: user,
-                classification: parsed.rule_uid.clone(),
                 ..Default::default()
             }),
             network: Some(NetworkEvidence {

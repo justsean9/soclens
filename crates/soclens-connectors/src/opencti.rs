@@ -21,7 +21,7 @@ use zeroize::Zeroize;
 
 const Q_ABOUT: &str = "query GetOpenCTIVersion { about { version } }";
 const Q_OBSERVABLES: &str = "query ObservablesQuery($first: Int, $after: ID, $search: String, $filters: FilterGroup) { stixCyberObservables(first: $first, after: $after, search: $search, filters: $filters) { edges { node { id standard_id entity_type observable_value created_at } } pageInfo { hasNextPage endCursor } } }";
-const Q_INCIDENTS: &str = "query IncidentsQuery($first: Int, $after: ID) { incidents(first: $first, after: $after, orderBy: created_at, orderMode: desc) { edges { node { id standard_id name description created_at } } pageInfo { hasNextPage endCursor } } }";
+const Q_INCIDENTS: &str = "query IncidentsQuery($first: Int, $after: ID) { incidents(first: $first, after: $after, orderBy: created_at, orderMode: desc) { edges { node { id standard_id name description severity incident_type source confidence first_seen last_seen created_at updated_at objective objectLabel { value color } objectMarking { definition definition_type x_opencti_color } createdBy { name } objectAssignee { name } status { template { name } } externalReferences { edges { node { source_name url external_id } } } } } pageInfo { hasNextPage endCursor } } }";
 const M_NOTE_ADD: &str =
     "mutation AddNote($input: NoteAddInput!) { noteAdd(input: $input) { id standard_id content } }";
 

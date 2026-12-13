@@ -72,15 +72,97 @@ pub fn parse_defender_incident_row(
     .into();
     let host = p(&["/alerts/0/evidence/0/deviceDnsName", "/alerts/0/machineId"]);
     let (mut entities, mut observables) = (Vec::new(), Vec::new());
-    if !host.is_empty() {
-        entities.push(host.clone());
-        observables.push(NormalizedObservable {
-            kind: "host".into(),
-            value: host.clone(),
-            role: "endpoint".into(),
-            reputation: "unknown".into(),
-            detail: String::new(),
-        });
+    let mut push_obs = |kind: &str, val: &str, role: &str, detail: &str| {
+        let clean = val.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if !entities
+            .iter()
+            .any(|e: &String| e.eq_ignore_ascii_case(clean))
+        {
+            entities.push(clean.to_string());
+        }
+        if !observables
+            .iter()
+            .any(|o: &NormalizedObservable| o.value.eq_ignore_ascii_case(clean))
+        {
+            observables.push(NormalizedObservable {
+                kind: kind.into(),
+                value: clean.to_string(),
+                role: role.into(),
+                reputation: "unknown".into(),
+                detail: detail.into(),
+            });
+        }
+    };
+    push_obs("host", &host, "endpoint", "Defender XDR device");
+    let mut mitre_techniques: Vec<String> = Vec::new();
+    let mut proc_name = String::new();
+    let mut cmd_line = String::new();
+    let mut user_name = String::new();
+    let mut file_sha256 = String::new();
+    if let Some(alerts) = row.get("alerts").and_then(Value::as_array) {
+        for al in alerts.iter().take(10) {
+            if let Some(techs) = al.get("mitreTechniques").and_then(Value::as_array) {
+                for t in techs.iter().filter_map(Value::as_str) {
+                    if !mitre_techniques.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                        mitre_techniques.push(t.to_string());
+                    }
+                }
+            }
+            if let Some(evs) = al.get("evidence").and_then(Value::as_array) {
+                for ev in evs.iter().take(24) {
+                    if let Some(d) = ev.get("deviceDnsName").and_then(Value::as_str) {
+                        push_obs("host", d, "endpoint", "Defender device");
+                    }
+                    if let Some(ip) = ev.get("ipAddress").and_then(Value::as_str) {
+                        push_obs("ip", ip, "network", "Defender IP evidence");
+                    }
+                    if let Some(u) = ev
+                        .pointer("/userAccount/userPrincipalName")
+                        .or_else(|| ev.pointer("/userAccount/accountName"))
+                        .and_then(Value::as_str)
+                    {
+                        if user_name.is_empty() {
+                            user_name = u.to_string();
+                        }
+                        push_obs("user", u, "actor", "Defender user");
+                    }
+                    if let Some(fnm) = ev
+                        .pointer("/fileDetails/fileName")
+                        .or_else(|| ev.pointer("/imageFile/fileName"))
+                        .and_then(Value::as_str)
+                    {
+                        if proc_name.is_empty() {
+                            proc_name = fnm.to_string();
+                        }
+                        push_obs("process", fnm, "process", "Defender file/process");
+                    }
+                    if let Some(sh) = ev
+                        .pointer("/fileDetails/sha256")
+                        .or_else(|| ev.pointer("/imageFile/sha256"))
+                        .and_then(Value::as_str)
+                    {
+                        if file_sha256.is_empty() {
+                            file_sha256 = sh.to_string();
+                        }
+                        push_obs("hash", sh, "artifact", "Defender SHA-256");
+                    }
+                    if cmd_line.is_empty() {
+                        if let Some(cmd) = ev.get("processCommandLine").and_then(Value::as_str) {
+                            cmd_line = cmd.to_string();
+                        }
+                    }
+                    if let Some(url) = ev.get("url").and_then(Value::as_str) {
+                        push_obs("url", &redact_secrets(url), "network", "Defender URL");
+                    }
+                }
+            }
+        }
+    }
+    for t in &mitre_techniques {
+        push_obs("mitre_technique", t, "technique", "MITRE ATT&CK");
     }
     let fb = format!("Defender XDR incident ({severity}, status={status}, classification={cls})");
     let summary = redact_secrets(&or_def(&p(&["/description"]), &fb));
@@ -89,6 +171,17 @@ pub fn parse_defender_incident_row(
         &tenant_id,
         &[&ext_id, &title],
     );
+    let mut facts = Vec::new();
+    if !cls.is_empty() {
+        facts.push(ev_fact("Classification", cls.clone(), "triage"));
+    }
+    let det = p(&["/determination"]);
+    if !det.is_empty() {
+        facts.push(ev_fact("Determination", det, "triage"));
+    }
+    if !mitre_techniques.is_empty() {
+        facts.push(ev_fact("MITRE", mitre_techniques.join(", "), "siem"));
+    }
     AlertQueueItem {
         id: format!("mde_{ext_id}"),
         workspace_id: ws_id.into(),
@@ -109,16 +202,20 @@ pub fn parse_defender_incident_row(
         source_category: "edr".into(),
         evidence: Some(NormalizedAlertEvidence {
             ui_card_type: "endpoint_process".into(),
-            endpoint: Some(EndpointEvidence {
+            endpoint: (!host.is_empty()
+                || !proc_name.is_empty()
+                || !cmd_line.is_empty()
+                || !user_name.is_empty())
+            .then(|| EndpointEvidence {
                 hostname: host,
-                classification: cls.clone(),
+                username: user_name,
+                process_name: proc_name,
+                command_line: redact_secrets(&cmd_line),
+                sha256: file_sha256,
+                classification: cls,
                 ..EndpointEvidence::default()
             }),
-            facts: vec![
-                ev_fact("Tenant", tenant_id, "overview"),
-                ev_fact("Classification", cls, "triage"),
-                ev_fact("Determination", p(&["/determination"]), "triage"),
-            ],
+            facts,
             observables,
             ..NormalizedAlertEvidence::default()
         }),

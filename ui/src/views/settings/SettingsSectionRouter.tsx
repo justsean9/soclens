@@ -21,6 +21,7 @@ import { AdminDiagnosticsPanel } from "../admin/AdminDiagnosticsPanel";
 import { AiPolicyPanel } from "../admin/AiPolicyPanel";
 import { PersonasPanel } from "../admin/PersonasPanel";
 import { PluggableSourcesSection } from "../admin/PluggableSourcesSection";
+import { ProviderFieldMappingsSection } from "../admin/ProviderFieldMappingsSection";
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
@@ -484,6 +485,12 @@ export function SettingsSectionRouter({
             providers={providers}
             onSaveCustomProvider={onSaveCustomProvider}
             onDeleteCustomProvider={onDeleteCustomProvider}
+            onStatus={onStatus}
+          />
+          <ProviderFieldMappingsSection
+            backend={bootstrap?.active_workspace.backend ?? "sqlite"}
+            providers={providers}
+            isAdmin={isAdmin}
             onStatus={onStatus}
           />
         </div>

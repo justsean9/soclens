@@ -22,9 +22,11 @@ const WIZ_CHECK_QUERY: &str = "query IssuesCheck { issuesV2(first: 1) { totalCou
 const WIZ_ISSUES_V2_QUERY: &str = concat!(
     "query IssuesTable($filterBy: IssueFilters, $first: Int, $after: String) { ",
     "issuesV2(filterBy: $filterBy, first: $first, after: $after) { ",
-    "totalCount nodes { id severity status createdAt updatedAt statusChangedAt ",
-    "sourceRule { id name } projects { id name slug } ",
-    "entitySnapshot { id name type cloudPlatform } } ",
+    "totalCount nodes { id type severity status description createdAt updatedAt statusChangedAt dueAt resolvedAt resolutionReason ",
+    "sourceRule { id name description resolutionRecommendation } projects { id name slug } ",
+    "entitySnapshot { id name type nativeType cloudPlatform region subscriptionExternalId subscriptionName status tags } ",
+    "notes { id text createdAt user { name email } } ",
+    "serviceTickets { id externalId name url } } ",
     "pageInfo { hasNextPage endCursor } } }"
 );
 const WIZ_UPDATE_ISSUE_MUTATION: &str =

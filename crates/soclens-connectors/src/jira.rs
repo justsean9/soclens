@@ -22,7 +22,7 @@ type Res<T> = Result<T, ConnectorError>;
 type Tx<'a> = &'a dyn HttpJsonTransport;
 type Cwr = CloseoutWritebackResult;
 type Aqi = AlertQueueItem;
-const JIRA_FIELDS: &str = "summary,status,priority,assignee,description,created,updated";
+const JIRA_FIELDS: &str = "*navigable,comment";
 
 fn d_true() -> bool {
     true

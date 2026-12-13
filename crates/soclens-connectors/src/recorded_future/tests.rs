@@ -181,3 +181,35 @@ fn rf_classic_v2_payload_playbook_detection_and_notes_sync() {
         build_rf_playbook_update_payload_with_assignee(Some("closed"), None, Some("unassigned"));
     assert!(ignored_unassigned.get("assignee").is_none());
 }
+
+#[test]
+fn redacts_secrets_in_rf_classic_and_playbook_alerts() {
+    let v3 = serde_json::json!({
+        "id": "rf_sec_1",
+        "title": "Alert with Bearer rf_canary_secret_9876543210",
+        "rule": { "name": "Rule Authorization: Bearer rf_rule_secret_1234567890" },
+        "review": { "priority": "High", "statusInPortal": "New" },
+        "custom_token": "Bearer rf_raw_secret_5555555555"
+    });
+    let item1 = parse_rf_v3_alert(&v3, "ws_default");
+    assert!(!item1.title.contains("rf_canary_secret_9876543210"));
+    assert!(!item1.summary.contains("rf_rule_secret_1234567890"));
+    assert!(!item1
+        .raw_json
+        .to_string()
+        .contains("rf_raw_secret_5555555555"));
+
+    let pb = serde_json::json!({
+        "playbook_alert_id": "task:rf-sec-2",
+        "title": "Playbook Bearer pb_canary_secret_1111111111",
+        "category": "domain_abuse",
+        "panel_status": { "priority": "High", "status": "New", "risk_score": 88 },
+        "extra_auth": "Authorization: Bearer pb_extra_secret_2222222222"
+    });
+    let item2 = parse_rf_playbook_alert(&pb, "ws_default");
+    assert!(!item2.title.contains("pb_canary_secret_1111111111"));
+    assert!(!item2
+        .raw_json
+        .to_string()
+        .contains("pb_extra_secret_2222222222"));
+}
