@@ -158,9 +158,12 @@ describe("UI Audit Regression & Accessibility Suite", () => {
             {
               proposal_id: "p1",
               tenant_id: "default",
+              tenant_field: "tenant_id",
+              tenant_scope: "tenant",
               category: "false_positive",
               title: "Test Proposal",
               lesson: "Benign tool",
+              rationale: "Confirmed benign",
               tags: ["alpha"],
               selected: true,
             },
