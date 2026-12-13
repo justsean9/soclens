@@ -163,7 +163,6 @@ describe("UI Audit Regression & Accessibility Suite", () => {
               lesson: "Benign tool",
               tags: ["alpha"],
               selected: true,
-              scope: "tenant",
             },
           ],
         }}
