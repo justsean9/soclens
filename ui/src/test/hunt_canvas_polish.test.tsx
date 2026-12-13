@@ -128,14 +128,14 @@ describe("AI Threat Hunt canvas polish, markdown table chips & suite-grouped too
 
     // Table chips are borderless soft-tinted monospace chips only for observables
     const tableChips = container.querySelectorAll('[data-code-chip="table"]');
-    expect(tableChips.length).toBeGreaterThanOrEqual(8);
+    expect(tableChips.length).toBeGreaterThanOrEqual(7);
     for (const chip of Array.from(tableChips)) {
       expect(chip.className).not.toContain("border-border");
     }
 
     // Non-observable backticked table cells render unboxed with tabular-nums and hover copy
     const unboxedCodes = container.querySelectorAll('[data-table-code="unboxed"]');
-    expect(unboxedCodes.length).toBeGreaterThanOrEqual(2);
+    expect(unboxedCodes.length).toBeGreaterThanOrEqual(3);
     for (const el of Array.from(unboxedCodes)) {
       expect(el.className).toContain("tabular-nums");
       expect(el.className).not.toContain("bg-accent");
