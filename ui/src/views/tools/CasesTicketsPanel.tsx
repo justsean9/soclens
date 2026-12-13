@@ -20,6 +20,7 @@ import {
 } from "../../components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { ticketingApi } from "../../ipc/ticketingApi";
+import { soclensApi } from "../../ipc/client";
 import type {
   SalesforceCase,
   SalesforceCaseDetail,
@@ -55,6 +56,8 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
   const [selectedSfId, setSelectedSfId] = useState<string | null>(() => savedToolsRef.current.selectedSfId);
   const [sfDetail, setSfDetail] = useState<SalesforceCaseDetail | null>(null);
   const [sfCreateOpen, setSfCreateOpen] = useState(false);
+  const [currentAnalystId, setCurrentAnalystId] = useState<string>("");
+  const [currentAnalystName, setCurrentAnalystName] = useState<string>("");
   const casesMountedRef = useRef(false);
 
   useEffect(() => {
@@ -102,6 +105,10 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
         });
         if (!mountedRef.current || seq !== listSeqRef.current) return;
         setSnowRecords(res.records ?? []);
+        const records = res.records ?? [];
+        if (records.length > 0 && (!selectedSnowId || !records.some((r) => r.sys_id === selectedSnowId))) {
+          void selectSnowRecord(records[0]);
+        }
       } else {
         const cases = await ticketingApi.searchSalesforceCases(
           { keyword: debouncedSearch.trim() || undefined, limit: 30 },
@@ -109,6 +116,9 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
         );
         if (!mountedRef.current || seq !== listSeqRef.current) return;
         setSfCases(cases);
+        if (cases.length > 0 && (!selectedSfId || !cases.some((c) => c.id === selectedSfId))) {
+          void selectSfCase(cases[0]);
+        }
       }
     } catch (err) {
       if (!mountedRef.current || seq !== listSeqRef.current) return;
@@ -121,6 +131,14 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
   }, [provider, snowTable, debouncedSearch, sfInstanceId]);
 
   useEffect(() => {
+    void soclensApi
+      .getBootstrapState()
+      .then((boot) => {
+        if (!mountedRef.current) return;
+        setCurrentAnalystId(boot?.identity?.analyst_id ?? "");
+        setCurrentAnalystName(boot?.identity?.display_name ?? "");
+      })
+      .catch(() => {});
     void ticketingApi
       .listSalesforceInstances()
       .then((list) => {
@@ -208,8 +226,8 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
   }
 
   return (
-    <div className="space-y-4" data-testid="cases-tickets-panel">
-      <Card className="p-3">
+    <div className="flex h-full min-h-0 flex-col gap-3" data-testid="cases-tickets-panel">
+      <Card className="shrink-0 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Tabs
             value={provider}
@@ -233,7 +251,7 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
           <div className="flex flex-wrap items-center gap-2">
             {provider === "servicenow" ? (
               <Select value={snowTable} onValueChange={setSnowTable}>
-                <SelectTrigger className="w-52 text-xs" aria-label="ServiceNow Table">
+                <SelectTrigger className="w-64 text-xs" aria-label="ServiceNow Table">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -288,7 +306,7 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
               data-testid="refresh-ticketing-hydration"
             >
               <RefreshCw className={`mr-1 h-3 w-3 ${hydrating ? "animate-spin" : ""}`} />
-              <span>Hydrate Cache</span>
+              <span>Sync Metadata</span>
             </Button>
 
             {provider === "salesforce" && (
@@ -312,9 +330,9 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <Card className="divide-y divide-border/40 overflow-hidden lg:col-span-5">
-          <div className="flex items-center justify-between bg-surface px-3 py-2 text-xs font-semibold text-bright">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+        <Card className="flex min-h-0 flex-col divide-y divide-border/40 overflow-hidden lg:col-span-5">
+          <div className="flex shrink-0 items-center justify-between bg-surface px-3 py-2 text-xs font-semibold text-bright">
             <span>
               {provider === "servicenow"
                 ? `ServiceNow Records (${snowRecords.length})`
@@ -322,7 +340,7 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
             </span>
             {loadingList && <RefreshCw className="h-3.5 w-3.5 animate-spin text-dim" />}
           </div>
-          <div className="max-h-[520px] divide-y divide-border/30 overflow-y-auto">
+          <div className="min-h-0 flex-1 divide-y divide-border/30 overflow-y-auto">
             {provider === "servicenow" ? (
               snowRecords.length === 0 ? (
                 <div className="p-4 text-xs text-muted-foreground">No ServiceNow records found.</div>
@@ -383,7 +401,7 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
           </div>
         </Card>
 
-        <div className="lg:col-span-7">
+        <div className="min-h-0 overflow-y-auto lg:col-span-7">
           <CaseDetailDrawer
             provider={provider}
             snowTable={snowTable}
@@ -391,6 +409,8 @@ export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
             sfInstanceId={sfInstanceId || undefined}
             sfDetail={sfDetail}
             loading={loadingDetail}
+            currentAnalystId={currentAnalystId}
+            currentAnalystName={currentAnalystName}
             onUpdated={reloadCurrentDetail}
             onStatus={onStatus}
           />

@@ -61,13 +61,7 @@ export function NotificationsChatPanel({
 
   return (
     <Card className="sl-card space-y-4 border-border/60 bg-card p-5" data-testid="settings-notifications">
-      <div className="flex items-center justify-between border-b border-border/45 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-bright">Notifications &amp; Chat Defaults</h3>
-          <p className="text-xs text-muted-foreground">
-            Changes apply immediately across Threat Hunt and Queue Triage.
-          </p>
-        </div>
+      <div className="flex items-center justify-end">
         {savedNotice ? (
           <Badge variant="ok" className="gap-1 text-[10px]">
             <Check className="h-3 w-3" aria-hidden="true" />
@@ -183,19 +177,13 @@ export function ConnectedServicesSummary({
   return (
     <div className="space-y-4" data-testid="settings-connected-services">
       <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/45 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-bright">Connected Services</h3>
-            <p className="text-xs text-muted-foreground">
-              Organization integrations currently active in this workspace.
-            </p>
-          </div>
-          {isAdmin && onOpenIntegrationsHub && (
+        {isAdmin && onOpenIntegrationsHub && (
+          <div className="flex items-center justify-end">
             <Button type="button" variant="outline" size="xs" onClick={onOpenIntegrationsHub}>
               Manage in Integrations Hub →
             </Button>
-          )}
-        </div>
+          </div>
+        )}
 
         {configuredServices.length === 0 ? (
           <div className="rounded-md border border-dashed border-border/70 px-4 py-5 text-center text-xs text-muted-foreground">
@@ -226,7 +214,10 @@ export function ConnectedServicesSummary({
                     </Badge>
                   </div>
                   <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {svc.healthDetail || svc.descriptor.description}
+                    {svc.healthDetail &&
+                    !svc.healthDetail.toLowerCase().includes("configure credentials below")
+                      ? svc.healthDetail
+                      : svc.descriptor.description}
                   </p>
                 </div>
 
@@ -320,14 +311,6 @@ export function ProfilesStoragePanel({
   return (
     <div className="space-y-4" data-testid="settings-profiles-storage">
       <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
-        <div className="border-b border-border/45 pb-3">
-          <h3 className="text-sm font-semibold text-bright">Local Profiles &amp; Encrypted Storage</h3>
-          <p className="text-xs text-muted-foreground">
-            Manage local configuration profiles, review store encryption, and re-sync from your
-            active storage backend.
-          </p>
-        </div>
-
         <SettingsFeedbackBanner
           error={errorMsg}
           success={successMsg}

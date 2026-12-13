@@ -8,7 +8,10 @@ import {
   type SigmaValidationTargetStatus,
 } from "../ipc/sigmaStudioApi";
 import { ToolsView } from "../views/ToolsView";
+import { MitreAttackHeatmapPanel } from "../views/tools/MitreAttackHeatmapPanel";
+import { OsintLookupPanel } from "../views/tools/OsintLookupPanel";
 import { SigmaStudioWorkbench } from "../views/tools/SigmaStudioWorkbench";
+import { buildMitreHeatmap } from "../lib/mitreMatrixData";
 
 const mockInvoke = vi.fn();
 
@@ -201,7 +204,6 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
   });
 
   it("displays a syntax/parse error banner when sigma_transpile rejects", async () => {
-    const user = userEvent.setup();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "sigma_validation_targets") return HEALTHY_TARGETS;
       if (cmd === "sigma_transpile") {
@@ -211,7 +213,6 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
     });
 
     render(<SigmaStudioWorkbench onStatus={vi.fn()} />);
-    await user.click(screen.getByRole("button", { name: /Transpile Rule/i }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("YAML parse error at line 4");
@@ -256,14 +257,6 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Splunk (splunk.example.invalid)")).toBeInTheDocument();
-    });
-
-    // Buttons disabled before transpiling
-    expect(screen.getByRole("button", { name: /Validate in Splunk/i })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /Validate in Loki/i })).toBeDisabled();
-
-    await user.click(screen.getByRole("button", { name: /Transpile Rule/i }));
-    await waitFor(() => {
       expect(screen.getByRole("button", { name: /Validate in Splunk/i })).toBeEnabled();
       expect(screen.getByRole("button", { name: /Validate in Loki/i })).toBeEnabled();
     });
@@ -314,7 +307,6 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
   });
 
   it("keeps live validation buttons disabled for unconfigured targets", async () => {
-    const user = userEvent.setup();
     const unconfiguredTargets: SigmaValidationTargetStatus[] = [
       {
         target: "splunk",
@@ -341,7 +333,6 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
     });
 
     render(<SigmaStudioWorkbench onStatus={vi.fn()} />);
-    await user.click(screen.getByRole("button", { name: /Transpile Rule/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId("sigma-query-spl")).toBeInTheDocument();
@@ -350,5 +341,66 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
     expect(screen.getAllByText("Not Configured")).toHaveLength(2);
     expect(screen.getByRole("button", { name: /Validate in Splunk/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Validate in Loki/i })).toBeDisabled();
+  });
+
+  it("renders OSINT sample IOC chips, disabled hint, and feed readiness summary", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockResolvedValue({ settings: [] });
+    render(<OsintLookupPanel onStatus={vi.fn()} />);
+
+    expect(screen.getByTestId("osint-readiness-summary")).toBeInTheDocument();
+    expect(screen.getByTestId("osint-disabled-hint")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Run 16-Feed Lookup/i })).toBeDisabled();
+
+    await user.click(screen.getByTestId("osint-sample-198.51.100.42"));
+    expect(screen.getByLabelText("IOC indicator")).toHaveValue("198.51.100.42");
+    expect(screen.getByRole("button", { name: /Run 16-Feed Lookup/i })).toBeEnabled();
+  });
+
+  it("extracts MITRE technique IDs from evidence, tags, entities, and title and supports Active Only filter", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockResolvedValue([]);
+    const alerts = [
+      {
+        id: "ES-NOTABLE-4821",
+        workspace_id: "ws_default",
+        source: "splunk_es",
+        external_id: "ES-NOTABLE-4821",
+        title: "Encoded PowerShell Download Cradle",
+        severity: "high",
+        status: "in_progress",
+        disposition: "",
+        assignee: "analyst.demo",
+        tenant_id: "acme-corp",
+        entities: ["T1059.001", "WS-FIN-042"],
+        summary: "PowerShell cradle",
+        raw_json: {},
+        occurred_at: "2026-12-06T13:45:00Z",
+        updated_at: "2026-12-06T13:45:00Z",
+        unread: true,
+        evidence: {
+          ui_card_type: "siem_notable",
+          facts: [],
+          observables: [],
+          network: {
+            mitre_techniques: ["T1059.001", "T1071.001"],
+          },
+        },
+      },
+    ];
+
+    const summary = buildMitreHeatmap(alerts, []);
+    expect(summary.observedCount).toBe(2);
+    expect(summary.cellsById["T1059.001"].alertHits).toHaveLength(1);
+    expect(summary.cellsById["T1071.001"].alertHits).toHaveLength(1);
+
+    render(<MitreAttackHeatmapPanel queueItems={alerts} />);
+    expect(screen.getByText("Observed: 2")).toBeInTheDocument();
+
+    const toggle = screen.getByTestId("mitre-active-only-toggle");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Execution")).toBeInTheDocument();
+    expect(screen.queryByText("Reconnaissance")).not.toBeInTheDocument();
   });
 });

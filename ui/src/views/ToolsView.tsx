@@ -46,10 +46,17 @@ export function ToolsView({
   }, [tab]);
 
   return (
-    <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="h-full overflow-y-auto bg-background p-4" data-testid="tools-view">
-      <div className="mx-auto max-w-[1600px]">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as ToolsTabId)}>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">
+    <div
+      className="flex h-full min-h-0 flex-col bg-background p-4"
+      data-testid="tools-view"
+    >
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-col">
+        <Tabs
+          value={tab}
+          onValueChange={(v) => setTab(v as ToolsTabId)}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="shrink-0 space-y-2.5 border-b border-border/50 pb-3">
             <div>
               <h2 className="text-sm font-bold text-bright">Analyst Tools</h2>
               <p className="text-xs text-muted-foreground">
@@ -57,31 +64,43 @@ export function ToolsView({
                 Salesforce cases, and inspect MITRE ATT&amp;CK coverage.
               </p>
             </div>
-            <TabsList>
-              <TabsTrigger value="sigma" data-testid="tools-tab-sigma" className="gap-1.5">
-                <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Sigma Studio
-              </TabsTrigger>
-              <TabsTrigger value="osint" data-testid="tools-tab-osint" className="gap-1.5">
-                <Radar className="h-3.5 w-3.5" aria-hidden="true" />
-                IOC &amp; OSINT Lookup
-              </TabsTrigger>
-              <TabsTrigger value="cases" data-testid="tools-tab-cases" className="gap-1.5">
-                <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
-                Cases &amp; Tickets
-              </TabsTrigger>
-              <TabsTrigger value="attack" data-testid="tools-tab-attack" className="gap-1.5">
-                <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
-                ATT&amp;CK Matrix
-              </TabsTrigger>
-            </TabsList>
+            <div className="flex items-center">
+              <TabsList>
+                <TabsTrigger value="sigma" data-testid="tools-tab-sigma" className="gap-1.5">
+                  <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sigma Studio
+                </TabsTrigger>
+                <TabsTrigger value="osint" data-testid="tools-tab-osint" className="gap-1.5">
+                  <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+                  IOC &amp; OSINT Lookup
+                </TabsTrigger>
+                <TabsTrigger value="cases" data-testid="tools-tab-cases" className="gap-1.5">
+                  <Ticket className="h-3.5 w-3.5" aria-hidden="true" />
+                  Cases &amp; Tickets
+                </TabsTrigger>
+                <TabsTrigger value="attack" data-testid="tools-tab-attack" className="gap-1.5">
+                  <Grid3X3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  ATT&amp;CK Matrix
+                </TabsTrigger>
+              </TabsList>
+            </div>
           </div>
 
-          <TabsContent value="sigma">
+          <TabsContent
+            value="sigma"
+            ref={scrollBind.ref}
+            onScroll={scrollBind.onScroll}
+            className="mt-3 min-h-0 flex-1 overflow-y-auto"
+          >
             <SigmaStudioWorkbench onStatus={onStatus} />
           </TabsContent>
 
-          <TabsContent value="osint">
+          <TabsContent
+            value="osint"
+            ref={scrollBind.ref}
+            onScroll={scrollBind.onScroll}
+            className="mt-3 min-h-0 flex-1 overflow-y-auto"
+          >
             <OsintLookupPanel
               initialIndicator={initialIndicator}
               navigationRevision={navigationRevision}
@@ -89,11 +108,16 @@ export function ToolsView({
             />
           </TabsContent>
 
-          <TabsContent value="cases">
+          <TabsContent value="cases" className="mt-3 flex min-h-0 flex-1 flex-col">
             <CasesTicketsPanel onStatus={onStatus} />
           </TabsContent>
 
-          <TabsContent value="attack">
+          <TabsContent
+            value="attack"
+            ref={scrollBind.ref}
+            onScroll={scrollBind.onScroll}
+            className="mt-3 min-h-0 flex-1 overflow-y-auto"
+          >
             <MitreAttackHeatmapPanel
               queueItems={queueItems}
               onOpenAlert={onOpenAlert}

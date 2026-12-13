@@ -135,16 +135,24 @@ export function AiSettingsSection({
     }
   }
 
+  function formatSourceBadgeLabel(label: string): string {
+    return label === "LOCAL" ? "LOCAL CONFIG" : label;
+  }
+
   function renderField(spec: SanitizedSettingItem) {
     const val = draft[spec.key] ?? "";
     const choices = spec.choices ?? [];
     const meta = describeSettingSource(spec);
     const isReadOnly = meta.isLocked && !allowLocked;
+    const inputId = `ai-setting-${spec.key}`;
 
     return (
       <div key={spec.key} className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <label className="flex items-center gap-1 text-[11.5px] font-semibold text-bright">
+          <label
+            htmlFor={inputId}
+            className="flex items-center gap-1 text-[11.5px] font-semibold text-bright"
+          >
             {isReadOnly && <Lock className="h-3 w-3 text-warn-bright" />}
             <span>{spec.label}</span>
             {showTechnicalKeys && (
@@ -152,7 +160,9 @@ export function AiSettingsSection({
             )}
           </label>
           <div className="flex items-center gap-1">
-            {spec.configured && <Badge variant={meta.variant}>{meta.label}</Badge>}
+            {spec.configured && (
+              <Badge variant={meta.variant}>{formatSourceBadgeLabel(meta.label)}</Badge>
+            )}
             {!isReadOnly && (spec.configured || val !== "") && (
               <Button
                 type="button"
@@ -185,6 +195,7 @@ export function AiSettingsSection({
           </Select>
         ) : (
           <Input
+            id={inputId}
             type={spec.secret && !showSecrets ? "password" : "text"}
             className="font-mono"
             value={val}
@@ -202,8 +213,19 @@ export function AiSettingsSection({
     );
   }
 
+  const visibleAccordions = useMemo(
+    () =>
+      PROVIDER_ACCORDIONS.map((grp) => ({
+        grp,
+        grpSpecs: grp.keys
+          .map((k) => byKey.get(k))
+          .filter((s): s is SanitizedSettingItem => Boolean(s)),
+      })).filter(({ grpSpecs }) => grpSpecs.length > 0),
+    [byKey],
+  );
+
   return (
-    <div className="space-y-3">
+    <form onSubmit={(e) => e.preventDefault()} className="space-y-3">
       <Card className="sl-card space-y-3 border-border/60 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -253,7 +275,7 @@ export function AiSettingsSection({
               </label>
               {providerSpec?.configured && (
                 <Badge variant={describeSettingSource(providerSpec).variant} className="text-[9.5px]">
-                  {describeSettingSource(providerSpec).label}
+                  {formatSourceBadgeLabel(describeSettingSource(providerSpec).label)}
                 </Badge>
               )}
             </div>
@@ -361,9 +383,11 @@ export function AiSettingsSection({
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
           {byKey.get("rf_llm_verify_ssl") && renderField(byKey.get("rf_llm_verify_ssl")!)}
           {byKey.get("llm_visible_providers") && renderField(byKey.get("llm_visible_providers")!)}
+          {byKey.get("learning_mode") && renderField(byKey.get("learning_mode")!)}
+          {byKey.get("ai_learning_mode") && renderField(byKey.get("ai_learning_mode")!)}
         </div>
       </Card>
 
@@ -371,11 +395,13 @@ export function AiSettingsSection({
         Per-LLM Provider Settings (Click a provider to expand)
       </div>
 
-      {PROVIDER_ACCORDIONS.map((grp) => {
-        const grpSpecs = grp.keys
-          .map((k) => byKey.get(k))
-          .filter((s): s is SanitizedSettingItem => Boolean(s));
-        if (grpSpecs.length === 0) return null;
+      {visibleAccordions.length === 0 ? (
+        <Card className="border-dashed border-border/70 p-4 text-xs text-muted-foreground">
+          No per-provider credential or endpoint keys are exposed for this profile. Configure the
+          default provider above or contact your SOC administrator for organization-managed keys.
+        </Card>
+      ) : (
+        visibleAccordions.map(({ grp, grpSpecs }) => {
         const isActive = grp.id === effProvider;
         const isOpen = Boolean(openGroups[grp.id]);
         const hasConfiguredKey = grpSpecs.some((s) => s.secret && s.configured);
@@ -456,7 +482,7 @@ export function AiSettingsSection({
             )}
           </Card>
         );
-      })}
-    </div>
+      }))}
+    </form>
   );
 }
