@@ -684,6 +684,7 @@ export function QueueCloseoutView(
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       const inEdit = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
@@ -706,6 +707,7 @@ export function QueueCloseoutView(
         e.preventDefault(); handleSwitchCopilotMode(effectiveCopilotMode === "docked" ? "floating" : "docked"); return;
       }
       if (e.key === "Escape") {
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return;
         if (inEdit) { target?.blur(); return; }
         if (closeoutDialogOpen) { setCloseoutDialogOpen(false); return; }
         if (closeModalOpen) { setCloseModalOpen(false); return; }
@@ -885,6 +887,7 @@ export function QueueCloseoutView(
     onSendMessage: (p, o) => sendToAlertChat(copilotAlert, o?.threadId || (isPinnedDifferent ? pinnedThreadId : activeThreadId), p, o),
   };
 
+  const handleResetFilters = () => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); };
   return (
     <div data-testid="queue-view" className="sl-queue-shell relative flex h-full min-h-0 flex-col bg-background">
       <div ref={workbenchRef} className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -926,7 +929,7 @@ export function QueueCloseoutView(
               onToggleAutoAdvance={() => updatePrefs({ autoAdvanceOnClose: !prefs.autoAdvanceOnClose })}
               onToggleCopilot={handleToggleCopilot}
               onRefreshQueue={() => void handleRefreshQueue()}
-              onResetFilters={() => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); }}
+              onResetFilters={handleResetFilters}
               onOpenShiftHandoff={() => setShiftHandoffOpen(true)}
             />
 
@@ -959,7 +962,7 @@ export function QueueCloseoutView(
                 if (lastErr) showToast(`Assigned ${ok}/${checkedAlerts.length} alert(s); error: ${lastErr}`, true);
                 else showToast(`Assigned ${ok} alert(s) to you.`);
               }}
-              onRefreshQueue={() => void handleRefreshQueue()} onOpenView={onOpenView}
+              onRefreshQueue={() => void handleRefreshQueue()} onResetFilters={handleResetFilters} onOpenView={onOpenView}
             />
           </div>
         )}

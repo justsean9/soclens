@@ -275,10 +275,13 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(screen.queryByRole("button", { name: /SentinelOne/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Recorded Future/i })).toBeNull();
 
-    // Configured / non-zero providers render cleanly
-    expect(screen.getByRole("button", { name: /SPLUNK\s*Splunk ES\s*\(2\)/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /CP-EMAIL\s*Check Point Harmony Email\s*\(1\)/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /KB4\s*KnowBe4 PhishER\s*\(1\)/i })).toBeInTheDocument();
+    // Configured / non-zero providers render concisely with full label in title and aria-pressed=false when All Sources is active
+    const splunkChip = screen.getByRole("button", { name: /SPLUNK\s*\(2\)/i });
+    expect(splunkChip).toBeInTheDocument();
+    expect(splunkChip).toHaveAttribute("title", "Splunk ES (2)");
+    expect(splunkChip).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: /CP-EMAIL\s*\(1\)/i })).toHaveAttribute("title", "Check Point Harmony Email (1)");
+    expect(screen.getByRole("button", { name: /KB4\s*\(1\)/i })).toHaveAttribute("title", "KnowBe4 PhishER (1)");
     expect(screen.getAllByText("ACM-MAI").length).toBeGreaterThan(0);
 
     // AI Verdict & Draft column renders verdict + summary (never assignee)
@@ -429,10 +432,11 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await openQueueView(user);
 
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    await screen.findByRole("region", { name: "Alert Details" });
+    const firstDialog = await screen.findByRole("region", { name: "Alert Details" });
 
-    // Open & pin Copilot to Check Point alert, then switch to Splunk ES alert
-    await user.click(screen.getByRole("button", { name: /Open AI/i }));
+    // Open & pin Copilot to Check Point alert via AI Chat tab -> Pop Out, then switch to Splunk ES alert
+    await user.click(within(firstDialog).getByRole("tab", { name: "AI Chat" }));
+    await user.click(within(firstDialog).getByRole("button", { name: /Pop Out/i }));
     const floating = await screen.findByTestId("copilot-floating-window");
     await user.click(within(floating).getByRole("button", { name: /^Pin$/i }));
 
@@ -440,11 +444,9 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
     expect(within(floating).getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
 
-    // Clicking AI Chat unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
-    const aiChatBtn = within(dialog).getByTestId("dock-ai-chat-btn");
-    expect(aiChatBtn).toHaveTextContent("AI Chat");
-    expect(aiChatBtn).toHaveAttribute("title", "Open AI Chat for this alert");
-    await user.click(aiChatBtn);
+    // Clicking Follow selected unpins Copilot to selected alert AND stays inside Queue (never jumps to AI Threat Hunt)
+    expect(within(dialog).queryByTestId("dock-ai-chat-btn")).toBeNull();
+    await user.click(within(floating).getByRole("button", { name: /Follow selected/i }));
 
     await waitFor(() => {
       expect(within(floating).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
@@ -461,9 +463,11 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
       Array.from(document.querySelectorAll("thead th[data-col-key]")).map((el) => el.getAttribute("data-col-key"));
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["source", "severity", "tenant"]);
+    expect(document.querySelector('thead th[data-col-key="time"]')).toHaveAttribute("aria-sort", "descending");
+    expect(document.querySelector('thead th[data-col-key="severity"]')).toHaveAttribute("aria-sort", "none");
 
-    // Move SEV up via Columns & View popover
-    await user.click(screen.getByRole("button", { name: /Columns & View/i }));
+    // Move SEV up via View & Actions popover
+    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
     await user.click(screen.getByLabelText("Move SEV up"));
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["severity", "source", "tenant"]);
@@ -502,7 +506,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(s1.actions.some((a) => /isolate/i.test(a.id) || /isolate/i.test(a.label))).toBe(false);
 
     render(<App />);
-    await user.click(await screen.findByTitle("Settings (Alt+3)"));
+    await user.click(await screen.findByTestId("nav-tab-settings"));
     await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();
@@ -562,7 +566,9 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     // AI Threat Hunt non-regression via Open in Tile Workspace and Back to Queue
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
-    await user.click(screen.getByRole("button", { name: /Open AI/i }));
+    const alertDialog = await screen.findByRole("region", { name: "Alert Details" });
+    await user.click(within(alertDialog).getByRole("tab", { name: "AI Chat" }));
+    await user.click(within(alertDialog).getByRole("button", { name: /Pop Out/i }));
     const floating = await screen.findByTestId("copilot-floating-window");
     await user.click(within(floating).getByRole("button", { name: /Open in Tile Workspace/i }));
     const topbarBackBtn = await within(screen.getByRole("banner")).findByRole("button", { name: /Back to Queue/i });
@@ -606,12 +612,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await user.click(screen.getByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
-    // Open floating Copilot first
-    await user.click(within(dialog).getByRole("button", { name: /^Copilot$/i }));
-    expect(await screen.findByTestId("copilot-floating-window")).toBeInTheDocument();
-    expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
-
-    // Click AI Chat tab: floating closes cleanly, single embedded shell mounts, Pop Out button stays in place
+    // Click AI Chat tab: single embedded shell mounts with Pop Out button inside AI Chat header
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
     expect(screen.queryByTestId("copilot-floating-window")).toBeNull();
     expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
@@ -623,6 +624,11 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(await screen.findByTestId("copilot-floating-window")).toBeInTheDocument();
     expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
     expect(within(dialog).getByRole("tab", { name: "Details" })).toHaveAttribute("data-state", "active");
+
+    // Clicking AI Chat tab again closes floating cleanly and mounts embedded shell
+    await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
+    expect(screen.queryByTestId("copilot-floating-window")).toBeNull();
+    expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
   });
 
   it("tracks concurrent AI triage strictly per alert without locking other alerts or clobbering active notes", async () => {
@@ -817,7 +823,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     const stickyFooter = within(dialog).getByTestId("sticky-closeout-footer");
     expect(within(stickyFooter).getByTestId("dock-close-out-btn")).toBeInTheDocument();
     expect(within(stickyFooter).getByTestId("dock-add-note-btn")).toBeInTheDocument();
-    expect(within(stickyFooter).getByTestId("dock-ai-chat-btn")).toBeInTheDocument();
+    expect(within(stickyFooter).queryByTestId("dock-ai-chat-btn")).toBeNull();
     expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
 
     // Hotkey '/' focuses search input
@@ -831,5 +837,19 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(within(noteDialog).getByLabelText(/Analyst Note/i));
     });
+
+    // Escape closes the Radix closeout dialog WITHOUT dismissing the Alert Details drawer
+    fireEvent.keyDown(noteDialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("queue-closeout-dialog")).toBeNull();
+    });
+    expect(screen.getByRole("region", { name: "Alert Details" })).toBeInTheDocument();
+
+    // Zero-match filter state renders primary Reset Filters button in QueueTable
+    await user.type(screen.getByLabelText("Search queue alerts"), "nonexistent-zero-match-query-xyz");
+    const queueTable = screen.getByTestId("queue-table");
+    const resetFiltersBtn = within(queueTable).getByRole("button", { name: /^Reset Filters$/i });
+    await user.click(resetFiltersBtn);
+    expect(within(queueTable).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
   });
 });
