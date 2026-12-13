@@ -66,8 +66,10 @@ fn leak_scanner_catches_all_secret_rules_and_custom_denylist() {
 
 #[test]
 fn policy_static_context_and_case_export_scrubbing_enforced() {
-    let mut policy = AIPolicyConfig::default();
-    policy.grafana_enabled = false;
+    let policy = AIPolicyConfig {
+        grafana_enabled: false,
+        ..Default::default()
+    };
     assert!(!policy.grafana_enabled);
 
     // Static context rejects prompt injection & normalizes/strips BiDi overrides

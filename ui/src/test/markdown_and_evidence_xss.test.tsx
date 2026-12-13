@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { ChatMarkdown } from "../components/chat/ChatMarkdown";
 import { SourceEvidenceCard } from "../views/queue/SourceEvidenceCard";
-import type { AlertQueueItem, ProviderDescriptor } from "../types/soclens";
+import type { AlertQueueItem, ProviderDescriptor } from "../types";
 
 afterEach(() => {
   cleanup();
@@ -53,35 +53,29 @@ describe("ChatMarkdown & SourceEvidenceCard XSS and timer safety", () => {
       status: "new",
       disposition: "undecided",
       tenant_id: "tenant-a",
-      assignee: null,
+      assignee: "",
       entities: ["198.51.100.10"],
       summary: "<script>alert(1)</script> Detected anomalous logon",
-      source_url: "javascript:alert(1)",
       raw_json: { host: "wkstn-01.sim-corp.test" },
-      created_at: "2026-01-01T00:00:00Z",
+      occurred_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
-      triage_summary: null,
-      provider_id: "splunk_es",
-      provider_label: "Splunk ES",
-      source_meta: {},
+      unread: true,
+      source_label: "Splunk ES",
     };
     const provider: ProviderDescriptor = {
       id: "splunk_es",
       display_name: "Splunk ES",
       short_badge: "SPL",
       category: "siem",
-      is_builtin: true,
-      supports_live_poll: true,
-      supports_bidirectional_sync: true,
-      available_actions: [],
-      poll_url: "",
-      auth_header: "",
-      auth_secret_key: "",
-      tenant_path: "",
-      severity_path: "",
-      title_path: "",
-      id_path: "",
-      timestamp_path: "",
+      ui_card_type: "siem_notable",
+      accent_color: "#22c55e",
+      builtin: true,
+      configured: true,
+      supports_polling: true,
+      supports_writeback: true,
+      statuses: [],
+      dispositions: [],
+      actions: [],
     };
 
     const { container } = render(

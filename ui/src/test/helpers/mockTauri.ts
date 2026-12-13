@@ -1,11 +1,11 @@
-import { vi } from "vitest";
-import type { BootstrapState } from "../../types/soclens";
+import { vi, type Mock } from "vitest";
+import type { BootstrapState } from "../../types";
 
 export type TauriEventHandler = (event: { event: string; payload: unknown }) => void;
 
 export interface MockTauriController {
-  invoke: ReturnType<typeof vi.fn>;
-  listen: ReturnType<typeof vi.fn>;
+  invoke: Mock<(cmd: string, args?: unknown) => Promise<unknown>>;
+  listen: Mock<(eventName: string, handler: TauriEventHandler) => Promise<() => void>>;
   emit: (eventName: string, payload: unknown) => void;
   clearListeners: () => void;
 }
@@ -43,7 +43,15 @@ export function createMockTauriController(): MockTauriController {
 export function createMinimalBootstrap(overrides: Partial<BootstrapState> = {}): BootstrapState {
   const now = "2026-01-01T00:00:00Z";
   return {
-    workspace_id: "ws_default",
+    workspaces: [
+      {
+        id: "ws_default",
+        name: "Default SOC",
+        slug: "default",
+        backend: "sqlite",
+        description: "SOC",
+      },
+    ],
     active_workspace: {
       id: "ws_default",
       name: "Default SOC",
@@ -66,9 +74,6 @@ export function createMinimalBootstrap(overrides: Partial<BootstrapState> = {}):
       banner_text: "",
       banner_tone: "info",
     } as BootstrapState["branding"],
-    admin_controlled_keys: [],
-    locked_keys: [],
-    workspaces: [{ id: "ws_default", name: "Default SOC", slug: "default", backend: "sqlite", description: "SOC" }],
     channels: [
       {
         id: "ch_general_hunt",
@@ -89,8 +94,6 @@ export function createMinimalBootstrap(overrides: Partial<BootstrapState> = {}):
         topic: "Ad-hoc threat hunting",
         persona_id: null,
         unread_count: 0,
-        created_at: now,
-        updated_at: now,
       },
     ],
     queue_items: [
@@ -108,23 +111,19 @@ export function createMinimalBootstrap(overrides: Partial<BootstrapState> = {}):
         entities: ["wkstn-01.sim-corp.test", "198.51.100.10"],
         summary: "winword.exe spawned powershell.exe",
         raw_json: { host: "wkstn-01.sim-corp.test" },
-        created_at: now,
+        occurred_at: now,
         updated_at: now,
-        triage_summary: null,
-        source_url: null,
-        provider_id: "splunk_es",
-        provider_label: "Splunk ES",
-        source_meta: {},
+        unread: true,
+        source_label: "Splunk ES",
       },
     ],
-    personas: [],
     policy: {
-      ai_kill_switch_engaged: false,
-      ai_global_mode: "tools_enabled",
       learning_mode: "manual",
       grafana_enabled: true,
-      redaction_enabled: true,
-    } as BootstrapState["policy"],
+      kill_switch_engaged: false,
+      max_tool_steps: 6,
+      env_tenant_fields: [],
+    },
     preferences: {
       minimize_to_tray: true,
       quit_on_close: false,

@@ -98,10 +98,14 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
     const onToggleCommandPalette = vi.fn();
     renderHook(() =>
       useAppKeyboardShortcuts({
-        onNavigate: vi.fn(),
+        isAdminRef: { current: true },
+        uiZoomRef: { current: 1.0 },
+        onSelectView: vi.fn(),
         onToggleCommandPalette,
-        onStepZoom: vi.fn(),
-        onResetZoom: vi.fn(),
+        onToggleShortcuts: vi.fn(),
+        onCloseModals: vi.fn(),
+        onChangeUiZoom: vi.fn(),
+        onResetUiZoom: vi.fn(),
       }),
     );
     act(() => {
@@ -158,10 +162,20 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
     expect(formatMinutesCompact(90)).toBe("1h 30m");
     const sla = computeAlertSla(
       {
+        id: "alert_1",
+        workspace_id: "ws_1",
+        source: "splunk",
+        external_id: "ext_1",
+        title: "Test Alert",
+        summary: "Test",
         severity: "high",
         status: "new",
         occurred_at: new Date(Date.now() - 10 * 60_000).toISOString(),
-      },
+        synced_at: new Date().toISOString(),
+        assignee: null,
+        notes: [],
+        evidence: null,
+      } as unknown as Parameters<typeof computeAlertSla>[0],
       DEFAULT_QUEUE_SLA_CONFIG,
     );
     expect(sla.targetMins).toBeGreaterThan(0);
