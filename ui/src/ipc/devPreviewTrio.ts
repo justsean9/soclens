@@ -356,22 +356,23 @@ export function buildTrioDevPreviewHandlers(
       };
     },
     escalate_to_servicenow_and_close_source: (a): ServiceNowEscalateAndCloseResult => {
-      const table = String(a.table || "sn_customerservice_case");
+      const inp = (a.input && typeof a.input === "object" ? a.input : a) as Record<string, unknown>;
+      const table = String(inp.table || "sn_customerservice_case");
       const deny = (message: string): ServiceNowEscalateAndCloseResult => ({
         ok: false, snow_ok: false, snow_table: table, snow_sys_id: "", snow_number: "",
         snow_request_number: "", snow_url: "", closing_note: "", source_closed: false,
         source_synced: false, source_message: "", message,
       });
-      if (table === "sn_si_incident" && a.confirmedSnow !== true) {
+      if (table === "sn_si_incident" && (inp.confirmed_snow ?? inp.confirmedSnow) !== true) {
         return deny("Explicit confirmation is required before escalating to ServiceNow SecOps SIR (sn_si_incident).");
       }
-      const alertId = String(a.alertId ?? "");
-      const sourceActionId = String(a.sourceActionId ?? "close_true_positive");
-      const sourceStatus = String(a.sourceStatus ?? "closed");
-      const sourceDisposition = String(a.sourceDisposition ?? "true_positive");
-      if (a.closeSource === true) {
-        const src = inferSourceForPreview(alertId, options?.getAlertSource?.(alertId) ?? String(a.source ?? ""));
-        if (previewSourceRequiresConfirm(src, sourceActionId, sourceStatus, sourceDisposition) && a.confirmedSource !== true) {
+      const alertId = String(inp.alert_id ?? inp.alertId ?? "");
+      const sourceActionId = String(inp.source_action_id ?? inp.sourceActionId ?? "close_true_positive");
+      const sourceStatus = String(inp.source_status ?? inp.sourceStatus ?? "closed");
+      const sourceDisposition = String(inp.source_disposition ?? inp.sourceDisposition ?? "true_positive");
+      if ((inp.close_source ?? inp.closeSource) === true) {
+        const src = inferSourceForPreview(alertId, options?.getAlertSource?.(alertId) ?? String(inp.source ?? ""));
+        if (previewSourceRequiresConfirm(src, sourceActionId, sourceStatus, sourceDisposition) && (inp.confirmed_source ?? inp.confirmedSource) !== true) {
           return deny(`Explicit confirmation is required before closing source alert '${alertId}' (${src || sourceActionId}).`);
         }
       }
@@ -387,21 +388,22 @@ export function buildTrioDevPreviewHandlers(
       const number = `${prefix}00${snowCounter}`;
       const reqNumber = table === "sc_req_item" ? `REQ00${snowCounter}` : "";
       const sysId = `sys_${table}_${snowCounter}`;
-      const rawAi = String(a.aiDescription ?? a.shortDescription ?? "").trim().replace(/\.+$/, "");
+      const rawAi = String(inp.ai_description ?? inp.aiDescription ?? inp.short_description ?? inp.shortDescription ?? "").trim().replace(/\.+$/, "");
       const closingNote = rawAi ? `${rawAi}. Escalated via ${number}` : `Escalated via ${number}`;
 
+      const closeSource = (inp.close_source ?? inp.closeSource) === true;
       let sourceClosed = false;
       let sourceSynced = false;
       let sourceMessage = "Source alert left open (closeSource=false).";
-      if (a.closeSource === true) {
+      if (closeSource) {
         if (options?.closeSourceAlert) {
           const closedRes = options.closeSourceAlert({
-            alertId: String(a.alertId ?? ""),
-            actionId: String(a.sourceActionId ?? "close_true_positive"),
-            status: String(a.sourceStatus ?? "closed"),
-            disposition: String(a.sourceDisposition ?? "true_positive"),
+            alertId,
+            actionId: sourceActionId,
+            status: sourceStatus,
+            disposition: sourceDisposition,
             comment: closingNote,
-            confirmedSource: a.confirmedSource === true,
+            confirmedSource: (inp.confirmed_source ?? inp.confirmedSource) === true,
           });
           sourceClosed = closedRes.closed;
           sourceSynced = closedRes.synced;
@@ -409,12 +411,12 @@ export function buildTrioDevPreviewHandlers(
         } else {
           sourceClosed = true;
           sourceSynced = true;
-          sourceMessage = `Closed alert ${String(a.alertId ?? "")} (${String(a.sourceStatus ?? "closed")}) with SNOW reference ${number}.`;
+          sourceMessage = `Closed alert ${alertId} (${sourceStatus}) with SNOW reference ${number}.`;
         }
       }
 
       return {
-        ok: a.closeSource === true ? sourceClosed : true,
+        ok: closeSource ? sourceClosed : true,
         snow_ok: true,
         snow_table: table,
         snow_sys_id: sysId,

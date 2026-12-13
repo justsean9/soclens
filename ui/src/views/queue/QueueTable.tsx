@@ -12,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "../../components/ui/table";
+import { useVirtualList } from "../../components/ui/VirtualList";
 import {
   DEFAULT_QUEUE_COLUMN_ORDER,
   normalizeQueueColumnOrder,
@@ -138,6 +139,13 @@ export function QueueTable({
 }: QueueTableProps) {
   const [dragCol, setDragCol] = useState<QueueColKey | null>(null);
   const scrollBind = usePersistentScroll("queue-table");
+  const estimatedRowHeight = density === "compact" ? 36 : density === "spacious" ? 64 : 46;
+  const { virtualItems, paddingTop, paddingBottom } = useVirtualList({
+    count: items.length,
+    estimateSize: estimatedRowHeight,
+    overscan: 6,
+    scrollElementRef: scrollBind.ref,
+  });
   const [dragOverCol, setDragOverCol] = useState<QueueColKey | null>(null);
 
   const allVisibleChecked = items.length > 0 && items.every((item) => checkedIds.has(item.id));
@@ -421,31 +429,50 @@ export function QueueTable({
               </TableCell>
             </TableRow>
           ) : (
-            items.map((item) => {
-              const active = selectedAlert?.id === item.id;
-              const checked = checkedIds.has(item.id);
-              const prov = resolveProviderDescriptor(item.source, providers);
-              const vp = verdictPillInfo(item);
-              const draftPreview = (item.closeout_note || item.ai_triage?.executive_summary || item.summary || "").replace(/\*\*/g, "");
-              return (
-                <TableRow
-                  key={item.id}
-                  data-testid={`queue-row-${item.id}`}
-                  data-state={active ? "selected" : undefined}
-                  className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
-                  onClick={() => onSelectAlert(item)}
-                >
-                  <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
-                    <Checkbox
-                      aria-label={`Select ${item.external_id}`}
-                      checked={checked}
-                      onChange={() => onToggleChecked(item.id)}
-                    />
-                  </TableCell>
-                  {effectiveOrderedCols.map((colKey) => renderCell(colKey, item, prov, vp, draftPreview))}
-                </TableRow>
-              );
-            })
+            <>
+              {paddingTop > 0 && (
+                <tr aria-hidden="true">
+                  <td
+                    colSpan={effectiveOrderedCols.length + 1}
+                    style={{ height: paddingTop, padding: 0, border: 0 }}
+                  />
+                </tr>
+              )}
+              {virtualItems.map((vi) => {
+                const item = items[vi.index];
+                const active = selectedAlert?.id === item.id;
+                const checked = checkedIds.has(item.id);
+                const prov = resolveProviderDescriptor(item.source, providers);
+                const vp = verdictPillInfo(item);
+                const draftPreview = (item.closeout_note || item.ai_triage?.executive_summary || item.summary || "").replace(/\*\*/g, "");
+                return (
+                  <TableRow
+                    key={item.id}
+                    data-testid={`queue-row-${item.id}`}
+                    data-state={active ? "selected" : undefined}
+                    className={cn("cursor-pointer", active && "bg-accent-active hover:bg-accent-active")}
+                    onClick={() => onSelectAlert(item)}
+                  >
+                    <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
+                      <Checkbox
+                        aria-label={`Select ${item.external_id}`}
+                        checked={checked}
+                        onChange={() => onToggleChecked(item.id)}
+                      />
+                    </TableCell>
+                    {effectiveOrderedCols.map((colKey) => renderCell(colKey, item, prov, vp, draftPreview))}
+                  </TableRow>
+                );
+              })}
+              {paddingBottom > 0 && (
+                <tr aria-hidden="true">
+                  <td
+                    colSpan={effectiveOrderedCols.length + 1}
+                    style={{ height: paddingBottom, padding: 0, border: 0 }}
+                  />
+                </tr>
+              )}
+            </>
           )}
         </TableBody>
         </Table>

@@ -382,13 +382,15 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "escalate_to_servicenow_and_close_source",
-        expect.objectContaining({
-          alertId: "alert_es_4821",
-          table: "sn_si_incident",
-          urgency: "1",
-          closeSource: false,
-          confirmedSnow: true,
-        }),
+        {
+          input: expect.objectContaining({
+            alert_id: "alert_es_4821",
+            table: "sn_si_incident",
+            urgency: "1",
+            close_source: false,
+            confirmed_snow: true,
+          }),
+        },
       );
       expect(within(snowDialog).getByText("SIR009901")).toBeInTheDocument();
     });

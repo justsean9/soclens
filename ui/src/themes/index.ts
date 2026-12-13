@@ -1,8 +1,10 @@
 import {
   applyThemeDefinition,
   BUILTIN_THEMES,
+  ensureThemeLoaded,
   getAllThemeDefinitions,
   getThemeDefinitionById,
+  loadAllBuiltinThemes,
   setCustomThemesInRegistry,
   type BuiltinThemeDef,
 } from "./themeRegistry";
@@ -14,8 +16,10 @@ export const SOCLENS_THEMES: ThemeDef[] = BUILTIN_THEMES;
 export {
   applyThemeDefinition,
   BUILTIN_THEMES,
+  ensureThemeLoaded,
   getAllThemeDefinitions,
   getThemeDefinitionById,
+  loadAllBuiltinThemes,
   setCustomThemesInRegistry,
 };
 export type { ThemeDefinition };

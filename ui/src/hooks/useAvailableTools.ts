@@ -10,6 +10,7 @@ export function useAvailableTools(
   includePolicyDisabled: boolean,
   enabledIntegrations?: readonly string[],
   disabledTools?: readonly string[],
+  skip = false,
 ): ToolDefinition[] {
   const enabledKey = (enabledIntegrations ?? []).join(",");
   const disabledKey = (disabledTools ?? []).join(",");
@@ -32,6 +33,7 @@ export function useAvailableTools(
   }, [fallbackTools]);
 
   useEffect(() => {
+    if (skip) return;
     let cancelled = false;
     const req = includePolicyDisabled
       ? soclensApi.listAvailableTools(true)
@@ -46,7 +48,7 @@ export function useAvailableTools(
     return () => {
       cancelled = true;
     };
-  }, [includePolicyDisabled, enabledKey, disabledKey]);
+  }, [includePolicyDisabled, enabledKey, disabledKey, skip]);
 
   return tools;
 }

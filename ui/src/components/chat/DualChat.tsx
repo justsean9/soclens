@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { DEFAULT_CHAT_SKILLS, detectActiveTrigger } from "../../lib/chatSkills";
 import { cn } from "../../lib/utils";
+import { useVirtualList } from "../ui/VirtualList";
 import type {
   ActiveRunInfo,
   ChatMessage,
@@ -358,6 +359,18 @@ export function ChatTimeline({
   const streams = liveStates.filter((s) => s.kind === "stream" && s.status === "running");
   const typers = liveStates.filter((s) => s.kind === "typing");
 
+  const {
+    virtualItems: virtualMessages,
+    paddingTop: msgPaddingTop,
+    paddingBottom: msgPaddingBottom,
+    measureElement: measureMessage,
+  } = useVirtualList({
+    count: messages.length,
+    estimateSize: compact ? 110 : 140,
+    overscan: 6,
+    scrollElementRef: scrollRef,
+  });
+
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -403,38 +416,44 @@ export function ChatTimeline({
             </div>
           )}
 
-          {messages.map((m) => (
-            <DualChatMessageRow
-              key={m.id}
-              m={m}
-              compact={compact}
-              showThinking={showThinking}
-              showTools={showTools}
-              showMatchedFindings={showMatchedFindings}
-              stepsExpanded={Boolean(stepsExpanded)}
-              defaultOpen={defaultOpen}
-              isCopied={copiedId === m.id}
-              appliedMode={appliedCloseout?.id === m.id ? appliedCloseout.mode : null}
-              onCopy={(id, content) => {
-                void navigator.clipboard?.writeText(content);
-                setCopiedId(id);
-                setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200);
-              }}
-              onFindingClick={onFindingClick}
-              onLearningProposalResolved={onLearningProposalResolved}
-              onUseMessageAsCloseout={onUseMessageAsCloseout}
-              onAppliedCloseout={(id, mode) => {
-                setAppliedCloseout({ id, mode });
-                setTimeout(
-                  () =>
-                    setAppliedCloseout((prev) =>
-                      prev?.id === id && prev.mode === mode ? null : prev,
-                    ),
-                  1400,
-                );
-              }}
-            />
-          ))}
+          {msgPaddingTop > 0 && <div aria-hidden="true" style={{ height: msgPaddingTop }} />}
+          {virtualMessages.map((vi) => {
+            const m = messages[vi.index];
+            return (
+              <div key={m.id} ref={measureMessage(vi.index)}>
+                <DualChatMessageRow
+                  m={m}
+                  compact={compact}
+                  showThinking={showThinking}
+                  showTools={showTools}
+                  showMatchedFindings={showMatchedFindings}
+                  stepsExpanded={Boolean(stepsExpanded)}
+                  defaultOpen={defaultOpen}
+                  isCopied={copiedId === m.id}
+                  appliedMode={appliedCloseout?.id === m.id ? appliedCloseout.mode : null}
+                  onCopy={(id, content) => {
+                    void navigator.clipboard?.writeText(content);
+                    setCopiedId(id);
+                    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1200);
+                  }}
+                  onFindingClick={onFindingClick}
+                  onLearningProposalResolved={onLearningProposalResolved}
+                  onUseMessageAsCloseout={onUseMessageAsCloseout}
+                  onAppliedCloseout={(id, mode) => {
+                    setAppliedCloseout({ id, mode });
+                    setTimeout(
+                      () =>
+                        setAppliedCloseout((prev) =>
+                          prev?.id === id && prev.mode === mode ? null : prev,
+                        ),
+                      1400,
+                    );
+                  }}
+                />
+              </div>
+            );
+          })}
+          {msgPaddingBottom > 0 && <div aria-hidden="true" style={{ height: msgPaddingBottom }} />}
 
           {streams.map((st) => {
             const matchedRun = activeRuns.find(

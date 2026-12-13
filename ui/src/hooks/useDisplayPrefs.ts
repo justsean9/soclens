@@ -12,7 +12,9 @@ import {
 import {
   applyTheme,
   applyThemeDefinition,
+  ensureThemeLoaded,
   getAllThemeDefinitions,
+  loadAllBuiltinThemes,
   setCustomThemesInRegistry,
   SOCLENS_THEMES,
   type ThemeDefinition,
@@ -87,10 +89,16 @@ export function useDisplayPrefs() {
       applyTheme(queryTheme);
     }
 
-    void Promise.allSettled([themesApi.listCustomThemes(), soclensApi.getUiPrefs()])
+    void Promise.allSettled([
+      themesApi.listCustomThemes(),
+      soclensApi.getUiPrefs(),
+      loadAllBuiltinThemes(),
+    ])
       .then(([themesRes, prefsRes]) => {
         if (themesRes.status === "fulfilled") {
           syncRegistry(themesRes.value.personal ?? [], themesRes.value.org_themes ?? []);
+        } else {
+          setAllThemes(getAllThemeDefinitions());
         }
         const prefs = prefsRes.status === "fulfilled" ? prefsRes.value : null;
         const followOs = Boolean(prefs?.follow_os_appearance);
@@ -110,7 +118,7 @@ export function useDisplayPrefs() {
         setTextScale(scale);
         if (prefs?.queue_prefs) setInitialQueuePrefs(prefs.queue_prefs);
         if (prefs?.workspace_ui_state) hydrateWorkspaceUiStateFromBackend(prefs.workspace_ui_state);
-        applyTheme(effectiveTheme);
+        void ensureThemeLoaded(effectiveTheme).then(() => applyTheme(effectiveTheme));
         applyUiZoomAndTextScale(zoom, scale);
       })
       .catch(() => {
