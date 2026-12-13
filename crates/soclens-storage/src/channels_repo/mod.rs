@@ -48,12 +48,10 @@ pub(super) fn share_scope_str(scope: &ShareScope) -> &'static str {
     }
 }
 
-pub(super) fn parse_share_scope(raw: &str, legacy_is_shared: bool) -> ShareScope {
+pub(super) fn parse_share_scope(raw: &str) -> ShareScope {
     match raw.trim().to_ascii_lowercase().as_str() {
         "team" => ShareScope::Team,
         "users" => ShareScope::Users,
-        "private" => ShareScope::Private,
-        _ if legacy_is_shared => ShareScope::Team,
         _ => ShareScope::Private,
     }
 }
@@ -189,9 +187,8 @@ where
     for<'a> i32: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
 {
     let kind_s: String = r.try_get("kind")?;
-    let is_shared_i: i32 = r.try_get("is_shared")?;
     let share_scope_s: String = r.try_get("share_scope")?;
-    let share_scope = parse_share_scope(&share_scope_s, is_shared_i != 0);
+    let share_scope = parse_share_scope(&share_scope_s);
     let unread_i: i32 = r.try_get("unread_count")?;
     let sort_order: i32 = r.try_get("sort_order")?;
     let is_pinned_i: i32 = r.try_get("is_pinned")?;

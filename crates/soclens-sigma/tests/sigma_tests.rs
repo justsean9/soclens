@@ -276,7 +276,7 @@ fn converts_all_starter_rules_across_all_four_backends_and_sysmon_pipelines() {
     let starters = list_starter_rules();
     assert!(
         starters.len() >= 9,
-        "expected >= 9 starter rules after legacy migration, got {}",
+        "expected >= 9 starter rules after migration, got {}",
         starters.len()
     );
 

@@ -46,7 +46,6 @@ pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
 ];
 
 pub(crate) const EXTRA_RUNTIME_KEYS: &[&str] = &[
-    "splunk_es_default_owner",
     "display_name",
     "rf_user_account",
     "token_expiry_warning_days",

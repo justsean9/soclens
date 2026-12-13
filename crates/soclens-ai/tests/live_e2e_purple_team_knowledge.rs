@@ -315,7 +315,7 @@ async fn knowledge_noise_gate_predicates_and_entity_graph_isolation() {
         .await
         .expect("in-memory sqlite");
 
-    // 1. Legacy chat noise entries are flagged by is_noisy_learning_entry.
+    // 1. Noisy chat entries are flagged by is_noisy_learning_entry.
     for (prompt, reply) in [
         ("Hello", "Hi! How can I help you with SOC triage today?"),
         ("Test", "System check OK."),

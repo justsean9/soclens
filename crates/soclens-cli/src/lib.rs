@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use replay_cmd::{execute_replay_cli, ReplayAction};
 use soclens_core::leak_scanner::{scan_diff_range, scan_repository, ScanMode};
 use soclens_core::redaction::redact_secrets;
-use soclens_secrets::legacy_settings::load_original_settings_store;
+use soclens_secrets::settings_store::load_settings_store;
 use soclens_sigma::{
     convert_sigma_yaml, export_directory_to_splunk, SigmaConversionProfile, MAX_SIGMA_YAML_BYTES,
 };
@@ -238,7 +238,7 @@ fn execute_cli(cli: Cli) -> i32 {
             }
         }
         Commands::Doctor => {
-            let loaded = load_original_settings_store(None);
+            let loaded = load_settings_store(None);
             let active_count = loaded
                 .store
                 .profiles
@@ -256,11 +256,6 @@ fn execute_cli(cli: Cli) -> i32 {
                 "  Active Profile: {} ({} configured setting keys)",
                 loaded.store.active_profile, active_count
             );
-            if loaded.migrated_from_legacy {
-                println!(
-                    "  Legacy Migration: Auto-detected & loaded recorded-future-soc/settings.json"
-                );
-            }
             0
         }
         Commands::E2eSeed {

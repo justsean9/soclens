@@ -511,7 +511,6 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       profiles: ["default"],
       settings_path: "local-vault://default",
       encryption_summary: "Argon2id + AES-256-GCM-SIV",
-      migrated_from_legacy: false,
       db_backend: "sqlite",
     };
 

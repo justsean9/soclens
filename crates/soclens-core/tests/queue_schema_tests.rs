@@ -190,27 +190,27 @@ fn alert_source_round_trip_builtin_aliases_and_custom() {
 }
 
 #[test]
-fn alert_queue_item_and_policy_backward_compatible_serde() {
-    let legacy_alert = serde_json::json!({
-        "id": "alert_legacy_1",
+fn alert_queue_item_and_policy_minimal_serde() {
+    let minimal_alert = serde_json::json!({
+        "id": "alert_minimal_1",
         "workspace_id": "ws_default",
         "source": "splunk_es",
         "external_id": "ES-1001",
-        "title": "Legacy Notable",
+        "title": "Minimal Notable",
         "severity": "high",
         "status": "new",
         "disposition": "undetermined",
         "assignee": "",
         "tenant_id": "acme-corp",
         "entities": ["198.51.100.10"],
-        "summary": "Legacy alert payload",
+        "summary": "Minimal alert payload",
         "raw_json": {"host": "wks-01.acme.com"},
         "occurred_at": Utc::now().to_rfc3339(),
         "updated_at": Utc::now().to_rfc3339(),
         "unread": true
     });
     let mut item: AlertQueueItem =
-        serde_json::from_value(legacy_alert).expect("deserialize legacy AlertQueueItem");
+        serde_json::from_value(minimal_alert).expect("deserialize minimal AlertQueueItem");
     assert_eq!(item.source, AlertSource::SplunkEs);
     assert!(item.source_label.is_empty());
     assert!(item.ai_triage.is_none());
@@ -222,7 +222,7 @@ fn alert_queue_item_and_policy_backward_compatible_serde() {
     assert_eq!(item.source_label, "Splunk ES");
     assert_eq!(item.source_category, "siem");
 
-    let legacy_policy = serde_json::json!({
+    let minimal_policy = serde_json::json!({
         "kill_switch_engaged": false,
         "max_tool_steps": 6,
         "learning_mode": "manual",
@@ -232,7 +232,7 @@ fn alert_queue_item_and_policy_backward_compatible_serde() {
         "auto_rf_learning_enabled": false
     });
     let mut policy: AIPolicyConfig =
-        serde_json::from_value(legacy_policy).expect("deserialize legacy AIPolicyConfig");
+        serde_json::from_value(minimal_policy).expect("deserialize minimal AIPolicyConfig");
     policy.normalize_manual_only();
     assert_eq!(policy.learning_mode, "manual");
     assert!(policy.grafana_enabled);

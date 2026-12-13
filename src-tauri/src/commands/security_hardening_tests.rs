@@ -1055,8 +1055,8 @@ async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist
         (true, "admin")
     );
 
-    // 6. Legacy StructuredSettingsPayload JSON omitting role fields fails closed to (false, "analyst").
-    let legacy_structured: StructuredSettingsPayload = serde_json::from_value(serde_json::json!({
+    // 6. Minimal StructuredSettingsPayload JSON omitting role fields fails closed to (false, "analyst").
+    let minimal_structured: StructuredSettingsPayload = serde_json::from_value(serde_json::json!({
         "categories": [],
         "settings": [],
         "active_profile": "default",
@@ -1064,12 +1064,11 @@ async fn rbac_role_metadata_matches_backend_across_local_shared_and_db_allowlist
         "profiles": ["default"],
         "settings_path": "settings.json",
         "encryption_summary": "test",
-        "migrated_from_legacy": false,
         "db_controlled_count": 0,
         "db_backend": "sqlite",
         "user_credentials": []
     }))
-    .expect("deserialize legacy StructuredSettingsPayload");
-    assert!(!legacy_structured.is_admin);
-    assert_eq!(legacy_structured.caller_role, "analyst");
+    .expect("deserialize minimal StructuredSettingsPayload");
+    assert!(!minimal_structured.is_admin);
+    assert_eq!(minimal_structured.caller_role, "analyst");
 }

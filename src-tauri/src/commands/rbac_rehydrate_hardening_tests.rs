@@ -94,7 +94,7 @@ async fn non_admin_cannot_use_db_admin_pam_token_as_confused_deputy_or_leak_secr
     .await
     .unwrap();
 
-    // Hydrate unlocked PAM `s1_api_token` (stored in `state.secrets` as `s1_token` in legacy paths,
+    // Hydrate unlocked PAM `s1_api_token` (stored in `state.secrets` as `s1_token` in alias paths,
     // and in `pam_secrets` as `s1_token`/`s1_api_token`), plus simulate runtime `s1_token` from PAM.
     state
         .apply_pam_secrets_in_memory(HashMap::from([(

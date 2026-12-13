@@ -8,6 +8,7 @@ import {
 import { evaluateThemeContrast } from "../themes/contrast";
 import { BUILTIN_THEME_ID_SET } from "../themes/themeRegistry";
 import { importThemeFromJson, type ThemeDefinition } from "../themes/themeSchema";
+import { AppearanceSection } from "../views/settings/AppearanceSection";
 import { CustomThemeBuilder } from "../views/settings/CustomThemeBuilder";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -155,5 +156,38 @@ describe("Custom Theme Engine & Builder (#48)", () => {
     const orgBtn = screen.getByTestId("theme-publish-org-button");
     fireEvent.click(orgBtn);
     await waitFor(() => expect(onSaveOrg).toHaveBeenCalledTimes(1));
+  });
+
+  it("supports searching, mode filtering, and category filtering across all 83 themes in AppearanceSection", () => {
+    const onSelectTheme = vi.fn();
+    render(
+      <AppearanceSection
+        activeThemeId="default"
+        onSelectTheme={onSelectTheme}
+      />,
+    );
+
+    expect(screen.getByText(/UI Color Theme \(83 Themes\)/i)).toBeInTheDocument();
+
+    // Filter by Gaming category
+    fireEvent.click(screen.getByRole("button", { name: "Gaming" }));
+    expect(screen.getByTestId("theme-card-cyberpunk-2077")).toBeInTheDocument();
+    expect(screen.getByTestId("theme-card-aperture-science")).toBeInTheDocument();
+    expect(screen.queryByTestId("theme-card-dracula")).toBeNull();
+
+    // Filter by Light mode within Gaming
+    fireEvent.click(screen.getByRole("button", { name: /^Light \(/i }));
+    expect(screen.getByTestId("theme-card-aperture-science")).toBeInTheDocument();
+    expect(screen.queryByTestId("theme-card-cyberpunk-2077")).toBeNull();
+
+    // Reset to All modes & All Styles, then search for an Original theme
+    fireEvent.click(screen.getByRole("button", { name: /^All \(/i }));
+    fireEvent.click(screen.getByRole("button", { name: "All Styles" }));
+    const search = screen.getByRole("searchbox", { name: "Search themes" });
+    fireEvent.change(search, { target: { value: "Aurora Borealis" } });
+    const auroraBtn = screen.getByTestId("theme-card-soc-aurora-borealis");
+    expect(auroraBtn).toBeInTheDocument();
+    fireEvent.click(auroraBtn);
+    expect(onSelectTheme).toHaveBeenCalledWith("soc-aurora-borealis");
   });
 });

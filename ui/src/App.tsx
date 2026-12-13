@@ -64,24 +64,13 @@ export function App() {
   const [activeView, setActiveView] = useState<ViewId>(() => {
     if (typeof window !== "undefined") {
       const v = new URLSearchParams(window.location.search).get("view");
-      if (v === "admin") {
-        return "settings";
-      }
       if (v && (INITIAL_VIEW_IDS as readonly string[]).includes(v)) {
         return v as ViewId;
       }
     }
     return "free-chat";
   });
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(() => {
-    if (typeof window !== "undefined") {
-      const v = new URLSearchParams(window.location.search).get("view");
-      if (v === "admin") {
-        return "ai_policy";
-      }
-    }
-    return undefined;
-  });
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
   const [toolsTab, setToolsTab] = useState<ToolsTabId>("sigma");
   const [osintIndicator, setOsintIndicator] = useState<string | undefined>(undefined);

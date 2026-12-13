@@ -32,7 +32,7 @@ use soclens_core::settings_specs::{
     SETTING_CATEGORIES,
 };
 use soclens_core::{BootstrapState, UserCredentialSummary};
-use soclens_secrets::legacy_settings::{default_local_keyfile_path, load_settings_from_path};
+use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path};
 use soclens_storage::admin_settings_repo::{
     list_user_credential_summaries, load_effective_admin_rows_for_policy,
 };
@@ -53,7 +53,6 @@ pub struct StructuredSettingsPayload {
     pub profiles: Vec<String>,
     pub settings_path: String,
     pub encryption_summary: String,
-    pub migrated_from_legacy: bool,
     pub db_controlled_count: usize,
     pub db_backend: String,
     pub user_credentials: Vec<UserCredentialSummary>,
@@ -162,7 +161,6 @@ pub async fn get_structured_settings_inner(
         profiles,
         settings_path: state.settings_path.clone(),
         encryption_summary: enc_summary,
-        migrated_from_legacy: state.migrated_from_legacy,
         db_controlled_count: db_rows.len(),
         db_backend,
         user_credentials,

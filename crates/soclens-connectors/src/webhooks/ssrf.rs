@@ -74,7 +74,7 @@ pub fn is_always_blocked_webhook_ip(ip: IpAddr) -> bool {
                 || o[0] >= 240
                 // Alibaba Cloud IMDS (100.100.100.200)
                 || o == [100, 100, 100, 200]
-                // Oracle Cloud legacy metadata (192.0.0.192)
+                // Oracle Cloud v1 IMDS metadata (192.0.0.192)
                 || o == [192, 0, 0, 192]
                 // Azure WireServer / host agent (168.63.129.16)
                 || o == [168, 63, 129, 16]

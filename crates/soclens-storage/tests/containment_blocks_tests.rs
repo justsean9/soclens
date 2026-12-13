@@ -448,9 +448,9 @@ async fn medium2_due_expired_blocks_do_not_starve_behind_500_newer_active_rows()
 }
 
 #[tokio::test]
-async fn low2_and_high4_legacy_migration_idempotency_and_invalid_timestamp_fail_closed() {
+async fn low2_and_high4_schema_migration_idempotency_and_invalid_timestamp_fail_closed() {
     let dir = TempDir::new().unwrap();
-    let db_path = dir.path().join("legacy.db");
+    let db_path = dir.path().join("prior_blocks.db");
     let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", db_path.display()))
         .unwrap()
         .create_if_missing(true);
@@ -460,7 +460,7 @@ async fn low2_and_high4_legacy_migration_idempotency_and_invalid_timestamp_fail_
         .await
         .unwrap();
 
-    // Simulate a legacy DB created before workspace_id / tenant_id existed.
+    // Simulate an earlier DB schema created before workspace_id / tenant_id existed.
     sqlx::query(
         "CREATE TABLE containment_blocks (
             id TEXT PRIMARY KEY,
@@ -482,7 +482,7 @@ async fn low2_and_high4_legacy_migration_idempotency_and_invalid_timestamp_fail_
     sqlx::query(
         "INSERT INTO containment_blocks
             (id, action_id, provider, target, external_rule_id, actor, reason, ticket_number, created_at, expires_at, status)
-         VALUES ('blk_legacy_1', 'block_ip', 'cloudflare', '8.8.8.8', 'cf-leg-1', 'alice', 'legacy', '', '2026-01-01T00:00:00.000Z', NULL, 'active')",
+         VALUES ('blk_mig_1', 'block_ip', 'cloudflare', '8.8.8.8', 'cf-mig-1', 'alice', 'migrated', '', '2026-01-01T00:00:00.000Z', NULL, 'active')",
     )
     .execute(&sq)
     .await
@@ -493,10 +493,10 @@ async fn low2_and_high4_legacy_migration_idempotency_and_invalid_timestamp_fail_
     run_migrations(&pool).await.unwrap();
     run_migrations(&pool).await.unwrap();
 
-    let migrated = get_containment_block(&pool, "default", "global", "blk_legacy_1")
+    let migrated = get_containment_block(&pool, "default", "global", "blk_mig_1")
         .await
         .unwrap()
-        .expect("legacy row migrated to default/global");
+        .expect("prior row migrated to default/global");
     assert_eq!(migrated.workspace_id, "default");
     assert_eq!(migrated.tenant_id, "global");
 

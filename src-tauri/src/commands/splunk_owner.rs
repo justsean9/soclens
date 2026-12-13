@@ -44,7 +44,7 @@ fn non_empty_non_unassigned(raw: Option<&str>) -> Option<&str> {
 /// Resolve the validated self-owner username for an alert's source platform.
 ///
 /// - For `SplunkEs`:
-///   1. `settings.custom_fields["splunk_es_user"]` (or legacy `"splunk_es_default_owner"`)
+///   1. `settings.custom_fields["splunk_es_user"]`
 ///   2. `settings.custom_fields["splunk_username"]`
 ///   3. Fail closed with an actionable configuration error (never returns `"unassigned"` or a bogus local handle).
 /// - For `RecordedFuture`:
@@ -64,15 +64,7 @@ pub fn resolve_self_owner_for_alert(
                     .custom_fields
                     .get("splunk_es_user")
                     .map(String::as_str),
-            )
-            .or_else(|| {
-                non_empty_non_unassigned(
-                    settings
-                        .custom_fields
-                        .get("splunk_es_default_owner")
-                        .map(String::as_str),
-                )
-            }) {
+            ) {
                 return validate_owner_value(raw);
             }
             if let Some(raw) = non_empty_non_unassigned(
@@ -496,16 +488,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(close_err, SPLUNK_OWNER_REQUIRED_ERR);
 
-        let legacy_close_err = closeout_alert_inner(
+        let missing_owner_err = closeout_alert_inner(
             &state,
             a1.id.clone(),
             "closed".into(),
             "true_positive".into(),
-            "Legacy close".into(),
+            "Close without owner".into(),
         )
         .await
         .unwrap_err();
-        assert_eq!(legacy_close_err, SPLUNK_OWNER_REQUIRED_ERR);
+        assert_eq!(missing_owner_err, SPLUNK_OWNER_REQUIRED_ERR);
 
         // 3. Configure Splunk ES User Profile (offline mode without network host so unit tests stay pure)
         {
@@ -571,7 +563,7 @@ mod tests {
             a1.id.clone(),
             "closed".into(),
             "true_positive".into(),
-            "Legacy close with self owner".into(),
+            "Close with self owner".into(),
         )
         .await
         .unwrap();

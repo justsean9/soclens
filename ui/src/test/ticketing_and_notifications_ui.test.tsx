@@ -286,7 +286,6 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
       profiles: ["default"],
       settings_path: "settings.json",
       encryption_summary: "aes-256-gcm-siv",
-      migrated_from_legacy: false,
       settings: [],
       categories: [],
       user_credentials: [],

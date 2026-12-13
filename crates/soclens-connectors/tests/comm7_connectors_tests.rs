@@ -373,7 +373,7 @@ async fn cortex_xdr_and_wiz_contract_and_negative_security() {
             return ok(r#"{"access_token":"wiz-tok-01"}"#);
         }
         let q = jb(r)["query"].as_str().unwrap();
-        assert!(!q.contains("issues("), "legacy issues root forbidden");
+        assert!(!q.contains("issues("), "deprecated issues root forbidden");
         if q.contains("issuesV2") {
             return ok(WIZ_ISS);
         }

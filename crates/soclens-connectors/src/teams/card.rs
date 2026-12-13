@@ -1,4 +1,4 @@
-//! Adaptive Card v1.4, Workflow Webhook, Legacy Connector, and Graph Channel message builders.
+//! Adaptive Card v1.4, Workflow Webhook, and Graph Channel message builders.
 //! All untrusted alert metadata is redacted and escaped before serialization.
 
 use super::models::TeamsNotificationRequest;
@@ -210,77 +210,6 @@ pub fn build_workflow_webhook_envelope(
             "content": card
         }]
     }))
-}
-
-/// Build a legacy Office 365 Connector MessageCard payload for compatibility.
-pub fn build_legacy_connector_payload(
-    req: &TeamsNotificationRequest,
-) -> Result<Value, ConnectorError> {
-    if req.title.trim().is_empty() && req.summary.trim().is_empty() {
-        return Err(ConnectorError::GuardBlocked(
-            "Microsoft Teams notification requires title or summary.".into(),
-        ));
-    }
-    let (sev, _, theme_color) = severity_style(&req.severity);
-    let clean_title = escape_teams_text(&redact_secrets(req.title.trim()));
-    let title = if clean_title.is_empty() {
-        format!("[{sev}] SOCLens Notification")
-    } else {
-        truncate_chars(&format!("[{sev}] {clean_title}"), MAX_TITLE_CHARS)
-    };
-    let clean_summary = escape_teams_text(&redact_secrets(req.summary.trim()));
-    let summary_text = if clean_summary.is_empty() {
-        title.clone()
-    } else {
-        truncate_chars(&clean_summary, MAX_SUMMARY_CHARS)
-    };
-
-    let mut facts: Vec<Value> = vec![json!({ "name": "Severity", "value": sev })];
-    for (label, raw) in [
-        ("Source", req.source.as_str()),
-        ("Tenant", req.tenant.as_str()),
-        ("Status", req.status.as_str()),
-        ("Verdict", req.verdict.as_str()),
-    ] {
-        let v = escape_teams_text(&redact_secrets(raw.trim()));
-        if !v.is_empty() {
-            facts.push(json!({ "name": label, "value": v }));
-        }
-    }
-    for f in req.facts.iter().take(MAX_FACTS) {
-        let t = escape_teams_text(&redact_secrets(f.title.trim()));
-        let v = escape_teams_text(&redact_secrets(f.value.trim()));
-        if !t.is_empty() && !v.is_empty() {
-            facts.push(json!({ "name": t, "value": v }));
-        }
-    }
-    let links = validated_links(req)?;
-    let mut payload = json!({
-        "@type": "MessageCard",
-        "@context": "https://schema.org/extensions",
-        "themeColor": theme_color,
-        "summary": title,
-        "sections": [{
-            "activityTitle": title,
-            "facts": facts,
-            "text": summary_text,
-            "markdown": true
-        }]
-    });
-    if !links.is_empty() {
-        let actions: Vec<Value> = links
-            .into_iter()
-            .map(|(name, uri)| {
-                json!({
-                    "@type": "OpenUri",
-                    "name": name,
-                    "targets": [{ "os": "default", "uri": uri }]
-                })
-            })
-            .collect();
-        payload["potentialAction"] = Value::Array(actions);
-    }
-    Ok(payload)
 }
 
 /// Build a Microsoft Graph Channel Message payload with an Adaptive Card attachment.

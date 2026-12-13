@@ -26,11 +26,10 @@ use soclens_core::settings_specs::{
     validate_verify_ssl_setting_value, TLS_VERIFICATION_REQUIRED_MSG,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, BootstrapState, ConnectorSettings, UiBranding};
-use soclens_secrets::legacy_settings::{
-    default_local_keyfile_path, save_original_settings_store, save_settings_to_path,
-    KeystoreFallbackPolicy,
-};
 use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
+use soclens_secrets::settings_store::{
+    default_local_keyfile_path, save_settings_store, save_settings_to_path, KeystoreFallbackPolicy,
+};
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use tauri::State;
@@ -972,7 +971,7 @@ pub async fn configure_database_backend_inner(
     // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
     write_db_backend_kind(&state.workspace_dir, backend_val)?;
     let new_summary = if persist_settings_file {
-        Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
+        Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
     } else {
         None
     };

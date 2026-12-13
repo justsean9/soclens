@@ -1,5 +1,5 @@
 //! Core ServiceNow DTOs: auth config, record type enum, incidents, journals, CMDB, users/groups,
-//! legacy create/closeout requests, and attachments.
+//! incident create/closeout requests, and attachments.
 
 use super::query::{validate_servicenow_table, validate_servicenow_url};
 use crate::ConnectorError;

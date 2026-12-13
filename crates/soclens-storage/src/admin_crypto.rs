@@ -263,8 +263,7 @@ pub fn seal_admin_setting_value(
 /// - Any value starting with `"enc:"` MUST decrypt cleanly with `encryption_key`
 ///   and matching `(profile_name, setting_key)` — always fails closed on error.
 /// - Non-sensitive values, empty strings, and `pam://` references pass through.
-/// - Legacy pre-encryption plaintext rows are returned with a warning to support
-///   backwards-safe migration reads until re-encrypted.
+/// - Sensitive unencrypted rows fail closed with `StorageError::Crypto`.
 pub fn unseal_admin_setting_value(
     profile_name: &str,
     setting_key: &str,
@@ -286,11 +285,9 @@ pub fn unseal_admin_setting_value(
         return Ok((*plain).clone());
     }
     if is_sensitive {
-        tracing::warn!(
-            setting_key = %setting_key,
-            profile = %profile_name,
-            "Loaded legacy unencrypted sensitive admin_controlled_settings row; migrate to envelope encryption or pam:// reference"
-        );
+        return Err(StorageError::Crypto(format!(
+            "Sensitive admin setting '{setting_key}' is unencrypted; envelope encryption or 'pam://' reference is required."
+        )));
     }
     Ok(stored_value.to_string())
 }

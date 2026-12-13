@@ -21,28 +21,9 @@ Welcome to the **SOCLens** documentation. **SOCLens v4.0** is an open-source (`A
 - **[CHANGELOG.md](../CHANGELOG.md)** — Versioned release notes
 - **[SECURITY.md](../SECURITY.md)** — Coordinated Vulnerability Disclosure (GitHub PVR), v4.0 desktop security architecture, and SLSA / Cosign / CycloneDX SBOM release verification commands
 - **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Contributor workflow and anti-leak checks
-- **[Legacy SOC Repositories Consolidation & Archival Plan](legacy-audit/README.md)** — Master migration matrix, archival README notices, and cutover checklist for the 7 legacy SOC repositories
+- **[Recorded Future API Review](RF_API_REVIEW.md)** — Recorded Future API endpoint notes and entitlement reference
 - **[LICENSE](../LICENSE)** — GNU Affero General Public License v3.0 (`AGPL-3.0-only`)
 - **[NOTICE](../NOTICE)** — Copyright, AGPL-3.0 summary & vendor non-affiliation notice
-
----
-
-## Legacy v3.x Reference Guides (v4.0 Refresh Pending)
-
-> **Note:** The following deep-dive documents were authored for the **v3.x Python / Starlette / SQLAlchemy** architecture (`soclens web`, `pip`, etc.) and have **not yet been rewritten for the v4.0 Rust + Tauri v2 desktop architecture**. They remain here for historical API reference and design context while their v4.0 replacements are prepared. For authoritative v4.0 architecture, security invariants, connectors, and E2E setup, consult **[README.md](../README.md)**, **[DESKTOP_UI_GUIDE.md](DESKTOP_UI_GUIDE.md)**, **[SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md](SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)**, and **[SECURITY.md](../SECURITY.md)**.
-
-| Legacy Document | Original Topic (v3.x) |
-| :--- | :--- |
-| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Legacy v3.x decentralized design, Starlette/Uvicorn runtime, and SQLAlchemy storage notes |
-| **[AGENTIC_AI_AND_KNOWLEDGE.md](AGENTIC_AI_AND_KNOWLEDGE.md)** | Legacy v3.x agentic AI orchestrator, read-only tool concepts, and SOC knowledge base notes |
-| **[CLI_REFERENCE.md](CLI_REFERENCE.md)** | Legacy v3.x Python CLI reference (v4.0 native CLI ships `sigma`, `leak-check`, and `doctor`) |
-| **[CONFIGURATION_AND_SECURITY.md](CONFIGURATION_AND_SECURITY.md)** | Legacy v3.x configuration, encryption, and PAM notes |
-| **[DEPLOYMENT_AND_OFFLINE.md](DEPLOYMENT_AND_OFFLINE.md)** | Legacy v3.x offline Python wheelhouse and deployment notes |
-| **[EXTENDING_CONNECTORS_AND_AI.md](EXTENDING_CONNECTORS_AND_AI.md)** | Legacy v3.x Python connector and AI provider extension notes |
-| **[MICROSOFT_COPILOT_GUIDE.md](MICROSOFT_COPILOT_GUIDE.md)** | Legacy v3.x Microsoft 365 Copilot, Copilot Studio, and Security Copilot setup notes |
-| **[COPILOT_STUDIO_AGENT_INSTRUCTIONS.md](COPILOT_STUDIO_AGENT_INSTRUCTIONS.md)** | Legacy v3.x Copilot Studio agent prompt instructions |
-| **[RF_API_REVIEW.md](RF_API_REVIEW.md)** | Recorded Future API endpoint notes and entitlement reference |
-| **[POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md](POSTGRES_MOCK_LAB_AND_SPLUNK_DEV.md)** | Legacy v3.x PostgreSQL mock lab & Dev Splunk notes (superseded in v4.0 by [labs/e2e-free-soc/README.md](../labs/e2e-free-soc/README.md)) |
 
 ---
 

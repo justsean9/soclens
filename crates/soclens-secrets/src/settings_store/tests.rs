@@ -1,7 +1,7 @@
 use super::crypto::{canonical_json_bytes, unwrap_dek, wrap_dek_with_kek};
 use super::keystore::{
     fetch_kek_from_keyring_entry, fetch_kek_from_local_keyfile, get_or_create_kek_in_keyring_entry,
-    get_or_create_local_kek, unwrap_windows_dpapi_dek_with, KeystoreProvider,
+    get_or_create_local_kek, KeystoreProvider,
 };
 use super::*;
 use aes_gcm::aead::Aead as _;
@@ -412,7 +412,7 @@ fn os_keystore_create_and_read_round_trips_and_fails_closed_when_unavailable() {
     let settings_path = dir.path().join("cfg").join("settings.json");
     let keyfile = dir.path().join("keys").join(".settings.key");
 
-    let mut store = OriginalSettingsStore::default();
+    let mut store = SettingsStore::default();
     store
         .profiles
         .get_mut("default")
@@ -511,70 +511,12 @@ fn keyring_entry_create_and_read_round_trips_using_mock_credential() {
 }
 
 #[test]
-fn windows_dpapi_envelope_validates_fields_and_decodes_expected_entropy() {
-    let expected_dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let salt: [u8; 32] = OsRng.gen();
-    let wrapped_blob = b"mock-dpapi-protected-blob";
-
-    let kp = serde_json::json!({
-        "type": "windows_dpapi",
-        "entropy_salt": STANDARD.encode(salt),
-        "wrapped_dek": STANDARD.encode(wrapped_blob),
-    });
-    let dek = unwrap_windows_dpapi_dek_with(kp.as_object().unwrap(), |blob, entropy| {
-        assert_eq!(blob, wrapped_blob);
-        assert!(entropy.starts_with(b"soclens-settings-dpapi-v1:"));
-        assert_eq!(&entropy[26..], &salt);
-        Ok(Zeroizing::new(expected_dek.to_vec()))
-    })
-    .unwrap();
-    assert_eq!(dek.as_slice(), expected_dek.as_slice());
-
-    // Reject invalid entropy_salt length
-    let bad_salt = serde_json::json!({
-        "type": "windows_dpapi",
-        "entropy_salt": STANDARD.encode(OsRng.gen::<[u8; 8]>()),
-        "wrapped_dek": STANDARD.encode(wrapped_blob),
-    });
-    assert!(
-        unwrap_windows_dpapi_dek_with(bad_salt.as_object().unwrap(), |_, _| {
-            Ok(Zeroizing::new(expected_dek.to_vec()))
-        })
-        .is_err()
-    );
-
-    // Reject unexpected unwrapped DEK length
-    assert!(
-        unwrap_windows_dpapi_dek_with(kp.as_object().unwrap(), |_, _| {
-            Ok(Zeroizing::new(OsRng.gen::<[u8; 16]>().to_vec()))
-        })
-        .is_err()
-    );
-
-    // Via unwrap_dek directly: must validate DPAPI without requiring wrap_nonce
-    let dir = TempDir::new().unwrap();
-    let keyfile = dir.path().join(".settings.key");
-    let err = unwrap_dek(
-        kp.as_object().unwrap(),
-        &keyfile,
-        None,
-        &UnavailableKeystore,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        !err.contains("wrap_nonce"),
-        "windows_dpapi must not require wrap_nonce, got: {err}"
-    );
-}
-
-#[test]
 fn passphrase_envelope_round_trips_and_rejects_short_payload_nonce() {
     let dir = TempDir::new().unwrap();
     let settings_path = dir.path().join("passphrase_cfg").join("settings.json");
     let keyfile = dir.path().join(".settings.key");
 
-    let mut store = OriginalSettingsStore::default();
+    let mut store = SettingsStore::default();
     store
         .profiles
         .get_mut("default")
@@ -631,7 +573,7 @@ fn wrap_dek_and_passphrase_envelopes_use_distinct_non_zero_salts_and_nonces_and_
     let keyfile = dir.path().join(".settings.key");
     let p1 = dir.path().join("s1.json");
     let p2 = dir.path().join("s2.json");
-    let mut store = OriginalSettingsStore::default();
+    let mut store = SettingsStore::default();
     store
         .profiles
         .get_mut("default")

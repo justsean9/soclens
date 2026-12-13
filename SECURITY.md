@@ -5,7 +5,7 @@
 | Version | Supported |
 | :--- | :---: |
 | `4.0.x` (Rust + Tauri v2 Native Desktop) | :white_check_mark: |
-| `< 4.0` (Legacy Python / FastAPI editions) | :x: |
+| `< 4.0` (Prior Python / FastAPI editions) | :x: |
 
 ## Reporting a Vulnerability (Coordinated Vulnerability Disclosure)
 
@@ -27,7 +27,7 @@ Please include:
 ## v4.0 Desktop Security Architecture & User Best Practices
 
 - **Zero Listening Ports & Native Tauri v2 Isolation:** SOCLens v4.0 runs as a pure Rust + Tauri v2 + React 19 desktop application with zero embedded HTTP servers and zero listening network sockets. The webview enforces a strict Content Security Policy (CSP), zero external runtime CDN assets, and least-privilege Tauri capabilities.
-- **Encrypted Local Secrets & Keyring Protection:** Local vault and settings encryption uses **Argon2id**, **HKDF-SHA512**, and **AES-256-GCM-SIV** with context-bound AAD, backed by your OS keystore (macOS Keychain, Windows Credential Manager/DPAPI, or Linux Secret Service) or an explicit Master Passphrase. Restrict permissions on local configuration and database directories (`0700` / `0600`) and never commit `settings.json`, `*.enc.json`, `db_backend.json`, `.settings.key`, `*.key`, `*.pem`, or `.env*` files.
+- **Encrypted Local Secrets & Keyring Protection:** Local vault and settings encryption uses **Argon2id**, **HKDF-SHA512**, and **AES-256-GCM-SIV** with context-bound AAD, backed by your OS keystore (macOS Keychain, Windows Credential Manager, or Linux Secret Service) or an explicit Master Passphrase. Restrict permissions on local configuration and database directories (`0700` / `0600`) and never commit `settings.json`, `*.enc.json`, `db_backend.json`, `.settings.key`, `*.key`, `*.pem`, or `.env*` files.
 - **External PAM & Memory-Only Credentials:** Prefer external Secret Manager / PAM integrations (**HashiCorp Vault**, **1Password Connect**, **Bitwarden**, **Delinea Secret Server**, or **Akeyless**) so fetched API tokens stay in process memory rather than static files on disk.
 - **Read-Only AI, Redaction & Kill Switch:** SOCLens AI Hunt and Queue Triage workflows enforce secret redaction, tenant isolation, read-only SIEM query validation, forensic audit logging, and an instant **Global AI Kill Switch**.
 - **TLS & Proxy Hardening:** Keep TLS certificate verification enabled (`verify_ssl = true`) and configure your organization's root CA bundle (`ca_bundle`) when operating behind an inspecting corporate proxy. For shared PostgreSQL deployments, require TLS (`sslmode=verify-full` or `require`) and separate read-only analyst roles from admin roles.

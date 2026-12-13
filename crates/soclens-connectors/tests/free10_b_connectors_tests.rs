@@ -150,7 +150,7 @@ async fn jira_cloud_search_jql_adf_204_transitions_and_guards() {
     let (hc, ac, lc) = (hits.clone(), auth.clone(), leak.clone());
     m.set_handler(move |req| {
         assert_eq!(req.header_value("authorization"), Some(ac.as_str()));
-        assert!(!req.url.ends_with("/rest/api/3/search"), "Legacy /search forbidden");
+        assert!(!req.url.ends_with("/rest/api/3/search"), "Deprecated /search forbidden");
         let (b, u) = (jbody(req), req.url.as_str());
         if req.method == M::Get && u.ends_with("/rest/api/3/myself") {
             ok_s(r#"{"displayName":"SOC Bot","accountId":"acc-1"}"#)

@@ -202,7 +202,6 @@ function makeAppMocks(opts?: {
           profiles: ["default"],
           settings_path: "/home/analyst/.config/soclens/settings.json",
           encryption_summary: "AES-256-GCM-SIV",
-          migrated_from_legacy: false,
         };
       case "get_connector_health_summary":
         return [];

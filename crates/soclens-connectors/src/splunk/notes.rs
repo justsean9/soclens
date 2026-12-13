@@ -2,7 +2,7 @@ use crate::http_client::{
     build_http_client_with_options, encode_path_segment, read_bounded_json, read_bounded_text,
     validate_outbound_url, HttpClientOptions, MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
 };
-use crate::splunk::{validate_notable_update_json_response, SplunkConnector};
+use crate::splunk::SplunkConnector;
 use crate::ConnectorError;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -496,42 +496,12 @@ impl SplunkConnector {
                 kind: "note".into(),
             }));
         }
-        if mc_code != 404 {
-            let detail = read_bounded_text(mc_res, MAX_ERROR_BODY_BYTES)
-                .await
-                .unwrap_or_default();
-            return Err(ConnectorError::Upstream {
-                status: mc_code,
-                detail: redact_secrets(&detail),
-            });
-        }
-
-        let legacy_url = format!("{base}/services/notable_update?output_mode=json");
-        let res = self
-            .apply_auth(client.post(&legacy_url))
-            .form(&[("ruleUIDs", clean_id), ("comment", clean_content.as_str())])
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let code = res.status().as_u16();
-        let body = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+        let detail = read_bounded_text(mc_res, MAX_ERROR_BODY_BYTES)
             .await
             .unwrap_or_default();
-        if code >= 400 {
-            return Err(ConnectorError::Upstream {
-                status: code,
-                detail: redact_secrets(&body),
-            });
-        }
-        validate_notable_update_json_response(&body)?;
-        Ok(AlertNote {
-            id: format!("es_note_{}", Utc::now().timestamp_millis()),
-            text: clean_content,
-            title: clean_title,
-            author: safe_author,
-            created_at: Utc::now().to_rfc3339(),
-            source: "splunk_es".into(),
-            kind: "comment".into(),
+        Err(ConnectorError::Upstream {
+            status: mc_code,
+            detail: redact_secrets(&detail),
         })
     }
 }

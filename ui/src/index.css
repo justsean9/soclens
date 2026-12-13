@@ -4,6 +4,7 @@
 
 @layer base {
   :root {
+    color-scheme: dark;
     --bg-canvas: #090d14;
     --bg-deep: #06090f;
     --bg-header: #0f1523;
@@ -69,7 +70,12 @@
     --text-scale: 1;
   }
 
+  [data-theme-mode="dark"] {
+    color-scheme: dark;
+  }
+
   [data-theme-mode="light"] {
+    color-scheme: light;
     --badge-meta-bg: rgba(15, 23, 42, 0.06);
     --badge-meta-border: rgba(15, 23, 42, 0.10);
     --badge-meta-text: var(--text-muted);
@@ -189,6 +195,38 @@
   input[type="checkbox"]:disabled {
     cursor: not-allowed;
     opacity: 0.48;
+  }
+
+  select {
+    cursor: pointer;
+    background-color: var(--bg-deep);
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  select:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  select:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  select option {
+    background-color: var(--bg-panel);
+    color: var(--text);
+  }
+
+  select option:checked {
+    background-color: var(--bg-active);
+    color: var(--text-bright);
+  }
+
+  select optgroup {
+    background-color: var(--bg-header);
+    color: var(--text-muted);
+    font-weight: 600;
   }
 }
 

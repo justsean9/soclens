@@ -599,7 +599,6 @@ pub fn setting_scope_for_key(key: &str) -> &'static str {
         "rf_user_account"
         | "display_name"
         | "token_expiry_warning_days"
-        | "splunk_es_default_owner"
         | "s1_token"
         | "rf_token" => SETTING_SCOPE_PERSONAL,
         _ => SETTING_SCOPE_ADMIN,

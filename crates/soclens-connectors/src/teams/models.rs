@@ -85,8 +85,6 @@ pub enum TeamsDeliveryMode {
     /// Modern Power Automate / Teams Workflows HTTP trigger URL (Adaptive Card attachment).
     #[default]
     WorkflowWebhook,
-    /// Legacy O365 Incoming Webhook connector JSON compatibility.
-    LegacyConnector,
     /// Optional Microsoft Graph Channel Messages API (`POST /teams/{id}/channels/{id}/messages`).
     GraphApi,
 }
@@ -94,7 +92,6 @@ pub enum TeamsDeliveryMode {
 impl TeamsDeliveryMode {
     pub fn from_str_lossy(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "legacy" | "legacy_connector" | "o365_connector" => Self::LegacyConnector,
             "graph" | "graph_api" | "ms_graph" => Self::GraphApi,
             _ => Self::WorkflowWebhook,
         }
@@ -103,7 +100,6 @@ impl TeamsDeliveryMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WorkflowWebhook => "workflow_webhook",
-            Self::LegacyConnector => "legacy_connector",
             Self::GraphApi => "graph_api",
         }
     }
@@ -186,9 +182,7 @@ impl TeamsConfig {
 
     pub fn is_configured(&self) -> bool {
         match self.delivery_mode {
-            TeamsDeliveryMode::WorkflowWebhook | TeamsDeliveryMode::LegacyConnector => {
-                self.has_webhook()
-            }
+            TeamsDeliveryMode::WorkflowWebhook => self.has_webhook(),
             TeamsDeliveryMode::GraphApi => self.has_graph_credentials(),
         }
     }
@@ -322,7 +316,6 @@ pub fn parse_teams_targets_json(raw: &str) -> Result<Vec<TeamsTargetMetadata>, C
         item.delivery_mode = match item.delivery_mode.trim().to_ascii_lowercase().as_str() {
             "" => String::new(),
             "workflow_webhook" | "workflows" | "workflow" => "workflow_webhook".to_string(),
-            "legacy" | "legacy_connector" | "o365_connector" => "legacy_connector".to_string(),
             "graph" | "graph_api" | "ms_graph" => "graph_api".to_string(),
             _ => {
                 return Err(ConnectorError::GuardBlocked(format!(

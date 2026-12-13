@@ -185,7 +185,6 @@ function makeStructured(isAdmin = true): StructuredSettingsPayload {
     profiles: ["default"],
     settings_path: "/tmp/soclens-test.json",
     encryption_summary: "Argon2id + AES-256-GCM-SIV",
-    migrated_from_legacy: false,
     db_backend: "sqlite",
     enabled_integrations: ["splunk"],
     is_admin: isAdmin,
@@ -231,27 +230,10 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     });
   });
 
-  it("normalizes legacy ?view=admin URL to Settings (ai_policy for admin, profile for non-admin)", async () => {
-    window.history.replaceState({}, "", "/?view=admin");
-    const { unmount } = render(<App />);
-    expect(await screen.findByTestId("settings-nav-ai_policy")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    unmount();
-
-    mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
-      if (cmd === "get_bootstrap_state") return makeBootstrap(false);
-      if (cmd === "get_structured_settings") return makeStructured(false);
-      if (cmd === "test_connector_health") return [];
-      if (cmd === "list_available_tools") return FALLBACK_TOOL_CATALOG;
-      if (cmd === "list_splunk_es_users") return [];
-      return [];
-    });
+  it("falls back to free-chat when ?view=admin query parameter is unknown", async () => {
     window.history.replaceState({}, "", "/?view=admin");
     render(<App />);
-    expect(await screen.findByTestId("settings-nav-profile")).toHaveAttribute(
+    expect(await screen.findByTestId("nav-tab-free-chat")).toHaveAttribute(
       "aria-current",
       "page",
     );

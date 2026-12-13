@@ -89,7 +89,6 @@ function makeStructured(enabledIntegrations: string[], isAdmin = true): Structur
     profiles: ["default"],
     settings_path: "/tmp/soclens-test.json",
     encryption_summary: "Argon2id + AES-256-GCM-SIV",
-    migrated_from_legacy: false,
     db_backend: "sqlite",
     enabled_integrations: enabledIntegrations,
     is_admin: isAdmin,

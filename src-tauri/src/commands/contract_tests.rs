@@ -111,7 +111,8 @@ fn ai_policy_and_live_chat_state_backward_compatible_defaults() {
         "auto_s1_learning_enabled": false,
         "auto_rf_learning_enabled": false
     });
-    let policy: AIPolicyConfig = serde_json::from_value(old_policy).expect("legacy AIPolicyConfig");
+    let policy: AIPolicyConfig =
+        serde_json::from_value(old_policy).expect("minimal AIPolicyConfig");
     assert!(policy.disabled_tools.is_empty());
     assert_eq!(policy.max_identical_tool_calls, 4);
     assert_eq!(policy.max_same_tool_failures, 3);
@@ -129,7 +130,7 @@ fn ai_policy_and_live_chat_state_backward_compatible_defaults() {
         "tool_events": [],
         "updated_at": Utc::now().to_rfc3339()
     });
-    let live: LiveChatState = serde_json::from_value(old_live).expect("legacy LiveChatState");
+    let live: LiveChatState = serde_json::from_value(old_live).expect("minimal LiveChatState");
     assert!(live.run_id.is_none());
 }
 
@@ -314,8 +315,11 @@ fn resolve_llm_api_key_follows_provider_precedence() {
         "demo-ms-bearer"
     );
 
-    let fallback_only = HashMap::from([("llm_api_key".into(), "demo-legacy".into())]);
-    assert_eq!(resolve_llm_api_key("gemini", &fallback_only), "demo-legacy");
+    let fallback_only = HashMap::from([("llm_api_key".into(), "demo-fallback".into())]);
+    assert_eq!(
+        resolve_llm_api_key("gemini", &fallback_only),
+        "demo-fallback"
+    );
 }
 
 #[tokio::test]

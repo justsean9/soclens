@@ -673,7 +673,7 @@ function installDevPreviewIpc(): void {
     get_structured_settings: (): StructuredSettingsPayload => ({
       categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
       settings: structuredClone(structuredItems), active_profile: "default", target_profile: "default", profiles: ["default"],
-      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", migrated_from_legacy: false, db_backend: "sqlite", enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
+      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", db_backend: "sqlite", enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
     }),
     ...buildEntityPreviewHandlers({ knowledge, queueItems, entities: previewEntities, edges: previewEdges, staticEntries, suggestions, emitSyncEvent }),
     ...buildStaticContextPreviewHandlers({ staticEntries, suggestions, entities: previewEntities, knowledge, emitSyncEvent }),

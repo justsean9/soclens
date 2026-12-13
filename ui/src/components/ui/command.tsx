@@ -62,7 +62,7 @@ export const CommandList = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.List
     ref={ref}
-    className={cn("max-h-72 overflow-y-auto overflow-x-hidden p-1.5", className)}
+    className={cn("sl-scroll-thin max-h-80 overflow-y-auto overflow-x-hidden p-1.5", className)}
     {...props}
   />
 ));

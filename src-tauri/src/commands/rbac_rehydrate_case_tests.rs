@@ -350,7 +350,7 @@ async fn case_canonicalization_across_db_hydration_structured_save_and_delete() 
         Some("canary-tok-888")
     );
 
-    // 2. Legacy uppercase DB rows demote local admin, report locked=true, and scrub vault + PAM secrets.
+    // 2. Uppercase DB rows demote local admin, report locked=true, and scrub vault + PAM secrets.
     state
         .secrets
         .lock()

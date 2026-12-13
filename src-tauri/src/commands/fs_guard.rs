@@ -1,7 +1,7 @@
 //! Canonical filesystem containment helpers for IPC commands that read or write local paths.
 
 use crate::state::AppState;
-use soclens_secrets::legacy_settings::{default_settings_path, legacy_rf_soc_settings_path};
+use soclens_secrets::settings_store::default_settings_path;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -140,9 +140,6 @@ fn collect_allowed_roots(
             push_canonical_if_dir(&mut roots, p);
         }
         if let Some(p) = default_settings_path().parent() {
-            push_canonical_if_dir(&mut roots, p);
-        }
-        if let Some(p) = legacy_rf_soc_settings_path().parent() {
             push_canonical_if_dir(&mut roots, p);
         }
         if let Some(cfg) = dirs::config_dir() {

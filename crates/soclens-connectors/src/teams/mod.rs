@@ -1,5 +1,5 @@
-//! Microsoft Teams strictly one-way outbound notifications (Workflows Adaptive Cards,
-//! legacy O365 connectors, and optional Microsoft Graph Channel API).
+//! Microsoft Teams strictly one-way outbound notifications (Workflows Adaptive Cards
+//! and optional Microsoft Graph Channel API).
 //! Zero inbound listeners, zero bots, zero listening ports.
 
 mod card;

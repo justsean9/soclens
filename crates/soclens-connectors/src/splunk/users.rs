@@ -369,10 +369,7 @@ impl SplunkConnector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::splunk::{
-        build_mc_bulk_update_payload, build_notable_update_form_fields,
-        validate_mc_bulk_update_response, validate_notable_update_json_response,
-    };
+    use crate::splunk::{build_mc_bulk_update_payload, validate_mc_bulk_update_response};
 
     #[test]
     fn parses_splunk_users_filters_disabled_dedupes_sorts_and_redacts() {
@@ -531,21 +528,6 @@ mod tests {
         assert!(mc_assign.get("disposition").is_none());
         assert!(mc_assign.get("investigation_note").is_none());
 
-        let legacy_assign = build_notable_update_form_fields(
-            "evt-1@@notable@@1",
-            "",
-            "",
-            "",
-            Some("daniel.brooks"),
-        );
-        assert_eq!(
-            legacy_assign,
-            vec![
-                ("ruleUIDs", "evt-1@@notable@@1".to_string()),
-                ("newOwner", "daniel.brooks".to_string()),
-            ]
-        );
-
         let mc_close = build_mc_bulk_update_payload(
             "evt-1@@notable@@1",
             "Closed",
@@ -561,16 +543,6 @@ mod tests {
             "Confirmed benign"
         );
 
-        let legacy_close = build_notable_update_form_fields(
-            "evt-1@@notable@@1",
-            "5",
-            "disposition:1",
-            "Confirmed benign",
-            Some("daniel.brooks"),
-        );
-        assert!(legacy_close.contains(&("newOwner", "daniel.brooks".to_string())));
-        assert!(legacy_close.contains(&("status", "5".to_string())));
-
         for failing_mc in [
             r#"{"message":"Failure","results":["Invalid owner 'ghost'"]}"#,
             r#"{"message":"Partial failure","results":[{"error":"User lacks can_own_notable_events"}]}"#,
@@ -582,9 +554,5 @@ mod tests {
                 "expected MC bulk_update failure rejected: {failing_mc}"
             );
         }
-        assert!(validate_notable_update_json_response(
-            r#"{"success":false,"message":"Owner not found"}"#
-        )
-        .is_err());
     }
 }

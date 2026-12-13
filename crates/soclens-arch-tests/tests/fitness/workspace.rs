@@ -240,12 +240,12 @@ fn local_vault_and_settings_use_strong_argon2_and_zeroize() {
     );
 
     let crypto = strip_production_code(
-        &std::fs::read_to_string(root.join("crates/soclens-secrets/src/legacy_settings/crypto.rs"))
+        &std::fs::read_to_string(root.join("crates/soclens-secrets/src/settings_store/crypto.rs"))
             .unwrap(),
     );
     assert_contains_all(
         &crypto,
-        "legacy_settings/crypto.rs",
+        "settings_store/crypto.rs",
         &[
             "Algorithm::Argon2id",
             "Params::new(",
@@ -258,7 +258,7 @@ fn local_vault_and_settings_use_strong_argon2_and_zeroize() {
         ],
     );
 
-    for entry in WalkDir::new(root.join("crates/soclens-secrets/src/legacy_settings"))
+    for entry in WalkDir::new(root.join("crates/soclens-secrets/src/settings_store"))
         .into_iter()
         .filter_map(Result::ok)
     {
@@ -330,4 +330,47 @@ fn release_workflow_attaches_slsa_provenance_before_immutable_publish() {
         release_yml.contains("--draft") && release_yml.contains("--draft=false"),
         "publish-release must upload all assets to a draft release before finalizing immutable publish"
     );
+}
+
+#[test]
+fn zero_banned_old_code_terminology_in_workspace() {
+    let root = repo_root();
+    let needle = String::from_utf8(vec![b'l', b'e', b'g', b'a', b'c', b'y']).unwrap();
+
+    for rel_dir in ["crates", "src-tauri/src", "ui/src", "ui/scripts", "docs"] {
+        let base = root.join(rel_dir);
+        if !base.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(&base).into_iter().filter_map(Result::ok) {
+            let path = entry.path();
+            let rel_str = rel_unix(&root, path);
+            if rel_str.starts_with("docs/api_specs") {
+                continue;
+            }
+            assert!(
+                !rel_str.to_ascii_lowercase().contains(&needle),
+                "Banned terminology in path: {rel_str}"
+            );
+            if path.is_file() {
+                if let Ok(content) = std::fs::read_to_string(path) {
+                    assert!(
+                        !content.to_ascii_lowercase().contains(&needle),
+                        "Banned terminology found in {rel_str}"
+                    );
+                }
+            }
+        }
+    }
+
+    for rel_file in ["SECURITY.md", "CHANGELOG.md", "README.md"] {
+        let path = root.join(rel_file);
+        if path.is_file() {
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !content.to_ascii_lowercase().contains(&needle),
+                "Banned terminology found in {rel_file}"
+            );
+        }
+    }
 }

@@ -8,9 +8,9 @@ use sqlx::SqlitePool;
 use tempfile::TempDir;
 
 #[tokio::test]
-async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
+async fn sqlite_prior_schema_upgrades_and_preserves_custom_sources() {
     let dir = TempDir::new().unwrap();
-    let db_path = dir.path().join("legacy_queue.db");
+    let db_path = dir.path().join("prior_queue.db");
     let url = format!("sqlite://{}?mode=rwc", db_path.display());
     let sq = SqlitePool::connect(&url).await.unwrap();
 
@@ -42,19 +42,19 @@ async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
     let now = Utc::now().to_rfc3339();
     for (id, src, ext, title) in [
         (
-            "legacy_cp",
+            "prior_cp",
             "checkpoint_harmony_email",
             "CP-100",
             "Quarantined Spoofed Wire Email",
         ),
         (
-            "legacy_pp",
+            "prior_pp",
             "proofpoint_tap",
             "PP-200",
             "Blocked Credential Harvester",
         ),
         (
-            "legacy_custom",
+            "prior_custom",
             "acme_mail_gw",
             "ACME-300",
             "Custom Mail Gateway Alert",
@@ -62,7 +62,7 @@ async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
     ] {
         sqlx::query(
             "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread)
-             VALUES (?1, 'ws_default', ?2, ?3, ?4, 'high', 'new', 'undetermined', '', 'acme-corp', '[]', 'legacy row', '{}', ?5, ?5, 1)",
+             VALUES (?1, 'ws_default', ?2, ?3, ?4, 'high', 'new', 'undetermined', '', 'acme-corp', '[]', 'prior row', '{}', ?5, ?5, 1)",
         )
         .bind(id)
         .bind(src)
@@ -79,10 +79,10 @@ async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
     migrations::run_migrations(&pool).await.unwrap();
     migrations::run_migrations(&pool).await.unwrap();
 
-    let cp = queue_repo::get_queue_item(&pool, "legacy_cp")
+    let cp = queue_repo::get_queue_item(&pool, "prior_cp")
         .await
         .unwrap()
-        .expect("legacy_cp found");
+        .expect("prior_cp found");
     assert_eq!(cp.source, AlertSource::CheckpointHarmonyEmail);
     assert_eq!(cp.source_label, "Check Point Email");
     assert_eq!(cp.source_category, "email_security");
@@ -92,18 +92,18 @@ async fn sqlite_legacy_schema_upgrades_and_preserves_custom_sources() {
     assert!(cp.closed_at.is_none());
     assert!(cp.closed_by.is_none());
 
-    let pp = queue_repo::get_queue_item(&pool, "legacy_pp")
+    let pp = queue_repo::get_queue_item(&pool, "prior_pp")
         .await
         .unwrap()
-        .expect("legacy_pp found");
+        .expect("prior_pp found");
     assert_eq!(pp.source, AlertSource::ProofpointTap);
     assert_eq!(pp.source_label, "Proofpoint TAP");
     assert_eq!(pp.source_category, "email_security");
 
-    let custom = queue_repo::get_queue_item(&pool, "legacy_custom")
+    let custom = queue_repo::get_queue_item(&pool, "prior_custom")
         .await
         .unwrap()
-        .expect("legacy_custom found");
+        .expect("prior_custom found");
     assert_eq!(custom.source, AlertSource::Custom("acme_mail_gw".into()));
     assert_ne!(custom.source, AlertSource::Demo);
     assert_eq!(custom.source_label, "Acme Mail Gw");
@@ -408,4 +408,57 @@ async fn find_similar_alerts_enforces_strict_tenant_isolation_and_ranks_matches(
         .unwrap();
     assert_eq!(limited.len(), 2);
     assert_eq!(limited[0].id, "sim_fp_match");
+}
+
+#[tokio::test]
+async fn upsert_preserves_closed_status_and_disposition_on_resync() {
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("soclens.db"))
+        .await
+        .unwrap();
+
+    let mk = |title: &str| AlertQueueItem {
+        id: "misp_1".into(),
+        workspace_id: "ws_default".into(),
+        source: AlertSource::Misp,
+        external_id: "1".into(),
+        title: title.into(),
+        severity: "high".into(),
+        status: "new".into(),
+        disposition: "undetermined".into(),
+        occurred_at: Utc::now(),
+        updated_at: Utc::now(),
+        ..AlertQueueItem::default()
+    };
+
+    let initial = mk("Initial Title");
+    queue_repo::upsert_queue_item(&engine.pool, &initial)
+        .await
+        .unwrap();
+
+    queue_repo::update_alert_closeout_with_note(
+        &engine.pool,
+        "misp_1",
+        "closed",
+        "true_positive",
+        "sean",
+        "Confirmed malicious",
+        Some("sean"),
+    )
+    .await
+    .unwrap();
+
+    // Re-sync from upstream platform that does not store closed/disposition state
+    let resynced = mk("Updated Title");
+    queue_repo::upsert_queue_item(&engine.pool, &resynced)
+        .await
+        .unwrap();
+
+    let after = queue_repo::get_queue_item(&engine.pool, "misp_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.status, "closed");
+    assert_eq!(after.disposition, "true_positive");
+    assert_eq!(after.title, "Updated Title");
 }

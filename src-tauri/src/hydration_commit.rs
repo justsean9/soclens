@@ -11,11 +11,10 @@ use crate::state::{
     load_local_preferences, save_local_preferences, sync_db_backend_file, AppState,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
-use soclens_secrets::legacy_settings::{
-    default_local_keyfile_path, load_settings_from_path, save_original_settings_store,
-    OriginalSettingsStore,
-};
 use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_secrets::settings_store::{
+    default_local_keyfile_path, load_settings_from_path, save_settings_store, SettingsStore,
+};
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
@@ -29,7 +28,7 @@ pub(crate) struct RuntimeCommitInputs<'a> {
     pub cleared_keys: &'a [String],
     pub vault_baseline: Option<&'a HashMap<String, String>>,
     pub clear_all_pam: bool,
-    pub new_store: Option<OriginalSettingsStore>,
+    pub new_store: Option<SettingsStore>,
     pub new_encryption_summary: Option<String>,
     pub kv_branding: Option<UiBranding>,
     pub kv_policy: Option<AIPolicyConfig>,
@@ -189,7 +188,7 @@ pub(crate) async fn commit_profile_runtime_state(
         persist_kv_snapshot(state, &next_set, &next_pref, inputs.db_rows).await?;
     }
     let saved_summary = if inputs.persist_settings_file {
-        Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
+        Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
     } else {
         None
     };

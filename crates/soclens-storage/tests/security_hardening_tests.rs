@@ -237,9 +237,9 @@ async fn admin_settings_encrypts_sensitive_values_and_fails_closed_on_tamper_or_
 }
 
 #[tokio::test]
-async fn admin_settings_supports_pam_references_and_legacy_migration() {
+async fn admin_settings_supports_pam_references_and_rejects_plaintext_sensitive_rows() {
     let dir = TempDir::new().unwrap();
-    let engine = StorageEngine::connect_sqlite(&dir.path().join("admin_pam_legacy.db"))
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("admin_pam_fail_closed.db"))
         .await
         .unwrap();
 
@@ -268,53 +268,28 @@ async fn admin_settings_supports_pam_references_and_legacy_migration() {
     .unwrap();
     assert_eq!(rows[0].value_text, pam_ref);
 
-    // Backwards-safe read of legacy plaintext row, followed by migration to enc:v1:
-    let legacy_secret = format!("{}_{}", "LEGACY_PLAIN_TOK", "abc123456789");
+    // Unencrypted sensitive row in DB fails closed instead of returning plaintext.
+    let raw_secret = format!("{}_{}", "UNENCRYPTED_TOK", "abc123456789");
     if let DbPool::Sqlite(sq) = &engine.pool {
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
-             VALUES ('default', 'rf_api_token', 'recorded_future', ?1, 1, 1, 'legacy', 0.0)",
+             VALUES ('default', 'rf_api_token', 'recorded_future', ?1, 1, 1, 'seed', 0.0)",
         )
-        .bind(&legacy_secret)
+        .bind(&raw_secret)
         .execute(sq)
         .await
         .unwrap();
     }
     let key = AdminSettingsKey::generate();
-    let before = admin_settings_repo::load_effective_admin_rows_with_key(
+    let err = admin_settings_repo::load_effective_admin_rows_with_key(
         &engine.pool,
         Some("default"),
         Some(&key),
     )
     .await
-    .unwrap();
-    assert_eq!(
-        before
-            .iter()
-            .find(|r| r.key == "rf_api_token")
-            .unwrap()
-            .value_text,
-        legacy_secret
-    );
-
-    let migrated =
-        admin_settings_repo::migrate_plaintext_admin_settings(&engine.pool, Some("default"), &key)
-            .await
-            .unwrap();
-    assert_eq!(migrated, 1);
-    let raw_after: String = match &engine.pool {
-        DbPool::Sqlite(sq) => sqlx::query(
-            "SELECT value_text FROM admin_controlled_settings WHERE profile_name = 'default' AND setting_key = 'rf_api_token'",
-        )
-        .fetch_one(sq)
-        .await
-        .unwrap()
-        .try_get("value_text")
-        .unwrap(),
-        DbPool::Postgres(_) => unreachable!(),
-    };
-    assert!(raw_after.starts_with(ADMIN_ENC_PREFIX));
-    assert!(!raw_after.contains(&legacy_secret));
+    .expect_err("unencrypted sensitive admin row must fail closed");
+    assert!(err.to_string().contains("unencrypted"));
+    assert!(!err.to_string().contains(&raw_secret));
 }
 
 #[tokio::test]
@@ -565,7 +540,7 @@ async fn test_postgres_connection_rejects_bad_and_unreachable_urls_cleanly() {
 }
 
 #[tokio::test]
-async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_uppercase() {
+async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_uppercase() {
     let dir = TempDir::new().unwrap();
     let engine = StorageEngine::connect_sqlite(&dir.path().join("canon_admin.db"))
         .await
@@ -641,22 +616,22 @@ async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_up
     assert_eq!(tok.value_text, "canary-splunk-secret-case");
     assert!(!tok.locked_for_analysts);
 
-    // 3. Legacy directly-inserted uppercase encrypted row (AAD bound to uppercase key)
+    // 3. Directly-inserted uppercase encrypted row (AAD bound to uppercase key)
     // can be retained via "********" on lowercase key, re-encrypted with lowercase AAD,
     // and the uppercase duplicate row removed.
-    let legacy_enc = soclens_storage::admin_crypto::encrypt_admin_value(
+    let upper_enc = soclens_storage::admin_crypto::encrypt_admin_value(
         &key,
         "default",
         "GEMINI_API_KEY",
-        "legacy-gemini-val",
+        "upper-gemini-val",
     )
     .unwrap();
     if let DbPool::Sqlite(sq) = &engine.pool {
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
-             VALUES ('default', 'GEMINI_API_KEY', 'ai', ?1, 1, 1, 'legacy', 1.0)",
+             VALUES ('default', 'GEMINI_API_KEY', 'ai', ?1, 1, 1, 'seed', 1.0)",
         )
-        .bind(&legacy_enc)
+        .bind(&upper_enc)
         .execute(sq)
         .await
         .unwrap();
@@ -664,7 +639,7 @@ async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_up
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
              VALUES ('default', 'HTTPS_PROXY', 'network', 'https://locked.example.test:8080', 0, 1, 'admin', 1.0),
-                    ('default', 'https_proxy', 'network', '', 0, 0, 'legacy', 2.0)",
+                    ('default', 'https_proxy', 'network', '', 0, 0, 'seed', 2.0)",
         )
         .execute(sq)
         .await
@@ -702,7 +677,7 @@ async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_up
             .find(|r| r.key == "gemini_api_key")
             .unwrap()
             .value_text,
-        "legacy-gemini-val"
+        "upper-gemini-val"
     );
     let proxy = eff.iter().find(|r| r.key == "https_proxy").unwrap();
     assert!(proxy.locked_for_analysts);
@@ -742,14 +717,14 @@ async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_up
         );
     }
 
-    // 6. Legacy secret row with is_sensitive=0 still masks value and reports is_sensitive=true.
+    // 6. Known secret row with is_sensitive=0 still masks value and reports is_sensitive=true.
     let DbPool::Sqlite(pool) = &engine.pool else {
         panic!("expected sqlite test pool");
     };
     sqlx::query(
         "INSERT INTO admin_controlled_settings
          (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
-         VALUES ('default', 'SPLUNK_TOKEN', 'splunk', 'plaintext-legacy-splunk', 0, 1, 'legacy-seed', 1700000000.0)",
+         VALUES ('default', 'SPLUNK_TOKEN', 'splunk', 'plaintext-seed-splunk', 0, 1, 'seed', 1700000000.0)",
     )
     .execute(pool)
     .await
@@ -763,5 +738,5 @@ async fn admin_settings_canonicalize_case_preserve_locks_and_reencrypt_legacy_up
         .expect("expected sanitized splunk_token row");
     assert!(splunk_row.is_sensitive);
     assert_eq!(splunk_row.value_display, "********");
-    assert!(!splunk_row.value_display.contains("plaintext-legacy-splunk"));
+    assert!(!splunk_row.value_display.contains("plaintext-seed-splunk"));
 }

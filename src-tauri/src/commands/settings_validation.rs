@@ -4,7 +4,7 @@
 use crate::commands::rbac::{is_privileged_setting_key, redacted_audit_log, require_admin};
 use crate::state::{validate_postgres_dsn, AppState};
 use soclens_core::settings_specs::{is_secret_setting_key, validate_verify_ssl_setting_value};
-use soclens_secrets::legacy_settings::OriginalSettingsStore;
+use soclens_secrets::settings_store::SettingsStore;
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
@@ -162,7 +162,7 @@ pub(crate) async fn validate_settings_store_update(
     is_admin: bool,
     prev_active_profile: &str,
     existing_profiles: &HashMap<String, HashMap<String, String>>,
-    incoming: &OriginalSettingsStore,
+    incoming: &SettingsStore,
     target_profile: &str,
     deny_active_profile_change_for_non_admin: bool,
 ) -> Result<Vec<AdminControlledSettingRow>, String> {

@@ -289,7 +289,6 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
             profiles: ["default"],
             settings_path: "local-vault://default",
             encryption_summary: "Argon2id + AES-256-GCM-SIV",
-            migrated_from_legacy: false,
             db_backend: "sqlite",
           };
         case "sync_connectors_now":

@@ -11,7 +11,6 @@ use std::collections::HashMap;
 
 pub use crate::admin_pg_meta::{
     ensure_admin_settings_table, list_user_credential_summaries, load_s1_site_tenant_map,
-    migrate_plaintext_admin_settings,
 };
 
 pub const FORBIDDEN_DB_CONTROLLED_KEYS: &[&str] = &[

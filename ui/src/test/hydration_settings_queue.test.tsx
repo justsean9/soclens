@@ -323,7 +323,6 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
           profiles: ["default"],
           settings_path: "/home/analyst/.config/soclens/settings.json",
           encryption_summary: "AES-256-GCM-SIV | local_keyfile",
-          migrated_from_legacy: false,
           db_backend: "postgres",
           db_controlled_count: 14,
           user_credentials: [

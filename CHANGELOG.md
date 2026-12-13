@@ -94,7 +94,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Breaking / Architectural Changes
 - **Standalone 6-View Web UI & Compiled Native Desktop Apps (`soclens/web/`, `soclens/app_entry.py`, `scripts/build_device_apps.py`)**:
-  - Removed the legacy Textual/Rich TUI in favor of the standalone, zero-CDN 6-view Web UI (**AI Threat Hunt** `Alt+1`, **Unified Queue & Closeout** `Alt+2`, **User Settings** `Alt+3`, **Admin Workbench** `Alt+4`, **Expanded Logs & Forensic Audit** `Alt+5`, and **SOC Knowledge Base** `Alt+6`) with **32 WCAG AA themes** (including 6 retro themes) and multi-window `BroadcastChannel` sync.
+  - Removed the previous Textual/Rich TUI in favor of the standalone, zero-CDN 6-view Web UI (**AI Threat Hunt** `Alt+1`, **Unified Queue & Closeout** `Alt+2`, **User Settings** `Alt+3`, **Admin Workbench** `Alt+4`, **Expanded Logs & Forensic Audit** `Alt+5`, and **SOC Knowledge Base** `Alt+6`) with **32 WCAG AA themes** (including 6 retro themes) and multi-window `BroadcastChannel` sync.
   - Added portable single-file compiled desktop & CLI executables (`scripts/build_device_apps.py`) with bundled Python runtime for **Windows x64** (`soclens-v3.0.0-app-win_amd64.exe`), **Linux x64** (`soclens-v3.0.0-app-linux_x86_64` with bundled GTK3/WebKitGTK launcher), and **macOS Apple Silicon** (`soclens-v3.0.0-app-macosx_arm64.dmg` containing `SOCLens.app`), plus an always-on headless background scanner container (`Dockerfile` -> `ghcr.io/justsean9/soclens`, defaulting to `soclens web --headless-backend --no-browser`).
 - **GNU Affero General Public License v3.0 (`AGPL-3.0-only`, `LICENSE`, `NOTICE`)**:
   - Adopted `AGPL-3.0-only` across source, offline bundles, container metadata, and compiled packages, and moved `wheelhouse/*.whl` builds out of git history into reproducible CI / `scripts/build_wheelhouse.py` generation with Cosign & SLSA provenance signing.
@@ -136,7 +136,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added comprehensive documentation covering licensing/cost selection, obtaining Graph/Copilot tokens without Entra ID App Registration (Azure CLI `az_cli`, Graph Explorer, Azure PowerShell, Copilot Studio Token Endpoint), multi-agent JSON setup, Security Copilot readiness, PAM/Vault storage, air-gapped offline installation, and troubleshooting.
 
 ### Removed
-- Removed legacy `docs/ignore/SOCLENS_MEGA_PROMPT.md`.
+- Removed retired `docs/ignore/SOCLENS_MEGA_PROMPT.md`.
 
 ## [2.2.0] - 2026-11-25
 
@@ -183,7 +183,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [2.0.0] - 2026-11-25
 
 ### Breaking / Behavioral Changes
-- **Rebrand to SOCLens (`soclens`)**: Renamed the Python package (`soclens`), CLI (`soclens`), PowerShell launcher (`soclens.ps1`), automation scripts (`scripts/soclens-brand-sync*`), configuration directory, and environment variables (`SOCLENS_*`), removing legacy root helper scripts (`main.py`, `bundle.py`, `manage_env.py`, `manage.sh`, `manage.fish`, `scripts/spawn_splunk.*`), `RF.md`, and stale pre-rebrand `bundles/v2.0.0/` archives.
+- **Rebrand to SOCLens (`soclens`)**: Renamed the Python package (`soclens`), CLI (`soclens`), PowerShell launcher (`soclens.ps1`), automation scripts (`scripts/soclens-brand-sync*`), configuration directory, and environment variables (`SOCLENS_*`), removing prior root helper scripts (`main.py`, `bundle.py`, `manage_env.py`, `manage.sh`, `manage.fish`, `scripts/spawn_splunk.*`), `RF.md`, and stale pre-rebrand `bundles/v2.0.0/` archives.
 - **User vs. Admin TUI Views (`F2` / `--view` / `--admin`)**: `soclens tui` now defaults to **User View**, displaying the 8 day-to-day analyst & per-user tabs (**RF Intel & Alerts** `4`, **Research** `7` initial tab, **Logs** `8`, **SentinelOne** `9`, **Local LLM** `F7`, **Splunk Search** `F8`, **Splunk ES** `F9`, and **Settings** `0`/`F10`) while hiding admin/configuration tabs (**Dashboard & Diagnostics** `1`, **Watchlists** `2`, **Brand Logos** `3`, **Sigma Rules** `5`, **Splunk & Bundle** `6`) and admin/destructive mutations until toggled via `F2`, the top selector bar, `--view admin` / `--admin`, or `SOCLENS_UI_VIEW=admin` (automatically enabled when specifying an admin `initial_tab`).
 
 ### Added

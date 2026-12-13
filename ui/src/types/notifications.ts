@@ -53,7 +53,7 @@ export interface SlackNotificationRequest {
   thread_ts?: string | null;
 }
 
-export type TeamsDeliveryMode = "workflow_webhook" | "legacy_connector" | "graph_api";
+export type TeamsDeliveryMode = "workflow_webhook" | "graph_api";
 
 export interface TeamsFact {
   name: string;

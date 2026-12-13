@@ -301,7 +301,7 @@ function isVerifySslKey(key: string): boolean {
   return low === "verify_ssl" || low.endsWith("_verify_ssl");
 }
 
-function hasLegacyConfiguredItem(desc: IntegrationDescriptor, settings: SanitizedSettingItem[]): boolean {
+function hasConfiguredItem(desc: IntegrationDescriptor, settings: SanitizedSettingItem[]): boolean {
   return settings.some(
     (s) =>
       s.category === desc.id &&
@@ -333,7 +333,7 @@ export function resolveEnabledIntegrations(
     for (const desc of INTEGRATION_CATALOG) {
       const flagItem = data.settings.find((s) => s.key === desc.enabledKey);
       const explicit = flagItem?.configured ? parseBoolFlag(flagItem.value) : null;
-      if (explicit === true || (explicit === null && hasLegacyConfiguredItem(desc, data.settings))) {
+      if (explicit === true || (explicit === null && hasConfiguredItem(desc, data.settings))) {
         enabled.add(desc.id);
       }
     }
@@ -420,7 +420,7 @@ export function summarizeIntegration(
   const explicit = flagItem?.configured ? parseBoolFlag(flagItem.value) : null;
   const enabled = enabledSet
     ? enabledSet.has(descriptor.id)
-    : explicit === true || (explicit === null && hasLegacyConfiguredItem(descriptor, settings));
+    : explicit === true || (explicit === null && hasConfiguredItem(descriptor, settings));
 
   if (!enabled) {
     return {

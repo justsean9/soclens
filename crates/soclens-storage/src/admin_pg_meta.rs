@@ -1,11 +1,7 @@
-//! Admin controlled-settings schema helper, plaintext migration, and PostgreSQL read-only metadata lookups.
+//! Admin controlled-settings schema helper and PostgreSQL read-only metadata lookups.
 
-use crate::admin_crypto::{
-    encrypt_admin_value, is_encrypted_envelope, is_pam_reference, AdminSettingsKey,
-};
-use crate::admin_settings_repo::{
-    fetch_raw_admin_rows, normalize_profile, AdminControlledSettingRow,
-};
+use crate::admin_crypto::is_encrypted_envelope;
+use crate::admin_settings_repo::{normalize_profile, AdminControlledSettingRow};
 use crate::{DbPool, StorageError};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::{is_secret_setting_key, redact_url_userinfo, SETTING_SPECS};
@@ -183,50 +179,4 @@ pub async fn load_s1_site_tenant_map(pool: &DbPool) -> HashMap<String, String> {
         }
     }
     out
-}
-
-/// Re-encrypt any legacy unencrypted sensitive rows for `profile_name` using `encryption_key`.
-pub async fn migrate_plaintext_admin_settings(
-    pool: &DbPool,
-    profile_name: Option<&str>,
-    encryption_key: &AdminSettingsKey,
-) -> Result<usize, StorageError> {
-    let prof = normalize_profile(profile_name);
-    let raw_rows = fetch_raw_admin_rows(pool, &prof).await?;
-    let mut migrated = 0usize;
-    for row in raw_rows {
-        let trimmed = row.value_text.trim();
-        if !row.is_sensitive
-            || trimmed.is_empty()
-            || is_pam_reference(trimmed)
-            || is_encrypted_envelope(trimmed)
-        {
-            continue;
-        }
-        let sealed = encrypt_admin_value(encryption_key, &row.profile_name, &row.key, trimmed)?;
-        match pool {
-            DbPool::Sqlite(sq) => {
-                sqlx::query(
-                    "UPDATE admin_controlled_settings SET value_text = ?1 WHERE profile_name = ?2 AND setting_key = ?3",
-                )
-                .bind(&sealed)
-                .bind(&row.profile_name)
-                .bind(&row.key)
-                .execute(sq)
-                .await?;
-            }
-            DbPool::Postgres(pg) => {
-                sqlx::query(
-                    "UPDATE public.admin_controlled_settings SET value_text = $1 WHERE profile_name = $2 AND setting_key = $3",
-                )
-                .bind(&sealed)
-                .bind(&row.profile_name)
-                .bind(&row.key)
-                .execute(pg)
-                .await?;
-            }
-        }
-        migrated += 1;
-    }
-    Ok(migrated)
 }

@@ -419,11 +419,11 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
     .await
     .unwrap();
 
-    // Inject stale local vault secrets across both canonical spec keys & legacy runtime aliases.
+    // Inject stale local vault secrets across both canonical spec keys & runtime aliases.
     {
         let mut sec = state.secrets.lock().unwrap();
         sec.insert("rf_llm_api_key".into(), "stale-vault-rf-llm".into());
-        sec.insert("llm_api_key".into(), "stale-vault-legacy-llm".into());
+        sec.insert("llm_api_key".into(), "stale-vault-alias-llm".into());
         sec.insert("rf_token".into(), "stale-vault-rf".into());
         sec.insert("rf_api_token".into(), "stale-vault-rf-api".into());
         sec.insert("s1_token".into(), "stale-vault-s1".into());

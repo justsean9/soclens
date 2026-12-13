@@ -203,7 +203,7 @@ soclens_v4 · LISTEN/NOTIFY`"]
 
 ## Testing Status
 
-Every integration, OSINT feed, PAM backend, AI provider, and database is tracked below (**60 total** — **60/60 Mock/Unit**, **38/60 Live E2E**, **30/60 Human Validated**). Items marked `❌` under **Live E2E** or **Human Validated** are the highest-priority targets for [community sandbox testing](#contributing-with-access-to-paid--enterprise-tools).
+Every integration, OSINT feed, PAM backend, AI provider, and database is tracked below (**61 total** — **61/61 Mock/Unit**, **39/61 Live E2E**, **31/61 Human Validated**). Items marked `❌` under **Live E2E** or **Human Validated** are the highest-priority targets for [community sandbox testing](#contributing-with-access-to-paid--enterprise-tools).
 
 | Tool / Backend | Mock / Unit | Live E2E | Human Validated |
 | :--- | :---: | :---: | :---: |
@@ -214,6 +214,8 @@ Every integration, OSINT feed, PAM backend, AI provider, and database is tracked
 | Elastic Security | ✅ | ✅ | ❌ |
 | OpenSearch Security Analytics | ✅ | ✅ | ❌ |
 | Microsoft Sentinel | ✅ | ❌ | ❌ |
+| **Observability & Alerting** | | | |
+| Grafana (Alerting, Loki & Prometheus) | ✅ | ✅ | ✅ |
 | **EDR / XDR** | | | |
 | SentinelOne | ✅ | ✅ | ✅ |
 | CrowdStrike Falcon | ✅ | ❌ | ❌ |

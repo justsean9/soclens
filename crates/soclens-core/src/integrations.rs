@@ -230,7 +230,7 @@ fn has_prefix_secret(secrets: Option<&HashMap<String, String>>, prefix: &str) ->
 
 /// Returns `true` when an integration has at least one non-default connection or credential
 /// configured in `ConnectorSettings` or `secrets` (ignoring `*_enabled`, `*_verify_ssl`, and
-/// `choice`/default values). Used solely to preserve legacy configured workspaces when the
+/// `choice`/default values). Used to auto-enable configured workspaces when the
 /// explicit `*_enabled` flag is absent.
 pub fn has_configured_integration_connection(
     id: &str,
@@ -337,7 +337,7 @@ pub fn has_configured_integration_connection(
 /// - Explicit `*_enabled = false` / `"0"` ALWAYS disables the integration even if URLs/secrets exist.
 /// - Explicit `*_enabled = true` / `"1"` ALWAYS enables the integration.
 /// - When the flag is absent or empty, falls back to `has_configured_integration_connection`
-///   (`false` on fresh/unconfigured workspaces, `true` for legacy configured integrations).
+///   (`false` on fresh/unconfigured workspaces, `true` for configured integrations).
 pub fn is_integration_enabled(
     id: &str,
     settings: &ConnectorSettings,
@@ -374,7 +374,7 @@ pub fn is_integration_enabled(
     has_configured_integration_connection(meta.id, settings, secrets)
 }
 
-/// Same as `is_integration_enabled`, plus legacy `AIPolicyConfig.grafana_enabled` gate.
+/// Same as `is_integration_enabled`, plus `AIPolicyConfig.grafana_enabled` policy gate.
 pub fn is_integration_enabled_for_ai(
     id: &str,
     settings: &ConnectorSettings,
@@ -540,7 +540,7 @@ mod tests {
         secrets.insert("splunk_token".into(), "tok-123".into());
         let policy = AIPolicyConfig::default();
 
-        // Legacy configured URL auto-enables when flag is absent.
+        // Configured URL auto-enables when flag is absent.
         assert!(is_integration_enabled("splunk", &settings, Some(&secrets)));
         assert!(
             is_tool_integration_enabled("splunk_search", &settings, Some(&secrets), &policy)

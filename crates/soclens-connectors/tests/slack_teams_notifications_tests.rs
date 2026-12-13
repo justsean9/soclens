@@ -42,10 +42,6 @@ fn synth_teams_workflow_webhook() -> String {
     "https://prod-01.westus.logic.example.com:443/workflows/0123456789abcdef/triggers/manual/paths/invoke?api-version=2016-06-01&sig=SyntheticSigValue9876543210".into()
 }
 
-fn synth_teams_legacy_webhook() -> String {
-    "https://contoso.webhook.example.com/webhookb2/11111111-2222-3333-4444-555555555555/IncomingWebhook/abcdef1234567890/99999999-8888-7777-6666-555555555555".into()
-}
-
 fn synth_vendor_teams_workflow_url() -> String {
     format!(
         "https://prod-01.westus.{}:443/workflows/0123456789abcdef/triggers/manual/paths/invoke?api-version=2016-06-01&sig=SyntheticSigValue9876543210",
@@ -53,7 +49,7 @@ fn synth_vendor_teams_workflow_url() -> String {
     )
 }
 
-fn synth_vendor_teams_legacy_url() -> String {
+fn synth_vendor_teams_office_webhook_url() -> String {
     format!(
         "https://contoso.{}/webhookb2/11111111-2222-3333-4444-555555555555/IncomingWebhook/abcdef1234567890/99999999-8888-7777-6666-555555555555",
         concat!("webhook", ".office", ".com")
@@ -244,7 +240,7 @@ async fn slack_webhook_and_bot_delivery_rate_limit_and_ssrf_guards() {
 }
 
 #[tokio::test]
-async fn teams_adaptive_card_workflow_legacy_and_graph_delivery() {
+async fn teams_adaptive_card_workflow_and_graph_delivery() {
     let leak = synth_openai_key();
     assert_eq!(
         escape_teams_text("[click](https://evil.example.com) <script>"),
@@ -313,25 +309,7 @@ async fn teams_adaptive_card_workflow_legacy_and_graph_delivery() {
         "application/vnd.microsoft.card.adaptive"
     );
 
-    // 2. Legacy O365 Connector (200 "1")
-    let leg_conn = TeamsConnector::new(mk_teams_webhook_cfg(
-        TeamsDeliveryMode::LegacyConnector,
-        &synth_teams_legacy_webhook(),
-    ));
-    mock.enqueue(
-        RequestMatcher::new(HttpMethod::Post, "webhook.example.com/webhookb2/"),
-        MockResponse::Status(200, "1".into()),
-    );
-    let leg_res = leg_conn
-        .send_notification_with(&mock, &req)
-        .await
-        .expect("legacy connector ok");
-    assert!(leg_res.delivered);
-    assert_eq!(leg_res.delivery_mode, "legacy_connector");
-    let leg_body = body_json(&mock.recorded_requests()[1].body);
-    assert_eq!(leg_body["@type"], "MessageCard");
-
-    // 3. Microsoft Graph Channel API
+    // 2. Microsoft Graph Channel API
     let graph_conn = TeamsConnector::new(mk_teams_graph_cfg(
         "https://graph.microsoft.com/v1.0",
         "mock-graph-bearer-token-999999",
@@ -349,7 +327,7 @@ async fn teams_adaptive_card_workflow_legacy_and_graph_delivery() {
     assert!(gr_res.delivered);
     assert_eq!(gr_res.status_code, 201);
     assert_eq!(gr_res.message_id, "1733500123456");
-    let gr_req = &mock.recorded_requests()[2];
+    let gr_req = &mock.recorded_requests()[1];
     assert!(gr_req
         .url
         .contains("/teams/11111111-2222-3333-4444-555555555555/channels/"));
@@ -369,7 +347,7 @@ async fn teams_rate_limit_ssrf_errors_and_secret_redaction() {
         "[REDACTED_TEAMS_WEBHOOK]"
     );
     assert_eq!(
-        redact_secrets(&synth_vendor_teams_legacy_url()),
+        redact_secrets(&synth_vendor_teams_office_webhook_url()),
         "[REDACTED_TEAMS_WEBHOOK]"
     );
 

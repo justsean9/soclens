@@ -44,13 +44,13 @@ pub enum KeystoreFallbackPolicy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OriginalSettingsStore {
+pub struct SettingsStore {
     pub schema_version: u32,
     pub active_profile: String,
     pub profiles: HashMap<String, HashMap<String, String>>,
 }
 
-impl Default for OriginalSettingsStore {
+impl Default for SettingsStore {
     fn default() -> Self {
         let mut profiles = HashMap::new();
         profiles.insert("default".to_string(), HashMap::new());
@@ -64,10 +64,9 @@ impl Default for OriginalSettingsStore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadedSettingsResult {
-    pub store: OriginalSettingsStore,
+    pub store: SettingsStore,
     pub settings_path: String,
     pub encryption_summary: String,
-    pub migrated_from_legacy: bool,
 }
 
 pub fn default_settings_path() -> PathBuf {
@@ -96,22 +95,6 @@ pub fn default_settings_path() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".config/soclens/settings.json")
-}
-
-pub fn legacy_rf_soc_settings_path() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join("Library/Application Support/recorded-future-soc/settings.json");
-        }
-    }
-    if cfg!(target_os = "windows") {
-        if let Some(cfg_dir) = dirs::config_dir() {
-            return cfg_dir.join("recorded-future-soc").join("settings.json");
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config/recorded-future-soc/settings.json")
 }
 
 pub fn default_local_keyfile_path() -> PathBuf {
@@ -146,7 +129,7 @@ pub fn load_settings_from_path(
     path: &Path,
     keyfile_path: &Path,
     passphrase: Option<&str>,
-) -> Result<(OriginalSettingsStore, String), SecretError> {
+) -> Result<(SettingsStore, String), SecretError> {
     load_settings_from_path_with_provider(path, keyfile_path, passphrase, &SystemKeystoreProvider)
 }
 
@@ -155,10 +138,10 @@ pub(crate) fn load_settings_from_path_with_provider(
     keyfile_path: &Path,
     passphrase: Option<&str>,
     provider: &dyn KeystoreProvider,
-) -> Result<(OriginalSettingsStore, String), SecretError> {
+) -> Result<(SettingsStore, String), SecretError> {
     if !path.is_file() {
         return Ok((
-            OriginalSettingsStore::default(),
+            SettingsStore::default(),
             "Not created yet (AES-256-GCM-SIV on first save)".into(),
         ));
     }
@@ -230,10 +213,10 @@ pub(crate) fn load_settings_from_path_with_provider(
     }
 
     let store = normalize_store_json(&parsed);
-    Ok((store, "Plaintext (Legacy v1 — encrypts on save)".into()))
+    Ok((store, "Unencrypted JSON (encrypts on save)".into()))
 }
 
-fn normalize_store_json(val: &Value) -> OriginalSettingsStore {
+fn normalize_store_json(val: &Value) -> SettingsStore {
     let active_profile = val
         .get("active_profile")
         .and_then(Value::as_str)
@@ -259,7 +242,7 @@ fn normalize_store_json(val: &Value) -> OriginalSettingsStore {
         }
     }
     profiles.entry("default".into()).or_default();
-    OriginalSettingsStore {
+    SettingsStore {
         schema_version: 2,
         active_profile: if profiles.contains_key(&active_profile) {
             active_profile
@@ -270,54 +253,27 @@ fn normalize_store_json(val: &Value) -> OriginalSettingsStore {
     }
 }
 
-pub fn load_original_settings_store(passphrase: Option<&str>) -> LoadedSettingsResult {
+pub fn load_settings_store(passphrase: Option<&str>) -> LoadedSettingsResult {
     let primary = default_settings_path();
     let keyfile = default_local_keyfile_path();
-    let (mut store, mut summary) = load_settings_from_path(&primary, &keyfile, passphrase)
-        .unwrap_or_else(|e| {
-            (
-                OriginalSettingsStore::default(),
-                format!("Locked/Error: {e}"),
-            )
-        });
-
-    let mut migrated = false;
-    let default_empty = store
-        .profiles
-        .get("default")
-        .map(HashMap::is_empty)
-        .unwrap_or(true);
-    if default_empty {
-        let legacy = legacy_rf_soc_settings_path();
-        if legacy.is_file() {
-            if let Ok((leg_store, _)) = load_settings_from_path(&legacy, &keyfile, passphrase) {
-                if let Some(leg_def) = leg_store.profiles.get(&leg_store.active_profile) {
-                    if !leg_def.is_empty() {
-                        store.profiles.insert("default".into(), leg_def.clone());
-                        migrated = true;
-                        summary = format!("{summary} • Migrated from legacy recorded-future-soc");
-                    }
-                }
-            }
-        }
-    }
+    let (store, summary) = load_settings_from_path(&primary, &keyfile, passphrase)
+        .unwrap_or_else(|e| (SettingsStore::default(), format!("Locked/Error: {e}")));
 
     LoadedSettingsResult {
         store,
         settings_path: primary.to_string_lossy().to_string(),
         encryption_summary: summary,
-        migrated_from_legacy: migrated,
     }
 }
 
-pub fn save_original_settings_store(store: &OriginalSettingsStore) -> Result<String, SecretError> {
+pub fn save_settings_store(store: &SettingsStore) -> Result<String, SecretError> {
     let path = default_settings_path();
     let keyfile = default_local_keyfile_path();
     save_settings_to_path(store, &path, &keyfile, KeystoreFallbackPolicy::FailClosed)
 }
 
 pub fn save_settings_to_path(
-    store: &OriginalSettingsStore,
+    store: &SettingsStore,
     path: &Path,
     keyfile: &Path,
     policy: KeystoreFallbackPolicy,
@@ -326,7 +282,7 @@ pub fn save_settings_to_path(
 }
 
 pub(crate) fn save_settings_to_path_with_provider(
-    store: &OriginalSettingsStore,
+    store: &SettingsStore,
     path: &Path,
     keyfile: &Path,
     policy: KeystoreFallbackPolicy,
@@ -340,7 +296,7 @@ pub(crate) fn save_settings_to_path_with_provider(
 }
 
 pub fn save_settings_with_passphrase(
-    store: &OriginalSettingsStore,
+    store: &SettingsStore,
     path: &Path,
     passphrase: &str,
 ) -> Result<String, SecretError> {
@@ -398,7 +354,7 @@ pub fn save_settings_with_passphrase(
 }
 
 fn write_encrypted_envelope(
-    store: &OriginalSettingsStore,
+    store: &SettingsStore,
     path: &Path,
     dek: &[u8],
     mode: &str,

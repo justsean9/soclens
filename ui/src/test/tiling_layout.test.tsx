@@ -309,7 +309,7 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1);
     });
 
-    // 1-pane mode omits legacy Prompt Suggestions strip
+    // 1-pane mode omits Prompt Suggestions strip
     expect(screen.queryByLabelText("Prompt Suggestions")).toBeNull();
     expect(screen.getByTestId("tile-header")).toBeTruthy();
     expect(screen.getByTestId("tile-timeline")).toBeTruthy();

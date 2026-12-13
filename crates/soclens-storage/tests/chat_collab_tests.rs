@@ -138,13 +138,13 @@ async fn sharing_visibility_owner_auth_and_system_channel_protection() {
     );
 
     // System-owned channels fail closed for non-admin analysts; explicit admin role succeeds
-    let sys_ch = make_channel("ch_legacy_sys", "system", ShareScope::Team);
+    let sys_ch = make_channel("ch_sys_admin", "system", ShareScope::Team);
     channels_repo::upsert_channel(&engine.pool, &sys_ch)
         .await
         .unwrap();
     let non_admin_err = channels_repo::update_channel_sharing(
         &engine.pool,
-        "ch_legacy_sys",
+        "ch_sys_admin",
         "alice",
         ShareScope::Private,
         vec![],
@@ -155,7 +155,7 @@ async fn sharing_visibility_owner_auth_and_system_channel_protection() {
 
     let updated_sys = channels_repo::update_channel_sharing_as(
         &engine.pool,
-        "ch_legacy_sys",
+        "ch_sys_admin",
         "alice",
         true,
         ShareScope::Private,
@@ -173,12 +173,12 @@ async fn migration_backfills_share_scope_and_system_title_lock() {
         .await
         .unwrap();
 
-    // Simulate legacy rows with empty share_scope, unlocked system channel, and empty legacy default
+    // Simulate rows with empty share_scope, unlocked system channel, and empty system default
     if let soclens_storage::DbPool::Sqlite(ref sq) = engine.pool {
         sqlx::query(
             "INSERT INTO channels (id, workspace_id, slug, name, kind, is_shared, share_scope, owner, topic, unread_count, created_at, updated_at)
-             VALUES ('ch_legacy_shared', 'ws_default', 'legacy-shared', 'legacy-shared', 'hunt_channel', 1, '', 'alice', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-                    ('ch_legacy_priv', 'ws_default', 'legacy-priv', 'legacy-priv', 'hunt_channel', 0, '', 'alice', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+             VALUES ('ch_mig_shared', 'ws_default', 'mig-shared', 'mig-shared', 'hunt_channel', 1, '', 'alice', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('ch_mig_priv', 'ws_default', 'mig-priv', 'mig-priv', 'hunt_channel', 0, '', 'alice', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
                     ('ch_general_hunt', 'ws_default', 'general-hunt', 'general-hunt', 'hunt_channel', 1, 'team', 'system', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
                     ('ch_incident_resp', 'ws_default', 'incident-response', 'incident-response', 'incident_channel', 1, 'team', 'system', '', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
         )
@@ -196,21 +196,21 @@ async fn migration_backfills_share_scope_and_system_title_lock() {
 
     migrations::run_migrations(&engine.pool).await.unwrap();
 
-    let legacy_shared = channels_repo::get_channel(&engine.pool, "ch_legacy_shared")
+    let mig_shared = channels_repo::get_channel(&engine.pool, "ch_mig_shared")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(legacy_shared.share_scope, ShareScope::Team);
-    assert!(legacy_shared.is_shared);
+    assert_eq!(mig_shared.share_scope, ShareScope::Team);
+    assert!(mig_shared.is_shared);
 
-    let legacy_priv = channels_repo::get_channel(&engine.pool, "ch_legacy_priv")
+    let mig_priv = channels_repo::get_channel(&engine.pool, "ch_mig_priv")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(legacy_priv.share_scope, ShareScope::Private);
-    assert!(!legacy_priv.is_shared);
+    assert_eq!(mig_priv.share_scope, ShareScope::Private);
+    assert!(!mig_priv.is_shared);
 
-    // Empty legacy system-seeded channel was cleaned up; non-empty one was preserved & title_locked
+    // Empty system-seeded channel was cleaned up; non-empty one was preserved & title_locked
     assert!(channels_repo::get_channel(&engine.pool, "ch_general_hunt")
         .await
         .unwrap()

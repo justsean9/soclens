@@ -760,7 +760,6 @@ export interface StructuredSettingsPayload {
   profiles: string[];
   settings_path: string;
   encryption_summary: string;
-  migrated_from_legacy: boolean;
   db_backend?: "postgres" | "sqlite" | string;
   db_controlled_keys?: string[];
   db_controlled_count?: number;

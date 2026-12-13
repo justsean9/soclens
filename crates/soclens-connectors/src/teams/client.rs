@@ -1,7 +1,4 @@
-use super::card::{
-    build_graph_channel_message_payload, build_legacy_connector_payload,
-    build_workflow_webhook_envelope,
-};
+use super::card::{build_graph_channel_message_payload, build_workflow_webhook_envelope};
 use super::models::{
     validate_teams_graph_id, TeamsConfig, TeamsDeliveryMode, TeamsNotificationRequest,
     TeamsNotificationResult,
@@ -78,7 +75,6 @@ impl TeamsConnector {
             .unwrap_or(self.config.delivery_mode);
         match mode {
             TeamsDeliveryMode::WorkflowWebhook => self.post_workflow_webhook_with(tx, req).await,
-            TeamsDeliveryMode::LegacyConnector => self.post_legacy_connector_with(tx, req).await,
             TeamsDeliveryMode::GraphApi => self.post_graph_channel_message_with(tx, req).await,
         }
     }
@@ -121,48 +117,6 @@ impl TeamsConnector {
             delivery_mode: TeamsDeliveryMode::WorkflowWebhook.as_str().into(),
             status_code: ok_res.status,
             message_id: msg_id,
-        })
-    }
-
-    /// Send a MessageCard payload to a legacy O365 Incoming Webhook connector.
-    pub async fn post_legacy_connector_with(
-        &self,
-        tx: &dyn HttpJsonTransport,
-        req: &TeamsNotificationRequest,
-    ) -> Result<TeamsNotificationResult, ConnectorError> {
-        let url = self
-            .config
-            .validated_webhook_url()
-            .map_err(|e| self.scrub_err(e))?;
-        let payload = build_legacy_connector_payload(req)?;
-        let mut http_req = TransportRequest::post(url).header("Content-Type", "application/json");
-        http_req.body = Some(TransportBody::Json(payload));
-        let raw = tx.execute(http_req).await.map_err(|e| self.scrub_err(e))?;
-        if let Some(err) = self.handle_rate_limit(
-            raw.status,
-            raw.headers.get("retry-after").map(String::as_str),
-        ) {
-            return Err(err);
-        }
-        let ok_res = raw.ensure_success().map_err(|e| self.scrub_err(e))?;
-        let body_trim = ok_res.body.trim();
-        if !body_trim.is_empty()
-            && body_trim != "1"
-            && !body_trim.eq_ignore_ascii_case("ok")
-            && !body_trim.starts_with('{')
-        {
-            return Err(self.scrub_err(ConnectorError::Upstream {
-                status: ok_res.status,
-                detail: redact_secrets(&format!(
-                    "Teams legacy webhook returned unexpected body: {body_trim}"
-                )),
-            }));
-        }
-        Ok(TeamsNotificationResult {
-            delivered: true,
-            delivery_mode: TeamsDeliveryMode::LegacyConnector.as_str().into(),
-            status_code: ok_res.status,
-            message_id: String::new(),
         })
     }
 

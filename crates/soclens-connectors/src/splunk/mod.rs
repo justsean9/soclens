@@ -446,7 +446,7 @@ impl SplunkConnector {
         let client = self.build_client(30, https_proxy)?;
         let base = self.base_url.trim_end_matches('/');
 
-        let (status_label, status_code) = match es_schema {
+        let (status_label, _status_code) = match es_schema {
             Some(s) => s.resolve_status(status),
             None => resolve_builtin_status(status),
         };
@@ -490,46 +490,15 @@ impl SplunkConnector {
             validate_mc_bulk_update_response(&body)?;
             return Ok(());
         }
-        if mc_code != 404 {
-            let detail = redact_secrets(
-                &read_bounded_text(mc_res, MAX_ERROR_BODY_BYTES)
-                    .await
-                    .unwrap_or_default(),
-            );
-            return Err(ConnectorError::Upstream {
-                status: mc_code,
-                detail,
-            });
-        }
-
-        // Legacy fallback: Splunk ES notable_update with numeric status, real disposition ID, and clean comment.
-        let legacy_url = format!("{base}/services/notable_update?output_mode=json");
-        let form_fields = build_notable_update_form_fields(
-            clean_id,
-            &status_code,
-            &es_disp_id,
-            &clean_comment,
-            clean_owner.as_deref(),
-        );
-
-        let res = self
-            .apply_auth(client.post(&legacy_url))
-            .form(&form_fields)
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let code = res.status().as_u16();
-        if code >= 400 {
-            let body = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+        let detail = redact_secrets(
+            &read_bounded_text(mc_res, MAX_ERROR_BODY_BYTES)
                 .await
-                .unwrap_or_default();
-            return Err(ConnectorError::Upstream {
-                status: code,
-                detail: redact_secrets(&body),
-            });
-        }
-        let body = read_bounded_text(res, MAX_PAYLOAD_BYTES).await?;
-        validate_notable_update_json_response(&body)
+                .unwrap_or_default(),
+        );
+        Err(ConnectorError::Upstream {
+            status: mc_code,
+            detail,
+        })
     }
 }
 
@@ -554,29 +523,6 @@ pub fn build_mc_bulk_update_payload(
         mc_body["investigation_note"] = serde_json::json!({ "content": clean_comment });
     }
     mc_body
-}
-
-pub fn build_notable_update_form_fields(
-    event_id: &str,
-    status_code: &str,
-    es_disp_id: &str,
-    clean_comment: &str,
-    clean_owner: Option<&str>,
-) -> Vec<(&'static str, String)> {
-    let mut form_fields: Vec<(&'static str, String)> = vec![("ruleUIDs", event_id.to_string())];
-    if !status_code.is_empty() {
-        form_fields.push(("status", status_code.to_string()));
-    }
-    if !es_disp_id.is_empty() {
-        form_fields.push(("disposition", es_disp_id.to_string()));
-    }
-    if let Some(own) = clean_owner {
-        form_fields.push(("newOwner", own.to_string()));
-    }
-    if !clean_comment.is_empty() {
-        form_fields.push(("comment", clean_comment.to_string()));
-    }
-    form_fields
 }
 
 pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError> {
@@ -662,52 +608,6 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
                 status: 400,
                 detail: redact_secrets(&format!("Splunk MC bulk_update failed: {msg}")),
             });
-        }
-    }
-    Ok(())
-}
-
-pub fn validate_notable_update_json_response(body: &str) -> Result<(), ConnectorError> {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-        return Ok(());
-    };
-    if val.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
-        let detail = val
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| {
-                val.get("messages")
-                    .and_then(serde_json::Value::as_array)
-                    .and_then(|a| a.first())
-                    .and_then(|m| m.get("text"))
-                    .and_then(serde_json::Value::as_str)
-            })
-            .unwrap_or("Splunk notable_update reported success=false");
-        return Err(ConnectorError::Upstream {
-            status: 400,
-            detail: redact_secrets(detail),
-        });
-    }
-    if let Some(msgs) = val.get("messages").and_then(serde_json::Value::as_array) {
-        for m in msgs {
-            let is_err = m
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("error"));
-            if is_err {
-                let text = m
-                    .get("text")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("Splunk notable_update returned an ERROR message");
-                return Err(ConnectorError::Upstream {
-                    status: 400,
-                    detail: redact_secrets(text),
-                });
-            }
         }
     }
     Ok(())
@@ -807,16 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_notable_update_and_mc_bulk_responses_and_notes_dedupe() {
-        assert!(validate_notable_update_json_response(r#"{"success":true}"#).is_ok());
-        assert!(validate_notable_update_json_response(
-            r#"{"success":false,"message":"Invalid transition"}"#
-        )
-        .is_err());
-        assert!(validate_notable_update_json_response(
-            r#"{"messages":[{"type":"ERROR","text":"Bad status"}]}"#
-        )
-        .is_err());
+    fn validates_mc_bulk_responses_and_notes_dedupe() {
         assert!(validate_mc_bulk_update_response(
             r#"{"results":[{"id":"e1","error":"invalid disposition"}]}"#
         )

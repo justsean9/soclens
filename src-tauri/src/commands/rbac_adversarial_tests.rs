@@ -115,7 +115,7 @@ async fn high1a_save_settings_excludes_non_vault_secrets_from_vault_file() {
             .profiles
             .entry("default".into())
             .or_default()
-            .insert("virustotal_api_key".into(), "legacy-vt-key".into());
+            .insert("virustotal_api_key".into(), "prior-vt-key".into());
     }
     rehydrate_settings_inner(&state, Some("default".into()))
         .await
@@ -134,7 +134,7 @@ async fn high1a_save_settings_excludes_non_vault_secrets_from_vault_file() {
             .unwrap()
             .get("virustotal_api_key")
             .map(String::as_str),
-        Some("legacy-vt-key")
+        Some("prior-vt-key")
     );
 
     // Analyst saves personal abuseipdb_api_key; vault.enc.json must NOT capture org secrets or settings_file secrets.

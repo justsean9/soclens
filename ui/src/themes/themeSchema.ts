@@ -1,5 +1,6 @@
 export type ThemeMode = "dark" | "light";
 export type ThemeScope = "builtin" | "personal" | "org";
+export type ThemeCategory = "editor" | "gaming" | "scifi" | "retro" | "creative";
 export type RadiusScale = "sharp" | "default" | "rounded" | "pill";
 export type ElevationScale = "flat" | "subtle" | "elevated" | "crisp";
 export type FontPreset = "system" | "inter" | "ibm-plex" | "jetbrains-mono" | "retro-pixel";
@@ -18,6 +19,7 @@ export interface ThemeDefinition {
   name: string;
   mode: ThemeMode;
   scope: ThemeScope;
+  category?: ThemeCategory;
   description: string;
   author?: string;
   base_theme_id?: string | null;

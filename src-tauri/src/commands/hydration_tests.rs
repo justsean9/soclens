@@ -11,7 +11,7 @@ use crate::state::{
     format_postgres_connection_error, read_db_backend_kind, sync_db_backend_file, AppState,
     DbBackendFile,
 };
-use crate::state_persistence::migrate_legacy_db_backend_file_with;
+use crate::state_persistence::write_db_backend_kind;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::AIPolicyConfig;
 use std::collections::HashMap;
@@ -325,29 +325,13 @@ fn manual_policy_normalization_and_extended_redaction() {
 }
 
 #[test]
-fn migrate_legacy_db_backend_file_scrubs_plaintext_dsn_and_enforces_0600() {
-    let dir = TempTestDir::new("legacy_db_migrate");
+fn db_backend_file_writes_0600_and_ignores_extra_fields() {
+    let dir = TempTestDir::new("db_backend_strict");
+    write_db_backend_kind(dir.path(), "postgres").unwrap();
     let db_path = dir.path().join("db_backend.json");
-    let legacy_dsn =
-        "postgresql://soclens:super_secret_pw@db.example.com:5432/soclens?sslmode=verify-full";
-    std::fs::write(
-        &db_path,
-        serde_json::json!({ "postgres_url": legacy_dsn }).to_string(),
-    )
-    .unwrap();
-
-    let mut stored_in_keyring: Option<String> = None;
-    let migrated = migrate_legacy_db_backend_file_with(dir.path(), |dsn| {
-        stored_in_keyring = Some(dsn.to_string());
-    });
-    assert_eq!(migrated.as_deref().map(String::as_str), Some(legacy_dsn));
-    assert_eq!(stored_in_keyring.as_deref(), Some(legacy_dsn));
-
-    // Plaintext DSN must be completely scrubbed from db_backend.json.
-    let scrubbed = std::fs::read_to_string(&db_path).unwrap();
-    assert!(!scrubbed.contains("super_secret_pw"));
-    assert!(!scrubbed.contains("postgres_url"));
-    assert!(!scrubbed.contains("db.example.com"));
+    let raw = std::fs::read_to_string(&db_path).unwrap();
+    assert!(!raw.contains("postgres_url"));
+    assert!(!raw.contains("db_dsn"));
     assert_eq!(
         read_db_backend_kind(dir.path()).as_deref(),
         Some("postgres")
@@ -357,42 +341,16 @@ fn migrate_legacy_db_backend_file_scrubs_plaintext_dsn_and_enforces_0600() {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "scrubbed db_backend.json must have 0600 mode");
+        assert_eq!(mode, 0o600, "db_backend.json must have 0600 mode");
     }
 
-    // Subsequent call on already-migrated file is a clean no-op.
-    let mut called_again = false;
-    assert!(migrate_legacy_db_backend_file_with(dir.path(), |_| {
-        called_again = true;
-    })
-    .is_none());
-    assert!(!called_again);
-}
-
-#[test]
-fn migrate_legacy_db_backend_file_scrubs_insecure_dsn_without_persisting_to_keyring() {
-    let dir = TempTestDir::new("legacy_db_insecure");
-    let db_path = dir.path().join("db_backend.json");
+    // Unknown extra fields do not break reading valid backend_kind.
     std::fs::write(
         &db_path,
-        serde_json::json!({
-            "postgres_url": "postgresql://soclens:pw123@db.example.com:5432/soclens?sslmode=disable"
-        })
-        .to_string(),
+        serde_json::json!({ "backend_kind": "sqlite", "extra": "ignored" }).to_string(),
     )
     .unwrap();
-
-    let mut stored_in_keyring = false;
-    let _ = migrate_legacy_db_backend_file_with(dir.path(), |_| {
-        stored_in_keyring = true;
-    });
-    assert!(
-        !stored_in_keyring,
-        "Insecure remote sslmode=disable DSN must not be cached in OS keyring"
-    );
-    let scrubbed = std::fs::read_to_string(&db_path).unwrap();
-    assert!(!scrubbed.contains("pw123"));
-    assert!(!scrubbed.contains("postgres_url"));
+    assert_eq!(read_db_backend_kind(dir.path()).as_deref(), Some("sqlite"));
 }
 
 #[test]

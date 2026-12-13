@@ -239,29 +239,12 @@ export function computeKeyReadiness(bootstrap: BootstrapState): KeyReadinessSumm
     };
   }
 
-  // Backward-compatible fallback for legacy test fixtures without configured_secrets
-  const customFields = bootstrap.settings.custom_fields ?? {};
-  const hasEmailConnectorUrl = Boolean(
-    customFields.checkpoint_email_api_url || customFields.knowbe4_phisher_api_url,
-  );
-  const legacyReady = Boolean(
-    bootstrap.settings.llm_model ||
-      bootstrap.settings.splunk_base_url ||
-      bootstrap.settings.s1_base_url ||
-      bootstrap.settings.rf_base_url ||
-      hasEmailConnectorUrl,
-  );
   return {
-    keysReady: legacyReady,
-    configuredSecretCount: null,
+    keysReady: false,
+    configuredSecretCount: 0,
     dbControlledCount,
-    hasConnectorKeys: Boolean(
-      bootstrap.settings.splunk_base_url ||
-        bootstrap.settings.s1_base_url ||
-        bootstrap.settings.rf_base_url ||
-        hasEmailConnectorUrl,
-    ),
-    tooltip: "API Keys & Vault status — click to configure in Settings (Alt+3)",
+    hasConnectorKeys: false,
+    tooltip: "No API keys hydrated yet — open Settings (Alt+3) or connect PostgreSQL",
   };
 }
 

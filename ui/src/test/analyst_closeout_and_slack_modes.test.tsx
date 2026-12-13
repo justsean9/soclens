@@ -374,7 +374,6 @@ describe("Analyst-First Action Dock, Multi-Ticketing Escalate & Close, and Adapt
       profiles: ["default"],
       settings_path: "local",
       encryption_summary: "AES-256-GCM-SIV",
-      migrated_from_legacy: false,
       categories: [{ id: "slack", label: "Slack" }],
       settings: [
         {

@@ -6,11 +6,10 @@ use crate::hydration::{
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_local_preferences,
-    local_preferences_path, migrate_legacy_db_backend_file, persist_vault_master_key_to_keyring,
-    read_db_backend_kind, resolve_candidate_vault_key_for_new_vault,
-    resolve_vault_master_key_for_read, resolve_vault_master_key_for_write, save_local_preferences,
-    store_db_dsn_in_keyring, sync_db_backend_file, validate_postgres_dsn, write_db_backend_kind,
-    DbBackendFile,
+    local_preferences_path, persist_vault_master_key_to_keyring, read_db_backend_kind,
+    resolve_candidate_vault_key_for_new_vault, resolve_vault_master_key_for_read,
+    resolve_vault_master_key_for_write, save_local_preferences, store_db_dsn_in_keyring,
+    sync_db_backend_file, validate_postgres_dsn, write_db_backend_kind, DbBackendFile,
 };
 use crate::state_persistence::{
     load_or_provision_admin_settings_key, probe_postgres_session_identity,
@@ -21,8 +20,8 @@ use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
-use soclens_secrets::legacy_settings::{load_original_settings_store, OriginalSettingsStore};
 use soclens_secrets::local_vault::load_encrypted_secrets;
+use soclens_secrets::settings_store::{load_settings_store, SettingsStore};
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
@@ -54,10 +53,9 @@ pub struct AppState {
     pub pam_secrets: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
     pub secret_sources: Arc<Mutex<HashMap<String, String>>>,
     pub db_admin_rows: Arc<Mutex<Vec<AdminControlledSettingRow>>>,
-    pub settings_store: Arc<Mutex<OriginalSettingsStore>>,
+    pub settings_store: Arc<Mutex<SettingsStore>>,
     pub settings_path: String,
     pub encryption_summary: Arc<Mutex<String>>,
-    pub migrated_from_legacy: bool,
     pub vault_master_key: Arc<Mutex<Option<Zeroizing<String>>>>,
     pub admin_settings_key: Option<AdminSettingsKey>,
     pub rbac: Arc<Mutex<RbacContext>>,
@@ -614,7 +612,7 @@ impl AppState {
         let workspace_dir = base.join("soclens").join("workspace");
         ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
 
-        let loaded_orig = load_original_settings_store(None);
+        let loaded_orig = load_settings_store(None);
         let active_prof_map = loaded_orig
             .store
             .profiles
@@ -622,23 +620,18 @@ impl AppState {
             .cloned()
             .unwrap_or_default();
 
-        // Migrate & scrub any legacy plaintext `db_backend.json` before resolving backend kind.
-        let migrated_legacy_dsn = migrate_legacy_db_backend_file(&workspace_dir);
-
         let prof_backend = crate::state_persistence::lookup_ci(&active_prof_map, "db_backend")
             .map(str::to_lowercase);
         let file_backend = read_db_backend_kind(&workspace_dir);
         let wants_postgres = prof_backend.as_deref() == Some("postgres")
             || (prof_backend.is_none() && file_backend.as_deref() == Some("postgres"));
 
-        // Read PostgreSQL DSN exclusively from encrypted settings store, OS keyring,
-        // or a one-time scrubbed legacy db_backend.json migration.
+        // Read PostgreSQL DSN exclusively from encrypted settings store or OS keyring.
         let pg_url = if wants_postgres {
             crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
                 .filter(|s| *s != "********")
                 .map(|s| Zeroizing::new(s.to_string()))
                 .or_else(load_db_dsn_from_keyring)
-                .or(migrated_legacy_dsn)
         } else {
             None
         };
@@ -774,7 +767,6 @@ impl AppState {
             settings_store: Arc::new(Mutex::new(loaded_orig.store)),
             settings_path: loaded_orig.settings_path,
             encryption_summary: Arc::new(Mutex::new(loaded_orig.encryption_summary)),
-            migrated_from_legacy: loaded_orig.migrated_from_legacy,
             vault_master_key: Arc::new(Mutex::new(vault_key)),
             admin_settings_key,
             rbac: Arc::new(Mutex::new(rbac)),
@@ -816,10 +808,9 @@ impl AppState {
             pam_secrets: Arc::new(Mutex::new(HashMap::new())),
             secret_sources: Arc::new(Mutex::new(HashMap::new())),
             db_admin_rows: Arc::new(Mutex::new(Vec::new())),
-            settings_store: Arc::new(Mutex::new(OriginalSettingsStore::default())),
+            settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: workspace_dir.join("settings.json").to_string_lossy().into(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
-            migrated_from_legacy: false,
             vault_master_key: Arc::new(Mutex::new(Some(ephemeral_vault_key))),
             admin_settings_key: Some(ephemeral_admin_key),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),

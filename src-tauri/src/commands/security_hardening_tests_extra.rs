@@ -901,7 +901,7 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
     .unwrap_err();
     assert!(admin_err.contains("ca_bundle"));
 
-    // 4. Legacy save_settings fails closed when splunk_verify_ssl or s1_verify_ssl is false.
+    // 4. save_settings fails closed when splunk_verify_ssl or s1_verify_ssl is false.
     let mut bad_settings = ConnectorSettings::default();
     assert!(bad_settings.splunk_verify_ssl && bad_settings.s1_verify_ssl);
     bad_settings.splunk_verify_ssl = false;

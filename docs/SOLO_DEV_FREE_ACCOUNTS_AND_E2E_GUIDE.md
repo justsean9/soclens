@@ -48,8 +48,8 @@
 | 6 | **OpenSearch Security Analytics (2.x / 3.x)** | SIEM / Sigma Detection Engine | `Free Self-Hosted Docker` | **$0** (Apache 2.0) | **Yes** | Security Analytics plugin bundled in official image. `GET /alerts` requires `detector_id` OR `detectorType`. Ack path is `POST /_plugins/_security_analytics/detectors/{id}/_acknowledge/alerts`. Needs `vm.max_map_count=262144`. |
 | 7 | **MISP (2.4 / 2.5)** | CTI / Threat Sharing | `Free Self-Hosted Docker` | **$0** (AGPL-3.0) | **Yes** | Raw `Authorization: <API_KEY>` (**NO** `Bearer` prefix!). Sighting `type` enum: `0` (sighting), `1` (false positive), `2` (expiration). |
 | 8 | **OpenCTI (6.x)** | CTI / STIX2 Platform | `Free Self-Hosted Docker` | **$0** (Apache 2.0) | **Yes** | GraphQL `POST /graphql` only (`GET` -> `405`). Mandatory `FilterGroup` syntax. `APP__ADMIN__TOKEN` **must** be a valid UUIDv4. Heavy stack (~8 GB RAM, `vm.max_map_count=1048575`). |
-| 9 | **DFIR-IRIS (v2.4+ / v3.x)** | DFIR / Case Management | `Free Self-Hosted Docker` | **$0** (LGPL-3.0) | **Yes** | Modern endpoints live under `/api/v2/...` (legacy `/manage/...` blocked externally in v3.0+). Escalation uses `POST /alerts/escalate/{alert_id}` (`iocs_import_list`). |
-| 10 | **Jira Cloud** | ITSM / SecOps Ticketing | `Free Cloud/API` | **$0** | **Yes** | Free forever for **<= 10 users**, 2 GB storage, no CC. Legacy `/rest/api/3/search` **removed** — must use `/rest/api/3/search/jql` (bounded JQL, explicit `fields`, `nextPageToken`). ADF JSON required; transitions return `204`. |
+| 9 | **DFIR-IRIS (v2.4+ / v3.x)** | DFIR / Case Management | `Free Self-Hosted Docker` | **$0** (LGPL-3.0) | **Yes** | Modern endpoints live under `/api/v2/...` (older `/manage/...` blocked externally in v3.0+). Escalation uses `POST /alerts/escalate/{alert_id}` (`iocs_import_list`). |
+| 10 | **Jira Cloud** | ITSM / SecOps Ticketing | `Free Cloud/API` | **$0** | **Yes** | Free forever for **<= 10 users**, 2 GB storage, no CC. Deprecated `/rest/api/3/search` **removed** — must use `/rest/api/3/search/jql` (bounded JQL, explicit `fields`, `nextPageToken`). ADF JSON required; transitions return `204`. |
 | 11 | **Okta (OIE)** | IAM / Identity Security | `Free Cloud/API` | **$0** | **Yes** *(w/ business email)* | **Integrator Free Plan** requires **business/custom-domain email**, max **10 active users**, mandatory **Okta Verify MFA**, auto-deactivates after **90 days of inactivity**. SSWS tokens expire after 30 days of non-use. |
 | 12 | **Cloudflare** | WAF / Edge Security | `Free Cloud/API` | **$0** *(+$10/yr domain for zone tests)* | **Yes** | Token verify & account IP rules need no domain; zone GraphQL `firewallEventsAdaptive` (31-day retention, sampled) needs any owned domain on Free plan. IP rule `mode` uses `whitelist` (not `allow`); country block is Enterprise-only. |
 | 13 | **GitHub Security API** | AppSec / Supply Chain | `Free Cloud/API` | **$0** | **Yes** | Dependabot, Code Scanning (CodeQL), and Secret Scanning are **100% free on public repos**. Cursor pagination only on Dependabot (`page` removed). Distinct `PATCH` enums across all 3 APIs. |
@@ -344,7 +344,7 @@ All services below provide permanent **$0** developer/free tiers usable directly
 4. Authenticate via HTTP Basic Auth (`<your-atlassian-email>:<api-token>`).
 
 #### Critical 2025–2026 Breaking Changes (`CHANGE-2046`)
-- **Legacy `/rest/api/3/search` REMOVED:** SOCLens uses **`POST /rest/api/3/search/jql`** (and `GET /rest/api/3/search/jql`).
+- **Removed `/rest/api/3/search`:** SOCLens uses **`POST /rest/api/3/search/jql`** (and `GET /rest/api/3/search/jql`).
 - **Bounded JQL Required:** `/rest/api/3/search/jql` rejects unbounded queries (empty JQL or bare `ORDER BY updated DESC` without a scope/project/date predicate) with `400 Bad Request`. SOCLens defaults `jira_jql_filter` to **`updated >= -30d ORDER BY updated DESC`** (or scope further, e.g. `project = SEC AND updated >= -30d ORDER BY updated DESC`).
 - **Explicit `fields` & Cursor Pagination:** `/search/jql` returns only IDs/keys unless `fields` is specified (`maxResults <= 100`), and paginates exclusively via `nextPageToken` + `isLast` (no `startAt` or `total`).
 - **ADF & Transitions:** Descriptions and comments require Atlassian Document Format (ADF) JSON; `POST /rest/api/3/issue/{key}/transitions` returns **`204 No Content`** (empty body).
@@ -363,7 +363,7 @@ curl -sS --user "${SOCLENS_E2E_JIRA_EMAIL}:${SOCLENS_E2E_JIRA_API_TOKEN}" \
 
 - **Signup URL:** <https://developer.okta.com/signup/> *(select Workforce Identity / Integrator Free Plan)*
 - **Management API Reference:** <https://developer.okta.com/docs/api/>
-- **Limits:** Permanent free tier (replaced legacy Okta Developer Edition) with **up to 10 active users** and full Okta Identity Engine (OIE) features (SSO, Universal Directory, Adaptive MFA, Lifecycle Management, System Log).
+- **Limits:** Permanent free tier (replaced the prior Okta Developer Edition) with **up to 10 active users** and full Okta Identity Engine (OIE) features (SSO, Universal Directory, Adaptive MFA, Lifecycle Management, System Log).
 
 #### Critical Eligibility & Lifecycle Requirements
 1. **Business / Custom-Domain Email Required:** Consumer webmail providers (`gmail.com`, `yahoo.com`, etc.) are blocked — use a custom domain email.
@@ -442,7 +442,7 @@ curl -sS "https://api.cloudflare.com/client/v4/user/tokens/verify" \
 
 #### Key API Gotchas (2025–2026)
 - Always send `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`.
-- **Cursor Pagination:** GitHub **removed** legacy `page`/`first`/`last` on Dependabot alerts; paginate via `per_page` (max 100), `after`/`before`, and HTTP `Link` (`rel="next"`).
+- **Cursor Pagination:** GitHub **removed** offset `page`/`first`/`last` on Dependabot alerts; paginate via `per_page` (max 100), `after`/`before`, and HTTP `Link` (`rel="next"`).
 - **Distinct `PATCH` State/Reason Enums:**
   - Dependabot: `state: "dismissed"`, `dismissed_reason` in `fix_started | inaccurate | no_bandwidth | not_used | tolerable_risk`.
   - Code Scanning: `state: "dismissed"`, `dismissed_reason` in `"false positive" | "won't fix" | "used in tests"` *(spaces & apostrophe — NOT snake_case!)*.

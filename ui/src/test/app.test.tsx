@@ -463,7 +463,6 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
           profiles: ["default"],
           settings_path: "/home/analyst/.config/soclens/settings.json",
           encryption_summary: "AES-256-GCM-SIV | local_keyfile",
-          migrated_from_legacy: false,
         };
       }
       return null;
@@ -893,7 +892,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       if (cmd === "get_structured_settings" && res && typeof res === "object") {
         const typed = res as { settings: Array<Record<string, unknown>> };
         typed.settings = typed.settings.map((s) =>
-          s.key === "rf_llm_model" ? { ...s, value: "custom-legacy-model" } : s,
+          s.key === "rf_llm_model" ? { ...s, value: "custom-override-model" } : s,
         );
       }
       return res;

@@ -63,63 +63,6 @@ pub fn read_db_backend_kind(workspace_dir: &Path) -> Option<String> {
     }
 }
 
-/// Migrate a legacy pre-hardening `db_backend.json` that stored a plaintext PostgreSQL URI
-/// (`postgres_url` or `db_dsn`).
-///
-/// If legacy credential keys are found:
-/// 1. Any non-empty, TLS-valid PostgreSQL DSN is saved to the OS keyring.
-/// 2. `db_backend.json` is immediately rewritten atomically (`0600`) to hold ONLY the
-///    non-secret `backend_kind` selector, scrubbing plaintext credentials from disk.
-/// 3. The extracted DSN (wrapped in `Zeroizing`) is returned for immediate startup use.
-pub fn migrate_legacy_db_backend_file(workspace_dir: &Path) -> Option<Zeroizing<String>> {
-    migrate_legacy_db_backend_file_with(workspace_dir, store_db_dsn_in_keyring)
-}
-
-pub(crate) fn migrate_legacy_db_backend_file_with<F>(
-    workspace_dir: &Path,
-    persist_dsn: F,
-) -> Option<Zeroizing<String>>
-where
-    F: FnOnce(&str),
-{
-    let path = workspace_dir.join("db_backend.json");
-    let raw = std::fs::read_to_string(&path).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let obj = parsed.as_object()?;
-
-    let has_legacy_key = obj.contains_key("postgres_url") || obj.contains_key("db_dsn");
-    if !has_legacy_key {
-        return None;
-    }
-
-    let extracted = obj
-        .get("postgres_url")
-        .or_else(|| obj.get("db_dsn"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "********")
-        .map(|s| Zeroizing::new(s.to_string()));
-
-    let target_kind = if extracted.is_some() {
-        "postgres"
-    } else {
-        obj.get("backend_kind")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| s.eq_ignore_ascii_case("postgres"))
-            .unwrap_or("sqlite")
-    };
-
-    if let Some(ref dsn) = extracted {
-        if validate_postgres_dsn(dsn).is_ok() {
-            persist_dsn(dsn);
-        }
-    }
-
-    let _ = write_db_backend_kind(workspace_dir, target_kind);
-    extracted
-}
-
 /// Format a PostgreSQL connection error with secrets redacted and actionable TLS hints.
 pub fn format_postgres_connection_error(raw_err: &str) -> String {
     let safe = redact_secrets(raw_err);

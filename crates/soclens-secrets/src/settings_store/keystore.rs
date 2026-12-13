@@ -1,6 +1,6 @@
 //! OS keystore integration (via pure `keyring` crate across macOS, Linux Secret Service,
-//! and Windows Credential Manager), legacy `windows_dpapi` decode support, and fail-closed
-//! local keyfile management with random `key_id` generation and `0600` atomic writes.
+//! and Windows Credential Manager) and fail-closed local keyfile management with random
+//! `key_id` generation and `0600` atomic writes.
 
 use super::crypto::wrap_dek_with_kek;
 use super::{
@@ -15,9 +15,6 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::path::Path;
 use zeroize::Zeroizing;
-
-const MAX_DPAPI_BLOB_BYTES: usize = 65_536;
-const DPAPI_ENTROPY_PREFIX: &[u8] = b"soclens-settings-dpapi-v1:";
 
 /// Abstraction over the platform OS keystore so tests can exercise create/read and
 /// fail-closed paths deterministically without touching the host user's live keyring.
@@ -343,132 +340,4 @@ pub(crate) fn build_os_key_protection(
         Value::String(STANDARD.encode(wrapped)),
     );
     Ok((kp, "local_keyfile"))
-}
-
-pub(crate) fn unwrap_windows_dpapi_dek(
-    kp: &Map<String, Value>,
-) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    unwrap_windows_dpapi_dek_with(kp, platform_dpapi_unprotect)
-}
-
-pub(crate) fn unwrap_windows_dpapi_dek_with<F>(
-    kp: &Map<String, Value>,
-    unprotect: F,
-) -> Result<Zeroizing<Vec<u8>>, SecretError>
-where
-    F: FnOnce(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError>,
-{
-    let salt_b64 = kp
-        .get("entropy_salt")
-        .and_then(Value::as_str)
-        .ok_or_else(|| SecretError::Crypto("Missing windows_dpapi entropy_salt".into()))?;
-    let entropy_salt = STANDARD
-        .decode(salt_b64.trim())
-        .map_err(|_| SecretError::Crypto("Invalid windows_dpapi entropy_salt base64".into()))?;
-    if entropy_salt.len() != 16 && entropy_salt.len() != 32 {
-        return Err(SecretError::Crypto(
-            "Invalid windows_dpapi entropy_salt length".into(),
-        ));
-    }
-
-    let wrapped_b64 = kp
-        .get("wrapped_dek")
-        .and_then(Value::as_str)
-        .ok_or_else(|| SecretError::Crypto("Missing windows_dpapi wrapped_dek".into()))?;
-    let wrapped = STANDARD
-        .decode(wrapped_b64.trim())
-        .map_err(|_| SecretError::Crypto("Invalid windows_dpapi wrapped_dek base64".into()))?;
-    if wrapped.is_empty() || wrapped.len() > MAX_DPAPI_BLOB_BYTES {
-        return Err(SecretError::Crypto(
-            "Invalid windows_dpapi wrapped_dek size".into(),
-        ));
-    }
-
-    let mut entropy = Zeroizing::new(Vec::with_capacity(
-        DPAPI_ENTROPY_PREFIX.len() + entropy_salt.len(),
-    ));
-    entropy.extend_from_slice(DPAPI_ENTROPY_PREFIX);
-    entropy.extend_from_slice(&entropy_salt);
-
-    let dek = unprotect(&wrapped, entropy.as_slice())?;
-    if dek.len() != 32 {
-        return Err(SecretError::Crypto(
-            "Unwrapped windows_dpapi DEK has unexpected length".into(),
-        ));
-    }
-    Ok(dek)
-}
-
-#[cfg(target_os = "windows")]
-fn platform_dpapi_unprotect(
-    wrapped: &[u8],
-    entropy: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    use crate::fs_secure::resolve_verified_windows_system_binary;
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let ps_exe = resolve_verified_windows_system_binary(&[
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
-    ])?;
-
-    // Static script reads validated base64 payload + entropy strictly from stdin (zero arg interpolation).
-    const DPAPI_SCRIPT: &str = r#"
-Add-Type -AssemblyName System.Security
-$lines = @([Console]::In.ReadToEnd() -split "`n")
-$cipher = [Convert]::FromBase64String($lines[0].Trim())
-$ent = [Convert]::FromBase64String($lines[1].Trim())
-$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($cipher, $ent, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([Convert]::ToBase64String($plain))
-"#;
-
-    let mut child = Command::new(ps_exe)
-        .args(["-NoProfile", "-NonInteractive", "-Command", DPAPI_SCRIPT])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| SecretError::Crypto(format!("Windows DPAPI decode failed: {e}")))?;
-
-    let stdin_payload = Zeroizing::new(format!(
-        "{}\n{}\n",
-        STANDARD.encode(wrapped),
-        STANDARD.encode(entropy)
-    ));
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_payload.as_bytes())
-            .map_err(|e| SecretError::Crypto(format!("Windows DPAPI stdin write failed: {e}")))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| SecretError::Crypto(format!("Windows DPAPI process wait failed: {e}")))?;
-    let stdout_bytes = Zeroizing::new(output.stdout);
-    let _stderr_bytes = Zeroizing::new(output.stderr);
-    if !output.status.success() {
-        return Err(SecretError::LockedOrInvalidKey);
-    }
-    let stdout_str = Zeroizing::new(
-        String::from_utf8(stdout_bytes.as_slice().to_vec())
-            .map_err(|_| SecretError::LockedOrInvalidKey)?,
-    );
-    let dek = Zeroizing::new(
-        STANDARD
-            .decode(stdout_str.trim())
-            .map_err(|_| SecretError::LockedOrInvalidKey)?,
-    );
-    Ok(dek)
-}
-
-#[cfg(not(target_os = "windows"))]
-fn platform_dpapi_unprotect(
-    _wrapped: &[u8],
-    _entropy: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    Err(SecretError::Crypto(
-        "windows_dpapi envelopes can only be decrypted on Windows".into(),
-    ))
 }

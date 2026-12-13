@@ -100,6 +100,19 @@ fn custom_theme_rejects_css_injection_urls_and_unicode() {
 
     let builtin_collide = valid_theme("dracula");
     assert!(validate_custom_theme(&builtin_collide, "personal").is_err());
+
+    for new_builtin in [
+        "cyberpunk-2077",
+        "catppuccin-frappe",
+        "aperture-science",
+        "soc-aurora-borealis",
+    ] {
+        let collide = valid_theme(new_builtin);
+        assert!(
+            validate_custom_theme(&collide, "personal").is_err(),
+            "Expected built-in theme id '{new_builtin}' to be rejected"
+        );
+    }
 }
 
 #[tokio::test]

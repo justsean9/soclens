@@ -351,7 +351,11 @@ impl ElasticSecurityConnector {
 }
 
 fn ptr(val: &Value, p: &str) -> String {
-    match val.pointer(p) {
+    let found = val.pointer(p).or_else(|| {
+        let dotted = p.trim_start_matches('/').replace('/', ".");
+        val.get(&dotted)
+    });
+    match found {
         Some(Value::String(s)) => s.trim().into(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
@@ -383,6 +387,7 @@ pub fn parse_elastic_signal_hit(hit: &Value, workspace_id: &str, space_id: &str)
     let raw_sev = ptr(s, "/kibana/alert/severity").to_ascii_lowercase();
     let risk = s
         .pointer("/kibana/alert/risk_score")
+        .or_else(|| s.get("kibana.alert.risk_score"))
         .and_then(Value::as_u64);
     let sev = match raw_sev.as_str() {
         "critical" | "high" | "medium" | "low" => raw_sev,
@@ -500,5 +505,33 @@ pub fn parse_elastic_signal_hit(hit: &Value, workspace_id: &str, space_id: &str)
         evidence: Some(ev),
         fingerprint: fp,
         ..AlertQueueItem::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_flat_dotted_elastic_security_signal() {
+        let hit = json!({
+            "_id": "hellpot-dot-1",
+            "_source": {
+                "@timestamp": "2026-12-13T05:00:00Z",
+                "kibana.alert.workflow_status": "closed",
+                "kibana.alert.severity": "critical",
+                "kibana.alert.risk_score": 92,
+                "kibana.alert.rule.name": "HellPot Sensitive Path Probe (/.env)",
+                "kibana.alert.rule.rule_id": "hellpot-rule-1",
+                "host.name": "homelab-honeypot",
+                "source.ip": "198.51.100.42"
+            }
+        });
+        let item = parse_elastic_signal_hit(&hit, "ws_default", "default");
+        assert_eq!(item.external_id, "hellpot-dot-1");
+        assert_eq!(item.status, "closed");
+        assert_eq!(item.severity, "critical");
+        assert_eq!(item.title, "HellPot Sensitive Path Probe (/.env)");
+        assert!(item.entities.contains(&"198.51.100.42".to_string()));
     }
 }

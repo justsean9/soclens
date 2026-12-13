@@ -21,7 +21,7 @@ use crate::hydration_commit::{
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::settings_specs::validate_verify_ssl_setting_value;
 use soclens_core::{AdminControlledSettingItem, BootstrapState};
-use soclens_secrets::legacy_settings::{default_local_keyfile_path, load_settings_from_path};
+use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path};
 use soclens_storage::admin_crypto::is_pam_reference;
 use soclens_storage::admin_settings_repo::load_effective_admin_rows_for_policy;
 use soclens_storage::{admin_settings_repo, audit_repo};

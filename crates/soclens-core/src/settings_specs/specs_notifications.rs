@@ -1,6 +1,6 @@
 use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
 
-const TEAMS_DELIVERY_MODES: &[&str] = &["workflow_webhook", "legacy_connector", "graph_api"];
+const TEAMS_DELIVERY_MODES: &[&str] = &["workflow_webhook", "graph_api"];
 
 /// Outbound Slack multi-target and Microsoft Teams notification settings (Issue #14).
 /// Strictly one-way outbound HTTPS delivery; zero inbound listeners or callbacks.
@@ -17,14 +17,14 @@ pub(super) const NOTIFICATION_SETTING_SPECS: &[SettingSpec] = &[
         "teams",
         "Microsoft Teams Delivery Mode",
         "workflow_webhook",
-        "Outbound delivery mode: Power Automate Workflow Webhook, Legacy O365 Connector, or Microsoft Graph Channel API.",
+        "Outbound delivery mode: Power Automate Workflow Webhook or Microsoft Graph Channel API.",
         TEAMS_DELIVERY_MODES,
     ),
     secret(
         "teams_webhook_url",
         "teams",
         "Microsoft Teams Webhook URL",
-        "Power Automate / Teams Workflow HTTP trigger URL or legacy connector webhook URL (treated as secret).",
+        "Power Automate / Teams Workflow HTTP trigger URL (treated as secret).",
     ),
     url(
         "teams_graph_base_url",

@@ -194,9 +194,7 @@ fn resolve_teams_connector(
         (raw_hook, raw_token)
     } else {
         match delivery_mode {
-            TeamsDeliveryMode::WorkflowWebhook | TeamsDeliveryMode::LegacyConnector => {
-                (raw_hook, String::new())
-            }
+            TeamsDeliveryMode::WorkflowWebhook => (raw_hook, String::new()),
             TeamsDeliveryMode::GraphApi => (String::new(), raw_token),
         }
     };

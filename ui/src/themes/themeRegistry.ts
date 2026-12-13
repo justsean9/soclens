@@ -4,17 +4,24 @@ import {
   ELEVATION_SHADOW_VARS,
   FONT_PRESET_STACKS,
   RADIUS_SCALE_VARS,
+  type ThemeCategory,
   type ThemeDefinition,
 } from "./themeSchema";
 import { THEMES_PART_1 } from "./themes_data_1";
 import { THEMES_PART_2 } from "./themes_data_2";
 import { THEMES_PART_3 } from "./themes_data_3";
 import { THEMES_PART_4 } from "./themes_data_4";
+import { THEMES_PART_5 } from "./themes_data_5";
+import { THEMES_PART_6 } from "./themes_data_6";
+import { THEMES_PART_7 } from "./themes_data_7";
+import { THEMES_PART_8 } from "./themes_data_8";
+import { THEMES_PART_9 } from "./themes_data_9";
 
 export interface BuiltinThemeDef {
   id: string;
   name: string;
   mode: "dark" | "light";
+  category?: ThemeCategory;
   description: string;
   vars: Record<string, string> | null;
 }
@@ -24,6 +31,11 @@ export const BUILTIN_THEMES: BuiltinThemeDef[] = [
   ...THEMES_PART_2,
   ...THEMES_PART_3,
   ...THEMES_PART_4,
+  ...THEMES_PART_5,
+  ...THEMES_PART_6,
+  ...THEMES_PART_7,
+  ...THEMES_PART_8,
+  ...THEMES_PART_9,
 ];
 
 export const BUILTIN_THEME_ID_SET = new Set<string>(BUILTIN_THEMES.map((t) => t.id));
@@ -68,6 +80,12 @@ const DEFAULT_DARK_BASE_TOKENS: Record<string, string> = {
   "--cyan-bg": "rgba(57, 197, 207, 0.15)",
 };
 
+function inferBuiltinCategory(b: BuiltinThemeDef): ThemeCategory {
+  if (b.category) return b.category;
+  if (b.id.startsWith("retro-")) return "retro";
+  return "editor";
+}
+
 export function builtinToThemeDefinition(b: BuiltinThemeDef): ThemeDefinition {
   return {
     version: 1,
@@ -75,13 +93,22 @@ export function builtinToThemeDefinition(b: BuiltinThemeDef): ThemeDefinition {
     name: b.name,
     mode: b.mode,
     scope: "builtin",
+    category: inferBuiltinCategory(b),
     description: b.description,
     tokens: b.vars ? { ...b.vars } : { ...DEFAULT_DARK_BASE_TOKENS },
     structure: {
       ...DEFAULT_THEME_STRUCTURE,
-      radius_scale: b.id === "retro-win98" || b.id === "retro-dos-blue" ? "sharp" : "default",
+      radius_scale: [
+        "retro-win98",
+        "retro-dos-blue",
+        "retro-green-crt",
+        "retro-amber-crt",
+        "gameboy-dmg",
+      ].includes(b.id)
+        ? "sharp"
+        : "default",
       high_contrast_borders: b.id === "high-contrast",
-      crt_scanlines: b.id === "retro-green-crt" || b.id === "retro-amber-crt",
+      crt_scanlines: ["retro-green-crt", "retro-amber-crt", "matrix"].includes(b.id),
     },
   };
 }

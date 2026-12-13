@@ -96,7 +96,7 @@ export function ChatModelPopover({
         <div
           role="dialog"
           aria-label="Model Configuration"
-          className="absolute bottom-full right-0 z-50 mb-2 w-72 rounded-xl border border-border-strong bg-card p-3 shadow-2xl"
+          className="sl-popover absolute bottom-full right-0 z-50 mb-2 w-72 rounded-xl border border-border-strong bg-popover p-3 text-popover-foreground shadow-2xl"
         >
           <div className="mb-2.5 flex items-center justify-between">
             <span className="text-xs font-semibold text-bright">Model & Reasoning</span>

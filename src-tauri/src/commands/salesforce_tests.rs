@@ -454,7 +454,7 @@ async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_am
             .is_err()
     );
 
-    // 6. Legacy auto-learning policy flags never enable auto-learning; policy stays manual.
+    // 6. Auto-learning policy flags never enable auto-learning; policy stays manual.
     let mut enable_learn = HashMap::new();
     enable_learn.insert("auto_salesforce_learning_enabled".into(), "true".into());
     let boot =

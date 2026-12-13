@@ -161,7 +161,7 @@ mod tests {
     use soclens_core::{
         AIPolicyConfig, AlertQueueItem, AlertSource, AppPreferences, ConnectorSettings, UiBranding,
     };
-    use soclens_secrets::legacy_settings::OriginalSettingsStore;
+    use soclens_secrets::settings_store::SettingsStore;
     use soclens_storage::{audit_repo, StorageEngine};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -199,10 +199,9 @@ mod tests {
             pam_secrets: Arc::new(Mutex::new(HashMap::new())),
             secret_sources: Arc::new(Mutex::new(HashMap::new())),
             db_admin_rows: Arc::new(Mutex::new(Vec::new())),
-            settings_store: Arc::new(Mutex::new(OriginalSettingsStore::default())),
+            settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: dir.0.join("settings.json").display().to_string(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
-            migrated_from_legacy: false,
             vault_master_key: Arc::new(Mutex::new(None)),
             admin_settings_key: None,
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),

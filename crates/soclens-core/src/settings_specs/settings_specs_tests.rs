@@ -486,7 +486,7 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         );
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_ADMIN);
     }
-    // Verify no auto_*_learning_enabled specs remain while legacy keys stay fail-closed privileged.
+    // Verify no auto_*_learning_enabled specs remain while retired keys stay fail-closed privileged.
     assert!(!SETTING_SPECS
         .iter()
         .any(|s| s.key.starts_with("auto_") && s.key.ends_with("_learning_enabled")));
@@ -522,7 +522,6 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "rf_user_account",
         "display_name",
         "token_expiry_warning_days",
-        "splunk_es_default_owner",
         "s1_token",
         "rf_token",
         "  RF_USER_ACCOUNT  ",
@@ -595,8 +594,8 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
 }
 
 #[test]
-fn legacy_json_deserialization_fails_closed_for_setting_and_bootstrap_metadata() {
-    let legacy_item: SanitizedSettingItem = serde_json::from_value(serde_json::json!({
+fn minimal_json_deserialization_fails_closed_for_setting_and_bootstrap_metadata() {
+    let minimal_item: SanitizedSettingItem = serde_json::from_value(serde_json::json!({
         "key": "splunk_host",
         "category": "splunk",
         "label": "Splunk Host",
@@ -608,11 +607,11 @@ fn legacy_json_deserialization_fails_closed_for_setting_and_bootstrap_metadata()
         "description": "desc",
         "choices": []
     }))
-    .expect("deserialize legacy SanitizedSettingItem");
-    assert_eq!(legacy_item.scope, SETTING_SCOPE_ADMIN);
-    assert!(!legacy_item.privileged);
+    .expect("deserialize minimal SanitizedSettingItem");
+    assert_eq!(minimal_item.scope, SETTING_SCOPE_ADMIN);
+    assert!(!minimal_item.privileged);
 
-    let legacy_bootstrap: crate::BootstrapState = serde_json::from_value(serde_json::json!({
+    let minimal_bootstrap: crate::BootstrapState = serde_json::from_value(serde_json::json!({
         "workspaces": [],
         "active_workspace": {
             "id": "ws_default",
@@ -636,9 +635,9 @@ fn legacy_json_deserialization_fails_closed_for_setting_and_bootstrap_metadata()
         "settings": crate::ConnectorSettings::default(),
         "active_runs": []
     }))
-    .expect("deserialize legacy BootstrapState");
-    assert!(!legacy_bootstrap.is_admin);
-    assert_eq!(legacy_bootstrap.caller_role, "analyst");
+    .expect("deserialize minimal BootstrapState");
+    assert!(!minimal_bootstrap.is_admin);
+    assert_eq!(minimal_bootstrap.caller_role, "analyst");
 }
 
 #[test]

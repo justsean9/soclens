@@ -654,7 +654,7 @@ function buildInitMockScript() {
         active_profile: state.activeProfile, target_profile: state.activeProfile, profiles: state.profiles,
         settings_path: "local-vault://default (0600)",
         encryption_summary: "OS Keyring + Argon2id / HKDF-SHA512 / AES-256-GCM-SIV",
-        migrated_from_legacy: false, db_backend: state.dbBackend, db_controlled_count: 6, hydrated_secrets_count: 9,
+        db_backend: state.dbBackend, db_controlled_count: 6, hydrated_secrets_count: 9,
       };
     }
 

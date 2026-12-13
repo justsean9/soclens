@@ -138,7 +138,7 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
     let (tok_a, tok_b, tok_c) = (
         "super_secret_token_1234567890abcd",
         "secret_tok_abcdef1234567890",
-        "legacy_tok_9876543210abcdef",
+        "prior_tok_9876543210abcdef",
     );
     let refined = refine_closeout_note_inner(
         &state,
@@ -193,7 +193,7 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
         kb4_a.id.clone(),
         "closed".into(),
         "threat".into(),
-        format!("Legacy Bearer {tok_c}"),
+        format!("Bearer {tok_c}"),
     )
     .await
     .unwrap();

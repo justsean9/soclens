@@ -29,8 +29,8 @@ use soclens_connectors::salesforce::{
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::redact_url_userinfo;
 use soclens_core::{BootstrapState, ConnectorSettings};
-use soclens_secrets::legacy_settings::save_original_settings_store;
 use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
+use soclens_secrets::settings_store::save_settings_store;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroize;
@@ -971,7 +971,7 @@ pub async fn save_salesforce_instances_inner(
             .insert(target_profile.clone(), candidate.clone());
         next_store.active_profile = target_profile.clone();
         let summary = if persist_settings_file {
-            Some(save_original_settings_store(&next_store).map_err(|e| e.to_string())?)
+            Some(save_settings_store(&next_store).map_err(|e| e.to_string())?)
         } else {
             None
         };

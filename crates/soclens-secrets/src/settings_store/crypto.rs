@@ -1,8 +1,8 @@
 //! AEAD envelope operations, canonical JSON AAD serialization, and bounded Argon2id KDF.
 
 use super::keystore::{
-    fetch_kek_from_local_keyfile, unwrap_windows_dpapi_dek, validate_key_id,
-    validate_pinned_keystore_identity, KeystoreProvider,
+    fetch_kek_from_local_keyfile, validate_key_id, validate_pinned_keystore_identity,
+    KeystoreProvider,
 };
 use super::{CIPHER_GCM, CIPHER_GCM_SIV, ENCRYPTED_SETTINGS_FORMAT};
 use crate::SecretError;
@@ -231,10 +231,6 @@ pub(crate) fn unwrap_dek(
     provider: &dyn KeystoreProvider,
 ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
     let kp_type = kp.get("type").and_then(Value::as_str).unwrap_or("");
-
-    if kp_type == "windows_dpapi" {
-        return unwrap_windows_dpapi_dek(kp);
-    }
 
     let has_wrap_cipher = kp.contains_key("wrap_cipher");
     let wrap_cipher = kp

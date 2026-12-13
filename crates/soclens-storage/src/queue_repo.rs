@@ -105,8 +105,18 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                  ON CONFLICT(id) DO UPDATE SET
                     source=excluded.source,
                     title=excluded.title,
-                    status=excluded.status,
-                    disposition=excluded.disposition,
+                    status=CASE
+                        WHEN queue_items.closed_at IS NOT NULL
+                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
+                         AND LOWER(excluded.status) IN ('new', 'open', 'active', 'acknowledged')
+                        THEN queue_items.status
+                        ELSE excluded.status
+                    END,
+                    disposition=CASE
+                        WHEN LOWER(excluded.disposition) NOT IN ('', 'undetermined')
+                        THEN excluded.disposition
+                        ELSE queue_items.disposition
+                    END,
                     assignee=excluded.assignee,
                     severity=excluded.severity,
                     tenant_id=excluded.tenant_id,
@@ -123,8 +133,18 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                     closed_at=COALESCE(excluded.closed_at, queue_items.closed_at),
                     closed_by=COALESCE(excluded.closed_by, queue_items.closed_by),
                     fingerprint=CASE WHEN excluded.fingerprint <> '' THEN excluded.fingerprint ELSE queue_items.fingerprint END,
-                    status_label=excluded.status_label,
-                    disposition_label=excluded.disposition_label,
+                    status_label=CASE
+                        WHEN queue_items.closed_at IS NOT NULL
+                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
+                         AND LOWER(excluded.status) IN ('new', 'open', 'active', 'acknowledged')
+                        THEN queue_items.status_label
+                        ELSE excluded.status_label
+                    END,
+                    disposition_label=CASE
+                        WHEN LOWER(excluded.disposition) NOT IN ('', 'undetermined') AND excluded.disposition_label <> ''
+                        THEN excluded.disposition_label
+                        ELSE queue_items.disposition_label
+                    END,
                     notes_json=CASE WHEN excluded.notes_json <> '' AND excluded.notes_json <> '[]' THEN excluded.notes_json ELSE queue_items.notes_json END",
             )
             .bind(&item.id)
@@ -164,8 +184,18 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                  ON CONFLICT(id) DO UPDATE SET
                     source=EXCLUDED.source,
                     title=EXCLUDED.title,
-                    status=EXCLUDED.status,
-                    disposition=EXCLUDED.disposition,
+                    status=CASE
+                        WHEN queue_items.closed_at IS NOT NULL
+                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
+                         AND LOWER(EXCLUDED.status) IN ('new', 'open', 'active', 'acknowledged')
+                        THEN queue_items.status
+                        ELSE EXCLUDED.status
+                    END,
+                    disposition=CASE
+                        WHEN LOWER(EXCLUDED.disposition) NOT IN ('', 'undetermined')
+                        THEN EXCLUDED.disposition
+                        ELSE queue_items.disposition
+                    END,
                     assignee=EXCLUDED.assignee,
                     severity=EXCLUDED.severity,
                     tenant_id=EXCLUDED.tenant_id,
@@ -182,8 +212,18 @@ pub async fn upsert_queue_item(pool: &DbPool, item: &AlertQueueItem) -> Result<(
                     closed_at=COALESCE(EXCLUDED.closed_at, queue_items.closed_at),
                     closed_by=COALESCE(EXCLUDED.closed_by, queue_items.closed_by),
                     fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,
-                    status_label=EXCLUDED.status_label,
-                    disposition_label=EXCLUDED.disposition_label,
+                    status_label=CASE
+                        WHEN queue_items.closed_at IS NOT NULL
+                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
+                         AND LOWER(EXCLUDED.status) IN ('new', 'open', 'active', 'acknowledged')
+                        THEN queue_items.status_label
+                        ELSE EXCLUDED.status_label
+                    END,
+                    disposition_label=CASE
+                        WHEN LOWER(EXCLUDED.disposition) NOT IN ('', 'undetermined') AND EXCLUDED.disposition_label <> ''
+                        THEN EXCLUDED.disposition_label
+                        ELSE queue_items.disposition_label
+                    END,
                     notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END",
             )
             .bind(&item.id)
