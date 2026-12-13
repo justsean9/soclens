@@ -1,9 +1,58 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveTileSlotAssignments } from "../components/chat/tileLayout";
+import {
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  subscribeWorkspaceUiState,
+  type ChatUiState,
+} from "../lib/workspaceUiState";
 import type { Channel, ChatTilePane, PendingTileTarget, TileLayoutPreset } from "../types";
 
 function makePaneId(): string {
   return `pane_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function restoreSavedTiling(
+  savedChat: ChatUiState,
+  channels: Channel[],
+  activeThreadId: string,
+): {
+  panes: ChatTilePane[];
+  activePaneId: string;
+  layoutPreset: TileLayoutPreset;
+  preMaximizeSnapshot: { panes: ChatTilePane[]; preset: TileLayoutPreset } | null;
+} {
+  const validIds = new Set(channels.map((c) => c.id));
+  const filterPanes = (list: ChatTilePane[]) =>
+    channels.length > 0
+      ? list.filter((p) => !(p.scopeType === "channel" && p.scopeId && !validIds.has(p.scopeId)))
+      : list;
+
+  const surviving = filterPanes(savedChat.tiledPanes);
+  if (surviving.length > 0) {
+    const activePaneId = surviving.some((p) => p.paneId === savedChat.activePaneId)
+      ? savedChat.activePaneId
+      : surviving[0].paneId;
+    const layoutPreset: TileLayoutPreset = surviving.length <= 1 ? "1" : savedChat.layoutPreset;
+    let preMaximizeSnapshot: { panes: ChatTilePane[]; preset: TileLayoutPreset } | null = null;
+    if (savedChat.preMaximizeSnapshot) {
+      const snapPanes = filterPanes(savedChat.preMaximizeSnapshot.panes);
+      if (snapPanes.length > 1) {
+        preMaximizeSnapshot = { panes: snapPanes, preset: savedChat.preMaximizeSnapshot.preset };
+      }
+    }
+    return { panes: surviving, activePaneId, layoutPreset, preMaximizeSnapshot };
+  }
+
+  const initialChannelId =
+    (activeThreadId && (channels.length === 0 || validIds.has(activeThreadId)) ? activeThreadId : "") ||
+    channels[0]?.id ||
+    "";
+  if (!initialChannelId) {
+    return { panes: [], activePaneId: "", layoutPreset: "1", preMaximizeSnapshot: null };
+  }
+  const p: ChatTilePane = { paneId: makePaneId(), scopeType: "channel", scopeId: initialChannelId, subId: "default" };
+  return { panes: [p], activePaneId: p.paneId, layoutPreset: "1", preMaximizeSnapshot: null };
 }
 
 export function useChatTiling(
@@ -13,23 +62,53 @@ export function useChatTiling(
   pendingTileTarget?: PendingTileTarget | null,
   onConsumePendingTile?: () => void,
 ) {
-  const initialChannelId = activeThreadId || channels[0]?.id || "";
-  const [tiledPanes, setTiledPanes] = useState<ChatTilePane[]>(() =>
-    initialChannelId
-      ? [{ paneId: makePaneId(), scopeType: "channel", scopeId: initialChannelId, subId: "default" }]
-      : [],
-  );
-  const [activePaneId, setActivePaneId] = useState<string>(() => tiledPanes[0]?.paneId ?? "");
-  const [layoutPreset, setLayoutPreset] = useState<TileLayoutPreset>("1");
+  const initialTilingRef = useRef(restoreSavedTiling(loadWorkspaceUiState().chat, channels, activeThreadId));
+  const [tiledPanes, setTiledPanes] = useState<ChatTilePane[]>(() => initialTilingRef.current.panes);
+  const [activePaneId, setActivePaneId] = useState<string>(() => initialTilingRef.current.activePaneId);
+  const [layoutPreset, setLayoutPreset] = useState<TileLayoutPreset>(() => initialTilingRef.current.layoutPreset);
   const [preMaximizeSnapshot, setPreMaximizeSnapshot] = useState<{
     panes: ChatTilePane[];
     preset: TileLayoutPreset;
-  } | null>(null);
+  } | null>(() => initialTilingRef.current.preMaximizeSnapshot);
 
   const panesRef = useRef(tiledPanes);
   panesRef.current = tiledPanes;
   const activePaneRef = useRef(activePaneId);
   activePaneRef.current = activePaneId;
+  const userMutatedRef = useRef(false);
+  const hydratingRef = useRef(false);
+  const lastPersistedRef = useRef<string>(
+    JSON.stringify({
+      tiledPanes: initialTilingRef.current.panes,
+      activePaneId: initialTilingRef.current.activePaneId,
+      layoutPreset: initialTilingRef.current.layoutPreset,
+      preMaximizeSnapshot: initialTilingRef.current.preMaximizeSnapshot,
+    }),
+  );
+
+  useEffect(() => {
+    const serialized = JSON.stringify({ tiledPanes, activePaneId, layoutPreset, preMaximizeSnapshot });
+    if (serialized === lastPersistedRef.current) return;
+    lastPersistedRef.current = serialized;
+    if (hydratingRef.current) {
+      hydratingRef.current = false;
+      return;
+    }
+    userMutatedRef.current = true;
+    saveWorkspaceUiStatePatch("chat", { tiledPanes, activePaneId, layoutPreset, preMaximizeSnapshot });
+  }, [tiledPanes, activePaneId, layoutPreset, preMaximizeSnapshot]);
+
+  useEffect(() => {
+    return subscribeWorkspaceUiState((next) => {
+      if (userMutatedRef.current || next.chat.tiledPanes.length === 0) return;
+      const restored = restoreSavedTiling(next.chat, channels, activeThreadId);
+      hydratingRef.current = true;
+      setTiledPanes(restored.panes);
+      setActivePaneId(restored.activePaneId);
+      setLayoutPreset(restored.layoutPreset);
+      setPreMaximizeSnapshot(restored.preMaximizeSnapshot);
+    });
+  }, [channels, activeThreadId]);
 
   // Keep single-pane or channel-backed panes valid when channels list loads/updates
   useEffect(() => {
@@ -211,15 +290,19 @@ export function useChatTiling(
         panesRef.current.filter((p) => p.scopeType === "channel" && p.scopeId).map((p) => p.scopeId),
       );
       const nextChannel = channels.find((c) => !openIds.has(c.id));
+      const validSlot =
+        typeof targetSlot === "number" && Number.isInteger(targetSlot) && targetSlot >= 0
+          ? targetSlot
+          : undefined;
       const nextPane: ChatTilePane = {
         paneId: makePaneId(),
         scopeType: "channel",
         scopeId: nextChannel?.id ?? "",
         subId: "default",
-        ...(targetSlot !== undefined ? { gridSlot: targetSlot } : {}),
+        ...(validSlot !== undefined ? { gridSlot: validSlot } : {}),
       };
       setTiledPanes((prev) => {
-        if (targetSlot === undefined) return [...prev, nextPane];
+        if (validSlot === undefined) return [...prev, nextPane];
         const { paneSlots } = resolveTileSlotAssignments(prev, totalSlots ?? prev.length);
         const pinned = prev.map((p) => ({
           ...p,
@@ -340,6 +423,8 @@ export function useChatTiling(
       setLayoutPreset(preMaximizeSnapshot.preset);
       setActivePaneId(paneId);
       setPreMaximizeSnapshot(null);
+      const restored = preMaximizeSnapshot.panes.find((p) => p.paneId === paneId);
+      if (restored?.scopeType === "channel" && restored.scopeId) onSelectThread(restored.scopeId);
       return;
     }
     const current = panesRef.current;
@@ -350,7 +435,8 @@ export function useChatTiling(
     setTiledPanes([target]);
     setActivePaneId(target.paneId);
     setLayoutPreset("1");
-  }, [layoutPreset, preMaximizeSnapshot]);
+    if (target.scopeType === "channel" && target.scopeId) onSelectThread(target.scopeId);
+  }, [layoutPreset, onSelectThread, preMaximizeSnapshot]);
 
   const replaceTileChat = useCallback(
     (paneId: string, scopeType: "channel" | "queue", scopeId: string, subId = "default", titleOverride?: string) => {

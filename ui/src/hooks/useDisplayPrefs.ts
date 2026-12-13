@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { soclensApi } from "../ipc/client";
 import { themesApi } from "../ipc/themesApi";
+import { hydrateWorkspaceUiStateFromBackend } from "../lib/workspaceUiState";
 import {
   applyUiZoomAndTextScale,
   clampTextScale,
@@ -108,6 +109,7 @@ export function useDisplayPrefs() {
         setUiZoom(zoom);
         setTextScale(scale);
         if (prefs?.queue_prefs) setInitialQueuePrefs(prefs.queue_prefs);
+        if (prefs?.workspace_ui_state) hydrateWorkspaceUiStateFromBackend(prefs.workspace_ui_state);
         applyTheme(effectiveTheme);
         applyUiZoomAndTextScale(zoom, scale);
       })

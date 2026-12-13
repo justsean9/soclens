@@ -33,6 +33,14 @@ import {
 import { soclensApi } from "../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { cn } from "../lib/utils";
+import {
+  getChatDraft,
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  setChatDraft,
+  updateEphemeralUiState,
+} from "../lib/workspaceUiState";
 import type {
   AiModelsCatalog,
   Channel,
@@ -130,22 +138,28 @@ export function FreeChatView({
   );
   const isNarrowViewport = viewportWidth < 900;
 
+  const savedChatRef = useRef(loadWorkspaceUiState().chat);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 900 : true,
+    savedChatRef.current.sidebarOpen ?? (typeof window !== "undefined" ? window.innerWidth >= 900 : true),
   );
-  const [sidebarWidth, setSidebarWidth] = useState<number>(264);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => savedChatRef.current.sidebarWidth);
   const [knowledgeOpen, setKnowledgeOpen] = useState<boolean>(false);
 
-  const [scope, setScope] = useState<"all" | "mine" | "shared">("all");
-  const [search, setSearch] = useState("");
-  const [lookback, setLookback] = useState("-7d");
-  const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [scope, setScope] = useState<"all" | "mine" | "shared">(() => savedChatRef.current.scope);
+  const [search, setSearch] = useState(() => getEphemeralUiState().chatSearch);
+  const [lookback, setLookback] = useState(() => savedChatRef.current.lookback);
+  const [stepsExpanded, setStepsExpanded] = useState(() => savedChatRef.current.stepsExpanded);
 
-  const [provider, setProvider] = useState(settings.llm_provider || "ollama");
-  const [model, setModel] = useState(AUTO_SENTINEL);
-  const [reasoningEffort, setReasoningEffort] = useState(AUTO_SENTINEL);
-  const [activePersona, setActivePersona] = useState<Persona | null>(null);
-  const [draft, setDraft] = useState("");
+  const [provider, setProvider] = useState(() => savedChatRef.current.provider || settings.llm_provider || "ollama");
+  const [model, setModel] = useState(() => savedChatRef.current.model || AUTO_SENTINEL);
+  const [reasoningEffort, setReasoningEffort] = useState(() => savedChatRef.current.reasoningEffort || AUTO_SENTINEL);
+  const [activePersona, setActivePersona] = useState<Persona | null>(
+    () => (savedChatRef.current.activePersonaId ? personas.find((p) => p.id === savedChatRef.current.activePersonaId) ?? null : null),
+  );
+  const activeThread = channels.find((c) => c.id === activeThreadId) ?? channels[0];
+  const activeChannelKey = activeThread ? paneKey("channel", activeThread.id, "default") : "";
+  const [draft, setDraft] = useState(() => getChatDraft(activeChannelKey));
+  const prevSettingsProviderRef = useRef(settings.llm_provider);
 
   const [modelsCatalog, setModelsCatalog] = useState<AiModelsCatalog | null>(null);
   const [probingModels, setProbingModels] = useState(false);
@@ -271,10 +285,45 @@ export function FreeChatView({
   }, []);
 
   useEffect(() => {
-    if (settings.llm_provider) {
-      setProvider(settings.llm_provider);
+    if (settings.llm_provider && settings.llm_provider !== prevSettingsProviderRef.current) {
+      prevSettingsProviderRef.current = settings.llm_provider;
+      if (!savedChatRef.current.provider) setProvider(settings.llm_provider);
     }
   }, [settings.llm_provider]);
+
+  useEffect(() => {
+    if (!activePersona && savedChatRef.current.activePersonaId && personas.length > 0) {
+      const found = personas.find((p) => p.id === savedChatRef.current.activePersonaId);
+      if (found) setActivePersona(found);
+    }
+  }, [personas, activePersona]);
+
+  useEffect(() => {
+    setDraft(getChatDraft(activeChannelKey));
+  }, [activeChannelKey]);
+
+  const chatSetupMountedRef = useRef(false);
+  useEffect(() => {
+    if (!chatSetupMountedRef.current) {
+      chatSetupMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("chat", {
+      sidebarOpen,
+      sidebarWidth,
+      scope,
+      lookback,
+      stepsExpanded,
+      provider,
+      model,
+      reasoningEffort,
+      activePersonaId: activePersona?.id ?? null,
+    });
+  }, [sidebarOpen, sidebarWidth, scope, lookback, stepsExpanded, provider, model, reasoningEffort, activePersona?.id]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ chatSearch: search });
+  }, [search]);
 
   useEffect(() => {
     let cancelled = false;
@@ -312,28 +361,6 @@ export function FreeChatView({
       cancelled = true;
     };
   }, [pendingKnowledgeCount, syncRevision, knowledgeRefreshNonce]);
-
-  const activeThread = channels.find((c) => c.id === activeThreadId) ?? channels[0];
-  const activeChannelKey = activeThread ? paneKey("channel", activeThread.id, "default") : "";
-
-  useEffect(() => {
-    if (!activeThread?.id) return;
-    let cancelled = false;
-    void soclensApi
-      .getChatToolConfig("channel", activeThread.id, "default")
-      .then((cfg) => {
-        if (!cancelled && cfg && typeof cfg.tools_enabled === "boolean") {
-          setToolConfigsByKey((prev) => ({
-            ...prev,
-            [paneKey("channel", activeThread.id, "default")]: cfg,
-          }));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeThread?.id, toolConfigRevision]);
 
   const activeToolConfig =
     toolConfigsByKey[activeChannelKey] ?? activeThread?.tool_config ?? DEFAULT_CHAT_TOOL_CONFIG;
@@ -521,6 +548,25 @@ export function FreeChatView({
       ),
     [tiling.tiledPanes],
   );
+
+  useEffect(() => {
+    if (!activeThread?.id) return;
+    let cancelled = false;
+    void soclensApi
+      .getChatToolConfig("channel", activeThread.id, "default")
+      .then((cfg) => {
+        if (!cancelled && cfg && typeof cfg.tools_enabled === "boolean") {
+          setToolConfigsByKey((prev) => ({
+            ...prev,
+            [paneKey("channel", activeThread.id, "default")]: cfg,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThread?.id, toolConfigRevision]);
 
   const composerFooterLeft = (
     <div className="flex items-center gap-1.5">
@@ -929,7 +975,10 @@ export function FreeChatView({
               }
               disabled={killSwitchEngaged}
               draft={draft}
-              onDraftChange={setDraft}
+              onDraftChange={(val) => {
+                setDraft(val);
+                setChatDraft(activeChannelKey, val);
+              }}
               activeRunId={activeThreadRun?.run_id ?? null}
               onStopRun={onStopRun}
               onSend={handleSendPrompt}

@@ -4,9 +4,16 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { soclensApi } from "../ipc/client";
+import { usePersistentScroll } from "../hooks/usePersistentScroll";
 import { isAdminSettingsSection, isKnownSettingsSection, type SettingsSectionId } from "../lib/navigation";
 import { buildInitialSettingsDraft, computeDirtySettingUpdates, isSettingDbControlled, isSettingLocked } from "../lib/settingsUtils";
 import { cn } from "../lib/utils";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../lib/workspaceUiState";
 import type { BootstrapState, ConnectorHealthCard, SettingsViewProps, StructuredSettingsPayload } from "../types";
 import {
   INTEGRATION_CATALOG_BY_ID,
@@ -51,8 +58,24 @@ export function SettingsView({
   onStatus,
 }: SettingsViewProps) {
   const [data, setData] = useState<StructuredSettingsPayload | null>(null);
-  const [selectedSection, setSelectedSection] = useState<SettingsSectionId>("profile");
-  const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null);
+  const isAdmin = Boolean(isAdminProp ?? bootstrap?.is_admin ?? data?.is_admin);
+  const savedSettingsRef = useRef(loadWorkspaceUiState().settings);
+  const [selectedSection, setSelectedSection] = useState<SettingsSectionId>(() => {
+    if (initialIntegrationId) return isAdmin ? "integrations" : "connected_services";
+    if (isKnownSettingsSection(initialSection)) {
+      return isAdminSettingsSection(initialSection) && !isAdmin ? "profile" : initialSection;
+    }
+    const sec = savedSettingsRef.current.selectedSection;
+    return isAdminSettingsSection(sec) && !isAdmin ? "profile" : sec;
+  });
+  const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(() => {
+    if (initialIntegrationId) return isAdmin ? initialIntegrationId : null;
+    if (isKnownSettingsSection(initialSection)) return null;
+    const sec = savedSettingsRef.current.selectedSection;
+    return !isAdmin && (isAdminSettingsSection(sec) || sec === "integrations")
+      ? null
+      : savedSettingsRef.current.selectedIntegrationId;
+  });
   const [pendingNav, setPendingNav] = useState<{
     section: SettingsSectionId;
     integrationId: string | null;
@@ -61,9 +84,9 @@ export function SettingsView({
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [initialValues, setInitialValues] = useState<Record<string, string>>({});
   const [clearKeys, setClearKeys] = useState<string[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(() => getEphemeralUiState().settingsSearch);
   const [showSecrets, setShowSecrets] = useState(false);
-  const [showTechnicalKeys, setShowTechnicalKeys] = useState(false);
+  const [showTechnicalKeys, setShowTechnicalKeys] = useState(() => savedSettingsRef.current.showTechnicalKeys);
   const [pamOpen, setPamOpen] = useState(false);
   const [healthCards, setHealthCards] = useState<ConnectorHealthCard[]>([]);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -75,8 +98,7 @@ export function SettingsView({
 
   const [sectionDirty, setSectionDirty] = useState(false);
   const sectionActionsRef = useRef<SectionSaveActions | null>(null);
-
-  const isAdmin = Boolean(isAdminProp ?? bootstrap?.is_admin ?? data?.is_admin);
+  const scrollBind = usePersistentScroll("settings-content");
   const reportStatus = (msg: string) => onStatus?.(msg);
 
   const flashSaved = useCallback((msg: string) => {
@@ -117,6 +139,23 @@ export function SettingsView({
       setSelectedIntegrationId(null);
     }
   }, [isAdmin, selectedSection]);
+
+  const settingsMountedRef = useRef(false);
+  useEffect(() => {
+    if (!settingsMountedRef.current) {
+      settingsMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("settings", {
+      selectedSection,
+      selectedIntegrationId,
+      showTechnicalKeys,
+    });
+  }, [selectedSection, selectedIntegrationId, showTechnicalKeys]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ settingsSearch: searchQuery });
+  }, [searchQuery]);
 
   const loadHealth = async () => {
     setHealthLoading(true);
@@ -510,7 +549,7 @@ export function SettingsView({
           )}
         </header>
 
-        <div className="sl-scroll-thin flex-1 overflow-y-auto px-6 py-5">
+        <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin flex-1 overflow-y-auto px-6 py-5">
           <div className={cn("mx-auto w-full space-y-4", isWide ? "max-w-5xl" : "max-w-3xl")}>
             <SettingsSectionRouter
               data={data}

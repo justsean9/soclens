@@ -165,6 +165,7 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::settings_store::switch_or_create_profile,
             $crate::commands::settings_store::import_settings_from_path,
             $crate::commands::settings_store::save_ui_prefs,
+            $crate::commands::settings_store::save_workspace_ui_state,
             $crate::commands::settings_store::get_ui_prefs,
             $crate::commands::settings_store::save_queue_ui_prefs,
             $crate::commands::grafana::list_grafana_instances,

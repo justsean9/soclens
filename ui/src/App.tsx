@@ -8,6 +8,7 @@ import { useAvailableTools } from "./hooks/useAvailableTools";
 import { useDisplayPrefs } from "./hooks/useDisplayPrefs";
 import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
+import { getInitialShellUiState, resolveInitialView, useE2eCaptureDataset, useShellUiSync } from "./hooks/useShellUiSync";
 import { ipcListen, soclensApi } from "./ipc/client";
 import {
   resolveNavigationForRole,
@@ -41,15 +42,6 @@ import { QueueCloseoutView } from "./views/QueueCloseoutView";
 import { SettingsView } from "./views/SettingsView";
 import { ToolsView } from "./views/ToolsView";
 
-const INITIAL_VIEW_IDS: readonly ViewId[] = [
-  "free-chat",
-  "queue-chat",
-  "settings",
-  "logs",
-  "knowledge",
-  "tools",
-];
-
 function isErrorBannerMessage(msg: string): boolean {
   return /^(failed|error|could not|invalid|cannot)\b/i.test(msg.trim()) || /\b(failed|error):/i.test(msg);
 }
@@ -61,18 +53,11 @@ export function App() {
     bootstrap?.enabled_integrations,
     bootstrap?.policy?.disabled_tools,
   );
-  const [activeView, setActiveView] = useState<ViewId>(() => {
-    if (typeof window !== "undefined") {
-      const v = new URLSearchParams(window.location.search).get("view");
-      if (v && (INITIAL_VIEW_IDS as readonly string[]).includes(v)) {
-        return v as ViewId;
-      }
-    }
-    return "free-chat";
-  });
+  const initialViewInfo = useRef(resolveInitialView());
+  const [activeView, setActiveView] = useState<ViewId>(() => initialViewInfo.current.activeView);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
-  const [toolsTab, setToolsTab] = useState<ToolsTabId>("sigma");
+  const [toolsTab, setToolsTab] = useState<ToolsTabId | undefined>(undefined);
   const [osintIndicator, setOsintIndicator] = useState<string | undefined>(undefined);
   const [navRevision, setNavRevision] = useState(0);
   const {
@@ -92,21 +77,7 @@ export function App() {
     handleResetDisplayScale,
   } = useDisplayPrefs();
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const e2eParam = params.get("e2e");
-    const isE2e =
-      e2eParam === "1" ||
-      e2eParam === "true" ||
-      Boolean((window as unknown as { __SOCLENS_E2E_CAPTURE__?: boolean }).__SOCLENS_E2E_CAPTURE__);
-    if (isE2e) {
-      document.documentElement.dataset.e2eCapture = "true";
-    }
-    return () => {
-      if (isE2e) delete document.documentElement.dataset.e2eCapture;
-    };
-  }, []);
+  useE2eCaptureDataset();
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [analystDialogOpen, setAnalystDialogOpen] = useState(false);
@@ -120,7 +91,7 @@ export function App() {
   const [activeRuns, setActiveRuns] = useState<ActiveRunInfo[]>([]);
   const [logsRunFilter, setLogsRunFilter] = useState<string | undefined>(undefined);
 
-  const [activeChannelId, setActiveChannelId] = useState("");
+  const [activeChannelId, setActiveChannelId] = useState(() => getInitialShellUiState().activeChannelId);
   const [freeMessages, setFreeMessages] = useState<ChatMessage[]>([]);
   const [freeLiveStates, setFreeLiveStates] = useState<LiveChatState[]>([]);
   const [syncRevision, setSyncRevision] = useState(0);
@@ -130,7 +101,12 @@ export function App() {
 
   const [selectedAlert, setSelectedAlert] = useState<AlertQueueItem | null>(null);
   const [alertThreads, setAlertThreads] = useState<AlertTriageThread[]>([]);
-  const [activeQueueThreadId, setActiveQueueThreadId] = useState("default");
+  const [activeQueueThreadId, setActiveQueueThreadId] = useState(
+    () => getInitialShellUiState().activeQueueThreadId || "default",
+  );
+  const userNavigatedRef = useRef(false);
+  const bootstrapAppliedRef = useRef(false);
+  const restoredAlertIdRef = useRef<string | null>(getInitialShellUiState().selectedAlertId);
   const [focusedQueueContext, setFocusedQueueContext] = useState<FocusedQueueContext | null>(null);
   const [queueMessages, setQueueMessages] = useState<ChatMessage[]>([]);
   const [queueLiveStates, setQueueLiveStates] = useState<LiveChatState[]>([]);
@@ -172,11 +148,27 @@ export function App() {
   }, []);
 
   const applyBootstrap = useCallback((state: BootstrapState) => {
+    const shouldRestore = !bootstrapAppliedRef.current;
+    bootstrapAppliedRef.current = true;
     setBootstrap(state);
     if (Array.isArray(state.active_runs)) setActiveRuns(state.active_runs);
     setActiveChannelId((prev) => (prev && state.channels.some((c) => c.id === prev) ? prev : state.channels[0]?.id ?? ""));
-    setSelectedAlert((prev) => (prev ? state.queue_items.find((q) => q.id === prev.id) ?? null : null));
+    setSelectedAlert((prev) => {
+      const targetId = prev?.id ?? (shouldRestore ? restoredAlertIdRef.current : null);
+      if (targetId && !prev && shouldRestore) {
+        pendingQueueThreadIdRef.current = activeQueueThreadRef.current || null;
+      }
+      return targetId ? state.queue_items.find((q) => q.id === targetId) ?? null : null;
+    });
   }, []);
+
+  useShellUiSync({
+    activeView, activeChannelId, activeQueueThreadId,
+    selectedAlertId: selectedAlert?.id ?? null,
+    hasViewQueryParam: initialViewInfo.current.hasQueryParam,
+    userNavigatedRef, bootstrapAppliedRef, queueItems: bootstrap?.queue_items,
+    setActiveView, setActiveChannelId, setActiveQueueThreadId, setSelectedAlert,
+  });
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -418,16 +410,27 @@ export function App() {
   }, [loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshFreeChat, refreshQueueChat]);
 
   const handleNavigate = useCallback((target: NavigationTarget) => {
+    userNavigatedRef.current = true;
     const resolved = resolveNavigationForRole(target, isAdminRef.current);
     if (resolved.view === "settings") {
-      setSettingsSection(resolved.settingsSection);
-      setSettingsIntegrationId(resolved.integrationId ?? null);
+      if (resolved.settingsSection !== undefined || resolved.integrationId !== undefined) {
+        setSettingsSection(resolved.settingsSection);
+        setSettingsIntegrationId(resolved.integrationId ?? null);
+        setNavRevision((v) => v + 1);
+      } else {
+        setSettingsSection(undefined);
+        setSettingsIntegrationId(null);
+      }
     }
-    if (resolved.view === "tools" && resolved.toolsTab) {
-      setToolsTab(resolved.toolsTab);
-      if (resolved.osintIndicator !== undefined) setOsintIndicator(resolved.osintIndicator);
+    if (resolved.view === "tools") {
+      if (resolved.toolsTab !== undefined || resolved.osintIndicator !== undefined) {
+        setToolsTab(resolved.toolsTab);
+        if (resolved.osintIndicator !== undefined) setOsintIndicator(resolved.osintIndicator);
+        setNavRevision((v) => v + 1);
+      } else {
+        setToolsTab(undefined);
+      }
     }
-    setNavRevision((v) => v + 1);
     setActiveView(resolved.view);
     setVerticalNavOpen(false);
   }, []);

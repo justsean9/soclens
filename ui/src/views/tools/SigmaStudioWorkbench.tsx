@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Code2, Copy, Play, Sparkles, XCircle } from "lucide-react";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../../lib/workspaceUiState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -34,24 +40,56 @@ export interface SigmaStudioWorkbenchProps {
 }
 
 export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
+  const savedToolsRef = useRef(loadWorkspaceUiState().tools);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
-    SIGMA_STARTER_TEMPLATES[0].id,
+    () =>
+      SIGMA_STARTER_TEMPLATES.some((t) => t.id === savedToolsRef.current.sigmaTemplateId)
+        ? savedToolsRef.current.sigmaTemplateId
+        : SIGMA_STARTER_TEMPLATES[0].id,
   );
-  const [yaml, setYaml] = useState<string>(SIGMA_STARTER_TEMPLATES[0].yaml);
-  const [pipeline, setPipeline] = useState<string>("__default__");
-  const [activeDialect, setActiveDialect] = useState<SigmaDialect>("spl");
+  const [yaml, setYaml] = useState<string>(() => {
+    const ephYaml = getEphemeralUiState().sigmaYaml;
+    if (ephYaml !== null) return ephYaml;
+    const tpl = SIGMA_STARTER_TEMPLATES.find((t) => t.id === savedToolsRef.current.sigmaTemplateId);
+    return tpl?.yaml ?? SIGMA_STARTER_TEMPLATES[0].yaml;
+  });
+  const [pipeline, setPipeline] = useState<string>(() => savedToolsRef.current.sigmaPipeline);
+  const [activeDialect, setActiveDialect] = useState<SigmaDialect>(
+    () => (savedToolsRef.current.sigmaDialect as SigmaDialect) || "spl",
+  );
 
   const [transpileBusy, setTranspileBusy] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
-  const [transpileResponse, setTranspileResponse] = useState<SigmaTranspileResponse | null>(null);
+  const [transpileResponse, setTranspileResponse] = useState<SigmaTranspileResponse | null>(
+    () => getEphemeralUiState().sigmaTranspileResponse,
+  );
   const [copiedDialect, setCopiedDialect] = useState<SigmaDialect | null>(null);
 
   const [targets, setTargets] = useState<SigmaValidationTargetStatus[]>([]);
   const [targetsLoading, setTargetsLoading] = useState(false);
   const [targetsError, setTargetsError] = useState<string | null>(null);
 
-  const [earliest, setEarliest] = useState<string>("-24h");
-  const [latest, setLatest] = useState<string>("now");
+  const [earliest, setEarliest] = useState<string>(() => savedToolsRef.current.sigmaEarliest);
+  const [latest, setLatest] = useState<string>(() => savedToolsRef.current.sigmaLatest);
+  const sigmaMountedRef = useRef(false);
+
+  useEffect(() => {
+    if (!sigmaMountedRef.current) {
+      sigmaMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("tools", {
+      sigmaTemplateId: selectedTemplateId,
+      sigmaPipeline: pipeline,
+      sigmaDialect: activeDialect,
+      sigmaEarliest: earliest,
+      sigmaLatest: latest,
+    });
+  }, [selectedTemplateId, pipeline, activeDialect, earliest, latest]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ sigmaYaml: yaml, sigmaTranspileResponse: transpileResponse });
+  }, [yaml, transpileResponse]);
   const [validatingTarget, setValidatingTarget] = useState<SigmaValidationTargetKind | null>(null);
   const [validationResults, setValidationResults] = useState<
     Partial<Record<SigmaValidationTargetKind, SigmaValidateLiveResponse>>

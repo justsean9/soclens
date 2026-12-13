@@ -485,6 +485,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ("save_custom_theme", CommandPolicy::AnalystVerified),
         ("save_queue_ui_prefs", CommandPolicy::AnalystVerified),
         ("save_ui_prefs", CommandPolicy::AnalystVerified),
+        ("save_workspace_ui_state", CommandPolicy::AnalystVerified),
         ("scan_sigma_folder", CommandPolicy::AnalystVerified),
         ("search_grafana_dashboards", CommandPolicy::AnalystVerified),
         ("search_salesforce_cases", CommandPolicy::AnalystVerified),

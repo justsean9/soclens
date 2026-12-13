@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { usePersistentScroll } from "../../hooks/usePersistentScroll";
 import { GitMerge, GripVertical, Loader2, Sparkles, UserCheck, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -136,6 +137,7 @@ export function QueueTable({
   onOpenView,
 }: QueueTableProps) {
   const [dragCol, setDragCol] = useState<QueueColKey | null>(null);
+  const scrollBind = usePersistentScroll("queue-table");
   const [dragOverCol, setDragOverCol] = useState<QueueColKey | null>(null);
 
   const allVisibleChecked = items.length > 0 && items.every((item) => checkedIds.has(item.id));
@@ -331,7 +333,7 @@ export function QueueTable({
   }
 
   return (
-    <div data-testid="queue-table" className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
+    <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} data-testid="queue-table" className="sl-scroll-thin relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5">
       <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
         <Table className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
         <TableHeader>

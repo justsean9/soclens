@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Building2,
   Database,
@@ -18,6 +18,12 @@ import { Input } from "../components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { cn } from "../lib/utils";
 import { soclensApi } from "../ipc/client";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../lib/workspaceUiState";
 import type {
   DiscoveredTenant,
   EntityMappingSuggestion,
@@ -54,7 +60,8 @@ export function KnowledgeView({
   onPivotToOsint,
   onUseInThreatHunt,
 }: KnowledgeViewProps) {
-  const [activeTab, setActiveTab] = useState<KbTab>("library");
+  const savedKbRef = useRef(loadWorkspaceUiState().knowledge);
+  const [activeTab, setActiveTab] = useState<KbTab>(() => savedKbRef.current.activeTab);
   const [entries, setEntries] = useState<SocLearningEntry[]>([]);
   const [staticEntries, setStaticEntries] = useState<StaticContextEntry[]>([]);
   const [suggestions, setSuggestions] = useState<EntityMappingSuggestion[]>([]);
@@ -68,13 +75,34 @@ export function KnowledgeView({
   const [consolidationBanner, setConsolidationBanner] =
     useState<KnowledgeConsolidationReport | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [statusChip, setStatusChip] = useState<"all" | "pending" | "approved" | "rejected">("all");
-  const [tenantFilter, setTenantFilter] = useState("__all__");
-  const [categoryFilter, setCategoryFilter] = useState("__all__");
-  const [sourceFilter, setSourceFilter] = useState("__all__");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedId, setSelectedId] = useState("");
-  const [selectedEntityId, setSelectedEntityId] = useState("");
+  const [statusChip, setStatusChip] = useState<"all" | "pending" | "approved" | "rejected">(() => savedKbRef.current.statusChip);
+  const [tenantFilter, setTenantFilter] = useState(() => savedKbRef.current.tenantFilter);
+  const [categoryFilter, setCategoryFilter] = useState(() => savedKbRef.current.categoryFilter);
+  const [sourceFilter, setSourceFilter] = useState(() => savedKbRef.current.sourceFilter);
+  const [searchQuery, setSearchQuery] = useState(() => getEphemeralUiState().knowledgeSearch);
+  const [selectedId, setSelectedId] = useState(() => savedKbRef.current.selectedId);
+  const [selectedEntityId, setSelectedEntityId] = useState(() => savedKbRef.current.selectedEntityId);
+  const kbMountedRef = useRef(false);
+
+  useEffect(() => {
+    if (!kbMountedRef.current) {
+      kbMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("knowledge", {
+      activeTab,
+      statusChip,
+      tenantFilter,
+      categoryFilter,
+      sourceFilter,
+      selectedId,
+      selectedEntityId,
+    });
+  }, [activeTab, statusChip, tenantFilter, categoryFilter, sourceFilter, selectedId, selectedEntityId]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ knowledgeSearch: searchQuery });
+  }, [searchQuery]);
   const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
   const [teachOpen, setTeachOpen] = useState(false);
   const [teachPrefill, setTeachPrefill] = useState<{

@@ -201,6 +201,68 @@ pub async fn save_queue_ui_prefs(
     save_queue_ui_prefs_inner(&state, prefs).await
 }
 
+/// Merge and persist non-sensitive workspace UI layout & navigation state under `ui_prefs.workspace_ui_state`.
+pub async fn save_workspace_ui_state_inner(
+    state: &AppState,
+    ui_state: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let incoming = ui_state
+        .as_object()
+        .ok_or_else(|| "Validation error: workspace_ui_state must be a JSON object.".to_string())?;
+    let serialized_incoming = serde_json::to_string(&ui_state).map_err(|e| e.to_string())?;
+    if serialized_incoming.len() > MAX_UI_PREFS_BYTES {
+        return Err("Validation error: workspace_ui_state payload exceeds 64 KiB limit.".into());
+    }
+    let existing = get_ui_prefs_inner(state).await?;
+    let mut root = existing.as_object().cloned().unwrap_or_default();
+    let mut merged_ws = root
+        .get("workspace_ui_state")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    for (section_key, section_val) in incoming {
+        match (
+            merged_ws
+                .get_mut(section_key)
+                .and_then(|v| v.as_object_mut()),
+            section_val.as_object(),
+        ) {
+            (Some(existing_section), Some(incoming_section)) => {
+                for (k, v) in incoming_section {
+                    existing_section.insert(k.clone(), v.clone());
+                }
+            }
+            _ => {
+                merged_ws.insert(section_key.clone(), section_val.clone());
+            }
+        }
+    }
+
+    root.insert(
+        "workspace_ui_state".into(),
+        serde_json::Value::Object(merged_ws),
+    );
+    let updated = serde_json::Value::Object(root);
+    let merged_serialized = updated.to_string();
+    if merged_serialized.len() > MAX_UI_PREFS_BYTES {
+        return Err("Validation error: merged ui_prefs exceeds 64 KiB limit.".into());
+    }
+    let key = ui_prefs_kv_key(state);
+    audit_repo::set_kv_setting(&state.storage.pool, &key, &merged_serialized)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn save_workspace_ui_state(
+    state: State<'_, AppState>,
+    ui_state: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    save_workspace_ui_state_inner(&state, ui_state).await
+}
+
 pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, String> {
     let key = ui_prefs_kv_key(state);
     let mut raw = audit_repo::get_kv_setting(&state.storage.pool, &key)

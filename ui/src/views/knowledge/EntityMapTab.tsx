@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../../lib/workspaceUiState";
 import {
   Copy,
   ExternalLink,
@@ -87,9 +93,23 @@ export function EntityMapTab({
   onUseInThreatHunt,
   onStatus,
 }: EntityMapTabProps) {
-  const [kindFilter, setKindFilter] = useState("all");
-  const [search, setSearch] = useState("");
-  const [zoom, setZoom] = useState(1);
+  const savedKbRef = useRef(loadWorkspaceUiState().knowledge);
+  const [kindFilter, setKindFilter] = useState(() => savedKbRef.current.entityKindFilter);
+  const [search, setSearch] = useState(() => getEphemeralUiState().entitySearch);
+  const [zoom, setZoom] = useState(() => savedKbRef.current.entityZoom);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("knowledge", { entityKindFilter: kindFilter, entityZoom: zoom });
+  }, [kindFilter, zoom]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ entitySearch: search });
+  }, [search]);
   const [neighborhood, setNeighborhood] = useState<EntityNeighborhood | null>(null);
   const [loadingHood, setLoadingHood] = useState(false);
 

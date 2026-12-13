@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileCode2, Grid3X3, Radar, Ticket } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { usePersistentScroll } from "../hooks/usePersistentScroll";
 import type { ToolsTabId } from "../lib/navigation";
+import { loadWorkspaceUiState, saveWorkspaceUiStatePatch } from "../lib/workspaceUiState";
 import type { AlertQueueItem } from "../types";
 import { CasesTicketsPanel } from "./tools/CasesTicketsPanel";
 import { MitreAttackHeatmapPanel } from "./tools/MitreAttackHeatmapPanel";
@@ -19,7 +21,7 @@ export interface ToolsViewProps {
 }
 
 export function ToolsView({
-  initialTab = "sigma",
+  initialTab,
   initialIndicator,
   navigationRevision = 0,
   queueItems = [],
@@ -27,14 +29,24 @@ export function ToolsView({
   onPivotToHunt,
   onStatus,
 }: ToolsViewProps) {
-  const [tab, setTab] = useState<ToolsTabId>(initialTab);
+  const [tab, setTab] = useState<ToolsTabId>(() => initialTab ?? loadWorkspaceUiState().tools.activeTab);
+  const mountedRef = useRef(false);
+  const scrollBind = usePersistentScroll("tools-view");
 
   useEffect(() => {
-    setTab(initialTab);
+    if (initialTab !== undefined) setTab(initialTab);
   }, [initialTab, navigationRevision]);
 
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("tools", { activeTab: tab });
+  }, [tab]);
+
   return (
-    <div className="h-full overflow-y-auto bg-background p-4" data-testid="tools-view">
+    <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="h-full overflow-y-auto bg-background p-4" data-testid="tools-view">
       <div className="mx-auto max-w-[1600px]">
         <Tabs value={tab} onValueChange={(v) => setTab(v as ToolsTabId)}>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/50 pb-3">

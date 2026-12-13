@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../../lib/workspaceUiState";
 import { Cloud, Plus, RefreshCw, Search, Ticket } from "lucide-react";
 import { SalesforceCaseDialog } from "../../components/dispatch/SalesforceCaseDialog";
 import { Badge } from "../../components/ui/badge";
@@ -28,26 +34,46 @@ export interface CasesTicketsPanelProps {
 }
 
 export function CasesTicketsPanel({ onStatus }: CasesTicketsPanelProps) {
-  const [provider, setProvider] = useState<"servicenow" | "salesforce">("servicenow");
-  const [searchQuery, setSearchQuery] = useState("");
+  const savedToolsRef = useRef(loadWorkspaceUiState().tools);
+  const [provider, setProvider] = useState<"servicenow" | "salesforce">(() => savedToolsRef.current.casesProvider);
+  const [searchQuery, setSearchQuery] = useState(() => getEphemeralUiState().casesSearch);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [hydrating, setHydrating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // ServiceNow state
-  const [snowTable, setSnowTable] = useState("sn_customerservice_case");
+  const [snowTable, setSnowTable] = useState(() => savedToolsRef.current.snowTable);
   const [snowRecords, setSnowRecords] = useState<ServiceNowIncidentRecord[]>([]);
-  const [selectedSnowId, setSelectedSnowId] = useState<string | null>(null);
+  const [selectedSnowId, setSelectedSnowId] = useState<string | null>(() => savedToolsRef.current.selectedSnowId);
   const [snowDetail, setSnowDetail] = useState<ServiceNowRecordDetailResult | null>(null);
 
   // Salesforce state
   const [sfInstances, setSfInstances] = useState<SalesforceInstanceSummary[]>([]);
-  const [sfInstanceId, setSfInstanceId] = useState<string>("");
+  const [sfInstanceId, setSfInstanceId] = useState<string>(() => savedToolsRef.current.sfInstanceId);
   const [sfCases, setSfCases] = useState<SalesforceCase[]>([]);
-  const [selectedSfId, setSelectedSfId] = useState<string | null>(null);
+  const [selectedSfId, setSelectedSfId] = useState<string | null>(() => savedToolsRef.current.selectedSfId);
   const [sfDetail, setSfDetail] = useState<SalesforceCaseDetail | null>(null);
   const [sfCreateOpen, setSfCreateOpen] = useState(false);
+  const casesMountedRef = useRef(false);
+
+  useEffect(() => {
+    if (!casesMountedRef.current) {
+      casesMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("tools", {
+      casesProvider: provider,
+      snowTable,
+      sfInstanceId,
+      selectedSnowId,
+      selectedSfId,
+    });
+  }, [provider, snowTable, sfInstanceId, selectedSnowId, selectedSfId]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ casesSearch: searchQuery });
+  }, [searchQuery]);
 
   const loadList = useCallback(async () => {
     setLoadingList(true);

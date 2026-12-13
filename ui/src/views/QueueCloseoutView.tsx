@@ -10,6 +10,12 @@ import {
 import { formatSyncReportSummary } from "../lib/settingsUtils";
 import { DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../lib/queueSla";
 import { cn } from "../lib/utils";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../lib/workspaceUiState";
 import type {
   AlertQueueItem, AlertTriageThread, ChatMessage, ChatSendOptions, CustomCloseButton,
   LiveChatState, ProviderDescriptor, QueueCloseoutViewProps, QueueColKey, QueueCopilotMode,
@@ -100,24 +106,25 @@ export function QueueCloseoutView(
     [prefs.customCloseButtons],
   );
 
-  const [activePresetId, setActivePresetId] = useState("");
-  const [disabledSources, setDisabledSources] = useState<Set<string>>(() => new Set());
-  const [timeframe, setTimeframe] = useState("any");
-  const [customFrom, setCustomFrom] = useState("");
-  const [customTo, setCustomTo] = useState("");
-  const [search, setSearch] = useState("");
-  const [tenantFilter, setTenantFilter] = useState("__all__");
-  const [severity, setSeverity] = useState("ALL");
-  const [lifecycle, setLifecycle] = useState("ALL");
-  const [verdictFilter, setVerdictFilter] = useState("__all__");
-  const [sortKey, setSortKey] = useState<QueueSortKey>("time");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const savedQueueRef = useRef(loadWorkspaceUiState().queue);
+  const [activePresetId, setActivePresetId] = useState(() => savedQueueRef.current.activePresetId);
+  const [disabledSources, setDisabledSources] = useState<Set<string>>(() => new Set(savedQueueRef.current.disabledSources));
+  const [timeframe, setTimeframe] = useState(() => savedQueueRef.current.timeframe);
+  const [customFrom, setCustomFrom] = useState(() => savedQueueRef.current.customFrom);
+  const [customTo, setCustomTo] = useState(() => savedQueueRef.current.customTo);
+  const [search, setSearch] = useState(() => getEphemeralUiState().queueSearch);
+  const [tenantFilter, setTenantFilter] = useState(() => savedQueueRef.current.tenantFilter);
+  const [severity, setSeverity] = useState(() => savedQueueRef.current.severity);
+  const [lifecycle, setLifecycle] = useState(() => savedQueueRef.current.lifecycle);
+  const [verdictFilter, setVerdictFilter] = useState(() => savedQueueRef.current.verdictFilter);
+  const [sortKey, setSortKey] = useState<QueueSortKey>(() => savedQueueRef.current.sortKey);
+  const [sortDir, setSortDir] = useState<"asc" | "desc">(() => savedQueueRef.current.sortDir);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set(getEphemeralUiState().queueCheckedIds));
 
-  const [dockTab, setDockTab] = useState<InspectorTab>("details");
+  const [dockTab, setDockTab] = useState<InspectorTab>(() => savedQueueRef.current.dockTab);
   const [closeoutDialogOpen, setCloseoutDialogOpen] = useState(false);
   const [closeoutDialogMode, setCloseoutDialogMode] = useState<CloseoutDialogMode>("closeout");
-  const [inspectorExpanded, setInspectorExpanded] = useState(false);
+  const [inspectorExpanded, setInspectorExpanded] = useState(() => savedQueueRef.current.inspectorExpanded);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ text: string; isError: boolean } | null>(null);
@@ -127,7 +134,13 @@ export function QueueCloseoutView(
   const workbenchRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const userToggledCopilotRef = useRef(false);
+  const userToggledCopilotRef = useRef(savedQueueRef.current.copilotUserToggled);
+  const markCopilotToggled = useCallback(() => {
+    if (!userToggledCopilotRef.current) {
+      userToggledCopilotRef.current = true;
+      saveWorkspaceUiStatePatch("queue", { copilotUserToggled: true });
+    }
+  }, []);
   const lastAutoFetchedNotesIdRef = useRef<string | null>(null);
   const localInFlightTriageRef = useRef<Set<string>>(new Set());
   const selectedAlertIdRef = useRef<string | null>(selectedAlert?.id ?? null);
@@ -147,9 +160,11 @@ export function QueueCloseoutView(
   const [notesLoading, setNotesLoading] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
   const [similarAlerts, setSimilarAlerts] = useState<AlertQueueItem[]>([]);
-  const [pinnedAlert, setPinnedAlert] = useState<AlertQueueItem | null>(null);
+  const [pinnedAlert, setPinnedAlert] = useState<AlertQueueItem | null>(() =>
+    savedQueueRef.current.pinnedAlertId ? items.find((i) => i.id === savedQueueRef.current.pinnedAlertId) ?? null : null,
+  );
   const [pinnedThreads, setPinnedThreads] = useState<AlertTriageThread[]>([]);
-  const [pinnedThreadId, setPinnedThreadId] = useState("default");
+  const [pinnedThreadId, setPinnedThreadId] = useState(() => savedQueueRef.current.pinnedThreadId || "default");
   const [pinnedMessages, setPinnedMessages] = useState<ChatMessage[]>([]);
   const [pinnedLiveStates, setPinnedLiveStates] = useState<LiveChatState[]>([]);
   const [shiftHandoffOpen, setShiftHandoffOpen] = useState(false);
@@ -172,6 +187,39 @@ export function QueueCloseoutView(
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const queueStateMountedRef = useRef(false);
+  useEffect(() => {
+    if (!queueStateMountedRef.current) {
+      queueStateMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("queue", {
+      activePresetId,
+      disabledSources: Array.from(disabledSources),
+      timeframe,
+      customFrom,
+      customTo,
+      tenantFilter,
+      severity,
+      lifecycle,
+      verdictFilter,
+      sortKey,
+      sortDir,
+      dockTab,
+      inspectorExpanded,
+      pinnedAlertId: pinnedAlert?.id ?? null,
+      pinnedThreadId,
+    });
+  }, [
+    activePresetId, disabledSources, timeframe, customFrom, customTo,
+    tenantFilter, severity, lifecycle, verdictFilter, sortKey, sortDir,
+    dockTab, inspectorExpanded, pinnedAlert?.id, pinnedThreadId,
+  ]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ queueSearch: search, queueCheckedIds: Array.from(checkedIds) });
+  }, [search, checkedIds]);
 
   const isUltrawide = containerWidth >= 1960;
   const effectiveCopilotMode: QueueCopilotMode = userToggledCopilotRef.current ? prefs.copilotMode : isUltrawide ? "docked" : "floating";
@@ -529,13 +577,13 @@ export function QueueCloseoutView(
   const handleDockTabChange = useCallback((nextTab: InspectorTab) => {
     setDockTab(nextTab);
     if (nextTab === "chat" && effectiveCopilotOpen) {
-      userToggledCopilotRef.current = true;
+      markCopilotToggled();
       updatePrefs({ copilotOpen: false, copilotMinimized: false });
     }
-  }, [effectiveCopilotOpen, updatePrefs]);
+  }, [effectiveCopilotOpen, markCopilotToggled, updatePrefs]);
 
   const handleToggleCopilot = useCallback(() => {
-    userToggledCopilotRef.current = true;
+    markCopilotToggled();
     if (dockTab === "chat") {
       setDockTab("details");
       if (!selectedAlert && filtered[0]) onSelectAlert(filtered[0]);
@@ -545,15 +593,15 @@ export function QueueCloseoutView(
     const nextOpen = !effectiveCopilotOpen;
     if (nextOpen && !selectedAlert && filtered[0]) onSelectAlert(filtered[0]);
     updatePrefs({ copilotOpen: nextOpen, copilotMinimized: false, copilotMode: effectiveCopilotMode });
-  }, [dockTab, effectiveCopilotOpen, effectiveCopilotMode, selectedAlert, filtered, onSelectAlert, updatePrefs]);
+  }, [dockTab, effectiveCopilotOpen, effectiveCopilotMode, selectedAlert, filtered, onSelectAlert, markCopilotToggled, updatePrefs]);
 
   const handleSwitchCopilotMode = useCallback((mode: QueueCopilotMode) => {
-    userToggledCopilotRef.current = true;
+    markCopilotToggled();
     updatePrefs({ copilotMode: mode, copilotOpen: true, copilotMinimized: false });
-  }, [updatePrefs]);
+  }, [markCopilotToggled, updatePrefs]);
 
   const handleEscalateOpenCopilot = useCallback(() => {
-    userToggledCopilotRef.current = true;
+    markCopilotToggled();
     if (dockTab === "chat") setDockTab("details");
     updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false });
     setTimeout(() => {
@@ -622,7 +670,7 @@ export function QueueCloseoutView(
         if (inEdit) { target?.blur(); return; }
         if (closeoutDialogOpen) { setCloseoutDialogOpen(false); return; }
         if (closeModalOpen) { setCloseModalOpen(false); return; }
-        if (effectiveCopilotOpen && effectiveCopilotMode === "floating") { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: false }); return; }
+        if (effectiveCopilotOpen && effectiveCopilotMode === "floating") { markCopilotToggled(); updatePrefs({ copilotOpen: false }); return; }
         if (inspectorExpanded) { setInspectorExpanded(false); return; }
         if (selectedAlert) { e.preventDefault(); onCloseDrawer(); return; }
       }
@@ -742,7 +790,7 @@ export function QueueCloseoutView(
     }
     const anchor = selectedAlert && targets.some((t) => t.id === selectedAlert.id) ? selectedAlert : targets[0];
     if (!selectedAlert) onSelectAlert(anchor);
-    userToggledCopilotRef.current = true;
+    markCopilotToggled();
     updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false });
     const list = targets.map((a) => `${a.external_id} [${a.source}] (${a.severity}): ${a.title}`).join("; ");
     void sendToAlertChat(anchor, activeThreadId, `Correlate and compare these ${targets.length} selected queue alerts for shared IOCs, root cause, and batch closeout recommendations: ${list}`);
@@ -752,7 +800,7 @@ export function QueueCloseoutView(
     alert: selectedAlert, selectedAlert, provider: selectedProvider, uiZoom,
     minimized: prefs.copilotMinimized, expanded: prefs.copilotExpanded, pinned: prefs.copilotPinned,
     floatingRect: prefs.floatingRect, dockedWidth: prefs.copilotDockWidth, selectedAlertCount: checkedAlerts.length,
-    onOpen: () => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: true, copilotMinimized: false }); },
+    onOpen: () => { markCopilotToggled(); updatePrefs({ copilotOpen: true, copilotMinimized: false }); },
     onToggleMinimized: () => updatePrefs({ copilotMinimized: !prefs.copilotMinimized }),
     onToggleExpanded: () => updatePrefs({ copilotExpanded: !prefs.copilotExpanded }),
     onTogglePinned: () => updatePrefs({ copilotPinned: !prefs.copilotPinned }),
@@ -898,14 +946,14 @@ export function QueueCloseoutView(
               onTeachFromAlert={onTeachFromAlert} onOpenView={onOpenView} onPivotToOsint={onPivotToOsint} onSelectSimilarAlert={onSelectAlert}
               onAskCopilot={(prompt) => {
                 if (dockTab !== "chat") {
-                  userToggledCopilotRef.current = true;
+                  markCopilotToggled();
                   updatePrefs({ copilotOpen: true, copilotMinimized: false, copilotPinned: false });
                 }
                 void sendToAlertChat(selectedAlert, activeThreadId, prompt);
               }}
               onSwitchCopilotMode={handleSwitchCopilotMode}
-              onCloseCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: false }); }}
-              onOpenCopilot={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: true, copilotMinimized: false }); }}
+              onCloseCopilot={() => { markCopilotToggled(); updatePrefs({ copilotOpen: false }); }}
+              onOpenCopilot={() => { markCopilotToggled(); updatePrefs({ copilotOpen: true, copilotMinimized: false }); }}
               onEscalateOpenCopilot={handleEscalateOpenCopilot}
               onQueueMutated={onSynced}
               enabledIntegrations={enabledIntegrations}
@@ -925,7 +973,7 @@ export function QueueCloseoutView(
             mode={showDockedCopilot ? "docked" : "floating"}
             open={effectiveCopilotOpen}
             onChangeMode={handleSwitchCopilotMode}
-            onClose={() => { userToggledCopilotRef.current = true; updatePrefs({ copilotOpen: false, copilotMinimized: false }); }}
+            onClose={() => { markCopilotToggled(); updatePrefs({ copilotOpen: false, copilotMinimized: false }); }}
           />
         )}
       </div>

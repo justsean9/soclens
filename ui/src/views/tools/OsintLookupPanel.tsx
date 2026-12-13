@@ -5,6 +5,7 @@ import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { soclensApi } from "../../ipc/client";
+import { getEphemeralUiState, updateEphemeralUiState } from "../../lib/workspaceUiState";
 import type { OsintLookupBundle } from "../../types";
 
 interface OsintLookupPanelProps {
@@ -18,8 +19,8 @@ export function OsintLookupPanel({
   navigationRevision = 0,
   onStatus,
 }: OsintLookupPanelProps) {
-  const [iocInput, setIocInput] = useState(initialIndicator ?? "");
-  const [iocBundle, setIocBundle] = useState<OsintLookupBundle | null>(null);
+  const [iocInput, setIocInput] = useState(() => initialIndicator?.trim() || getEphemeralUiState().osintInput);
+  const [iocBundle, setIocBundle] = useState<OsintLookupBundle | null>(() => getEphemeralUiState().osintBundle);
   const [iocBusy, setIocBusy] = useState(false);
 
   useEffect(() => {
@@ -27,6 +28,10 @@ export function OsintLookupPanel({
       setIocInput(initialIndicator.trim());
     }
   }, [initialIndicator, navigationRevision]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ osintInput: iocInput, osintBundle: iocBundle });
+  }, [iocInput, iocBundle]);
 
   async function handleLookupIoc() {
     const clean = iocInput.trim();

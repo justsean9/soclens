@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../../lib/workspaceUiState";
 import { AlertTriangle, Grid3X3, Search, ShieldCheck, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -24,10 +30,24 @@ export function MitreAttackHeatmapPanel({
   onOpenAlert,
   onPivotToHunt,
 }: MitreAttackHeatmapPanelProps) {
-  const [mode, setMode] = useState<"combined" | "activity" | "sigma">("combined");
-  const [query, setQuery] = useState("");
+  const savedToolsRef = useRef(loadWorkspaceUiState().tools);
+  const [mode, setMode] = useState<"combined" | "activity" | "sigma">(() => savedToolsRef.current.attackMode);
+  const [query, setQuery] = useState(() => getEphemeralUiState().attackSearch);
   const [sigmaLibrary, setSigmaLibrary] = useState<SigmaLibraryEntry[]>([]);
-  const [selectedId, setSelectedId] = useState<string>("T1059.001");
+  const [selectedId, setSelectedId] = useState<string>(() => savedToolsRef.current.attackSelectedId);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("tools", { attackMode: mode, attackSelectedId: selectedId });
+  }, [mode, selectedId]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ attackSearch: query });
+  }, [query]);
 
   useEffect(() => {
     void soclensApi

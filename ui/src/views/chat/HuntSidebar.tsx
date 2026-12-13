@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { usePersistentScroll } from "../../hooks/usePersistentScroll";
 import {
   ChevronDown,
   ChevronRight,
@@ -113,6 +114,7 @@ export function HuntSidebar({
   const [channelDraft, setChannelDraft] = useState("");
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
   const [groupDraft, setGroupDraft] = useState("");
+  const scrollBind = usePersistentScroll("hunt-sidebar");
 
   if (!open) {
     return (
@@ -533,7 +535,7 @@ export function HuntSidebar({
         />
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+      <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         {pinned.length > 0 && (
           <div className="space-y-0.5">
             <div className="flex items-center gap-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-dim">

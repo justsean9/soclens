@@ -19,7 +19,14 @@ import {
   TableRow,
 } from "../components/ui/table";
 import { soclensApi } from "../ipc/client";
+import { usePersistentScroll } from "../hooks/usePersistentScroll";
 import { cn } from "../lib/utils";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../lib/workspaceUiState";
 import type { ForensicAuditLog, ForensicLogsViewProps } from "../types";
 import { ForensicInspector } from "./logs/ForensicInspector";
 import { LogsFilterBar, type LogStreamKind } from "./logs/LogsFilterBar";
@@ -40,25 +47,29 @@ export function ForensicLogsView({
   runIdFilter,
   onClearRunFilter,
 }: ForensicLogsViewProps) {
+  const savedLogsRef = useRef(loadWorkspaceUiState().logs);
   const [logs, setLogs] = useState<ForensicAuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [activeStream, setActiveStream] = useState<LogStreamKind>("ALL");
-  const [levelFilter, setLevelFilter] = useState("ALL");
-  const [eventFilter, setEventFilter] = useState("ALL");
-  const [moduleFilter, setModuleFilter] = useState("ALL");
-  const [searchText, setSearchText] = useState("");
-  const [blockedOnly, setBlockedOnly] = useState(false);
-  const [liveStream, setLiveStream] = useState(true);
-  const [density, setDensity] = useState<LogRowDensity>("compact");
-  const [localRunFilter, setLocalRunFilter] = useState("");
-  const [selectedId, setSelectedId] = useState("");
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [activeStream, setActiveStream] = useState<LogStreamKind>(() => savedLogsRef.current.activeStream);
+  const [levelFilter, setLevelFilter] = useState(() => savedLogsRef.current.levelFilter);
+  const [eventFilter, setEventFilter] = useState(() => savedLogsRef.current.eventFilter);
+  const [moduleFilter, setModuleFilter] = useState(() => savedLogsRef.current.moduleFilter);
+  const [searchText, setSearchText] = useState(() => getEphemeralUiState().logsSearch);
+  const [blockedOnly, setBlockedOnly] = useState(() => savedLogsRef.current.blockedOnly);
+  const [liveStream, setLiveStream] = useState(() => savedLogsRef.current.liveStream);
+  const [density, setDensity] = useState<LogRowDensity>(() => savedLogsRef.current.density);
+  const [localRunFilter, setLocalRunFilter] = useState(() => getEphemeralUiState().logsRunFilter);
+  const [selectedId, setSelectedId] = useState(() => savedLogsRef.current.selectedId);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(getEphemeralUiState().logsExpandedIds));
 
   const mountedRef = useRef(true);
   const fetchSeqRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const scrollBind = usePersistentScroll("logs-table");
+  const prevRunIdFilterRef = useRef(runIdFilter);
+  const logsStateMountedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -68,8 +79,36 @@ export function ForensicLogsView({
   }, []);
 
   useEffect(() => {
-    setLocalRunFilter("");
+    if (runIdFilter !== prevRunIdFilterRef.current) {
+      prevRunIdFilterRef.current = runIdFilter;
+      setLocalRunFilter("");
+    }
   }, [runIdFilter]);
+
+  useEffect(() => {
+    if (!logsStateMountedRef.current) {
+      logsStateMountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("logs", {
+      activeStream,
+      levelFilter,
+      eventFilter,
+      moduleFilter,
+      blockedOnly,
+      liveStream,
+      density,
+      selectedId,
+    });
+  }, [activeStream, levelFilter, eventFilter, moduleFilter, blockedOnly, liveStream, density, selectedId]);
+
+  useEffect(() => {
+    updateEphemeralUiState({
+      logsSearch: searchText,
+      logsRunFilter: localRunFilter,
+      logsExpandedIds: Array.from(expandedIds),
+    });
+  }, [searchText, localRunFilter, expandedIds]);
 
   async function refresh() {
     const seq = ++fetchSeqRef.current;
@@ -375,7 +414,7 @@ export function ForensicLogsView({
             </div>
           </div>
 
-          <div className="sl-scroll-thin min-h-0 flex-1 overflow-auto bg-background p-2.5">
+          <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin min-h-0 flex-1 overflow-auto bg-background p-2.5">
             {loadError && (
               <div
                 role="alert"

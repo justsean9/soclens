@@ -1,9 +1,15 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Database, Plus, Search, Trash2, Upload, Edit3, X, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { soclensApi } from "../../ipc/client";
+import {
+  getEphemeralUiState,
+  loadWorkspaceUiState,
+  saveWorkspaceUiStatePatch,
+  updateEphemeralUiState,
+} from "../../lib/workspaceUiState";
 import type {
   StaticContextEntry,
   StaticContextImportReport,
@@ -46,8 +52,24 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
   onRefresh,
   onStatus,
 }) => {
-  const [kindFilter, setKindFilter] = useState<"all" | StaticContextKind>("all");
-  const [search, setSearch] = useState("");
+  const savedKbRef = useRef(loadWorkspaceUiState().knowledge);
+  const [kindFilter, setKindFilter] = useState<"all" | StaticContextKind>(
+    () => (savedKbRef.current.staticKindFilter as "all" | StaticContextKind) || "all",
+  );
+  const [search, setSearch] = useState(() => getEphemeralUiState().staticSearch);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    saveWorkspaceUiStatePatch("knowledge", { staticKindFilter: kindFilter });
+  }, [kindFilter]);
+
+  useEffect(() => {
+    updateEphemeralUiState({ staticSearch: search });
+  }, [search]);
   const [editing, setEditing] = useState<Partial<StaticContextEntry> | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [importFormat, setImportFormat] = useState<"splunk_es_csv" | "json">("splunk_es_csv");

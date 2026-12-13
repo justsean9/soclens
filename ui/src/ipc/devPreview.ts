@@ -135,7 +135,14 @@ function installDevPreviewIpc(): void {
   const sigmaLibrary: SigmaLibraryEntry[] = [{ id: "sig_1", title: "Encoded PowerShell Download Cradle", level: "high", logsource: "windows/process_creation", mitre_tags: ["attack.execution", "attack.t1059.001"], source_path: "rules/ps_cradle.yml", yaml: "title: Encoded PowerShell Download Cradle\nstatus: experimental\nlevel: high" }];
   const tools: ToolDefinition[] = FALLBACK_TOOL_CATALOG;
   const adminSettings: AdminControlledSettingItem[] = [];
-  let uiPrefs: { analyst_theme: string; nav_layout: string; ui_zoom: number; text_scale: number; queue_prefs?: Partial<QueueUiPrefs> } = {
+  let uiPrefs: {
+    analyst_theme: string;
+    nav_layout: string;
+    ui_zoom: number;
+    text_scale: number;
+    queue_prefs?: Partial<QueueUiPrefs>;
+    workspace_ui_state?: Record<string, unknown>;
+  } = {
     analyst_theme: "default", nav_layout: "horizontal", ui_zoom: 1, text_scale: 1,
   };
   const structuredItems = structuredClone(DEV_PREVIEW_SETTINGS_ITEMS);
@@ -282,6 +289,20 @@ function installDevPreviewIpc(): void {
     save_queue_ui_prefs: (a) => {
       const incoming = (a.prefs as Partial<QueueUiPrefs> | undefined) ?? {};
       uiPrefs = { ...uiPrefs, queue_prefs: { ...(uiPrefs.queue_prefs ?? {}), ...incoming } };
+      return uiPrefs;
+    },
+    save_workspace_ui_state: (a) => {
+      const incoming = (a.uiState as Record<string, unknown> | undefined) ?? {};
+      const mergedWs: Record<string, unknown> = { ...(uiPrefs.workspace_ui_state ?? {}) };
+      for (const [k, v] of Object.entries(incoming)) {
+        const prevSec = mergedWs[k];
+        if (prevSec && typeof prevSec === "object" && !Array.isArray(prevSec) && v && typeof v === "object" && !Array.isArray(v)) {
+          mergedWs[k] = { ...(prevSec as Record<string, unknown>), ...(v as Record<string, unknown>) };
+        } else {
+          mergedWs[k] = v;
+        }
+      }
+      uiPrefs = { ...uiPrefs, workspace_ui_state: mergedWs };
       return uiPrefs;
     },
     list_alert_providers: () => getAllProviders(),

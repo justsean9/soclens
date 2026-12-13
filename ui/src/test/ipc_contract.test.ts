@@ -745,6 +745,15 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     const prefsCallArgs = invokeSpy.mock.calls[9][1] as Record<string, unknown>;
     expect(Object.keys(prefsCallArgs)).toEqual(["prefs"]);
     expect(prefsCallArgs).not.toHaveProperty("copilotMode");
+
+    invokeSpy.mockClear();
+    const wsPayload = { shell: { activeView: "free-chat" as const, activeChannelId: "ch_1", selectedAlertId: null, activeQueueThreadId: "default" } };
+    await soclensApi.saveWorkspaceUiState(wsPayload);
+    expect(invokeSpy.mock.calls).toEqual([
+      ["save_workspace_ui_state", { uiState: wsPayload }, undefined],
+    ]);
+    const wsCallArgs = invokeSpy.mock.calls[0][1] as Record<string, unknown>;
+    expect(Object.keys(wsCallArgs)).toEqual(["uiState"]);
   });
 
   it("omits undefined optional keys in Queue v2 IPC commands", async () => {

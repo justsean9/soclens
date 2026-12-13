@@ -29,6 +29,7 @@ import type { ActivePointerDrag, PointerDragItem } from "../../hooks/useChatPoin
 import { soclensApi } from "../../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../../lib/chatSkills";
 import { cn } from "../../lib/utils";
+import { getEphemeralUiState, setChatDraft } from "../../lib/workspaceUiState";
 import type {
   ActiveRunInfo,
   Channel,
@@ -138,7 +139,9 @@ export function ChatTilePane({
   const [messagesByKey, setMessagesByKey] = useState<Record<string, ChatMessage[]>>({});
   const [liveByKey, setLiveByKey] = useState<Record<string, LiveChatState[]>>({});
   const [toolCfgByKey, setToolCfgByKey] = useState<Record<string, ChatToolConfig>>({});
-  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>(
+    () => ({ ...getEphemeralUiState().chatDraftsByKey }),
+  );
   const [activePersona, setActivePersona] = useState<Persona | null>(null);
   const [headerMenuPos, setHeaderMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -522,7 +525,10 @@ export function ChatTilePane({
         }
         disabled={killSwitchEngaged || !pane.scopeId}
         draft={draft}
-        onDraftChange={(val) => setDraftsByKey((prev) => ({ ...prev, [key]: val }))}
+        onDraftChange={(val) => {
+          setDraftsByKey((prev) => ({ ...prev, [key]: val }));
+          setChatDraft(key, val);
+        }}
         activeRunId={activeRun?.run_id ?? null}
         onStopRun={onStopRun}
         onSend={(prompt) => void handleSend(prompt)}

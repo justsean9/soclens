@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { WorkspaceUiState } from "../lib/workspaceUiState";
 import type {
   ActiveRunInfo,
   AdminControlledSettingItem,
@@ -569,9 +570,12 @@ export const soclensApi = {
       preferred_dark_theme?: string;
       preferred_light_theme?: string;
       queue_prefs?: Partial<QueueUiPrefs>;
+      workspace_ui_state?: Partial<WorkspaceUiState>;
     }>("get_ui_prefs"),
   saveQueueUiPrefs: (prefs: Partial<QueueUiPrefs>) =>
     ipcInvoke<Record<string, unknown>>("save_queue_ui_prefs", { prefs }),
+  saveWorkspaceUiState: (uiState: Partial<WorkspaceUiState>) =>
+    ipcInvoke<Record<string, unknown>>("save_workspace_ui_state", { uiState }),
   listGrafanaInstances: () =>
     ipcInvoke<GrafanaInstanceSummary[]>("list_grafana_instances"),
   saveGrafanaInstances: (

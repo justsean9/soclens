@@ -8,6 +8,7 @@ use crate::commands::queue_v2::{
 };
 use crate::commands::settings_store::{
     get_ui_prefs_inner, save_queue_ui_prefs_inner, save_ui_prefs_inner,
+    save_workspace_ui_state_inner,
 };
 use crate::state::{apply_profile_to_runtime, AppState};
 use soclens_connectors::splunk::parse_reviewstatuses_payload;
@@ -438,6 +439,76 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
             .await
             .unwrap_err();
     assert!(merge_cap_err.contains("64 KiB"));
+
+    // 7. save_workspace_ui_state_inner: validation, section-merge, preservation, and 64 KiB cap
+    let non_obj_err = save_workspace_ui_state_inner(&state, serde_json::json!(["bad"]))
+        .await
+        .unwrap_err();
+    assert!(non_obj_err.contains("JSON object"));
+
+    let huge_ws_err = save_workspace_ui_state_inner(
+        &state,
+        serde_json::json!({ "chat": { "blob": "x".repeat(65 * 1024) } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(huge_ws_err.contains("64 KiB"));
+
+    // Clear large pad1 so subsequent workspace_ui_state writes fit under 64 KiB
+    save_queue_ui_prefs_inner(&state, serde_json::json!({ "pad1": "" }))
+        .await
+        .unwrap();
+
+    let ws_1 = save_workspace_ui_state_inner(
+        &state,
+        serde_json::json!({
+            "shell": { "activeView": "free-chat", "activeChannelId": "ch_1" },
+            "chat": { "layoutPreset": "4", "sidebarOpen": false }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ws_1["workspace_ui_state"]["shell"]["activeView"],
+        "free-chat"
+    );
+    assert_eq!(ws_1["workspace_ui_state"]["chat"]["layoutPreset"], "4");
+
+    // Section-level merge: updating chat.sidebarOpen preserves chat.layoutPreset and shell.*
+    let ws_2 = save_workspace_ui_state_inner(
+        &state,
+        serde_json::json!({
+            "chat": { "sidebarOpen": true },
+            "tools": { "activeTab": "osint" }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ws_2["workspace_ui_state"]["chat"]["layoutPreset"], "4");
+    assert_eq!(ws_2["workspace_ui_state"]["chat"]["sidebarOpen"], true);
+    assert_eq!(
+        ws_2["workspace_ui_state"]["shell"]["activeChannelId"],
+        "ch_1"
+    );
+    assert_eq!(ws_2["workspace_ui_state"]["tools"]["activeTab"], "osint");
+
+    // Preserved across save_ui_prefs_inner
+    save_ui_prefs_inner(
+        &state,
+        "midnight".into(),
+        "vertical".into(),
+        Some(1.0),
+        Some(1.0),
+    )
+    .await
+    .unwrap();
+    let after_ws = get_ui_prefs_inner(&state).await.unwrap();
+    assert_eq!(after_ws["analyst_theme"], "midnight");
+    assert_eq!(after_ws["workspace_ui_state"]["chat"]["layoutPreset"], "4");
+    assert_eq!(
+        after_ws["workspace_ui_state"]["tools"]["activeTab"],
+        "osint"
+    );
 }
 
 #[tokio::test]
@@ -602,6 +673,7 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
         "commands::queue_v2::fetch_alert_notes",
         "commands::queue_v2::add_alert_note",
         "commands::settings_store::save_queue_ui_prefs",
+        "commands::settings_store::save_workspace_ui_state",
     ] {
         assert!(lib_src.contains(cmd), "Missing invoke_handler entry: {cmd}");
     }
