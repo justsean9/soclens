@@ -39,6 +39,44 @@ async fn record_assign_error_audit(state: &AppState, actor: &str, alert_id: &str
     .await;
 }
 
+/// Ordered list of personal profile override keys checked for `source`,
+/// covering explicit platform-specific keys and universal `profile_user_<id>` keys.
+pub fn profile_user_keys_for_source(source: &AlertSource) -> &'static [&'static str] {
+    match source {
+        AlertSource::SplunkEs => &["splunk_es_user", "profile_user_splunk", "splunk_username"],
+        AlertSource::SentinelOne => &["s1_user", "profile_user_sentinelone"],
+        AlertSource::RecordedFuture => &["rf_user_account", "profile_user_recorded_future"],
+        AlertSource::CheckpointHarmonyEmail => &["profile_user_checkpoint_email"],
+        AlertSource::KnowBe4Phisher => &["profile_user_knowbe4"],
+        AlertSource::ServiceNow => &["profile_user_servicenow"],
+        AlertSource::XMatters => &["profile_user_xmatters"],
+        AlertSource::Slack => &["profile_user_slack"],
+        AlertSource::Wazuh => &["profile_user_wazuh"],
+        AlertSource::ElasticSecurity => &[
+            "elastic_user",
+            "profile_user_elastic_security",
+            "elastic_username",
+        ],
+        AlertSource::OpenSearchSiem => &["profile_user_opensearch_siem"],
+        AlertSource::Misp => &["misp_user", "profile_user_misp"],
+        AlertSource::OpenCti => &["opencti_user", "profile_user_opencti"],
+        AlertSource::DfirIris => &["dfir_iris_user", "profile_user_dfir_iris"],
+        AlertSource::JiraCloud => &["profile_user_jira_cloud"],
+        AlertSource::Okta => &["profile_user_okta"],
+        AlertSource::Cloudflare => &["profile_user_cloudflare"],
+        AlertSource::GitHubSecurity => &["profile_user_github_security"],
+        AlertSource::Grafana => &["grafana_user", "profile_user_grafana"],
+        AlertSource::CrowdStrike => &["profile_user_crowdstrike"],
+        AlertSource::MicrosoftDefenderXdr => &["profile_user_ms_defender_xdr"],
+        AlertSource::MicrosoftSentinel => &["profile_user_ms_sentinel"],
+        AlertSource::CortexXdr => &["profile_user_cortex_xdr"],
+        AlertSource::Wiz => &["profile_user_wiz"],
+        AlertSource::TenableVm => &["profile_user_tenable_vm"],
+        AlertSource::ProofpointTap => &["profile_user_proofpoint_tap"],
+        AlertSource::Demo | AlertSource::Custom(_) => &[],
+    }
+}
+
 /// Resolve the validated self-owner username synchronously from profile overrides
 /// or the verified analyst identity.
 pub(crate) fn resolve_sync_self_owner(
@@ -46,59 +84,13 @@ pub(crate) fn resolve_sync_self_owner(
     source: &AlertSource,
 ) -> Result<String, String> {
     let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    match source {
-        AlertSource::SplunkEs => {
-            if let Some(raw) = first_custom_field(&settings, &["splunk_es_user", "splunk_username"])
-            {
-                return validate_owner_value(&raw);
-            }
-            Err(SPLUNK_OWNER_REQUIRED_ERR.to_string())
-        }
-        AlertSource::RecordedFuture => {
-            if let Some(raw) = first_custom_field(&settings, &["rf_user_account"]) {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        AlertSource::DfirIris => {
-            if let Some(raw) = first_custom_field(&settings, &["dfir_iris_user"]) {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        AlertSource::OpenCti => {
-            if let Some(raw) = first_custom_field(&settings, &["opencti_user"]) {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        AlertSource::ElasticSecurity => {
-            if let Some(raw) = first_custom_field(&settings, &["elastic_user", "elastic_username"])
-            {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        AlertSource::Misp => {
-            if let Some(raw) = first_custom_field(&settings, &["misp_user"]) {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        AlertSource::SentinelOne => {
-            if let Some(raw) = first_custom_field(&settings, &["s1_user"]) {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        AlertSource::Grafana => {
-            if let Some(raw) = first_custom_field(&settings, &["grafana_user"]) {
-                return validate_owner_value(&raw);
-            }
-            validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
-        }
-        _ => validate_owner_value(&resolve_verified_identity(state)?.analyst_id),
+    if let Some(raw) = first_custom_field(&settings, profile_user_keys_for_source(source)) {
+        return validate_owner_value(&raw);
     }
+    if *source == AlertSource::SplunkEs {
+        return Err(SPLUNK_OWNER_REQUIRED_ERR.to_string());
+    }
+    validate_owner_value(&resolve_verified_identity(state)?.analyst_id)
 }
 
 /// Resolve the upstream owner (including live `/me` or `list_users` lookup when no
@@ -180,7 +172,15 @@ pub(crate) async fn dispatch_assign_alert_owner(
                 && !conn.config.api_key.trim().is_empty()
                 && !ext_id.is_empty()
             {
-                let has_override = first_custom_field(&settings, &["dfir_iris_user"]).is_some();
+                let has_override =
+                    first_custom_field(&settings, profile_user_keys_for_source(&item.source))
+                        .is_some();
+                let analyst_email = settings
+                    .custom_fields
+                    .get("analyst_email")
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let resolved_owner = if has_override {
                     sync_owner.to_string()
                 } else {
@@ -199,6 +199,10 @@ pub(crate) async fn dispatch_assign_alert_owner(
                         u.user_login.eq_ignore_ascii_case(analyst_id)
                             || u.user_email.eq_ignore_ascii_case(analyst_id)
                             || u.user_name.eq_ignore_ascii_case(analyst_id)
+                            || analyst_email.is_some_and(|em| {
+                                u.user_email.eq_ignore_ascii_case(em)
+                                    || u.user_login.eq_ignore_ascii_case(em)
+                            })
                     }) else {
                         let msg = format!(
                             "DFIR-IRIS user '{}' not found in upstream users; configure dfir_iris_user in User Settings.",
@@ -229,7 +233,15 @@ pub(crate) async fn dispatch_assign_alert_owner(
                 && !conn.config.api_token.trim().is_empty()
                 && !ext_id.is_empty()
             {
-                let has_override = first_custom_field(&settings, &["opencti_user"]).is_some();
+                let has_override =
+                    first_custom_field(&settings, profile_user_keys_for_source(&item.source))
+                        .is_some();
+                let analyst_email = settings
+                    .custom_fields
+                    .get("analyst_email")
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let resolved_owner = if has_override {
                     sync_owner.to_string()
                 } else {
@@ -248,6 +260,10 @@ pub(crate) async fn dispatch_assign_alert_owner(
                         u.name.eq_ignore_ascii_case(analyst_id)
                             || u.user_email.eq_ignore_ascii_case(analyst_id)
                             || u.id.eq_ignore_ascii_case(analyst_id)
+                            || analyst_email.is_some_and(|em| {
+                                u.user_email.eq_ignore_ascii_case(em)
+                                    || u.name.eq_ignore_ascii_case(em)
+                            })
                     }) else {
                         let msg = format!(
                             "OpenCTI user '{}' not found in upstream users; configure opencti_user in User Settings.",
@@ -288,7 +304,8 @@ pub(crate) async fn dispatch_assign_alert_owner(
                 && !ext_id.is_empty()
             {
                 let has_override =
-                    first_custom_field(&settings, &["elastic_user", "elastic_username"]).is_some();
+                    first_custom_field(&settings, profile_user_keys_for_source(&item.source))
+                        .is_some();
                 let mut resolved_owner = sync_owner.to_string();
                 if !has_override {
                     if let Ok(me) = conn.get_current_user().await {
@@ -329,7 +346,9 @@ pub(crate) async fn dispatch_assign_alert_owner(
                 && !conn.config.api_key.trim().is_empty()
                 && !ext_id.is_empty()
             {
-                let has_override = first_custom_field(&settings, &["misp_user"]).is_some();
+                let has_override =
+                    first_custom_field(&settings, profile_user_keys_for_source(&item.source))
+                        .is_some();
                 let mut resolved_owner = sync_owner.to_string();
                 if !has_override {
                     if let Ok(me) = conn.get_current_user().await {
@@ -456,6 +475,28 @@ mod tests {
             "local.analyst"
         );
         assert!(resolve_sync_self_owner(&state, &AlertSource::DfirIris).is_err());
+
+        // Universal profile_user_<id> keys work across all AlertSource variants and validate strictly.
+        {
+            let mut s = state.settings.lock().unwrap();
+            s.custom_fields
+                .insert("profile_user_wazuh".into(), "wazuh.analyst".into());
+            s.custom_fields.insert(
+                "profile_user_crowdstrike".into(),
+                "cs.analyst@example.com".into(),
+            );
+            s.custom_fields
+                .insert("profile_user_servicenow".into(), "bad\u{200B}owner".into());
+        }
+        assert_eq!(
+            resolve_sync_self_owner(&state, &AlertSource::Wazuh).unwrap(),
+            "wazuh.analyst"
+        );
+        assert_eq!(
+            resolve_sync_self_owner(&state, &AlertSource::CrowdStrike).unwrap(),
+            "cs.analyst@example.com"
+        );
+        assert!(resolve_sync_self_owner(&state, &AlertSource::ServiceNow).is_err());
     }
 
     #[tokio::test]

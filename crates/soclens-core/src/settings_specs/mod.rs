@@ -585,6 +585,38 @@ pub fn setting_category_for_key(key: &str) -> &'static str {
     "workspace"
 }
 
+/// Returns true when `key` is an allowlisted personal analyst profile or
+/// integration identity mapping key (`profile_user_<id>` for exact IDs in
+/// `INTEGRATION_REGISTRY`). Unknown `profile_user_*` keys fail closed.
+pub fn is_personal_profile_mapping_key(key: &str) -> bool {
+    let lc = key.trim().to_ascii_lowercase();
+    if matches!(
+        lc.as_str(),
+        "display_name"
+            | "analyst_email"
+            | "note_signature"
+            | "token_expiry_warning_days"
+            | "rf_user_account"
+            | "dfir_iris_user"
+            | "opencti_user"
+            | "elastic_user"
+            | "misp_user"
+            | "s1_user"
+            | "grafana_user"
+            | "s1_token"
+            | "rf_token"
+    ) {
+        return true;
+    }
+    if let Some(id) = lc.strip_prefix("profile_user_") {
+        return !id.is_empty()
+            && crate::integrations::INTEGRATION_REGISTRY
+                .iter()
+                .any(|desc| desc.id == id);
+    }
+    false
+}
+
 pub fn setting_scope_for_key(key: &str) -> &'static str {
     let trimmed = key.trim();
     if is_privileged_setting_key(trimmed) {
@@ -596,13 +628,10 @@ pub fn setting_scope_for_key(key: &str) -> &'static str {
     {
         return spec.scope;
     }
-    match trimmed.to_ascii_lowercase().as_str() {
-        "rf_user_account"
-        | "display_name"
-        | "token_expiry_warning_days"
-        | "s1_token"
-        | "rf_token" => SETTING_SCOPE_PERSONAL,
-        _ => SETTING_SCOPE_ADMIN,
+    if is_personal_profile_mapping_key(trimmed) {
+        SETTING_SCOPE_PERSONAL
+    } else {
+        SETTING_SCOPE_ADMIN
     }
 }
 

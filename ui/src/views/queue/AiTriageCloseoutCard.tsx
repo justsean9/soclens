@@ -249,7 +249,7 @@ export function AiTriageCloseoutCard({
         {syncedNotes.length === 0 ? (
           <div className="text-[11px] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>
         ) : (
-          <div className="sl-scroll-thin max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+          <div className="sl-scroll-thin max-h-72 space-y-1.5 overflow-y-auto pr-0.5">
             {syncedNotes.map((n, idx) => {
               const isLocal = isLocalAlertNote(n);
               return (

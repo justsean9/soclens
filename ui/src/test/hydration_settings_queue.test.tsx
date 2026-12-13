@@ -566,4 +566,50 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     expect(catSelect.tagName).toBe("SELECT");
     expect(within(catSelect).getByRole("option", { name: "Administrator (admin)" })).toBeInTheDocument();
   });
+
+  it("renders universal Integration Identity & Assignee Mappings, toggles Show all 30 integrations, and saves profile mappings", async () => {
+    const { INTEGRATION_CATALOG } = await import("../views/settings/integrationCatalog");
+    const { INTEGRATION_PROFILE_MAPPINGS } = await import("../views/settings/integrationProfileMappings");
+    expect(INTEGRATION_PROFILE_MAPPINGS.length).toBe(INTEGRATION_CATALOG.length);
+    expect(INTEGRATION_PROFILE_MAPPINGS.length).toBe(30);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByTitle("Settings (Alt+3)")).toBeTruthy());
+    await user.click(screen.getByTitle("Settings (Alt+3)"));
+
+    const mappingsSection = await screen.findByTestId("integration-identity-mappings-section");
+    expect(mappingsSection).toBeInTheDocument();
+
+    // Toggle "Show all 30 integrations" and verify CrowdStrike / Wazuh rows appear
+    const toggleBtn = within(mappingsSection).getByTestId("toggle-show-all-integrations");
+    await user.click(toggleBtn);
+    expect(within(mappingsSection).getByTestId("profile-mapping-row-crowdstrike")).toBeInTheDocument();
+    expect(within(mappingsSection).getByTestId("profile-mapping-row-wazuh")).toBeInTheDocument();
+
+    // Fill Analyst Email, Default Note Signature, and Wazuh Assignee Override
+    await user.type(screen.getByPlaceholderText("analyst@example.com"), "tier2@example.com");
+    await user.type(screen.getByPlaceholderText(/Tier 2 SOC/i), "-- Tier 2");
+    await user.type(
+      within(mappingsSection).getByLabelText("Wazuh SIEM / XDR Assignee Override"),
+      "wazuh.analyst",
+    );
+
+    mockInvoke.mockClear();
+    await user.click(screen.getByRole("button", { name: /Save Profile/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_structured_settings",
+        expect.objectContaining({
+          profile: "default",
+          updates: expect.objectContaining({
+            analyst_email: "tier2@example.com",
+            note_signature: "-- Tier 2",
+            profile_user_wazuh: "wazuh.analyst",
+          }),
+        }),
+      );
+    });
+  });
 });
