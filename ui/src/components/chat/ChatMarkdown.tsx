@@ -195,18 +195,18 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
   return (
     <div className="my-2.5 max-w-full overflow-hidden rounded-lg border border-border bg-deep">
-      <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1 text-[10.5px]">
+      <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1 text-[0.65625rem]">
         <span className="font-mono uppercase tracking-wide text-dim">{lang || "code"}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.65625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
         >
           {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="max-w-full overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed text-foreground">
+      <pre className="max-w-full overflow-x-auto p-3 font-mono text-[0.71875rem] leading-relaxed text-foreground">
         <code>{code}</code>
       </pre>
     </div>
@@ -234,7 +234,7 @@ function renderTableCell(rawCell: string, headerText?: string): React.ReactNode 
       <span
         data-verdict-tone={verdict.tone}
         className={cn(
-          "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+          "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.6875rem] font-semibold",
           style.pill,
         )}
       >
@@ -279,7 +279,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
           className="my-2.5 max-w-full overflow-x-auto rounded-lg border border-border/80 bg-deep/50"
         >
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="border-b border-border bg-bar/75 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <thead className="border-b border-border bg-bar/75 text-[0.65625rem] font-semibold uppercase tracking-wide text-muted-foreground">
               <tr>
                 {headers.map((h, hi) => (
                   <th key={hi} className="whitespace-nowrap px-3 py-2">
@@ -315,7 +315,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
     // Headings
     if (trimmed.startsWith("### ")) {
       elements.push(
-        <h4 key={`${keyPrefix}-h3-${i}`} className="pt-1.5 text-[12.5px] font-bold text-bright">
+        <h4 key={`${keyPrefix}-h3-${i}`} className="pt-1.5 text-[0.78125rem] font-bold text-bright">
           {renderInlineSegments(trimmed.slice(4))}
         </h4>,
       );
@@ -324,7 +324,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
     }
     if (trimmed.startsWith("## ")) {
       elements.push(
-        <h3 key={`${keyPrefix}-h2-${i}`} className="pt-2 text-[13.5px] font-bold text-bright">
+        <h3 key={`${keyPrefix}-h2-${i}`} className="pt-2 text-[0.84375rem] font-bold text-bright">
           {renderInlineSegments(trimmed.slice(3))}
         </h3>,
       );
@@ -333,7 +333,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
     }
     if (trimmed.startsWith("# ")) {
       elements.push(
-        <h2 key={`${keyPrefix}-h1-${i}`} className="pt-2 text-[15px] font-bold text-bright">
+        <h2 key={`${keyPrefix}-h1-${i}`} className="pt-2 text-[0.9375rem] font-bold text-bright">
           {renderInlineSegments(trimmed.slice(2))}
         </h2>,
       );
@@ -416,7 +416,7 @@ function renderProseSegment(prose: string, keyPrefix: string): React.ReactNode {
   }
 
   return (
-    <div key={keyPrefix} className="space-y-1.5 text-[13px] leading-relaxed text-foreground">
+    <div key={keyPrefix} className="space-y-1.5 text-[0.8125rem] leading-relaxed text-foreground">
       {elements}
     </div>
   );

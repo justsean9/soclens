@@ -144,11 +144,11 @@ export function IntegrationDetailView({
           <span className="text-xs text-dim">/</span>
           <h3 className="text-sm font-semibold text-bright">{title}</h3>
           {summary && (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-[0.625rem]">
               {domainLabel(summary.descriptor.domain)}
             </Badge>
           )}
-          <Badge variant={enabled ? "ok" : "secondary"} className="text-[10px]">
+          <Badge variant={enabled ? "ok" : "secondary"} className="text-[0.625rem]">
             {enabled ? "Enabled" : "Disabled"}
           </Badge>
         </div>
@@ -296,7 +296,7 @@ export function IntegrationDetailView({
                     AI Read-Only Tools ({integrationTools.length})
                   </strong>
                 </div>
-                <Badge variant="cyan" className="text-[10px]">
+                <Badge variant="cyan" className="text-[0.625rem]">
                   {integrationTools.filter((t) => !disabledSet.has(t.name.toLowerCase())).length} /{" "}
                   {integrationTools.length} Active
                 </Badge>
@@ -308,7 +308,7 @@ export function IntegrationDetailView({
               {integrationId === "slack" &&
                 !data.settings.some((s) => s.key === "slack_bot_token" && s.configured) &&
                 !draft.slack_bot_token?.trim() && (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-[0.6875rem] text-muted-foreground">
                     Slack read-only AI tools require Slack Bot API mode (Incoming Webhook mode is write-only outbound notifications).
                   </p>
                 )}
@@ -322,11 +322,11 @@ export function IntegrationDetailView({
                       className="flex cursor-pointer items-center justify-between gap-2 rounded-md bg-surface px-2.5 py-2 text-xs transition-colors hover:bg-hover/70"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1 font-mono text-[11px] font-semibold text-bright">
+                        <div className="flex items-center gap-1 font-mono text-[0.6875rem] font-semibold text-bright">
                           <ShieldCheck className="h-3 w-3 shrink-0 text-accent-bright" aria-hidden="true" />
                           <span className="truncate">{tool.name}</span>
                         </div>
-                        <div className="truncate text-[10px] text-dim">{tool.label}</div>
+                        <div className="truncate text-[0.625rem] text-dim">{tool.label}</div>
                       </div>
                       <Switch
                         aria-label={`Allow tool ${tool.name}`}

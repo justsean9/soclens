@@ -142,7 +142,7 @@ function JsonNode({
           aria-expanded={!collapsed}
           aria-label={`${collapsed ? "Expand" : "Collapse"} ${nodeLabel}`}
           onClick={() => setCollapsed((prev) => !prev)}
-          className="-ml-4 mr-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="-ml-5 mr-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           {collapsed ? (
             <ChevronRight className="h-3 w-3" aria-hidden="true" />
@@ -158,7 +158,7 @@ function JsonNode({
               <button
                 type="button"
                 onClick={() => setCollapsed(false)}
-                className="mx-1 rounded bg-bar px-1 py-0 text-[10px] text-muted-foreground hover:bg-accent hover:text-bright"
+                className="mx-1 rounded bg-bar px-1 py-0 text-[0.625rem] text-muted-foreground hover:bg-accent hover:text-bright"
               >
                 … {summaryText}
               </button>
@@ -204,9 +204,10 @@ export function JsonCodeBlock({
   return (
     <div
       role="region"
+      tabIndex={0}
       aria-label={ariaLabel}
       className={cn(
-        "sl-scroll-thin overflow-auto rounded border border-border bg-deep py-2 pl-6 pr-3 font-mono text-[11px] text-foreground",
+        "sl-scroll-thin overflow-auto rounded border border-border bg-deep py-2 pl-6 pr-3 font-mono text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         maxHeightClassName,
         className,
       )}

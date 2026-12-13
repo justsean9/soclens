@@ -240,7 +240,7 @@ export function UserProfileSection({
             <strong className="text-xs text-bright">
               Individual User Password &amp; Credential Vault
             </strong>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[0.6875rem] text-muted-foreground">
               Personal SentinelOne, Splunk, and Recorded Future tokens are encrypted with Argon2id + AES-256-GCM-SIV and OS keyring integration.
             </div>
           </div>
@@ -277,7 +277,7 @@ export function UserProfileSection({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">Analyst ID</label>
+            <label className="text-[0.71875rem] font-semibold text-bright">Analyst ID</label>
             <Input
               value={analystId}
               onChange={(e) => setAnalystId(e.target.value)}
@@ -286,7 +286,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">Display Name</label>
+            <label className="text-[0.71875rem] font-semibold text-bright">Display Name</label>
             <Input
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
@@ -294,7 +294,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               Splunk ES User Profile (Default Owner)
             </label>
             <SplunkEsUserPicker
@@ -308,7 +308,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               Recorded Future User Account (Global Fallback)
             </label>
             <Input
@@ -319,7 +319,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               DFIR-IRIS Assignee Override
             </label>
             <Input
@@ -330,7 +330,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               OpenCTI Assignee Override
             </label>
             <Input
@@ -341,7 +341,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               Elastic Security Assignee Override
             </label>
             <Input
@@ -352,7 +352,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               MISP Assignee Override
             </label>
             <Input
@@ -363,7 +363,7 @@ export function UserProfileSection({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               Token Expiration Warning (Days)
             </label>
             <Input
@@ -394,9 +394,9 @@ export function UserProfileSection({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[11px] font-semibold text-bright">SentinelOne Personal Token</label>
+              <label className="text-[0.6875rem] font-semibold text-bright">SentinelOne Personal Token</label>
               {s1Spec && (
-                <Badge variant={describeSettingSource(s1Spec).variant} className="text-[9.5px]">
+                <Badge variant={describeSettingSource(s1Spec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(s1Spec).label}
                 </Badge>
               )}
@@ -415,9 +415,9 @@ export function UserProfileSection({
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[11px] font-semibold text-bright">Splunk / ES Personal Token</label>
+              <label className="text-[0.6875rem] font-semibold text-bright">Splunk / ES Personal Token</label>
               {splunkSpec && (
-                <Badge variant={describeSettingSource(splunkSpec).variant} className="text-[9.5px]">
+                <Badge variant={describeSettingSource(splunkSpec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(splunkSpec).label}
                 </Badge>
               )}
@@ -436,9 +436,9 @@ export function UserProfileSection({
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[11px] font-semibold text-bright">Recorded Future Token</label>
+              <label className="text-[0.6875rem] font-semibold text-bright">Recorded Future Token</label>
               {rfSpec && (
-                <Badge variant={describeSettingSource(rfSpec).variant} className="text-[9.5px]">
+                <Badge variant={describeSettingSource(rfSpec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(rfSpec).label}
                 </Badge>
               )}
@@ -470,11 +470,11 @@ export function UserProfileSection({
             {userCredentials.map((cred) => (
               <div
                 key={`${cred.service}-${cred.instance_id}-${cred.username}`}
-                className="rounded-md bg-surface p-2.5 text-[11px]"
+                className="rounded-md bg-surface p-2.5 text-[0.6875rem]"
               >
                 <div className="flex items-center justify-between gap-1">
                   <strong className="font-mono text-bright">{cred.service}</strong>
-                  <Badge variant={cred.has_secret ? "ok" : "secondary"} className="text-[9.5px]">
+                  <Badge variant={cred.has_secret ? "ok" : "secondary"} className="text-[0.59375rem]">
                     {cred.has_secret ? "TOKEN STORED" : "NO SECRET"}
                   </Badge>
                 </div>
@@ -482,7 +482,7 @@ export function UserProfileSection({
                   User: <span className="font-mono text-foreground">{cred.username || "—"}</span>
                 </div>
                 {cred.instance_id && (
-                  <div className="truncate font-mono text-[10px] text-dim">
+                  <div className="truncate font-mono text-[0.625rem] text-dim">
                     Instance: {cred.instance_id}
                   </div>
                 )}

@@ -104,13 +104,13 @@ export function LogsFilterBar({
                 size="xs"
                 variant={active ? "default" : "outline"}
                 aria-pressed={active}
-                className="sl-win98-btn h-6 gap-1 rounded-full px-2 text-[10.5px]"
+                className="sl-win98-btn h-6 gap-1 rounded-full px-2 text-[0.65625rem]"
                 onClick={() => onStreamChange(st.id)}
               >
                 <span>{st.label}</span>
                 <span
                   className={cn(
-                    "font-mono text-[10px] tabular-nums",
+                    "font-mono text-[0.625rem] tabular-nums",
                     active ? "opacity-90" : "text-dim",
                   )}
                 >
@@ -127,7 +127,7 @@ export function LogsFilterBar({
             size="xs"
             variant={liveStream ? "ok" : "outline"}
             aria-pressed={liveStream}
-            className="sl-win98-btn h-6 px-2 text-[10.5px]"
+            className="sl-win98-btn h-6 px-2 text-[0.65625rem]"
             onClick={onToggleLiveStream}
           >
             <Radio
@@ -140,7 +140,7 @@ export function LogsFilterBar({
             type="button"
             size="xs"
             variant="outline"
-            className="sl-win98-btn h-6 px-2 text-[10.5px]"
+            className="sl-win98-btn h-6 px-2 text-[0.65625rem]"
             onClick={onExportJsonl}
           >
             <Download className="h-3 w-3" aria-hidden="true" />
@@ -150,7 +150,7 @@ export function LogsFilterBar({
             type="button"
             size="xs"
             variant="cyan"
-            className="sl-win98-btn h-6 px-2 text-[10.5px]"
+            className="sl-win98-btn h-6 px-2 text-[0.65625rem]"
             onClick={onExportOcsf}
           >
             <Download className="h-3 w-3" aria-hidden="true" />
@@ -177,8 +177,8 @@ export function LogsFilterBar({
             placeholder="Search run_id, actor, action, target, detail..."
             className={
               searchText
-                ? "h-7 w-full pr-7 text-[11px] [&::-webkit-search-cancel-button]:hidden"
-                : "h-7 w-full text-[11px] [&::-webkit-search-cancel-button]:hidden"
+                ? "h-7 w-full pr-7 text-[0.6875rem] [&::-webkit-search-cancel-button]:hidden"
+                : "h-7 w-full text-[0.6875rem] [&::-webkit-search-cancel-button]:hidden"
             }
           />
           {searchText.length > 0 && (
@@ -200,7 +200,7 @@ export function LogsFilterBar({
           aria-label="Level"
           value={levelFilter}
           onChange={(e) => onLevelChange(e.target.value)}
-          className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+          className="h-7 rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <option value="ALL">Level: All</option>
           <option value="INFO">INFO</option>
@@ -214,7 +214,7 @@ export function LogsFilterBar({
           aria-label="Event Type"
           value={eventFilter}
           onChange={(e) => onEventChange(e.target.value)}
-          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <option value="ALL">Event Type: All</option>
           {eventTypes.map((ev) => (
@@ -228,7 +228,7 @@ export function LogsFilterBar({
           aria-label="Service / Module"
           value={moduleFilter}
           onChange={(e) => onModuleChange(e.target.value)}
-          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <option value="ALL">Service / Module: All</option>
           {modules.map((m) => (
@@ -238,7 +238,7 @@ export function LogsFilterBar({
           ))}
         </select>
 
-        <label className="flex cursor-pointer select-none items-center gap-1.5 px-1 text-[11px] text-muted-foreground">
+        <label className="flex cursor-pointer select-none items-center gap-1.5 px-1 text-[0.6875rem] text-muted-foreground">
           <Checkbox
             checked={blockedOnly}
             onChange={(e) => onBlockedOnlyChange(e.target.checked)}
@@ -247,7 +247,7 @@ export function LogsFilterBar({
         </label>
 
         {runIdFilter && (
-          <Badge variant="cyan" className="gap-1 font-mono text-[10px]">
+          <Badge variant="cyan" className="gap-1 font-mono text-[0.625rem]">
             Run: {runIdFilter}
             {onClearRunFilter && (
               <button
@@ -268,7 +268,7 @@ export function LogsFilterBar({
           variant="ghost"
           disabled={effectiveActiveFilterCount === 0}
           onClick={onReset}
-          className="sl-win98-btn h-7 px-2 text-[11px]"
+          className="sl-win98-btn h-7 px-2 text-[0.6875rem]"
         >
           <RotateCcw className="h-3 w-3" aria-hidden="true" />
           {effectiveActiveFilterCount > 0 ? `Reset (${effectiveActiveFilterCount})` : "Reset"}

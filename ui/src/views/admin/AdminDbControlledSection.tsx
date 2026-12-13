@@ -221,7 +221,7 @@ export function AdminDbControlledSection({
             value={keyInput}
             onChange={(e) => handleSelectSpecKey(e.target.value)}
             placeholder="Setting key (e.g. splunk_host)..."
-            className="h-7 font-mono text-[11px]"
+            className="h-7 font-mono text-[0.6875rem]"
           />
           <datalist id="soclens-admin-setting-keys">
             {settingSpecs
@@ -250,7 +250,7 @@ export function AdminDbControlledSection({
                 ? "Enter secret value (blank keeps existing when editing)"
                 : "Enter value..."
             }
-            className="h-7 font-mono text-[11px]"
+            className="h-7 font-mono text-[0.6875rem]"
           />
         </div>
         <div className="md:col-span-2">
@@ -259,15 +259,15 @@ export function AdminDbControlledSection({
             value={categoryInput}
             onChange={(e) => setCategoryInput(e.target.value)}
             placeholder="Category"
-            className="h-7 text-[11px]"
+            className="h-7 text-[0.6875rem]"
           />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-3">
-          <label className="flex cursor-pointer items-center gap-1 text-[10.5px] text-muted-foreground">
+          <label className="flex cursor-pointer items-center gap-1 text-[0.65625rem] text-muted-foreground">
             <Switch checked={isSensitive} onCheckedChange={setIsSensitive} />
             <span>Secret</span>
           </label>
-          <label className="flex cursor-pointer items-center gap-1 text-[10.5px] text-muted-foreground">
+          <label className="flex cursor-pointer items-center gap-1 text-[0.65625rem] text-muted-foreground">
             <Switch checked={lockedForAnalysts} onCheckedChange={setLockedForAnalysts} />
             <span>Lock</span>
           </label>
@@ -284,15 +284,15 @@ export function AdminDbControlledSection({
       </div>
 
       {rows.length === 0 ? (
-        <div className="rounded border border-dashed border-border p-3 text-center text-[11px] text-muted-foreground">
+        <div className="rounded border border-dashed border-border p-3 text-center text-[0.6875rem] text-muted-foreground">
           {loading
             ? "Loading admin_controlled_settings from database..."
             : "No DB-controlled setting rows stored yet. Add a connector URL or API key above to distribute to all analysts."}
         </div>
       ) : (
         <div className="sl-table-surface max-h-64 overflow-auto rounded-md border border-border/60 bg-table">
-          <table className="w-full border-collapse text-left text-[11px]">
-            <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[10px] uppercase text-dim">
+          <table className="w-full border-collapse text-left text-[0.6875rem]">
+            <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[0.625rem] uppercase text-dim">
               <tr>
                 <th className="px-2.5 py-1.5">Key</th>
                 <th className="px-2.5 py-1.5">Category</th>
@@ -308,7 +308,7 @@ export function AdminDbControlledSection({
                   <td className="px-2.5 py-1.5 font-mono font-semibold text-bright">
                     {row.key}
                     {row.is_sensitive && (
-                      <Badge variant="warn" className="ml-1.5 px-1 py-0 text-[9px]">
+                      <Badge variant="warn" className="ml-1.5 px-1 py-0 text-[0.5625rem]">
                         SECRET
                       </Badge>
                     )}
@@ -322,7 +322,7 @@ export function AdminDbControlledSection({
                       type="button"
                       disabled={busyKey === row.key}
                       onClick={() => void handleToggleLock(row, !row.locked_for_analysts)}
-                      className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                      className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[0.625rem] hover:bg-accent"
                     >
                       {row.locked_for_analysts ? (
                         <>

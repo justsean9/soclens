@@ -346,7 +346,7 @@ export function ChatTilePane({
                 setRenaming(false);
               }
             }}
-            className="h-6 min-w-0 flex-1 text-[11px]"
+            className="h-6 min-w-0 flex-1 text-[0.6875rem]"
             aria-label={`Rename ${channel.name}`}
           />
         ) : pane.scopeType === "channel" ? (
@@ -356,7 +356,7 @@ export function ChatTilePane({
             onChange={(e) => {
               if (e.target.value) onReplaceChat("channel", e.target.value, "default");
             }}
-            className="h-6 min-w-0 flex-1 truncate rounded border border-input bg-deep px-1.5 text-[11px] font-semibold text-bright focus:outline-none focus:ring-1 focus:ring-ring"
+            className="h-6 min-w-0 flex-1 truncate rounded border border-input bg-deep px-1.5 text-[0.6875rem] font-semibold text-bright focus:outline-none focus:ring-1 focus:ring-ring"
           >
             <option value="">Select Chat...</option>
             {channels.map((c) => (
@@ -367,10 +367,10 @@ export function ChatTilePane({
           </select>
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-1">
-            <Badge variant="warn" className="shrink-0 px-1 py-0 text-[9px]">
+            <Badge variant="warn" className="shrink-0 px-1 py-0 text-[0.5625rem]">
               QUEUE
             </Badge>
-            <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-bright">
+            <span className="min-w-0 flex-1 truncate text-[0.6875rem] font-semibold text-bright">
               {title}
             </span>
           </div>
@@ -384,7 +384,7 @@ export function ChatTilePane({
               variant="cyan"
               aria-label={`Back to Queue from ${title}`}
               title="Return to Queue & Closeout drawer"
-              className="h-6 shrink-0 gap-1 px-1.5 text-[10px]"
+              className="h-6 shrink-0 gap-1 px-1.5 text-[0.625rem]"
               onClick={(e) => {
                 e.stopPropagation();
                 onReturnToQueue({
@@ -406,7 +406,7 @@ export function ChatTilePane({
               variant={toolCount === 0 ? "destructive" : "outline"}
               aria-label={`Tools for ${title}`}
               title="Per-chat tool settings"
-              className="h-6 shrink-0 gap-1 px-1.5 text-[10px]"
+              className="h-6 shrink-0 gap-1 px-1.5 text-[0.625rem]"
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenToolPicker(pane.scopeType, pane.scopeId, pane.subId, title, toolConfig);

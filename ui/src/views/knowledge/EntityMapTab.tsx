@@ -231,13 +231,13 @@ export function EntityMapTab({
               size="xs"
               variant={kindFilter === kf.id ? "default" : "outline"}
               onClick={() => setKindFilter(kf.id)}
-              className="h-6 px-2 text-[10px]"
+              className="h-6 px-2 text-[0.625rem]"
             >
               {kf.label}
             </Button>
           ))}
         </div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-[0.6875rem] text-muted-foreground">
           {filtered.length} mapped entit{filtered.length === 1 ? "y" : "ies"}
         </div>
         <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -262,7 +262,7 @@ export function EntityMapTab({
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1">
-                      <Badge variant="cyan" className="text-[9.5px]">
+                      <Badge variant="cyan" className="text-[0.59375rem]">
                         {formatEntityKindLabel(ent.entity_type)}
                       </Badge>
                       {ent.mapping_status && (
@@ -274,13 +274,13 @@ export function EntityMapTab({
                                 ? "warn"
                                 : "destructive"
                           }
-                          className="text-[9px] capitalize"
+                          className="text-[0.5625rem] capitalize"
                         >
                           {ent.mapping_status}
                         </Badge>
                       )}
                     </div>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-[0.625rem] text-muted-foreground">
                       {ent.sighting_count}x · {ent.tenant_id}
                     </span>
                   </div>
@@ -288,7 +288,7 @@ export function EntityMapTab({
                     {ent.display_name || ent.canonical_name}
                   </div>
                   {ent.aliases.length > 0 && (
-                    <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                    <div className="mt-0.5 truncate text-[0.625rem] text-muted-foreground">
                       Aliases: {ent.aliases.join(", ")}
                     </div>
                   )}
@@ -443,7 +443,7 @@ export function EntityMapTab({
                 )}
               </div>
               {(activeEntity.priority || activeEntity.owner || activeEntity.bunit) && (
-                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[0.6875rem] text-muted-foreground">
                   {activeEntity.priority && <span>Priority: <strong className="text-bright">{activeEntity.priority}</strong></span>}
                   {activeEntity.bunit && <span>BUnit: <strong className="text-bright">{activeEntity.bunit}</strong></span>}
                   {activeEntity.owner && <span>Owner: <strong className="text-bright">{activeEntity.owner}</strong></span>}
@@ -453,11 +453,11 @@ export function EntityMapTab({
                 {activeEntity.display_name || activeEntity.canonical_name}
               </h3>
               {activeEntity.aliases.length > 0 && (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-[0.6875rem] text-muted-foreground">
                   Also seen as: <span className="font-mono">{activeEntity.aliases.join(", ")}</span>
                 </p>
               )}
-              <p className="text-[11px] text-dim">
+              <p className="text-[0.6875rem] text-dim">
                 First seen {formatKnowledgeTimestamp(activeEntity.first_seen_at, timezone)} · Last seen{" "}
                 {formatKnowledgeTimestamp(activeEntity.last_seen_at, timezone)}
               </p>
@@ -525,10 +525,10 @@ export function EntityMapTab({
                       Static Reference Context ({neighborhood.linked_static_context?.length ?? 0})
                     </div>
                     {neighborhood.linked_static_context?.map((sc) => (
-                      <div key={sc.id} className="rounded border border-ok/30 bg-ok-bg/40 p-2 text-[11px]">
+                      <div key={sc.id} className="rounded border border-ok/30 bg-ok-bg/40 p-2 text-[0.6875rem]">
                         <div className="flex items-center justify-between gap-1">
                           <span className="font-mono font-semibold text-bright">{sc.key}</span>
-                          <Badge variant="outline" className="text-[9.5px]">{sc.priority}</Badge>
+                          <Badge variant="outline" className="text-[0.59375rem]">{sc.priority}</Badge>
                         </div>
                         {sc.body && <p className="mt-0.5 text-muted-foreground">{sc.body}</p>}
                       </div>
@@ -540,7 +540,7 @@ export function EntityMapTab({
                     Relationships ({neighborhood.edges.length})
                   </div>
                   {neighborhood.edges.length === 0 ? (
-                    <div className="text-[11px] text-muted-foreground">No edges recorded yet.</div>
+                    <div className="text-[0.6875rem] text-muted-foreground">No edges recorded yet.</div>
                   ) : (
                     <div className="space-y-1">
                       {neighborhood.edges.slice(0, 12).map((ed) => {
@@ -555,13 +555,13 @@ export function EntityMapTab({
                             key={ed.edge_id}
                             type="button"
                             onClick={() => other && onSelectEntity(other.entity_id)}
-                            className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep px-2 py-1 text-left text-[11px] hover:border-accent"
+                            className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep px-2 py-1 text-left text-[0.6875rem] hover:border-accent"
                           >
                             <span className="truncate">
                               <span className="text-cyan-bright">{formatRelationLabel(ed.rel_type)}</span>{" "}
                               {dir} <span className="font-mono text-bright">{other?.display_name ?? otherId}</span>
                             </span>
-                            <span className="shrink-0 text-[10px] text-dim">{ed.observation_count}x</span>
+                            <span className="shrink-0 text-[0.625rem] text-dim">{ed.observation_count}x</span>
                           </button>
                         );
                       })}
@@ -574,17 +574,17 @@ export function EntityMapTab({
                     Linked Knowledge Rules ({neighborhood.linked_learnings.length})
                   </div>
                   {neighborhood.linked_learnings.length === 0 ? (
-                    <div className="text-[11px] text-muted-foreground">No linked rules yet.</div>
+                    <div className="text-[0.6875rem] text-muted-foreground">No linked rules yet.</div>
                   ) : (
                     neighborhood.linked_learnings.map((l) => (
                       <div key={l.id} className="rounded border border-border/60 bg-card p-2">
                         <div className="flex items-center justify-between gap-1">
                           <span className="font-semibold text-bright">{l.title}</span>
-                          <Badge variant={l.status === "approved" ? "ok" : "warn"} className="text-[9.5px]">
+                          <Badge variant={l.status === "approved" ? "ok" : "warn"} className="text-[0.59375rem]">
                             {l.status}
                           </Badge>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">{l.lesson}</p>
+                        <p className="mt-0.5 text-[0.6875rem] text-muted-foreground">{l.lesson}</p>
                       </div>
                     ))
                   )}
@@ -595,7 +595,7 @@ export function EntityMapTab({
                     Linked Alerts ({neighborhood.linked_alerts.length})
                   </div>
                   {neighborhood.linked_alerts.length === 0 ? (
-                    <div className="text-[11px] text-muted-foreground">No linked alerts in queue.</div>
+                    <div className="text-[0.6875rem] text-muted-foreground">No linked alerts in queue.</div>
                   ) : (
                     neighborhood.linked_alerts.slice(0, 8).map((al) => (
                       <button
@@ -606,7 +606,7 @@ export function EntityMapTab({
                       >
                         <div className="min-w-0">
                           <div className="truncate font-semibold text-bright">{al.title}</div>
-                          <div className="text-[10px] text-muted-foreground">
+                          <div className="text-[0.625rem] text-muted-foreground">
                             {al.severity} · {al.status} {al.disposition !== "none" ? `(${al.disposition})` : ""}
                           </div>
                         </div>

@@ -203,7 +203,7 @@ export function ChatToolPickerModal({
           <DialogTitle className="flex items-center gap-2">
             <Wrench className="h-4 w-4 text-cyan-bright" />
             <span>Per-Chat Tools — {chatTitle || "Active Chat"}</span>
-            <Badge variant="cyan" className="ml-1 font-mono text-[10px]">
+            <Badge variant="cyan" className="ml-1 font-mono text-[0.625rem]">
               {activeCount} / {catalog.length} Active
             </Badge>
           </DialogTitle>
@@ -259,7 +259,7 @@ export function ChatToolPickerModal({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter tools or groups..."
-              className="h-7 pl-7 text-[11px]"
+              className="h-7 pl-7 text-[0.6875rem]"
             />
           </div>
         </div>
@@ -275,10 +275,10 @@ export function ChatToolPickerModal({
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" />
-                    <span className="font-mono text-[11px] font-bold uppercase text-bright">
+                    <span className="font-mono text-[0.6875rem] font-bold uppercase text-bright">
                       {group.label}
                     </span>
-                    <Badge variant="secondary" className="text-[9.5px]">
+                    <Badge variant="secondary" className="text-[0.59375rem]">
                       {group.tools.filter((t) => isToolActive(t.name)).length}/{group.tools.length}
                     </Badge>
                   </div>
@@ -311,10 +311,10 @@ export function ChatToolPickerModal({
                         title={tool.description}
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-mono text-[11px] font-semibold text-bright">
+                          <div className="truncate font-mono text-[0.6875rem] font-semibold text-bright">
                             {tool.name}
                           </div>
-                          <div className="truncate text-[10px] text-dim">{tool.label}</div>
+                          <div className="truncate text-[0.625rem] text-dim">{tool.label}</div>
                         </div>
                         <Switch
                           aria-label={`Toggle tool ${tool.name}`}
@@ -331,7 +331,7 @@ export function ChatToolPickerModal({
         )}
 
         {error && (
-          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright">
+          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}

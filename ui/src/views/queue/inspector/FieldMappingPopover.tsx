@@ -117,7 +117,7 @@ export function FieldMappingPopover({
             <h3 className="text-xs font-bold text-bright">
               {existing ? "Edit Shared Field Mapping" : "Map Field for Team DB"}
             </h3>
-            <p className="font-mono text-[10.5px] text-cyan-bright">{fieldPath}</p>
+            <p className="font-mono text-[0.65625rem] text-cyan-bright">{fieldPath}</p>
           </div>
           <Button type="button" variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
             <X className="h-3.5 w-3.5" />
@@ -126,13 +126,13 @@ export function FieldMappingPopover({
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
           {error && (
-            <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright">
+            <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
               {error}
             </div>
           )}
 
           <div className="space-y-1">
-            <label htmlFor="pfm-display-label" className="text-[10.5px] font-semibold uppercase tracking-wider text-dim">
+            <label htmlFor="pfm-display-label" className="text-[0.65625rem] font-semibold uppercase tracking-wider text-dim">
               Display Label
             </label>
             <Input
@@ -147,7 +147,7 @@ export function FieldMappingPopover({
 
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <label htmlFor="pfm-target-section" className="text-[10.5px] font-semibold uppercase tracking-wider text-dim">
+              <label htmlFor="pfm-target-section" className="text-[0.65625rem] font-semibold uppercase tracking-wider text-dim">
                 Target Section
               </label>
               <select
@@ -165,7 +165,7 @@ export function FieldMappingPopover({
               </select>
             </div>
             <div className="space-y-1">
-              <label htmlFor="pfm-semantic-type" className="text-[10.5px] font-semibold uppercase tracking-wider text-dim">
+              <label htmlFor="pfm-semantic-type" className="text-[0.65625rem] font-semibold uppercase tracking-wider text-dim">
                 Semantic Type
               </label>
               <select
@@ -185,7 +185,7 @@ export function FieldMappingPopover({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[10.5px] font-semibold uppercase tracking-wider text-dim">
+            <label className="text-[0.65625rem] font-semibold uppercase tracking-wider text-dim">
               Provider Scope
             </label>
             <select
@@ -200,7 +200,7 @@ export function FieldMappingPopover({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[10.5px] font-semibold uppercase tracking-wider text-dim">
+            <label className="text-[0.65625rem] font-semibold uppercase tracking-wider text-dim">
               Notes (Optional)
             </label>
             <Input
@@ -213,7 +213,7 @@ export function FieldMappingPopover({
 
           {isAdmin && (
             <label className="flex cursor-pointer items-center justify-between rounded border border-border/60 bg-surface px-2.5 py-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+              <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-medium text-foreground">
                 <Lock className="h-3 w-3 text-warn-bright" />
                 Lock mapping for non-admin analysts
               </span>

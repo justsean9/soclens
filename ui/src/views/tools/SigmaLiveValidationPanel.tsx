@@ -149,7 +149,7 @@ export function SigmaLiveValidationPanel({
             <h3 className="text-xs font-semibold text-bright">
               Live Target Validation (Read-Only)
             </h3>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Execute bounded syntax and sample-match checks against configured Splunk and Loki targets.
             </p>
           </div>
@@ -159,7 +159,7 @@ export function SigmaLiveValidationPanel({
           <div className="flex items-center gap-1.5">
             <label
               htmlFor="sigma-validate-earliest"
-              className="text-[11px] font-medium text-muted-foreground"
+              className="text-[0.6875rem] font-medium text-muted-foreground"
             >
               Earliest
             </label>
@@ -169,13 +169,13 @@ export function SigmaLiveValidationPanel({
               value={earliest}
               onChange={(e) => onEarliestChange(e.target.value)}
               placeholder="-24h"
-              className="h-7 w-24 font-mono text-[11px]"
+              className="h-7 w-24 font-mono text-[0.6875rem]"
             />
           </div>
           <div className="flex items-center gap-1.5">
             <label
               htmlFor="sigma-validate-latest"
-              className="text-[11px] font-medium text-muted-foreground"
+              className="text-[0.6875rem] font-medium text-muted-foreground"
             >
               Latest
             </label>
@@ -185,7 +185,7 @@ export function SigmaLiveValidationPanel({
               value={latest}
               onChange={(e) => onLatestChange(e.target.value)}
               placeholder="now"
-              className="h-7 w-20 font-mono text-[11px]"
+              className="h-7 w-20 font-mono text-[0.6875rem]"
             />
           </div>
           <Button
@@ -237,11 +237,11 @@ export function SigmaLiveValidationPanel({
                     </strong>
                     <Badge variant={badge.variant}>{badge.label}</Badge>
                   </div>
-                  <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+                  <div className="truncate font-mono text-[0.65625rem] text-muted-foreground">
                     {item.status?.endpoint || "No endpoint configured"}
                   </div>
                   {item.status?.message && (
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[0.6875rem] text-muted-foreground">
                       {item.status.message}
                     </div>
                   )}
@@ -263,7 +263,7 @@ export function SigmaLiveValidationPanel({
               </div>
 
               {item.disabledReason && !isRunning && (
-                <div className="text-[11px] text-muted-foreground">
+                <div className="text-[0.6875rem] text-muted-foreground">
                   {item.disabledReason}
                 </div>
               )}
@@ -271,7 +271,7 @@ export function SigmaLiveValidationPanel({
               {callError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-2 text-[11.5px] text-destructive-bright"
+                  className="flex items-start gap-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-2 text-[0.71875rem] text-destructive-bright"
                 >
                   <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{callError}</span>
@@ -295,12 +295,12 @@ export function SigmaLiveValidationPanel({
                     <Badge variant={result.syntax_ok ? "ok" : "warn"}>
                       {result.syntax_ok ? "Syntax OK" : "Syntax Error"}
                     </Badge>
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1 font-mono text-[0.6875rem] text-muted-foreground">
                       <Clock className="h-3 w-3" aria-hidden="true" />
                       {result.execution_ms} ms
                     </span>
                     {result.match_count !== null && (
-                      <span className="font-mono text-[11px] text-bright">
+                      <span className="font-mono text-[0.6875rem] text-bright">
                         {result.match_count} match{result.match_count === 1 ? "" : "es"}
                       </span>
                     )}
@@ -309,7 +309,7 @@ export function SigmaLiveValidationPanel({
                   {result.error && (
                     <div
                       role="alert"
-                      className="rounded border border-destructive/50 bg-destructive-bg px-2 py-1.5 text-[11px] text-destructive-bright"
+                      className="rounded border border-destructive/50 bg-destructive-bg px-2 py-1.5 text-[0.6875rem] text-destructive-bright"
                     >
                       {result.error}
                     </div>
@@ -318,7 +318,7 @@ export function SigmaLiveValidationPanel({
                   {result.diagnostics.length > 0 && (
                     <ul
                       aria-label={`${item.kind} diagnostics`}
-                      className="list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground"
+                      className="list-disc space-y-0.5 pl-4 text-[0.6875rem] text-muted-foreground"
                     >
                       {result.diagnostics.map((diag, idx) => (
                         <li key={`${item.kind}-diag-${idx}`}>{diag}</li>
@@ -337,7 +337,7 @@ export function SigmaLiveValidationPanel({
                             [item.kind]: !prev[item.kind],
                           }))
                         }
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-bright hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold text-cyan-bright hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                       >
                         {eventsOpen ? (
                           <ChevronDown className="h-3 w-3" aria-hidden="true" />
@@ -347,7 +347,7 @@ export function SigmaLiveValidationPanel({
                         Sample Events ({result.sample_events.length})
                       </button>
                       {eventsOpen && (
-                        <pre className="mt-1.5 max-h-48 overflow-auto rounded border border-border bg-background p-2 font-mono text-[10.5px] text-foreground">
+                        <pre className="mt-1.5 max-h-48 overflow-auto rounded border border-border bg-background p-2 font-mono text-[0.65625rem] text-foreground">
                           {JSON.stringify(result.sample_events, null, 2)}
                         </pre>
                       )}

@@ -320,7 +320,7 @@ export function SendNotificationModal({
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Send className="h-4 w-4 text-accent-bright" aria-hidden="true" />
             <span>Send Outbound Notification</span>
-            <Badge variant="meta" className="font-mono text-[10px]">
+            <Badge variant="meta" className="font-mono text-[0.625rem]">
               One-Way · Redacted
             </Badge>
           </DialogTitle>
@@ -413,7 +413,7 @@ export function SendNotificationModal({
               </label>
 
               {platform === "webhook" && (
-                <div className="flex items-end pb-1.5 text-[11px] text-muted-foreground">
+                <div className="flex items-end pb-1.5 text-[0.6875rem] text-muted-foreground">
                   <Webhook className="mr-1.5 h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
                   <span>SSRF-guarded · HMAC-SHA256 supported</span>
                 </div>

@@ -396,7 +396,7 @@ export function SalesforceEscalatePane({
                 <span>{copiedCase ? "Copied" : "Copy Case ID"}</span>
               </Button>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 text-[0.6875rem]">
               <Badge variant={result.source_closed ? "ok" : closeSource ? "warn" : "secondary"}>
                 {result.source_closed
                   ? `${resolvedProvider.display_name}: Closed`

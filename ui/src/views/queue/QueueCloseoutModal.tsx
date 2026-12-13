@@ -135,7 +135,7 @@ export function QueueCloseoutModal({
                   <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-bright" />
                   <span className="truncate">Approve each alert&apos;s pre-drafted AI verdict &amp; note</span>
                 </span>
-                <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[10px]">
+                <Badge variant="cyan" className="shrink-0 whitespace-nowrap text-[0.625rem]">
                   {aiReadyCount}/{targets.length} AI Ready
                 </Badge>
               </label>
@@ -147,23 +147,23 @@ export function QueueCloseoutModal({
                   return (
                     <div
                       key={item.id}
-                      className="min-w-0 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[11px]"
+                      className="min-w-0 rounded border border-border/70 bg-card px-2.5 py-1.5 text-[0.6875rem]"
                     >
                       <div className="flex min-w-0 items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[9.5px]">
+                          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">
                             {p.short_badge}
                           </Badge>
                           <span className="truncate font-semibold text-bright">{item.title}</span>
                         </div>
-                        <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[9.5px]">
+                        <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[0.59375rem]">
                           {ai?.status === "ready"
                             ? `${ai.recommended_disposition.replace(/_/g, " ")} (${ai.confidence}%)`
                             : "Manual override"}
                         </Badge>
                       </div>
                       {ai?.draft_closeout_note && (
-                        <div className="mt-1 line-clamp-2 break-words text-[10.5px] text-muted-foreground">
+                        <div className="mt-1 line-clamp-2 break-words text-[0.65625rem] text-muted-foreground">
                           {ai.draft_closeout_note}
                         </div>
                       )}

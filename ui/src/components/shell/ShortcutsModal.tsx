@@ -77,7 +77,7 @@ export function ShortcutsModal({ open, onClose }: Props) {
                 {g.items.map(([label, key]) => (
                   <div key={label} className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-muted-foreground">{label}</span>
-                    <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10.5px] text-bright">
+                    <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.65625rem] text-bright">
                       {key}
                     </kbd>
                   </div>

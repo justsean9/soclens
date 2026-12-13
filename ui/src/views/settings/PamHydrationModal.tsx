@@ -222,7 +222,7 @@ export function PamHydrationModal({
             />
           </div>
 
-          <div className="rounded border border-border/60 bg-deep/50 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          <div className="rounded border border-border/60 bg-deep/50 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
             TLS certificate verification is always enforced. For internal or self-signed PKI, configure{" "}
             <span className="font-mono text-bright">ca_bundle</span> in Network settings.
           </div>

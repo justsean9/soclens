@@ -212,7 +212,7 @@ export function AiPolicyPanel({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Max Tool Steps</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Max Tool Steps</label>
             <Input
               type="number"
               className="max-w-[140px] font-mono text-xs"
@@ -228,7 +228,7 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Max Identical Calls</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Max Identical Calls</label>
             <Input
               type="number"
               className="max-w-[140px] font-mono text-xs"
@@ -244,7 +244,7 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Max Same-Tool Failures</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Max Same-Tool Failures</label>
             <Input
               type="number"
               className="max-w-[140px] font-mono text-xs"
@@ -260,7 +260,7 @@ export function AiPolicyPanel({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-bright">Learning Governance Mode</label>
+            <label className="text-[0.6875rem] font-semibold text-bright">Learning Governance Mode</label>
             <div className="flex h-9 items-center rounded-md border border-ok/35 bg-ok-bg/40 px-3 text-xs font-medium text-bright">
               Manual-Only (Static Reference + Explicit /learn)
             </div>
@@ -268,7 +268,7 @@ export function AiPolicyPanel({
         </div>
 
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">
+          <label className="text-[0.6875rem] font-semibold text-bright">
             Tenant / Grouping Field Auto-Detection (env_tenant_fields)
           </label>
           <Input
@@ -309,7 +309,7 @@ export function AiPolicyPanel({
             <div className="text-xs font-bold text-destructive-bright">
               Emergency Control: AI Kill Switch {draft.kill_switch_engaged ? "(ENGAGED)" : "(Standby)"}
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Immediately blocks all outbound LLM calls across Threat Hunt and Queue Triage for every analyst.
             </p>
           </div>

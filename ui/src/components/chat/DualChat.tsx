@@ -63,13 +63,13 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
     <Card className="mt-2.5 border-border-strong bg-bar/80 p-2.5">
       <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-[11.5px] text-cyan-bright">
+          <strong className="text-[0.71875rem] text-cyan-bright">
             Sigma Conversion • {card.title} ({card.pipeline})
           </strong>
           <div className="flex items-center gap-1.5">
             <TabsList className="h-7 p-0.5">
               {(["spl", "cim", "stanza", "s1ql"] as const).map((k) => (
-                <TabsTrigger key={k} value={k} className="px-2 py-0.5 text-[10.5px] uppercase">
+                <TabsTrigger key={k} value={k} className="px-2 py-0.5 text-[0.65625rem] uppercase">
                   {k === "stanza" ? "STANZA" : k}
                 </TabsTrigger>
               ))}
@@ -89,7 +89,7 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
         </div>
         {(["spl", "cim", "stanza", "s1ql"] as const).map((key) => (
           <TabsContent key={key} value={key} className="mt-2">
-            <pre className="overflow-x-auto rounded border border-border bg-deep p-2 font-mono text-[11px] text-foreground">
+            <pre className="overflow-x-auto rounded border border-border bg-deep p-2 font-mono text-[0.6875rem] text-foreground">
               {map[key]}
             </pre>
           </TabsContent>
@@ -119,7 +119,7 @@ function UnifiedTraceAccordion({
   return (
     <details
       open={defaultOpen}
-      className="group/trace mb-2 rounded-lg border border-border/70 bg-deep/75 px-2.5 py-1.5 text-[11px]"
+      className="group/trace mb-2 rounded-lg border border-border/70 bg-deep/75 px-2.5 py-1.5 text-[0.6875rem]"
     >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground hover:text-bright">
         <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/trace:rotate-90" />
@@ -140,7 +140,7 @@ function UnifiedTraceAccordion({
               <Badge
                 key={i}
                 variant={tc.status === "error" || tc.status === "blocked" ? "destructive" : "secondary"}
-                className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                className="max-w-full whitespace-normal break-all font-mono text-[0.625rem]"
               >
                 {tc.tool_name}: {tc.summary} ({tc.duration_ms}ms)
               </Badge>
@@ -249,9 +249,9 @@ export function ChatTimeline({
                     compact ? "px-3 py-2" : "px-4 py-2.5",
                   )}
                 >
-                  <div className="mb-1 flex items-center justify-end gap-2 text-[10.5px]">
+                  <div className="mb-1 flex items-center justify-end gap-2 text-[0.65625rem]">
                     <span className="truncate font-semibold text-bright">{m.author}</span>
-                    <span className="shrink-0 font-mono text-[10px] text-dim">
+                    <span className="shrink-0 font-mono text-[0.625rem] text-dim">
                       {new Date(m.created_at).toLocaleTimeString()}
                     </span>
                   </div>
@@ -270,7 +270,7 @@ export function ChatTimeline({
                   isErrorMsg && "rounded-r-lg border-l-2 border-rose-500/70 bg-rose-950/15 py-2 pl-3.5 pr-2",
                 )}
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
                   <div className="flex min-w-0 items-center gap-2">
                     <span
                       className={cn(
@@ -281,12 +281,12 @@ export function ChatTimeline({
                       {m.author}
                     </span>
                     {isErrorMsg && (
-                      <Badge variant="destructive" className="gap-1 text-[9.5px]">
+                      <Badge variant="destructive" className="gap-1 text-[0.59375rem]">
                         <AlertTriangle className="h-2.5 w-2.5" />
                         Error
                       </Badge>
                     )}
-                    <span className="shrink-0 font-mono text-[10px] text-dim">
+                    <span className="shrink-0 font-mono text-[0.625rem] text-dim">
                       {new Date(m.created_at).toLocaleTimeString()}
                     </span>
                   </div>
@@ -298,7 +298,7 @@ export function ChatTimeline({
                       setCopiedId(m.id);
                       setTimeout(() => setCopiedId((prev) => (prev === m.id ? null : prev)), 1200);
                     }}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.625rem] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
                   >
                     {copiedId === m.id ? (
                       <Check className="h-3 w-3 text-ok-bright" />
@@ -318,7 +318,7 @@ export function ChatTimeline({
 
                 {showMatchedFindings && m.matched_findings.length > 0 && (
                   <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-ok/35 bg-ok-bg/70 px-2.5 py-1.5">
-                    <span className="text-[10.5px] font-semibold text-ok-bright">
+                    <span className="text-[0.65625rem] font-semibold text-ok-bright">
                       Matched Findings ({m.matched_findings.length}):
                     </span>
                     {m.matched_findings.map((finding, idx) => (
@@ -326,7 +326,7 @@ export function ChatTimeline({
                         key={idx}
                         type="button"
                         onClick={() => onFindingClick?.(finding)}
-                        className="rounded border border-ok/40 bg-deep/80 px-1.5 py-0.5 font-mono text-[10px] text-ok-bright transition-colors hover:border-ok hover:bg-deep"
+                        className="rounded border border-ok/40 bg-deep/80 px-1.5 py-0.5 font-mono text-[0.625rem] text-ok-bright transition-colors hover:border-ok hover:bg-deep"
                       >
                         {finding}
                       </button>
@@ -360,7 +360,7 @@ export function ChatTimeline({
                           1400,
                         );
                       }}
-                      className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok-bg/60 px-2 py-0.5 text-[10.5px] font-medium text-ok-bright transition-colors hover:border-ok hover:bg-ok-bg"
+                      className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok-bg/60 px-2 py-0.5 text-[0.65625rem] font-medium text-ok-bright transition-colors hover:border-ok hover:bg-ok-bg"
                       title="Replace the Inspector closeout note with this AI response"
                     >
                       {appliedCloseout?.id === m.id && appliedCloseout.mode === "replace" ? (
@@ -387,7 +387,7 @@ export function ChatTimeline({
                           1400,
                         );
                       }}
-                      className="inline-flex items-center gap-1 rounded-md border border-border-strong/70 bg-card/80 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:border-accent-brand/60 hover:bg-accent hover:text-bright"
+                      className="inline-flex items-center gap-1 rounded-md border border-border-strong/70 bg-card/80 px-2 py-0.5 text-[0.65625rem] font-medium text-muted-foreground transition-colors hover:border-accent-brand/60 hover:bg-accent hover:text-bright"
                       title="Append this AI response to the Inspector closeout note"
                     >
                       {appliedCloseout?.id === m.id && appliedCloseout.mode === "append" ? (
@@ -418,7 +418,7 @@ export function ChatTimeline({
                 key={`${st.analyst}-${st.sub_id}`}
                 className="min-w-0 max-w-full rounded-r-lg border-l-2 border-cyan/60 pl-3.5"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate font-semibold text-cyan-bright">
                       Live Stream ({st.analyst})
@@ -453,7 +453,7 @@ export function ChatTimeline({
           })}
 
           {typers.length > 0 && (
-            <div className="text-[11px] italic text-muted-foreground">
+            <div className="text-[0.6875rem] italic text-muted-foreground">
               {typers.map((t) => t.analyst).join(", ")} typing...
             </div>
           )}
@@ -466,7 +466,7 @@ export function ChatTimeline({
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
               <div className="min-w-0 flex-1 break-words">
                 <div className="font-semibold text-rose-300">Chat Request Failed</div>
-                <div className="mt-0.5 text-[11px]">{inlineError}</div>
+                <div className="mt-0.5 text-[0.6875rem]">{inlineError}</div>
               </div>
             </div>
           )}
@@ -483,7 +483,7 @@ export function ChatTimeline({
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-strong bg-card/95 px-3 py-1 text-[11px] font-medium text-bright shadow-lg backdrop-blur hover:border-accent-brand"
+          className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-strong bg-card/95 px-3 py-1 text-[0.6875rem] font-medium text-bright shadow-lg backdrop-blur hover:border-accent-brand"
         >
           <ArrowDown className="h-3 w-3 text-accent-bright" />
           Jump to latest
@@ -662,9 +662,9 @@ export function ChatComposer({
 
         <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80">
           {activePersona && (
-            <div className="flex items-center gap-1.5 border-b border-border/60 px-3 py-1.5 text-[11px]">
+            <div className="flex items-center gap-1.5 border-b border-border/60 px-3 py-1.5 text-[0.6875rem]">
               <span className="text-dim">Persona:</span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent-brand/40 bg-accent-active/50 px-2 py-0.5 font-mono text-[10.5px] text-accent-bright">
+              <span className="inline-flex items-center gap-1 rounded-full border border-accent-brand/40 bg-accent-active/50 px-2 py-0.5 font-mono text-[0.65625rem] text-accent-bright">
                 @{activePersona.handle}
                 <button
                   type="button"
@@ -722,7 +722,7 @@ export function ChatComposer({
             }}
             className={cn(
               "w-full resize-none bg-transparent text-foreground placeholder:text-dim focus:outline-none",
-              compact ? "min-h-[38px] px-3 pt-2 text-xs" : "min-h-[44px] px-3.5 pt-2.5 text-[13px]",
+              compact ? "min-h-[38px] px-3 pt-2 text-xs" : "min-h-[44px] px-3.5 pt-2.5 text-[0.8125rem]",
             )}
           />
 

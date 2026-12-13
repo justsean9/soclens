@@ -298,7 +298,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     return mode === "floating" && hasActiveStream ? (
       <button type="button" onClick={props.onOpen} data-testid="copilot-minimized-pill" className="sl-floating-pill fixed bottom-9 right-4 z-40 inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold text-bright">
         <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-bright" /><Sparkles className="h-3.5 w-3.5 text-accent-bright" /><span>AI Copilot</span>
-        {alert && <span className="font-mono text-[10.5px] text-cyan-bright">{alert.external_id}</span>}
+        {alert && <span className="font-mono text-[0.65625rem] text-cyan-bright">{alert.external_id}</span>}
       </button>
     ) : null;
   }
@@ -309,7 +309,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         <button type="button" onClick={props.onToggleMinimized} className="flex min-w-0 items-center gap-2 text-left text-bright" title="Restore hovering AI Copilot">
           {hasActiveStream && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-cyan-bright" />}
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" /><span className="font-semibold">AI Copilot</span>
-          {alert ? <span className="max-w-[160px] truncate rounded bg-deep/90 px-1.5 py-0.5 font-mono text-[10px] text-cyan-bright">{alert.external_id}</span> : <span className="text-[11px] text-dim">Ready</span>}
+          {alert ? <span className="max-w-[160px] truncate rounded bg-deep/90 px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright">{alert.external_id}</span> : <span className="text-[0.6875rem] text-dim">Ready</span>}
         </button>
         <Button type="button" size="icon" variant="ghost" className="h-6 w-6 rounded-full" aria-label="Dock AI Copilot" title="Dock to right rail" onClick={() => props.onChangeMode("docked")}><PanelRight className="h-3 w-3" /></Button>
         <Button type="button" size="icon" variant="ghost" className="h-6 w-6 rounded-full" aria-label="Close AI Copilot" title="Close AI Copilot" onClick={props.onClose}><X className="h-3 w-3" /></Button>
@@ -346,53 +346,53 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
           <div className="flex min-w-0 items-center gap-1.5">
             {mode === "floating" && <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-dim" />}
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" /><span className="truncate text-xs font-bold text-bright">AI Copilot</span>
-            {hasActiveStream && <span className="inline-flex items-center gap-1 rounded-full border border-cyan/50 bg-cyan-bg px-1.5 py-0 text-[9.5px] font-semibold text-cyan-bright"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />Live</span>}
+            {hasActiveStream && <span className="inline-flex items-center gap-1 rounded-full border border-cyan/50 bg-cyan-bg px-1.5 py-0 text-[0.59375rem] font-semibold text-cyan-bright"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />Live</span>}
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {mode === "floating" ? (
               <>
-                <Button type="button" size="xs" variant="ghost" className="h-6 px-1.5 text-[10.5px]" title="Dock AI Copilot to right rail" onClick={() => props.onChangeMode("docked")}><PanelRight className="h-3 w-3" /><span>Dock ⇥</span></Button>
+                <Button type="button" size="xs" variant="ghost" className="h-6 px-1.5 text-[0.65625rem]" title="Dock AI Copilot to right rail" onClick={() => props.onChangeMode("docked")}><PanelRight className="h-3 w-3" /><span>Dock ⇥</span></Button>
                 <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label={expanded ? "Compact AI Copilot" : "Expand AI Copilot"} title={expanded ? "Restore compact size" : "Expand for deep analysis"} onClick={props.onToggleExpanded}>{expanded ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}</Button>
                 <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Minimize AI Copilot" title="Minimize to floating pill" onClick={props.onToggleMinimized}><Minus className="h-3 w-3" /></Button>
               </>
             ) : (
-              <Button type="button" size="xs" variant="ghost" className="h-6 px-1.5 text-[10.5px]" title="Switch to non-modal hovering AI Copilot" onClick={() => props.onChangeMode("floating")}><ArrowUpRight className="h-3 w-3" /><span>Float ↗</span></Button>
+              <Button type="button" size="xs" variant="ghost" className="h-6 px-1.5 text-[0.65625rem]" title="Switch to non-modal hovering AI Copilot" onClick={() => props.onChangeMode("floating")}><ArrowUpRight className="h-3 w-3" /><span>Float ↗</span></Button>
             )}
             <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Close AI Copilot" title="Close AI Copilot" onClick={props.onClose}><X className="h-3.5 w-3.5" /></Button>
           </div>
         </div>
       )}
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border/80 bg-header/75 px-2.5 py-1.5 text-[11px]">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border/80 bg-header/75 px-2.5 py-1.5 text-[0.6875rem]">
         {alert ? (
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{sourceBadge}</Badge>
+            <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[0.59375rem]">{sourceBadge}</Badge>
             <span className="truncate font-medium text-bright" title={`${alert.title} (${alert.external_id})`}>{alert.title}</span>
-            {alert.tenant_id && <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{alert.tenant_id}</Badge>}
+            {alert.tenant_id && <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[0.59375rem]">{alert.tenant_id}</Badge>}
           </div>
         ) : (
-          <span className="text-[11px] text-muted-foreground">Select an alert in the queue to focus AI triage context.</span>
+          <span className="text-[0.6875rem] text-muted-foreground">Select an alert in the queue to focus AI triage context.</span>
         )}
         <div className="flex shrink-0 items-center gap-1">
-          {showFollowSelected && selectedAlert && <Button type="button" size="xs" variant="cyan" className="h-5 px-1.5 text-[10px]" onClick={props.onTogglePinned} title={`Switch copilot context to ${selectedAlert.external_id}`}>Follow selected</Button>}
+          {showFollowSelected && selectedAlert && <Button type="button" size="xs" variant="cyan" className="h-5 px-1.5 text-[0.625rem]" onClick={props.onTogglePinned} title={`Switch copilot context to ${selectedAlert.external_id}`}>Follow selected</Button>}
           {alert && (
-            <Button type="button" size="xs" variant={pinned ? "cyan" : "ghost"} aria-pressed={pinned} className="h-5 px-1.5 text-[10px]" onClick={props.onTogglePinned} title={pinned ? "Context pinned — click to follow queue selection" : "Pin context while browsing queue"}>
+            <Button type="button" size="xs" variant={pinned ? "cyan" : "ghost"} aria-pressed={pinned} className="h-5 px-1.5 text-[0.625rem]" onClick={props.onTogglePinned} title={pinned ? "Context pinned — click to follow queue selection" : "Pin context while browsing queue"}>
               {pinned ? <Lock className="h-2.5 w-2.5" /> : <Pin className="h-2.5 w-2.5" />}<span>{pinned ? "Pinned" : "Pin"}</span>
             </Button>
           )}
           {mode === "embedded" && (
             <>
-              <Button type="button" size="xs" variant="ghost" className="h-5 px-1.5 text-[10px]" onClick={() => props.onChangeMode("floating")} title="Pop out into hovering AI Copilot"><ArrowUpRight className="h-2.5 w-2.5" /><span>Float ↗</span></Button>
-              <Button type="button" size="xs" variant="ghost" className="h-5 px-1.5 text-[10px]" onClick={() => props.onChangeMode("docked")} title="Dock AI Copilot to right rail"><PanelRight className="h-2.5 w-2.5" /><span>Dock ⇥</span></Button>
+              <Button type="button" size="xs" variant="ghost" className="h-5 px-1.5 text-[0.625rem]" onClick={() => props.onChangeMode("floating")} title="Pop out into hovering AI Copilot"><ArrowUpRight className="h-2.5 w-2.5" /><span>Float ↗</span></Button>
+              <Button type="button" size="xs" variant="ghost" className="h-5 px-1.5 text-[0.625rem]" onClick={() => props.onChangeMode("docked")} title="Dock AI Copilot to right rail"><PanelRight className="h-2.5 w-2.5" /><span>Dock ⇥</span></Button>
             </>
           )}
         </div>
       </div>
 
       {(props.selectedAlertCount ?? 0) >= 2 && props.onCorrelateSelected && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-cyan/30 bg-cyan-bg/40 px-2.5 py-1 text-[10.5px]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-cyan/30 bg-cyan-bg/40 px-2.5 py-1 text-[0.65625rem]">
           <span className="text-cyan-bright">{props.selectedAlertCount} alerts selected in queue</span>
-          <Button type="button" size="xs" variant="cyan" className="h-5 px-2 text-[10px]" onClick={props.onCorrelateSelected}><GitMerge className="h-3 w-3" />Correlate {props.selectedAlertCount} selected alerts</Button>
+          <Button type="button" size="xs" variant="cyan" className="h-5 px-2 text-[0.625rem]" onClick={props.onCorrelateSelected}><GitMerge className="h-3 w-3" />Correlate {props.selectedAlertCount} selected alerts</Button>
         </div>
       )}
 
@@ -433,7 +433,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
       {quickPrompts.length > 0 && (
         <div className="sl-scroll-thin flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border/60 bg-deep px-2.5 py-1.5">
           {quickPrompts.map((chip) => (
-            <button key={chip.id} type="button" disabled={props.killSwitchEngaged} onClick={() => void props.onSendMessage(chip.prompt, buildSendOpts())} className="shrink-0 rounded-full border border-border-strong/80 bg-card/85 px-2.5 py-0.5 text-[10.5px] font-medium text-foreground transition-colors hover:border-accent-brand hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-45">
+            <button key={chip.id} type="button" disabled={props.killSwitchEngaged} onClick={() => void props.onSendMessage(chip.prompt, buildSendOpts())} className="shrink-0 rounded-full border border-border-strong/80 bg-card/85 px-2.5 py-0.5 text-[0.65625rem] font-medium text-foreground transition-colors hover:border-accent-brand hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-45">
               {chip.label}
             </button>
           ))}

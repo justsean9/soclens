@@ -97,7 +97,7 @@ export function SettingsHealthStrip({
       {error && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1 text-[11px] text-destructive-bright"
+          className="flex items-center justify-between gap-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1 text-[0.6875rem] text-destructive-bright"
         >
           <span className="truncate">Connector health probe failed: {error}</span>
           <Button type="button" variant="outline" size="xs" onClick={onRefreshHealth}>
@@ -156,13 +156,13 @@ export function SettingsHealthStrip({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className={cn("h-2 w-2 shrink-0 rounded-full", dotClass)} />
-                  <span className="truncate text-[11.5px] font-semibold text-bright">
+                  <span className="truncate text-[0.71875rem] font-semibold text-bright">
                     {card.label}
                   </span>
                 </div>
                 <div
                   className={cn(
-                    "mt-0.5 truncate text-[10.5px]",
+                    "mt-0.5 truncate text-[0.65625rem]",
                     !card.ok && card.error ? "text-destructive-bright" : "text-muted-foreground",
                   )}
                   title={tooltip || subtitle}
@@ -171,7 +171,7 @@ export function SettingsHealthStrip({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                <Badge variant={badge.variant} className="px-1.5 py-0 text-[10px]">
+                <Badge variant={badge.variant} className="px-1.5 py-0 text-[0.625rem]">
                   {badge.text}
                 </Badge>
                 <Button

@@ -91,19 +91,19 @@ export function SlackNotificationPane({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {hasWebhook && (
-            <Badge variant={dispatchMode === "webhook" ? "ok" : "secondary"} className="text-[10px]">
+            <Badge variant={dispatchMode === "webhook" ? "ok" : "secondary"} className="text-[0.625rem]">
               <Webhook className="mr-1 h-3 w-3" />
               Incoming Webhook {defaultMode === "incoming_webhook" ? "(Default)" : ""}
             </Badge>
           )}
           {hasBot && (
-            <Badge variant={dispatchMode !== "webhook" ? "cyan" : "secondary"} className="text-[10px]">
+            <Badge variant={dispatchMode !== "webhook" ? "cyan" : "secondary"} className="text-[0.625rem]">
               <Bot className="mr-1 h-3 w-3" />
               Slack Bot API {defaultMode === "bot_api" ? "(Default)" : "(Alt)"}
             </Badge>
           )}
           {!hasWebhook && !hasBot && (
-            <Badge variant="meta" className="text-[10px]">
+            <Badge variant="meta" className="text-[0.625rem]">
               Webhook / Bot (Configure in Settings)
             </Badge>
           )}
@@ -242,7 +242,7 @@ export function SlackNotificationPane({
               onChange={(e) => onChangeWarRoomTopic(e.target.value)}
             />
           </label>
-          <label className="flex cursor-pointer items-start gap-2 rounded border border-warn/50 bg-warn-bg/30 p-2 text-[11px] text-warn-bright">
+          <label className="flex cursor-pointer items-start gap-2 rounded border border-warn/50 bg-warn-bg/30 p-2 text-[0.6875rem] text-warn-bright">
             <Checkbox
               checked={confirmWarRoom}
               onChange={(e) => onChangeConfirmWarRoom(e.target.checked)}

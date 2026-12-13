@@ -738,7 +738,7 @@ export function FreeChatView({
         {modelProbeError && (
           <div
             role="alert"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-destructive/50 bg-destructive-bg px-3 py-1 text-[11px] text-destructive-bright"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-destructive/50 bg-destructive-bg px-3 py-1 text-[0.6875rem] text-destructive-bright"
           >
             <span className="truncate">
               AI model probe ({provider}): {modelProbeError}
@@ -746,7 +746,7 @@ export function FreeChatView({
             <button
               type="button"
               onClick={() => setModelProbeError("")}
-              className="rounded px-1.5 py-0.5 text-[10px] hover:bg-destructive/20"
+              className="rounded px-1.5 py-0.5 text-[0.625rem] hover:bg-destructive/20"
             >
               Dismiss
             </button>
@@ -853,7 +853,7 @@ export function FreeChatView({
                       size="xs"
                       variant="outline"
                       onClick={() => tiling.addTilePane(slotIdx, totalGridSlots)}
-                      className="h-7 gap-1 text-[11px]"
+                      className="h-7 gap-1 text-[0.6875rem]"
                     >
                       <Plus className="h-3 w-3" />
                       Add Tile Here

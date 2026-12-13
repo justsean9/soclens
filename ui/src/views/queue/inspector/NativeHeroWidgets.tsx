@@ -39,7 +39,7 @@ export function SeverityBars({ value }: { value: string }) {
           />
         ))}
       </span>
-      <span className="font-mono text-[11px] font-semibold capitalize text-bright">{value}</span>
+      <span className="font-mono text-[0.6875rem] font-semibold capitalize text-bright">{value}</span>
     </span>
   );
 }
@@ -58,7 +58,7 @@ export function ScoreGaugeBar({
     pct >= 75 ? "bg-destructive" : pct >= 45 ? "bg-warn" : pct >= 20 ? "bg-cyan" : "bg-ok";
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+      <div className="flex items-center justify-between gap-2 text-[0.65625rem]">
         <span className="font-semibold uppercase tracking-wider text-dim">{label}</span>
         <span className="font-mono font-bold text-bright">
           {value}
@@ -82,7 +82,7 @@ export function TlpBadge({ value }: { value: string }) {
         ? "ok"
         : "secondary";
   return (
-    <Badge variant={variant} className="font-mono text-[10px] uppercase">
+    <Badge variant={variant} className="font-mono text-[0.625rem] uppercase">
       {value}
     </Badge>
   );
@@ -92,12 +92,12 @@ export function ComplianceChipRow({ items }: { items: string[] }) {
   if (items.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-dim">
+      <span className="inline-flex items-center gap-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
         <Shield className="h-3 w-3 text-cyan-bright" />
         Compliance
       </span>
       {items.map((item) => (
-        <Badge key={item} variant="outline" className="font-mono text-[10px]">
+        <Badge key={item} variant="outline" className="font-mono text-[0.625rem]">
           {item}
         </Badge>
       ))}
@@ -109,9 +109,9 @@ export function MitreStrip({ items }: { items: string[] }) {
   if (items.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-[10px] font-bold uppercase tracking-wider text-dim">MITRE ATT&amp;CK</span>
+      <span className="text-[0.625rem] font-bold uppercase tracking-wider text-dim">MITRE ATT&amp;CK</span>
       {items.map((t) => (
-        <Badge key={t} variant="purple" className="font-mono text-[10px]">
+        <Badge key={t} variant="purple" className="font-mono text-[0.625rem]">
           {t}
         </Badge>
       ))}
@@ -124,7 +124,7 @@ export function MonospaceCopyWell({ label, value }: { label: string; value: stri
   return (
     <div className="border-t border-border/45 bg-surface/55 p-3">
       <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">{label}</span>
+        <span className="text-[0.65625rem] font-bold uppercase tracking-wider text-dim">{label}</span>
         <Button
           type="button"
           size="xs"
@@ -139,7 +139,7 @@ export function MonospaceCopyWell({ label, value }: { label: string; value: stri
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
-      <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-deep/90 p-2 font-mono text-[11px] leading-relaxed text-foreground">
+      <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-deep/90 p-2 font-mono text-[0.6875rem] leading-relaxed text-foreground">
         {value}
       </pre>
     </div>
@@ -191,8 +191,8 @@ export function DrilldownQueryCard({
         </div>
       </div>
       <div className="space-y-1.5 p-3">
-        {label && <div className="text-[11px] font-medium text-muted-foreground">{label}</div>}
-        <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-deep/90 p-2 font-mono text-[11px] text-cyan-bright">
+        {label && <div className="text-[0.6875rem] font-medium text-muted-foreground">{label}</div>}
+        <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-deep/90 p-2 font-mono text-[0.6875rem] text-cyan-bright">
           {query}
         </pre>
       </div>

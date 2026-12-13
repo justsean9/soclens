@@ -53,7 +53,7 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
           <AlertTriangle className="h-4 w-4 text-destructive-bright" aria-hidden="true" />
           <div>
             <h4 className="text-xs font-bold text-destructive-bright">Danger Zone</h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Destructive local setting resets require explicit confirmation.
             </p>
           </div>
@@ -67,7 +67,7 @@ export function DangerZoneCard({ actions }: DangerZoneCardProps) {
             >
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-bright">{action.title}</div>
-                <p className="text-[11px] text-muted-foreground">{action.description}</p>
+                <p className="text-[0.6875rem] text-muted-foreground">{action.description}</p>
               </div>
               <Button
                 type="button"

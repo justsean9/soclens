@@ -250,15 +250,15 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" className="text-[10px]">
+                    <Badge variant="outline" className="text-[0.625rem]">
                       {KIND_LABEL[entry.kind] ?? entry.kind}
                     </Badge>
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Badge variant="secondary" className="text-[0.625rem]">
                       {entry.tenant_id}
                     </Badge>
                     <Badge
                       variant={entry.priority === "critical" || entry.priority === "high" ? "destructive" : "outline"}
-                      className="text-[10px]"
+                      className="text-[0.625rem]"
                     >
                       {entry.priority}
                     </Badge>
@@ -295,7 +295,7 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
                 <p className="text-xs text-foreground/85 leading-relaxed">{entry.body}</p>
               )}
 
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground border-t border-border/50 pt-2">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[0.6875rem] text-muted-foreground border-t border-border/50 pt-2">
                 {entry.owner && <span>Owner: <strong className="text-foreground">{entry.owner}</strong></span>}
                 {entry.bunit && <span>BUnit: <strong className="text-foreground">{entry.bunit}</strong></span>}
                 {entry.expected_ips.length > 0 && (
@@ -501,7 +501,7 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
                   <strong>{importReport.skipped}</strong>
                 </div>
                 {importReport.skipped_reasons.length > 0 && (
-                  <ul className="list-disc pl-4 text-[11px] text-amber-500">
+                  <ul className="list-disc pl-4 text-[0.6875rem] text-amber-500">
                     {importReport.skipped_reasons.map((r, i) => (
                       <li key={i}>{r}</li>
                     ))}

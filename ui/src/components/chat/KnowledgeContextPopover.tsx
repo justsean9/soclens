@@ -51,7 +51,7 @@ export function KnowledgeContextPopover({
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+      <div className="grid grid-cols-2 gap-1.5 text-[0.65625rem]">
         <div className="rounded border border-border bg-deep px-2 py-1 text-muted-foreground">
           Tenants: <strong className="text-bright">{tenantSummaries.length}</strong>
         </div>
@@ -67,11 +67,11 @@ export function KnowledgeContextPopover({
       </div>
 
       <div className="mt-2.5 space-y-1">
-        <div className="text-[10.5px] font-semibold text-muted-foreground">
+        <div className="text-[0.65625rem] font-semibold text-muted-foreground">
           Insert Tenant Scope into Prompt
         </div>
         {tenantSummaries.length === 0 ? (
-          <div className="rounded border border-dashed border-border p-2 text-[11px] text-dim">
+          <div className="rounded border border-dashed border-border p-2 text-[0.6875rem] text-dim">
             No tenant-scoped knowledge entries yet.
           </div>
         ) : (
@@ -84,7 +84,7 @@ export function KnowledgeContextPopover({
                   onSelectTenantPill(t.tenantId);
                   onClose();
                 }}
-                className="rounded border border-cyan/40 bg-cyan-bg px-1.5 py-0.5 font-mono text-[10px] text-cyan-bright transition-colors hover:bg-cyan/25"
+                className="rounded border border-cyan/40 bg-cyan-bg px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright transition-colors hover:bg-cyan/25"
               >
                 {t.tenantId} ({t.count})
               </button>
@@ -94,7 +94,7 @@ export function KnowledgeContextPopover({
       </div>
 
       <div className="mt-3 flex items-center justify-between border-t border-border pt-2">
-        <Badge variant="secondary" className="text-[9.5px]">
+        <Badge variant="secondary" className="text-[0.59375rem]">
           On-Demand Context
         </Badge>
         <Button

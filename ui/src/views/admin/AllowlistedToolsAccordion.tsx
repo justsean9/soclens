@@ -62,7 +62,7 @@ export function AllowlistedToolsAccordion({
               value={toolSearch}
               onChange={(e) => onToolSearchChange(e.target.value)}
               placeholder={`Filter ${totalToolsCount} tools or groups...`}
-              className="h-7 pl-7 text-[11px]"
+              className="h-7 pl-7 text-[0.6875rem]"
             />
           </div>
           <Button type="button" variant="ghost" size="xs" onClick={() => setAllGroupsCollapsed(false)}>
@@ -104,8 +104,8 @@ export function AllowlistedToolsAccordion({
                     <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   )}
                   <ShieldCheck className="h-3.5 w-3.5 text-accent-bright" aria-hidden="true" />
-                  <span className="text-[11.5px] font-bold text-bright">{group.label}</span>
-                  <Badge variant="secondary" className="font-mono text-[9.5px]">
+                  <span className="text-[0.71875rem] font-bold text-bright">{group.label}</span>
+                  <Badge variant="secondary" className="font-mono text-[0.59375rem]">
                     {activeInGroup}/{group.tools.length}
                   </Badge>
                 </button>
@@ -140,10 +140,10 @@ export function AllowlistedToolsAccordion({
                         className="flex cursor-pointer items-center justify-between gap-2 rounded-md bg-surface px-2.5 py-2 text-xs transition-colors hover:bg-hover/70"
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-mono text-[11px] font-semibold text-bright">
+                          <div className="truncate font-mono text-[0.6875rem] font-semibold text-bright">
                             {tool.name}
                           </div>
-                          <div className="truncate text-[10px] text-dim">{tool.label}</div>
+                          <div className="truncate text-[0.625rem] text-dim">{tool.label}</div>
                         </div>
                         <Switch
                           aria-label={`Allow tool ${tool.name}`}

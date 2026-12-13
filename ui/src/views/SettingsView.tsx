@@ -296,7 +296,7 @@ export function SettingsView({
             <div className="font-semibold text-destructive-bright">
               Failed to load encrypted settings
             </div>
-            <div className="font-mono text-[11px] text-muted-foreground">{loadError}</div>
+            <div className="font-mono text-[0.6875rem] text-muted-foreground">{loadError}</div>
             <Button
               type="button"
               size="xs"
@@ -506,13 +506,13 @@ export function SettingsView({
                 {searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : activeNavMeta.label}
               </h2>
               {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
-                <Badge variant="cyan" className="text-[10px]">
+                <Badge variant="cyan" className="text-[0.625rem]">
                   Admin
                 </Badge>
               )}
             </div>
             {!searchQuery.trim() && (
-              <p className="truncate text-[11px] text-muted-foreground">
+              <p className="truncate text-[0.6875rem] text-muted-foreground">
                 {activeNavMeta.description}
               </p>
             )}

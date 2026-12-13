@@ -140,7 +140,7 @@ export function SalesforceCaseDialog({
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Cloud className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
             <span>Create Salesforce Service Cloud Case</span>
-            <Badge variant="meta" className="font-mono text-[10px]">
+            <Badge variant="meta" className="font-mono text-[0.625rem]">
               Analyst-Confirmed
             </Badge>
           </DialogTitle>

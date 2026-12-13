@@ -134,7 +134,7 @@ export function ChatToolsSummaryButton({
             onOpenPicker();
           }}
           title="Configure enabled SOC tool suites for this chat"
-          className="inline-flex h-full items-center gap-1.5 px-2 text-[11px] font-medium transition-colors hover:bg-accent/60 hover:text-bright"
+          className="inline-flex h-full items-center gap-1.5 px-2 text-[0.6875rem] font-medium transition-colors hover:bg-accent/60 hover:text-bright"
         >
           <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" />
           <span className="whitespace-nowrap">{buttonText}</span>
@@ -162,7 +162,7 @@ export function ChatToolsSummaryButton({
               <ShieldCheck className="h-3.5 w-3.5 text-cyan-bright" />
               <span>Read-Only Tool Suites</span>
             </div>
-            <Badge variant={summary.enabledTools === 0 ? "destructive" : "cyan"} className="font-mono text-[9.5px]">
+            <Badge variant={summary.enabledTools === 0 ? "destructive" : "cyan"} className="font-mono text-[0.59375rem]">
               {summary.enabledTools}/{summary.totalTools}
             </Badge>
           </div>
@@ -172,14 +172,14 @@ export function ChatToolsSummaryButton({
               <div
                 key={suite.id}
                 className={cn(
-                  "flex items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px]",
+                  "flex items-center justify-between gap-2 rounded px-1.5 py-1 text-[0.6875rem]",
                   suite.enabled > 0 ? "text-foreground" : "text-dim opacity-65",
                 )}
               >
                 <span className="truncate">{suite.label}</span>
                 <span
                   className={cn(
-                    "shrink-0 font-mono text-[10px]",
+                    "shrink-0 font-mono text-[0.625rem]",
                     suite.enabled === suite.total
                       ? "text-cyan-bright"
                       : suite.enabled > 0
@@ -194,7 +194,7 @@ export function ChatToolsSummaryButton({
           </div>
 
           <div className="mt-2.5 flex items-center justify-between border-t border-border pt-2">
-            <span className="text-[10px] text-dim">
+            <span className="text-[0.625rem] text-dim">
               {summary.activeSuites} of {summary.totalSuites} suites active
             </span>
             <Button

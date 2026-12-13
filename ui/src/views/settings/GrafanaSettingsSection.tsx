@@ -220,7 +220,7 @@ export function GrafanaSettingsSection({
               </Badge>
             )}
           </div>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-[0.6875rem] text-muted-foreground">
             Manage named Grafana clusters with isolated per-instance encrypted tokens or basic credentials. Secrets are never stored in metadata JSON.
           </div>
         </div>

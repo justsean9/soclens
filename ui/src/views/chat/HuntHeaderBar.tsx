@@ -140,7 +140,7 @@ export function HuntHeaderBar({
 
         {focusedQueueContext ? (
           <div className="flex min-w-0 items-center gap-1.5">
-            <Badge variant="warn" className="shrink-0 px-1.5 py-0 text-[9.5px]">
+            <Badge variant="warn" className="shrink-0 px-1.5 py-0 text-[0.59375rem]">
               Queue Triage
             </Badge>
             <strong className="truncate text-xs font-semibold text-bright">
@@ -152,7 +152,7 @@ export function HuntHeaderBar({
                 variant="cyan"
                 size="xs"
                 onClick={() => onReturnToQueue(focusedQueueContext)}
-                className="h-6 shrink-0 gap-1 px-2 text-[10.5px]"
+                className="h-6 shrink-0 gap-1 px-2 text-[0.65625rem]"
                 title="Return to Queue & Closeout drawer"
               >
                 <ArrowLeft className="h-3 w-3" />
@@ -218,7 +218,7 @@ export function HuntHeaderBar({
               </button>
             )}
             {activeThread?.auto_named && !activeThread?.title_locked && (
-              <Badge variant="purple" className="shrink-0 gap-1 px-1.5 py-0 text-[9px]">
+              <Badge variant="purple" className="shrink-0 gap-1 px-1.5 py-0 text-[0.5625rem]">
                 <Sparkles className="h-2.5 w-2.5" />
                 Auto
               </Badge>
@@ -231,7 +231,7 @@ export function HuntHeaderBar({
             type="button"
             onClick={onOpenShareModal}
             title="Manage chat sharing"
-            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-deep/60 px-2 text-[10.5px] text-muted-foreground transition-colors hover:border-border-strong hover:text-bright"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-deep/60 px-2 text-[0.65625rem] text-muted-foreground transition-colors hover:border-border-strong hover:text-bright"
           >
             {shareScope === "team" ? (
               <UsersRound className="h-3 w-3 text-cyan-bright" />
@@ -271,8 +271,8 @@ export function HuntHeaderBar({
                 onClick={() => onApplyLayoutPreset(preset)}
                 className={
                   active
-                    ? "inline-flex h-6 min-w-[22px] items-center justify-center rounded bg-primary px-1.5 text-[10.5px] font-semibold text-primary-foreground"
-                    : "inline-flex h-6 min-w-[22px] items-center justify-center rounded px-1.5 text-[10.5px] font-semibold text-muted-foreground hover:bg-accent hover:text-bright"
+                    ? "inline-flex h-6 min-w-[22px] items-center justify-center rounded bg-primary px-1.5 text-[0.65625rem] font-semibold text-primary-foreground"
+                    : "inline-flex h-6 min-w-[22px] items-center justify-center rounded px-1.5 text-[0.65625rem] font-semibold text-muted-foreground hover:bg-accent hover:text-bright"
                 }
               >
                 {preset}
@@ -283,7 +283,7 @@ export function HuntHeaderBar({
             type="button"
             aria-label="Add Chat Tile"
             onClick={onAddTilePane}
-            className="ml-0.5 inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[10.5px] font-semibold text-cyan-bright hover:bg-accent"
+            className="ml-0.5 inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[0.65625rem] font-semibold text-cyan-bright hover:bg-accent"
             title="Open another chat tile"
           >
             <Plus className="h-3 w-3" />
@@ -399,7 +399,7 @@ export function HuntHeaderBar({
                 </button>
               </div>
 
-              <div className="space-y-1.5 text-[11px]">
+              <div className="space-y-1.5 text-[0.6875rem]">
                 <label className="flex cursor-pointer items-center justify-between gap-2">
                   <span>Show Thinking Steps</span>
                   <Switch
@@ -423,7 +423,7 @@ export function HuntHeaderBar({
                 </label>
               </div>
 
-              <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[0.6875rem]">
                 <span className="text-muted-foreground">Reasoning &amp; Tools:</span>
                 <div className="flex items-center gap-1">
                   <Button
@@ -445,13 +445,13 @@ export function HuntHeaderBar({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[0.6875rem]">
                 <span className="text-muted-foreground">Default Sweep:</span>
                 <select
                   aria-label="Default Sweep"
                   value={lookback}
                   onChange={(e) => onLookbackChange(e.target.value)}
-                  className="h-7 rounded border border-input bg-deep px-2 text-[11px] text-foreground"
+                  className="h-7 rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground"
                 >
                   <option value="-24h">Last 24 Hours (-24h)</option>
                   <option value="-7d">Last 7 Days (-7d)</option>

@@ -13,7 +13,7 @@ export interface CustomCloseButtonEditorProps {
 }
 
 const SELECT_CLS =
-  "h-7 w-full rounded border border-input bg-deep px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
+  "h-7 w-full rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 export function CustomCloseButtonEditor({
   provider,
@@ -51,7 +51,7 @@ export function CustomCloseButtonEditor({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2 rounded-md border border-cyan/40 bg-deep/85 p-2.5 text-[11px]"
+      className="space-y-2 rounded-md border border-cyan/40 bg-deep/85 p-2.5 text-[0.6875rem]"
     >
       <div className="flex items-center justify-between">
         <span className="font-semibold text-bright">
@@ -69,18 +69,18 @@ export function CustomCloseButtonEditor({
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <label className="space-y-1">
-          <span className="text-[10.5px] font-medium text-muted-foreground">Button Label *</span>
+          <span className="text-[0.65625rem] font-medium text-muted-foreground">Button Label *</span>
           <Input
             aria-label="Custom Button Label"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="e.g. Closed - Tune Needed"
-            className="h-7 text-[11px]"
+            className="h-7 text-[0.6875rem]"
             autoFocus
           />
         </label>
         <label className="space-y-1">
-          <span className="text-[10.5px] font-medium text-muted-foreground">Tone</span>
+          <span className="text-[0.65625rem] font-medium text-muted-foreground">Tone</span>
           <select
             aria-label="Custom Button Tone"
             value={tone}
@@ -97,7 +97,7 @@ export function CustomCloseButtonEditor({
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <label className="space-y-1">
-          <span className="text-[10.5px] font-medium text-muted-foreground">Status</span>
+          <span className="text-[0.65625rem] font-medium text-muted-foreground">Status</span>
           <select
             aria-label="Custom Button Status"
             value={status}
@@ -112,7 +112,7 @@ export function CustomCloseButtonEditor({
           </select>
         </label>
         <label className="space-y-1">
-          <span className="text-[10.5px] font-medium text-muted-foreground">Disposition</span>
+          <span className="text-[0.65625rem] font-medium text-muted-foreground">Disposition</span>
           <select
             aria-label="Custom Button Disposition"
             value={disposition}
@@ -129,7 +129,7 @@ export function CustomCloseButtonEditor({
       </div>
 
       <label className="block space-y-1">
-        <span className="text-[10.5px] font-medium text-muted-foreground">
+        <span className="text-[0.65625rem] font-medium text-muted-foreground">
           Default Note Template (Optional)
         </span>
         <Input
@@ -137,12 +137,12 @@ export function CustomCloseButtonEditor({
           value={defaultNote}
           onChange={(e) => setDefaultNote(e.target.value)}
           placeholder="Optional note auto-filled when clicking this button..."
-          className="h-7 text-[11px]"
+          className="h-7 text-[0.6875rem]"
         />
       </label>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <label className="flex cursor-pointer items-center gap-1.5 text-[0.65625rem] text-muted-foreground">
           <Checkbox
             checked={allProviders}
             onChange={(e) => setAllProviders(e.target.checked)}

@@ -58,9 +58,9 @@ export function ActiveRunsPopover({
         align === "right" ? "right-0" : "left-0",
       )}
     >
-      <div className="flex items-center justify-between text-[11.5px] font-bold text-bright">
+      <div className="flex items-center justify-between text-[0.71875rem] font-bold text-bright">
         <span>Running AI Sessions ({activeRuns.length})</span>
-        <span className="font-mono text-[10px] text-dim">Native IPC</span>
+        <span className="font-mono text-[0.625rem] text-dim">Native IPC</span>
       </div>
       <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
         {activeRuns.map((run) => {
@@ -71,16 +71,16 @@ export function ActiveRunsPopover({
               key={run.run_id}
               className="flex flex-col gap-1.5 rounded border border-border bg-deep p-2"
             >
-              <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
                 <strong className="truncate text-bright">
                   {scopeLabel}: {run.scope_id}
                 </strong>
-                <span className="font-mono text-[10px] text-cyan-bright">
+                <span className="font-mono text-[0.625rem] text-cyan-bright">
                   {run.analyst}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-[10px] text-dim">
+                <span className="truncate font-mono text-[0.625rem] text-dim">
                   {run.run_id.slice(0, 12)}
                   {run.sub_id && run.sub_id !== "default" ? ` • ${run.sub_id}` : ""}
                 </span>

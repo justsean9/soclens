@@ -104,12 +104,12 @@ export function XMattersNotificationPane({
           <span className="font-semibold text-bright">
             Active On-Call Roster{onCall?.group ? ` — ${onCall.group}` : ""}
           </span>
-          <Badge variant={responders.length > 0 ? "cyan" : "secondary"} className="text-[10px]">
+          <Badge variant={responders.length > 0 ? "cyan" : "secondary"} className="text-[0.625rem]">
             {loadingOnCall ? "Loading..." : `${responders.length} Responder(s)`}
           </Badge>
         </div>
         {responders.length === 0 ? (
-          <div className="text-[11px] text-dim">
+          <div className="text-[0.6875rem] text-dim">
             {loadingOnCall ? "Querying xMatters on-call schedule..." : "No active on-call responders returned for this group."}
           </div>
         ) : (
@@ -117,7 +117,7 @@ export function XMattersNotificationPane({
             {responders.map((r) => (
               <li
                 key={`${r.target_name}-${r.escalation_order}`}
-                className="flex items-center justify-between gap-2 rounded border border-border/60 bg-card/80 px-2 py-1 text-[11px]"
+                className="flex items-center justify-between gap-2 rounded border border-border/60 bg-card/80 px-2 py-1 text-[0.6875rem]"
               >
                 <span className="font-medium text-bright">
                   #{r.escalation_order} {r.name} <span className="font-mono text-dim">({r.target_name})</span>

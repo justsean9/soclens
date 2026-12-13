@@ -743,7 +743,7 @@ export function App() {
             <div className="font-semibold text-destructive-bright">
               Failed to initialize SOCLens Desktop
             </div>
-            <div className="break-words font-mono text-[11px] text-muted-foreground">
+            <div className="break-words font-mono text-[0.6875rem] text-muted-foreground">
               {bootstrapError}
             </div>
             <div className="flex flex-wrap gap-2">
@@ -816,7 +816,7 @@ export function App() {
               Release Kill Switch
             </Button>
           ) : (
-            <span className="text-[11px] font-medium">Contact an administrator to release.</span>
+            <span className="text-[0.6875rem] font-medium">Contact an administrator to release.</span>
           )}
         </div>
       )}

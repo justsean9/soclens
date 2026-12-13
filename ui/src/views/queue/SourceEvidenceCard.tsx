@@ -102,22 +102,22 @@ function EmailSecurityPanel({
           <Mail className="h-3.5 w-3.5 text-cyan-bright" />Email Security Inspection
         </span>
         <div className="flex flex-wrap items-center gap-1">
-          {email.quarantine_status && <Badge variant={email.quarantine_status.toLowerCase().includes("quarant") ? "ok" : "warn"} className="text-[10px]">{email.quarantine_status}</Badge>}
-          {email.pab_reported && <Badge variant="cyan" className="text-[10px]">PAB Reported</Badge>}
-          {email.is_simulated_phish && <Badge variant="purple" className="text-[10px]">Simulated Phish</Badge>}
-          {email.threat_type && <Badge variant="destructive" className="text-[10px]">{email.threat_type}</Badge>}
+          {email.quarantine_status && <Badge variant={email.quarantine_status.toLowerCase().includes("quarant") ? "ok" : "warn"} className="text-[0.625rem]">{email.quarantine_status}</Badge>}
+          {email.pab_reported && <Badge variant="cyan" className="text-[0.625rem]">PAB Reported</Badge>}
+          {email.is_simulated_phish && <Badge variant="purple" className="text-[0.625rem]">Simulated Phish</Badge>}
+          {email.threat_type && <Badge variant="destructive" className="text-[0.625rem]">{email.threat_type}</Badge>}
         </div>
       </div>
 
       <div className="divide-y divide-border/60 text-xs">
         <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Subject</span><span className="font-semibold text-bright">{email.subject || "(no subject)"}</span></div>
-        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">From</span><span className="break-all font-mono text-[11px] text-foreground">{email.sender_display_name ? `${email.sender_display_name} ` : ""}&lt;{email.sender_email}&gt;</span></div>
+        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">From</span><span className="break-all font-mono text-[0.6875rem] text-foreground">{email.sender_display_name ? `${email.sender_display_name} ` : ""}&lt;{email.sender_email}&gt;</span></div>
         {email.return_path && (
           <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-3 py-1.5">
             <span className="text-muted-foreground">Return-Path</span>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="break-all font-mono text-[11px] text-foreground">{email.return_path}</span>
-              {rpMismatch && <Badge variant="warn" className="px-1.5 py-0 text-[9.5px]"><AlertTriangle className="mr-0.5 h-2.5 w-2.5" />Mismatch</Badge>}
+              <span className="break-all font-mono text-[0.6875rem] text-foreground">{email.return_path}</span>
+              {rpMismatch && <Badge variant="warn" className="px-1.5 py-0 text-[0.59375rem]"><AlertTriangle className="mr-0.5 h-2.5 w-2.5" />Mismatch</Badge>}
             </div>
           </div>
         )}
@@ -125,18 +125,18 @@ function EmailSecurityPanel({
           <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-3 py-1.5">
             <span className="text-muted-foreground">Reply-To</span>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="break-all font-mono text-[11px] text-foreground">{email.reply_to}</span>
-              {rtMismatch && <Badge variant="destructive" className="px-1.5 py-0 text-[9.5px]"><AlertTriangle className="mr-0.5 h-2.5 w-2.5" />External Reply-To</Badge>}
+              <span className="break-all font-mono text-[0.6875rem] text-foreground">{email.reply_to}</span>
+              {rtMismatch && <Badge variant="destructive" className="px-1.5 py-0 text-[0.59375rem]"><AlertTriangle className="mr-0.5 h-2.5 w-2.5" />External Reply-To</Badge>}
             </div>
           </div>
         )}
-        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Recipients</span><span className="break-all font-mono text-[11px] text-foreground">{email.recipients.join(", ") || "—"}</span></div>
+        <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Recipients</span><span className="break-all font-mono text-[0.6875rem] text-foreground">{email.recipients.join(", ") || "—"}</span></div>
         {email.detecting_engine && <div className="grid grid-cols-[92px_1fr] gap-2 px-3 py-1.5"><span className="text-muted-foreground">Engine</span><span className="text-foreground">{email.detecting_engine}</span></div>}
         <div className="grid grid-cols-[92px_1fr] items-center gap-2 px-3 py-2">
           <span className="text-muted-foreground">Auth Checks</span>
           <div className="flex flex-wrap gap-1.5">
             {(["spf", "dkim", "dmarc"] as const).map((k) => (
-              <Badge key={k} variant={authVariant(email.auth[k])} className="font-mono text-[10px]">{k.toUpperCase()}: {(email.auth[k] || "none").toUpperCase()}</Badge>
+              <Badge key={k} variant={authVariant(email.auth[k])} className="font-mono text-[0.625rem]">{k.toUpperCase()}: {(email.auth[k] || "none").toUpperCase()}</Badge>
             ))}
           </div>
         </div>
@@ -144,22 +144,22 @@ function EmailSecurityPanel({
 
       {email.links.length > 0 && (
         <div className="border-t border-border/40 bg-surface/55 p-3">
-          <div className="mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-dim">
+          <div className="mb-1.5 inline-flex items-center gap-1.5 text-[0.65625rem] font-bold uppercase tracking-wider text-dim">
             <Link2 className="h-3 w-3" />Extracted Links ({email.links.length})
           </div>
           <div className="divide-y divide-border/35">
             {email.links.map((lnk, idx) => (
-              <div key={`${lnk.final_domain}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px] first:pt-0 last:pb-0">
+              <div key={`${lnk.final_domain}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[0.6875rem] first:pt-0 last:pb-0">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="break-all font-mono text-foreground">{lnk.display_url}</div>
-                  <div className="flex flex-wrap gap-1.5 text-[10px] text-dim">
+                  <div className="flex flex-wrap gap-1.5 text-[0.625rem] text-dim">
                     <span>Domain: {lnk.final_domain}</span>
                     {lnk.domain_age_days != null && <span>· Age: {lnk.domain_age_days}d</span>}
                     {lnk.detections && <span>· Detections: {lnk.detections}</span>}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <Badge variant={verdictTone(lnk.verdict)} className="px-1.5 py-0 text-[9.5px]">{lnk.verdict || "unknown"}</Badge>
+                  <Badge variant={verdictTone(lnk.verdict)} className="px-1.5 py-0 text-[0.59375rem]">{lnk.verdict || "unknown"}</Badge>
                   <Button type="button" size="xs" variant="ghost" title="Copy defanged link" onClick={() => copyWithFlash(`l-${idx}`, defangIndicator(lnk.display_url))}>
                     {copiedKey === `l-${idx}` ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
                   </Button>
@@ -175,22 +175,22 @@ function EmailSecurityPanel({
 
       {email.attachments.length > 0 && (
         <div className="border-t border-border/40 bg-surface/55 p-3">
-          <div className="mb-1.5 inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-dim">
+          <div className="mb-1.5 inline-flex items-center gap-1.5 text-[0.65625rem] font-bold uppercase tracking-wider text-dim">
             <Paperclip className="h-3 w-3" />Attachments ({email.attachments.length})
           </div>
           <div className="divide-y divide-border/35">
             {email.attachments.map((att, idx) => (
-              <div key={`${att.filename}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px] first:pt-0 last:pb-0">
+              <div key={`${att.filename}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[0.6875rem] first:pt-0 last:pb-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5 font-medium text-bright">
                     <span>{att.filename}</span>
-                    {att.size_bytes ? <span className="text-[10px] text-dim">({formatBytes(att.size_bytes)})</span> : null}
-                    <span className="font-mono text-[10px] text-dim">{att.content_type}</span>
+                    {att.size_bytes ? <span className="text-[0.625rem] text-dim">({formatBytes(att.size_bytes)})</span> : null}
+                    <span className="font-mono text-[0.625rem] text-dim">{att.content_type}</span>
                   </div>
-                  {att.sha256 && <div className="truncate font-mono text-[10px] text-muted-foreground">SHA-256: {att.sha256}</div>}
+                  {att.sha256 && <div className="truncate font-mono text-[0.625rem] text-muted-foreground">SHA-256: {att.sha256}</div>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <Badge variant={verdictTone(att.verdict)} className="px-1.5 py-0 text-[9.5px]">{att.verdict || "unknown"}</Badge>
+                  <Badge variant={verdictTone(att.verdict)} className="px-1.5 py-0 text-[0.59375rem]">{att.verdict || "unknown"}</Badge>
                   {att.sha256 && (
                     <Button type="button" size="xs" variant="ghost" title="Copy SHA-256" onClick={() => copyWithFlash(`a-${idx}`, att.sha256)}>
                       {copiedKey === `a-${idx}` ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
@@ -212,9 +212,9 @@ function EmailSecurityPanel({
             {email.body_preview && <Button type="button" size="xs" variant="outline" onClick={() => setShowBody((v) => !v)}><FileText className="h-3 w-3" />{showBody ? "Hide Safe Text Snippet" : "View Safe Text Snippet"}</Button>}
             {email.headers.length > 0 && <Button type="button" size="xs" variant="outline" onClick={() => setShowHeaders((v) => !v)}>{showHeaders ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}Raw Headers ({email.headers.length})</Button>}
           </div>
-          {showBody && email.body_preview && <pre className="sl-prose-cap max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-deep/85 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">{email.body_preview}</pre>}
+          {showBody && email.body_preview && <pre className="sl-prose-cap max-h-44 overflow-auto whitespace-pre-wrap rounded-md bg-deep/85 p-2.5 font-mono text-[0.6875rem] leading-relaxed text-foreground">{email.body_preview}</pre>}
           {showHeaders && email.headers.length > 0 && (
-            <div className="max-h-48 overflow-auto rounded-md bg-deep/85 p-2 font-mono text-[10.5px]">
+            <div className="max-h-48 overflow-auto rounded-md bg-deep/85 p-2 font-mono text-[0.65625rem]">
               {email.headers.map(([k, v], i) => (
                 <div key={`${k}-${i}`} className="grid grid-cols-[140px_1fr] gap-2 border-b border-border/40 py-0.5 last:border-b-0">
                   <span className="truncate font-semibold text-accent-soft">{k}</span>
@@ -256,20 +256,20 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
       <div className="grid grid-cols-1 gap-px bg-border/50 text-xs sm:grid-cols-2">
         {rows.map(([k, v]) => (
           <div key={k} className="bg-card px-3 py-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-dim">{k}</div>
-            <div className="mt-0.5 break-all font-mono text-[11px] text-bright">{v}</div>
+            <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-dim">{k}</div>
+            <div className="mt-0.5 break-all font-mono text-[0.6875rem] text-bright">{v}</div>
           </div>
         ))}
       </div>
       {endpoint.command_line && (
         <div className="border-t border-border/40 bg-surface/55 p-3">
           <div className="mb-1 flex items-center justify-between">
-            <span className="text-[10.5px] font-bold uppercase tracking-wider text-dim">Command Line</span>
+            <span className="text-[0.65625rem] font-bold uppercase tracking-wider text-dim">Command Line</span>
             <Button type="button" size="xs" variant="ghost" onClick={() => { copyText(endpoint.command_line || ""); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>
               {copied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}{copied ? "Copied" : "Copy"}
             </Button>
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-deep/85 p-2 font-mono text-[11px] text-foreground">
+          <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-deep/85 p-2 font-mono text-[0.6875rem] text-foreground">
             {endpoint.command_line}
           </pre>
         </div>
@@ -288,21 +288,21 @@ function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-bright"><Network className="h-3.5 w-3.5 text-cyan-bright" />Network &amp; SIEM Flow</span>
         <div className="flex items-center gap-1.5">
           {network.action && <Badge variant={/block|deny/i.test(network.action) ? "warn" : "secondary"}>{network.action}</Badge>}
-          {network.protocol && <Badge variant="outline" className="font-mono text-[10px]">{network.protocol}</Badge>}
+          {network.protocol && <Badge variant="outline" className="font-mono text-[0.625rem]">{network.protocol}</Badge>}
         </div>
       </div>
       {(network.src_ip || network.dest_ip) && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/40 bg-surface/55 px-3 py-2 font-mono text-[11.5px]">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/40 bg-surface/55 px-3 py-2 font-mono text-[0.71875rem]">
           <span className="rounded bg-card px-2 py-0.5 text-bright">{network.src_ip || network.src_host || "?"}{network.src_port ? `:${network.src_port}` : ""}</span>
           <ArrowRight className="h-3.5 w-3.5 text-dim" />
           <span className="rounded bg-card px-2 py-0.5 text-bright">{network.dest_ip || network.dest_host || network.dest_domain || "?"}{network.dest_port ? `:${network.dest_port}` : ""}</span>
-          {network.event_count != null && <Badge variant="secondary" className="ml-auto font-mono text-[10px]">{network.event_count} events</Badge>}
+          {network.event_count != null && <Badge variant="secondary" className="ml-auto font-mono text-[0.625rem]">{network.event_count} events</Badge>}
         </div>
       )}
       {network.mitre_techniques && network.mitre_techniques.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
-          <span className="text-[10.5px] font-semibold text-dim">MITRE:</span>
-          {network.mitre_techniques.map((t) => <Badge key={t} variant="purple" className="font-mono text-[10px]">{t}</Badge>)}
+          <span className="text-[0.65625rem] font-semibold text-dim">MITRE:</span>
+          {network.mitre_techniques.map((t) => <Badge key={t} variant="purple" className="font-mono text-[0.625rem]">{t}</Badge>)}
         </div>
       )}
     </Card>
@@ -403,8 +403,8 @@ export function SourceEvidenceCard({
       {observables.length > 0 && (
         <Card className="sl-card space-y-2 border-border/60 bg-card p-3">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-dim">Enriched IOCs &amp; Entities ({observables.length})</span>
-            <span className="text-[10px] text-dim">Click chip to copy, hunt, or ask AI</span>
+            <span className="text-[0.6875rem] font-bold uppercase tracking-wider text-dim">Enriched IOCs &amp; Entities ({observables.length})</span>
+            <span className="text-[0.625rem] text-dim">Click chip to copy, hunt, or ask AI</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {observables.map((obs) => {
@@ -418,22 +418,22 @@ export function SourceEvidenceCard({
                     type="button" onClick={() => setActiveObsKey((c) => (c === key ? null : key))}
                     title={obs.detail || `${obs.kind}: ${obs.value}`}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[0.65625rem] transition-colors",
                       open ? "border-primary-border bg-accent-active text-bright" : "border-border bg-deep text-foreground hover:border-border-strong hover:bg-hover",
                     )}
                   >
                     <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
-                    <span className="text-[9px] font-bold uppercase text-dim">{obs.kind}</span>
+                    <span className="text-[0.5625rem] font-bold uppercase text-dim">{obs.kind}</span>
                     <span className="max-w-[200px] truncate">{obs.value}</span>
-                    {obs.reputation && <span className="text-[9.5px] text-muted-foreground">· {obs.reputation}</span>}
+                    {obs.reputation && <span className="text-[0.59375rem] text-muted-foreground">· {obs.reputation}</span>}
                   </button>
                   {open && (
                     <div className="sl-popover absolute left-0 top-full z-30 mt-1 w-64 rounded-md border border-border-strong bg-popover p-2 shadow-xl">
                       <div className="mb-1.5 flex items-center justify-between gap-1 border-b border-border pb-1">
-                        <span className="truncate font-mono text-[10.5px] font-semibold text-bright">{obs.value}</span>
+                        <span className="truncate font-mono text-[0.65625rem] font-semibold text-bright">{obs.value}</span>
                         {rep === "malicious" ? <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive-bright" /> : <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok-bright" />}
                       </div>
-                      {obs.detail && <div className="mb-1.5 text-[10.5px] text-muted-foreground">{obs.detail}</div>}
+                      {obs.detail && <div className="mb-1.5 text-[0.65625rem] text-muted-foreground">{obs.detail}</div>}
                       <div className="grid grid-cols-1 gap-1">
                         <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => { copyText(obs.value); setCopiedObs(key); setTimeout(() => setCopiedObs(null), 1000); }}>
                           {copiedObs === key ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}Copy Indicator

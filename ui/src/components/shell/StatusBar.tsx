@@ -149,13 +149,13 @@ export function StatusBar({
     <footer
       aria-label="Workspace Status Bar"
       className={cn(
-        "sl-statusbar relative flex h-[26px] shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-header px-2.5 text-[11px] text-muted-foreground",
+        "sl-statusbar relative flex h-[26px] shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-header px-2.5 text-[0.6875rem] text-muted-foreground",
         anyPopoverOpen ? "z-[45]" : "z-30",
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
         <span
-          className="sl-status-pane inline-flex items-center gap-1 whitespace-nowrap font-mono text-[10.5px] text-muted-foreground"
+          className="sl-status-pane inline-flex items-center gap-1 whitespace-nowrap font-mono text-[0.65625rem] text-muted-foreground"
           title="Active Profile and Storage"
         >
           <Database className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
@@ -261,7 +261,7 @@ export function StatusBar({
               className="sl-popover absolute bottom-full right-0 z-50 mb-1.5 flex w-64 flex-col gap-2.5 rounded-lg border border-border-strong bg-popover p-3 shadow-2xl"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-bright">Display &amp; Zoom</span>
+                <span className="text-[0.6875rem] font-bold text-bright">Display &amp; Zoom</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -272,7 +272,7 @@ export function StatusBar({
                       onChangeTextScale?.(DEFAULT_TEXT_SCALE);
                     }
                   }}
-                  className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-bright"
+                  className="inline-flex items-center gap-1 text-[0.625rem] text-muted-foreground hover:text-bright"
                 >
                   <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
                   Reset
@@ -280,7 +280,7 @@ export function StatusBar({
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-muted-foreground">UI Zoom</span>
+                <span className="text-[0.6875rem] text-muted-foreground">UI Zoom</span>
                 <div className="flex items-center gap-1">
                   <Button
                     type="button"
@@ -316,7 +316,7 @@ export function StatusBar({
               </div>
 
               <div className="space-y-1">
-                <span className="text-[11px] text-muted-foreground">Text Size</span>
+                <span className="text-[0.6875rem] text-muted-foreground">Text Size</span>
                 <div className="grid grid-cols-5 gap-1">
                   {TEXT_SCALE_PRESETS.map((preset) => {
                     const active = Math.abs(textScale - preset.scale) < 0.001;
@@ -328,7 +328,7 @@ export function StatusBar({
                         onClick={() => onChangeTextScale?.(preset.scale)}
                         title={`${preset.label} (${Math.round(preset.scale * 100)}%)`}
                         className={cn(
-                          "rounded border py-1 text-center text-[10px] font-semibold transition-colors",
+                          "rounded border py-1 text-center text-[0.625rem] font-semibold transition-colors",
                           active
                             ? "border-accent-brand bg-accent-active text-bright"
                             : "border-border bg-deep text-muted-foreground hover:bg-accent hover:text-bright",
@@ -342,7 +342,7 @@ export function StatusBar({
               </div>
 
               <div className="flex items-center justify-between border-t border-border pt-2">
-                <span className="text-[11px] text-muted-foreground">Navigation</span>
+                <span className="text-[0.6875rem] text-muted-foreground">Navigation</span>
                 <div className="flex items-center gap-1">
                   <Button
                     type="button"
@@ -375,7 +375,7 @@ export function StatusBar({
         <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
 
         <span
-          className="sl-status-pane whitespace-nowrap font-mono text-[10.5px] text-muted-foreground"
+          className="sl-status-pane whitespace-nowrap font-mono text-[0.65625rem] text-muted-foreground"
           title="SOCLens Native Desktop version"
         >
           v4.0

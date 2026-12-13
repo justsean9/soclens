@@ -82,7 +82,7 @@ export function FieldMappingsManagerModal({
         </div>
 
         {error && (
-          <div className="mb-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright">
+          <div className="mb-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}
@@ -93,8 +93,8 @@ export function FieldMappingsManagerModal({
               No shared field mappings match your filter.
             </div>
           ) : (
-            <table className="w-full border-collapse text-left text-[11px]">
-              <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[10px] uppercase text-dim">
+            <table className="w-full border-collapse text-left text-[0.6875rem]">
+              <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[0.625rem] uppercase text-dim">
                 <tr>
                   <th className="px-2.5 py-1.5">Provider</th>
                   <th className="px-2.5 py-1.5">Field Path</th>
@@ -108,7 +108,7 @@ export function FieldMappingsManagerModal({
                   const locked = m.locked_for_analysts && !isAdmin;
                   return (
                     <tr key={m.id} className="hover:bg-hover/70">
-                      <td className="px-2.5 py-1.5 font-mono text-[10.5px] text-foreground">
+                      <td className="px-2.5 py-1.5 font-mono text-[0.65625rem] text-foreground">
                         {m.provider_id}
                       </td>
                       <td className="px-2.5 py-1.5 font-mono text-bright">{m.field_path}</td>
@@ -122,10 +122,10 @@ export function FieldMappingsManagerModal({
                       </td>
                       <td className="px-2.5 py-1.5">
                         <div className="flex flex-wrap gap-1">
-                          <Badge variant="secondary" className="px-1.5 py-0 text-[9.5px]">
+                          <Badge variant="secondary" className="px-1.5 py-0 text-[0.59375rem]">
                             {m.target_section}
                           </Badge>
-                          <Badge variant="outline" className="px-1.5 py-0 font-mono text-[9.5px]">
+                          <Badge variant="outline" className="px-1.5 py-0 font-mono text-[0.59375rem]">
                             {m.semantic_type}
                           </Badge>
                         </div>

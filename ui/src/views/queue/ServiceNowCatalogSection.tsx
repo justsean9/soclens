@@ -30,11 +30,11 @@ export function ServiceNowCatalogSection({
   return (
     <div className="space-y-2.5 rounded-md border border-cyan/40 bg-cyan-bg/10 p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-bright">
+        <span className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-bright">
           <Package className="h-3.5 w-3.5 text-cyan-bright" />
           Service Catalog Item (Optional)
         </span>
-        <Badge variant="outline" className="text-[10px]">
+        <Badge variant="outline" className="text-[0.625rem]">
           {catItemSysId ? "Service Catalog API" : "Direct Table API RITM"}
         </Badge>
       </div>
@@ -51,7 +51,7 @@ export function ServiceNowCatalogSection({
       />
 
       {loadingCatalogItem && (
-        <div className="flex items-center gap-1.5 text-[11px] text-dim">
+        <div className="flex items-center gap-1.5 text-[0.6875rem] text-dim">
           <Loader2 className="h-3 w-3 animate-spin" />
           Loading catalog item variable schema...
         </div>
@@ -60,16 +60,16 @@ export function ServiceNowCatalogSection({
       {catItemSysId && !loadingCatalogItem && catalogDetail && (
         <div className="space-y-2 rounded border border-border bg-deep/75 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="text-[11px] font-semibold text-bright">{catalogDetail.name}</span>
-            <Badge variant="secondary" className="text-[10px]">
+            <span className="text-[0.6875rem] font-semibold text-bright">{catalogDetail.name}</span>
+            <Badge variant="secondary" className="text-[0.625rem]">
               {catalogDetail.variables.length} variable(s)
             </Badge>
           </div>
           {catalogDetail.short_description && (
-            <p className="text-[11px] text-muted-foreground">{catalogDetail.short_description}</p>
+            <p className="text-[0.6875rem] text-muted-foreground">{catalogDetail.short_description}</p>
           )}
           {catalogDetail.variables.length === 0 ? (
-            <p className="text-[11px] text-dim">No custom variables required for this catalog item.</p>
+            <p className="text-[0.6875rem] text-dim">No custom variables required for this catalog item.</p>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {catalogDetail.variables.map((v) => {
@@ -82,11 +82,11 @@ export function ServiceNowCatalogSection({
                     key={v.name}
                     className={isMulti ? "space-y-1 sm:col-span-2" : "space-y-1"}
                   >
-                    <span className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+                    <span className="flex items-center gap-1 text-[0.6875rem] font-semibold text-muted-foreground">
                       <span>{v.label}</span>
                       {v.mandatory && <span className="text-destructive-bright">*</span>}
                       {v.reference && (
-                        <span className="font-mono text-[9.5px] text-dim">({v.reference})</span>
+                        <span className="font-mono text-[0.59375rem] text-dim">({v.reference})</span>
                       )}
                     </span>
                     {v.choices.length > 0 ? (

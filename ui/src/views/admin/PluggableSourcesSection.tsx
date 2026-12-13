@@ -76,7 +76,7 @@ export function PluggableSourcesSection({
         <div className="flex items-center gap-2">
           <Plug className="h-3.5 w-3.5 text-cyan-bright" />
           <strong className="text-xs text-bright">Pluggable Alert Sources</strong>
-          <Badge variant="secondary" className="font-mono text-[10px]">{providers.length}</Badge>
+          <Badge variant="secondary" className="font-mono text-[0.625rem]">{providers.length}</Badge>
         </div>
         {onSaveCustomProvider && (
           <Button type="button" size="xs" variant={formOpen ? "ghost" : "outline"} onClick={() => { setFormOpen((v) => !v); setFeedback(null); }}>
@@ -97,13 +97,13 @@ export function PluggableSourcesSection({
           <div key={p.id} className="flex items-center justify-between gap-2 rounded-md bg-surface px-2.5 py-2 text-xs">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <Badge variant="outline" className="shrink-0 font-mono text-[9.5px]">{p.short_badge}</Badge>
+                <Badge variant="outline" className="shrink-0 font-mono text-[0.59375rem]">{p.short_badge}</Badge>
                 <span className="truncate font-semibold text-bright">{p.display_name}</span>
               </div>
-              <div className="mt-0.5 truncate text-[10.5px] text-dim">{p.category.replace(/_/g, " ")} · {p.ui_card_type}</div>
+              <div className="mt-0.5 truncate text-[0.65625rem] text-dim">{p.category.replace(/_/g, " ")} · {p.ui_card_type}</div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <Badge variant={p.configured ? "ok" : "secondary"} className="text-[9.5px]">{p.configured ? "Configured" : "Unconfigured"}</Badge>
+              <Badge variant={p.configured ? "ok" : "secondary"} className="text-[0.59375rem]">{p.configured ? "Configured" : "Unconfigured"}</Badge>
               {!p.builtin && onDeleteCustomProvider && (
                 <Button type="button" size="icon" variant="ghost" className="h-6 w-6 text-destructive-bright" aria-label={`Delete custom source ${p.display_name}`} title={`Remove custom source ${p.display_name}`} onClick={() => void onDeleteCustomProvider(p.id)}>
                   <Trash2 className="h-3 w-3" />
@@ -118,21 +118,21 @@ export function PluggableSourcesSection({
         <form onSubmit={(e) => void handleSave(e)} className="space-y-2 rounded-md bg-surface p-3">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Display Name *</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Display Name *</span>
               <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Custom SIEM Feed" className="h-7 text-xs" />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Source ID</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Source ID</span>
               <Input value={sourceId} onChange={(e) => setSourceId(e.target.value)} placeholder={slugifyId(name) || "custom_siem_feed"} className="h-7 font-mono text-xs" />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Badge</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Badge</span>
               <Input value={badge} onChange={(e) => setBadge(e.target.value)} placeholder="CUSTOM" className="h-7 font-mono text-xs" />
             </label>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Category</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Category</span>
               <select aria-label="Custom Source Category" value={category} onChange={(e) => setCategory(e.target.value)} className={SELECT_CLS}>
                 <option value="email_security">Email Security</option>
                 <option value="siem">SIEM</option>
@@ -150,7 +150,7 @@ export function PluggableSourcesSection({
               </select>
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Card Type</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Card Type</span>
               <select aria-label="Custom Card Template" value={cardType} onChange={(e) => setCardType(e.target.value)} className={SELECT_CLS}>
                 <option value="email_security">email_security</option><option value="endpoint_process">endpoint_process</option>
                 <option value="siem_notable">siem_notable</option><option value="threat_intel">threat_intel</option>
@@ -158,29 +158,29 @@ export function PluggableSourcesSection({
               </select>
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">JSON Items Path</span>
+              <span className="text-[0.65625rem] text-muted-foreground">JSON Items Path</span>
               <Input value={itemsPath} onChange={(e) => setItemsPath(e.target.value)} placeholder="e.g. messagesBlocked" className="h-7 font-mono text-xs" />
             </label>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Poll Endpoint (Optional)</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Poll Endpoint (Optional)</span>
               <Input value={pollUrl} onChange={(e) => setPollUrl(e.target.value)} placeholder="api.vendor.example/v1/alerts" className="h-7 font-mono text-xs" />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Auth Header</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Auth Header</span>
               <Input value={authHeader} onChange={(e) => setAuthHeader(e.target.value)} placeholder="Authorization" className="h-7 font-mono text-xs" />
             </label>
             <label className="space-y-1">
-              <span className="text-[10.5px] text-muted-foreground">Vault Secret Key</span>
+              <span className="text-[0.65625rem] text-muted-foreground">Vault Secret Key</span>
               <Input value={authSecretKey} onChange={(e) => setAuthSecretKey(e.target.value)} placeholder="custom_siem_feed_key" className="h-7 font-mono text-xs" />
             </label>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             {Object.keys(DEFAULT_FIELDS).map((k) => (
               <label key={k} className="space-y-0.5">
-                <span className="text-[10px] text-dim">{k}</span>
-                <Input value={fieldMap[k] ?? ""} onChange={(e) => setFieldMap((prev) => ({ ...prev, [k]: e.target.value }))} className="h-7 font-mono text-[11px]" />
+                <span className="text-[0.625rem] text-dim">{k}</span>
+                <Input value={fieldMap[k] ?? ""} onChange={(e) => setFieldMap((prev) => ({ ...prev, [k]: e.target.value }))} className="h-7 font-mono text-[0.6875rem]" />
               </label>
             ))}
           </div>

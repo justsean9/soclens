@@ -412,7 +412,7 @@ export function SettingsSectionRouter({
               <ShieldCheck className="h-4 w-4 text-ok-bright" aria-hidden="true" />
               <div>
                 <strong className="text-bright">TLS Verification: Always Enforced</strong>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-[0.6875rem] text-muted-foreground">
                   SOCLens enforces TLS 1.2+ certificate validation on every outbound connector.
                   Configure a PEM CA bundle below for internal or self-signed PKI.
                 </p>

@@ -259,21 +259,21 @@ export function KnowledgeInspector({
             <>
               <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border/55 bg-border/40 text-xs sm:grid-cols-3">
                 <div className="bg-card p-2">
-                  <div className="text-[9.5px] font-bold uppercase text-dim">Entry ID</div>
-                  <div className="truncate font-mono text-[11px] text-bright" title={selectedEntry.id}>
+                  <div className="text-[0.59375rem] font-bold uppercase text-dim">Entry ID</div>
+                  <div className="truncate font-mono text-[0.6875rem] text-bright" title={selectedEntry.id}>
                     {selectedEntry.id}
                   </div>
                 </div>
                 <div className="bg-card p-2">
-                  <div className="text-[9.5px] font-bold uppercase text-dim">Tenant / Scope</div>
-                  <div className="truncate font-mono text-[11px] text-cyan-bright">
+                  <div className="text-[0.59375rem] font-bold uppercase text-dim">Tenant / Scope</div>
+                  <div className="truncate font-mono text-[0.6875rem] text-cyan-bright">
                     {selectedEntry.tenant_id || "global"} (
                     {selectedEntry.tenant_scope === "global" ? "Global" : "Tenant-Isolated"})
                   </div>
                 </div>
                 <div className="bg-card p-2">
-                  <div className="text-[9.5px] font-bold uppercase text-dim">Category / Field</div>
-                  <div className="truncate text-[11px] text-bright">
+                  <div className="text-[0.59375rem] font-bold uppercase text-dim">Category / Field</div>
+                  <div className="truncate text-[0.6875rem] text-bright">
                     {formatCategoryLabel(selectedEntry.category)} • {selectedEntry.tenant_field || "tenant"}
                   </div>
                 </div>
@@ -284,7 +284,7 @@ export function KnowledgeInspector({
                   <div className="space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-xs text-bright">Edit Institutional Lesson</strong>
-                      <Badge variant="cyan" className="font-mono text-[10px]">
+                      <Badge variant="cyan" className="font-mono text-[0.625rem]">
                         Scope locked: {selectedEntry.tenant_id || "global"}
                       </Badge>
                     </div>
@@ -292,7 +292,7 @@ export function KnowledgeInspector({
                     {editError && (
                       <div
                         role="alert"
-                        className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright"
+                        className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright"
                       >
                         {editError}
                       </div>
@@ -360,7 +360,7 @@ export function KnowledgeInspector({
                     </div>
 
                     {!isAdmin && selectedEntry.status === "approved" && (
-                      <div className="text-[11px] text-warn-bright">
+                      <div className="text-[0.6875rem] text-warn-bright">
                         Note: Editing an approved lesson as a non-admin re-stages it for administrator review.
                       </div>
                     )}
@@ -420,7 +420,7 @@ export function KnowledgeInspector({
                     {selectedEntry.tags.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
                         {selectedEntry.tags.map((tag) => (
-                          <Badge key={tag} variant="subtle" className="font-mono text-[10px]">
+                          <Badge key={tag} variant="subtle" className="font-mono text-[0.625rem]">
                             {tag}
                           </Badge>
                         ))}
@@ -428,7 +428,7 @@ export function KnowledgeInspector({
                     )}
                     {(selectedEntry.linked_entities ?? []).length > 0 && (
                       <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                        <span className="text-[10.5px] font-semibold text-muted-foreground">Linked Entities:</span>
+                        <span className="text-[0.65625rem] font-semibold text-muted-foreground">Linked Entities:</span>
                         {(selectedEntry.linked_entities ?? []).map((ent) => (
                           <Button
                             key={ent}
@@ -436,24 +436,24 @@ export function KnowledgeInspector({
                             size="xs"
                             variant="outline"
                             onClick={() => onJumpToEntity?.(ent)}
-                            className="h-5 px-1.5 font-mono text-[10px]"
+                            className="h-5 px-1.5 font-mono text-[0.625rem]"
                           >
                             {ent}
                           </Button>
                         ))}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-2 text-[0.65625rem] text-muted-foreground">
                       <span>Confidence: {Math.round((selectedEntry.confidence ?? 0.85) * 100)}%</span>
                       <span>· Sightings: {selectedEntry.seen_count ?? 1}</span>
                       <span>· Applied: {selectedEntry.use_count ?? 0}x</span>
-                      {selectedEntry.pinned && <Badge variant="cyan" className="text-[9.5px]">Pinned</Badge>}
+                      {selectedEntry.pinned && <Badge variant="cyan" className="text-[0.59375rem]">Pinned</Badge>}
                       {selectedEntry.expires_at && (
                         <span>· Expires: {formatKnowledgeTimestamp(selectedEntry.expires_at, timezone)}</span>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
-                      <span className="text-[11px] text-dim">
+                      <span className="text-[0.6875rem] text-dim">
                         Source: {formatSourceLabel(selectedEntry.source)} • Created:{" "}
                         <time dateTime={selectedEntry.created_at} title={selectedEntry.created_at}>
                           {formatKnowledgeTimestamp(selectedEntry.created_at, timezone)}
@@ -512,15 +512,15 @@ export function KnowledgeInspector({
                   Factual &amp; Secret Guard Check
                 </div>
                 {activeGuard.issues.length === 0 ? (
-                  <div className="text-[11px] text-ok-bright">
+                  <div className="text-[0.6875rem] text-ok-bright">
                     Passed deterministic guard: no unredacted tokens or speculative advice detected.
                   </div>
                 ) : (
                   <ul
                     className={
                       activeGuard.hasSecret
-                        ? "list-disc space-y-0.5 pl-4 text-[11px] text-destructive-bright"
-                        : "list-disc space-y-0.5 pl-4 text-[11px] text-warn-bright"
+                        ? "list-disc space-y-0.5 pl-4 text-[0.6875rem] text-destructive-bright"
+                        : "list-disc space-y-0.5 pl-4 text-[0.6875rem] text-warn-bright"
                     }
                   >
                     {activeGuard.issues.map((iss) => (
@@ -570,16 +570,16 @@ export function KnowledgeInspector({
               <Badge variant="ok">Tenant-Isolated</Badge>
             </div>
             {simResults.allowed.length === 0 ? (
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[0.6875rem] text-muted-foreground">
                 No approved lessons matched for this tenant scope and query.
               </div>
             ) : (
               <div className="space-y-1.5">
                 {simResults.allowed.map((e) => (
-                  <div key={e.id} className="rounded-md bg-surface/85 p-2 text-[11px]">
+                  <div key={e.id} className="rounded-md bg-surface/85 p-2 text-[0.6875rem]">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-bright">{e.title}</strong>
-                      <Badge variant="outline" className="font-mono text-[9.5px]">
+                      <Badge variant="outline" className="font-mono text-[0.59375rem]">
                         {e.tenant_id || "global"}
                       </Badge>
                     </div>
@@ -596,11 +596,11 @@ export function KnowledgeInspector({
                 <span>Blocked by Cross-Tenant Guard ({simResults.blockedCrossTenant.length})</span>
                 <Badge variant="destructive">ISOLATED</Badge>
               </div>
-              <div className="space-y-1 text-[11px] text-muted-foreground">
+              <div className="space-y-1 text-[0.6875rem] text-muted-foreground">
                 {simResults.blockedCrossTenant.map((e) => (
                   <div key={e.id} className="flex items-center justify-between rounded-md bg-surface/85 px-2 py-1">
                     <span className="truncate">{e.title}</span>
-                    <Badge variant="secondary" className="font-mono text-[9.5px]">
+                    <Badge variant="secondary" className="font-mono text-[0.59375rem]">
                       {e.tenant_id}
                     </Badge>
                   </div>
@@ -613,7 +613,7 @@ export function KnowledgeInspector({
         <TabsContent value="envmap" className="flex-1 space-y-3 overflow-y-auto p-3.5">
           <Card className="sl-card space-y-1 border-border/60 bg-card p-3 text-xs">
             <strong className="text-bright">Environment Map &amp; Tenant Auto-Detection</strong>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[0.6875rem] text-muted-foreground">
               Tenant Fields:{" "}
               <span className="font-mono text-cyan-bright">
                 {policy.env_tenant_fields.join(", ")}
@@ -646,7 +646,7 @@ export function KnowledgeInspector({
                     )}
                   </div>
                 </div>
-                <div className="space-y-1 text-[11px] text-muted-foreground">
+                <div className="space-y-1 text-[0.6875rem] text-muted-foreground">
                   {list.slice(0, 4).map((e) => (
                     <div key={e.id} className="truncate">
                       [{e.status} • {e.category}] {e.title}

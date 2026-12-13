@@ -50,12 +50,12 @@ export function GrafanaInstanceCard({
         <div className="flex items-center gap-1.5">
           <strong className="text-xs text-bright">{row.name || row.id || "New Instance"}</strong>
           {isDefault && <Badge variant="cyan">Primary</Badge>}
-          <Badge variant="ok" className="text-[10px]">
+          <Badge variant="ok" className="text-[0.625rem]">
             TLS Verified
           </Badge>
         </div>
         <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+          <label className="flex cursor-pointer items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
             <span>Enabled</span>
             <Switch
               aria-label={`Enable Grafana instance ${tag}`}
@@ -91,7 +91,7 @@ export function GrafanaInstanceCard({
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">Instance ID</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Instance ID</label>
           <Input
             aria-label={`Instance ID (${tag})`}
             className="h-7 font-mono text-xs"
@@ -102,7 +102,7 @@ export function GrafanaInstanceCard({
           />
         </div>
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">Display Name</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Display Name</label>
           <Input
             aria-label={`Display Name (${tag})`}
             className="h-7 text-xs"
@@ -113,7 +113,7 @@ export function GrafanaInstanceCard({
           />
         </div>
         <div className="space-y-1 sm:col-span-2">
-          <label className="text-[11px] font-semibold text-bright">Base URL</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Base URL</label>
           <Input
             aria-label={`Base URL (${tag})`}
             className="h-7 font-mono text-xs"
@@ -124,7 +124,7 @@ export function GrafanaInstanceCard({
           />
         </div>
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">Auth Mode</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Auth Mode</label>
           <select
             aria-label={`Auth Mode (${tag})`}
             value={row.auth_mode}
@@ -137,7 +137,7 @@ export function GrafanaInstanceCard({
           </select>
         </div>
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">Org ID (Optional)</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Org ID (Optional)</label>
           <Input
             aria-label={`Org ID (${tag})`}
             className="h-7 font-mono text-xs"
@@ -151,7 +151,7 @@ export function GrafanaInstanceCard({
         {!isBasic ? (
           <div className="space-y-1 sm:col-span-2">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-[11px] font-semibold text-bright">API Token</label>
+              <label className="text-[0.6875rem] font-semibold text-bright">API Token</label>
               <div className="flex items-center gap-1">
                 {row.clear_token ? (
                   <Badge variant="destructive">WILL CLEAR</Badge>
@@ -191,7 +191,7 @@ export function GrafanaInstanceCard({
         ) : (
           <>
             <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-bright">Username</label>
+              <label className="text-[0.6875rem] font-semibold text-bright">Username</label>
               <Input
                 aria-label={`Username (${tag})`}
                 className="h-7 font-mono text-xs"
@@ -203,7 +203,7 @@ export function GrafanaInstanceCard({
             </div>
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-semibold text-bright">Password</label>
+                <label className="text-[0.6875rem] font-semibold text-bright">Password</label>
                 {row.clear_password ? (
                   <Badge variant="destructive">WILL CLEAR</Badge>
                 ) : row.has_password ? (
@@ -232,7 +232,7 @@ export function GrafanaInstanceCard({
         )}
 
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">Default Loki UID</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Default Loki UID</label>
           <Input
             aria-label={`Default Loki UID (${tag})`}
             className="h-7 font-mono text-xs"
@@ -243,7 +243,7 @@ export function GrafanaInstanceCard({
           />
         </div>
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold text-bright">Default Prom UID</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Default Prom UID</label>
           <Input
             aria-label={`Default Prom UID (${tag})`}
             className="h-7 font-mono text-xs"
@@ -254,7 +254,7 @@ export function GrafanaInstanceCard({
           />
         </div>
         <div className="space-y-1 sm:col-span-2">
-          <label className="text-[11px] font-semibold text-bright">Direct Loki URL (Optional)</label>
+          <label className="text-[0.6875rem] font-semibold text-bright">Direct Loki URL (Optional)</label>
           <Input
             aria-label={`Direct Loki URL (${tag})`}
             className="h-7 font-mono text-xs"
@@ -270,8 +270,8 @@ export function GrafanaInstanceCard({
         <div
           className={
             probe.ok
-              ? "rounded border border-ok/50 bg-ok-bg px-2.5 py-1.5 text-[11px] text-ok-bright"
-              : "rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright"
+              ? "rounded border border-ok/50 bg-ok-bg px-2.5 py-1.5 text-[0.6875rem] text-ok-bright"
+              : "rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright"
           }
         >
           <div className="font-semibold">
@@ -279,7 +279,7 @@ export function GrafanaInstanceCard({
             {probe.ok ? probe.detail : probe.error || probe.detail}
           </div>
           {probe.ok && (
-            <div className="font-mono text-[10.5px]">
+            <div className="font-mono text-[0.65625rem]">
               Loki: {probe.loki_datasources} • Prom/Mimir: {probe.prom_datasources} • Total DS:{" "}
               {probe.total_datasources}
             </div>

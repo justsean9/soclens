@@ -72,7 +72,7 @@ export function ChatModelPopover({
         aria-label="Model and reasoning settings"
         className={cn(
           "inline-flex items-center gap-1.5 rounded-full border border-border-strong/70 bg-deep/90 font-mono text-foreground transition-colors hover:border-accent-brand hover:text-bright",
-          compact ? "h-6 px-2 text-[10.5px]" : "h-7 px-2.5 text-[11px]",
+          compact ? "h-6 px-2 text-[0.65625rem]" : "h-7 px-2.5 text-[0.6875rem]",
         )}
       >
         <span
@@ -85,7 +85,7 @@ export function ChatModelPopover({
           {provider || "openai"} · {model || "default"}
         </span>
         {reasoningEffort && reasoningEffort !== "default" && (
-          <span className="rounded bg-card px-1 text-[9.5px] uppercase text-dim">
+          <span className="rounded bg-card px-1 text-[0.59375rem] uppercase text-dim">
             {reasoningEffort}
           </span>
         )}
@@ -103,7 +103,7 @@ export function ChatModelPopover({
             {activeProviderInfo && (
               <Badge
                 variant={activeProviderInfo.ok ? "ok" : "destructive"}
-                className="text-[9.5px]"
+                className="text-[0.59375rem]"
               >
                 {activeProviderInfo.ok ? "Ready" : "Unavailable"}
               </Badge>
@@ -112,7 +112,7 @@ export function ChatModelPopover({
 
           <div className="space-y-2.5 text-xs">
             <div>
-              <label className="mb-1 block text-[10.5px] font-medium text-muted-foreground">
+              <label className="mb-1 block text-[0.65625rem] font-medium text-muted-foreground">
                 Provider
               </label>
               <select
@@ -130,7 +130,7 @@ export function ChatModelPopover({
             </div>
 
             <div>
-              <label className="mb-1 block text-[10.5px] font-medium text-muted-foreground">
+              <label className="mb-1 block text-[0.65625rem] font-medium text-muted-foreground">
                 Model
               </label>
               <select
@@ -157,12 +157,12 @@ export function ChatModelPopover({
                 value={model}
                 onChange={(e) => onModelChange(e.target.value)}
                 placeholder="Or enter custom model ID..."
-                className="mt-1.5 h-7 font-mono text-[11px]"
+                className="mt-1.5 h-7 font-mono text-[0.6875rem]"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-[10.5px] font-medium text-muted-foreground">
+              <label className="mb-1 block text-[0.65625rem] font-medium text-muted-foreground">
                 Reasoning Effort
               </label>
               <select
@@ -179,7 +179,7 @@ export function ChatModelPopover({
             </div>
 
             {activeProviderInfo?.error && (
-              <div className="rounded border border-rose-500/40 bg-rose-950/25 px-2 py-1.5 text-[10.5px] text-rose-300">
+              <div className="rounded border border-rose-500/40 bg-rose-950/25 px-2 py-1.5 text-[0.65625rem] text-rose-300">
                 {activeProviderInfo.error}
               </div>
             )}

@@ -144,11 +144,11 @@ export function AiSettingsSection({
     return (
       <div key={spec.key} className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <label className="flex items-center gap-1 text-[11.5px] font-semibold text-bright">
+          <label className="flex items-center gap-1 text-[0.71875rem] font-semibold text-bright">
             {isReadOnly && <Lock className="h-3 w-3 text-warn-bright" />}
             <span>{spec.label}</span>
             {showTechnicalKeys && (
-              <span className="font-mono text-[10.5px] font-normal text-dim">({spec.key})</span>
+              <span className="font-mono text-[0.65625rem] font-normal text-dim">({spec.key})</span>
             )}
           </label>
           <div className="flex items-center gap-1">
@@ -197,7 +197,7 @@ export function AiSettingsSection({
             }
           />
         )}
-        <div className="text-[10.5px] text-dim">{spec.description}</div>
+        <div className="text-[0.65625rem] text-dim">{spec.description}</div>
       </div>
     );
   }
@@ -208,7 +208,7 @@ export function AiSettingsSection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-xs text-bright">AI Provider, Model &amp; Reasoning Defaults</strong>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[0.6875rem] text-muted-foreground">
               Configure the default LLM backend, probe live Ollama/OpenAI/Gemini models, and set reasoning effort.
             </div>
           </div>
@@ -236,7 +236,7 @@ export function AiSettingsSection({
         {probeError && (
           <div
             role="alert"
-            className="rounded border border-destructive/60 bg-destructive-bg px-3 py-1.5 text-[11px] text-destructive-bright"
+            className="rounded border border-destructive/60 bg-destructive-bg px-3 py-1.5 text-[0.6875rem] text-destructive-bright"
           >
             <strong>Model probe failed ({effProvider}):</strong> {probeError}
           </div>
@@ -245,14 +245,14 @@ export function AiSettingsSection({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
-              <label className="text-[11.5px] font-semibold text-bright">
+              <label className="text-[0.71875rem] font-semibold text-bright">
                 Default AI Provider{" "}
                 {showTechnicalKeys && (
-                  <span className="font-mono text-[10.5px] text-dim">(rf_llm_provider)</span>
+                  <span className="font-mono text-[0.65625rem] text-dim">(rf_llm_provider)</span>
                 )}
               </label>
               {providerSpec?.configured && (
-                <Badge variant={describeSettingSource(providerSpec).variant} className="text-[9.5px]">
+                <Badge variant={describeSettingSource(providerSpec).variant} className="text-[0.59375rem]">
                   {describeSettingSource(providerSpec).label}
                 </Badge>
               )}
@@ -282,10 +282,10 @@ export function AiSettingsSection({
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11.5px] font-semibold text-bright">
+            <label className="text-[0.71875rem] font-semibold text-bright">
               AI Reasoning Effort{" "}
               {showTechnicalKeys && (
-                <span className="font-mono text-[10.5px] text-dim">(rf_llm_reasoning_effort)</span>
+                <span className="font-mono text-[0.65625rem] text-dim">(rf_llm_reasoning_effort)</span>
               )}
             </label>
             <Select
@@ -309,10 +309,10 @@ export function AiSettingsSection({
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-[11.5px] font-semibold text-bright">
+          <label className="text-[0.71875rem] font-semibold text-bright">
             Default AI / LLM Model{" "}
             {showTechnicalKeys && (
-              <span className="font-mono text-[10.5px] text-dim">(rf_llm_model)</span>
+              <span className="font-mono text-[0.65625rem] text-dim">(rf_llm_model)</span>
             )}
           </label>
           <Select
@@ -404,7 +404,7 @@ export function AiSettingsSection({
                   {isActive && <Badge variant="cyan">ACTIVE PROVIDER</Badge>}
                   {hasConfiguredKey && <Badge variant="ok">KEY HYDRATED</Badge>}
                 </div>
-                <div className="pl-5 text-[11px] text-muted-foreground">{grp.desc}</div>
+                <div className="pl-5 text-[0.6875rem] text-muted-foreground">{grp.desc}</div>
               </div>
               <Badge variant="secondary">{grpSpecs.length} settings</Badge>
             </button>
@@ -413,7 +413,7 @@ export function AiSettingsSection({
               <div className="space-y-3 border-t border-border/45 p-3.5">
                 {grp.isCopilot && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface px-3 py-2">
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[0.6875rem] text-muted-foreground">
                       Authenticate interactively via Microsoft Entra ID Device Code Flow.
                     </div>
                     <Button
@@ -445,7 +445,7 @@ export function AiSettingsSection({
                       <strong>Verification URL:</strong>{" "}
                       <code className="font-mono text-cyan-bright">{oauthInfo.verification_uri}</code>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">{oauthInfo.message}</div>
+                    <div className="mt-0.5 text-[0.6875rem] text-muted-foreground">{oauthInfo.message}</div>
                   </div>
                 )}
 

@@ -97,27 +97,27 @@ export function DynamicFieldsExplorer({
     <div
       key={f.path}
       data-testid={`dynamic-field-row-${f.path}`}
-      className="group flex flex-wrap items-start justify-between gap-2 border-b border-border/40 px-3 py-1.5 text-[11px] last:border-b-0 hover:bg-hover/40"
+      className="group flex flex-wrap items-start justify-between gap-2 border-b border-border/40 px-3 py-1.5 text-[0.6875rem] last:border-b-0 hover:bg-hover/40"
     >
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="rounded border border-border/70 bg-deep px-1 py-0 font-mono text-[9px] text-dim">
+          <span className="rounded border border-border/70 bg-deep px-1 py-0 font-mono text-[0.5625rem] text-dim">
             {TYPE_TAG[f.valueType] ?? "str"}
           </span>
           <span className="font-mono font-semibold text-accent-soft">{f.path}</span>
           {f.fromRawLog && (
-            <Badge variant="outline" className="px-1 py-0 text-[8.5px]">
+            <Badge variant="outline" className="px-1 py-0 text-[0.53125rem]">
               _raw
             </Badge>
           )}
           {f.mapping && (
-            <Badge variant="cyan" className="px-1 py-0 text-[8.5px]">
+            <Badge variant="cyan" className="px-1 py-0 text-[0.53125rem]">
               {f.mapping.locked_for_analysts && <Lock className="mr-0.5 h-2 w-2" />}
               {f.mapping.display_label} → {f.mapping.target_section}
             </Badge>
           )}
         </div>
-        <div className="break-all font-mono text-[11px] text-bright">
+        <div className="break-all font-mono text-[0.6875rem] text-bright">
           {f.isEmpty ? <span className="italic text-dim">(empty / null)</span> : f.displayValue}
         </div>
       </div>
@@ -169,7 +169,7 @@ export function DynamicFieldsExplorer({
           data-testid={`map-field-btn-${f.path}`}
           onClick={() => onOpenMapField(f.path, f.mapping)}
           title={f.mapping ? "Edit shared field mapping" : "Map unmapped field to shared DB"}
-          className="h-6 px-1.5 text-[10px]"
+          className="h-6 px-1.5 text-[0.625rem]"
         >
           <MapPin className="h-2.5 w-2.5 text-cyan-bright" />
           <span>{f.mapping ? "Edit Map" : "Map Field"}</span>
@@ -195,7 +195,7 @@ export function DynamicFieldsExplorer({
               type="button"
               onClick={() => setFilterKind(k)}
               className={cn(
-                "rounded border px-1.5 py-0.5 text-[10px] capitalize transition-colors",
+                "rounded border px-1.5 py-0.5 text-[0.625rem] capitalize transition-colors",
                 filterKind === k
                   ? "border-primary-border bg-accent-active text-bright"
                   : "border-border bg-deep text-muted-foreground hover:text-bright",
@@ -209,7 +209,7 @@ export function DynamicFieldsExplorer({
             size="xs"
             variant="ghost"
             onClick={onOpenManageMappings}
-            className="h-6 px-2 text-[10.5px] text-cyan-bright"
+            className="h-6 px-2 text-[0.65625rem] text-cyan-bright"
           >
             Manage Mappings
           </Button>
@@ -221,13 +221,13 @@ export function DynamicFieldsExplorer({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Filter fields or values..."
-          className="h-7 max-w-xs text-[11px]"
+          className="h-7 max-w-xs text-[0.6875rem]"
         />
         {emptyCount > 0 && (
           <button
             type="button"
             onClick={() => setShowEmpty((v) => !v)}
-            className="text-[10.5px] text-muted-foreground underline-offset-2 hover:text-bright hover:underline"
+            className="text-[0.65625rem] text-muted-foreground underline-offset-2 hover:text-bright hover:underline"
           >
             {showEmpty ? `Hide empty/null (${emptyCount})` : `Show empty & null fields (${emptyCount})`}
           </button>
@@ -235,14 +235,14 @@ export function DynamicFieldsExplorer({
       </div>
 
       {truncated && (
-        <div className="border-b border-amber-500/35 bg-amber-500/10 px-3 py-1 text-[10.5px] text-amber-400">
+        <div className="border-b border-amber-500/35 bg-amber-500/10 px-3 py-1 text-[0.65625rem] text-amber-400">
           Showing first 500 flattened keys. Use the Raw JSON tab for the complete payload.
         </div>
       )}
 
       <div className="max-h-96 overflow-y-auto sl-scroll-thin">
         {customFields.length === 0 ? (
-          <div className="px-3 py-4 text-center text-[11px] text-muted-foreground">
+          <div className="px-3 py-4 text-center text-[0.6875rem] text-muted-foreground">
             No additional fields match the current filter.
           </div>
         ) : (
@@ -256,7 +256,7 @@ export function DynamicFieldsExplorer({
             type="button"
             aria-expanded={internalExpanded}
             onClick={() => setInternalExpanded((v) => !v)}
-            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[11px] font-semibold text-muted-foreground hover:text-bright"
+            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[0.6875rem] font-semibold text-muted-foreground hover:text-bright"
           >
             <span className="inline-flex items-center gap-1.5">
               {internalExpanded ? (

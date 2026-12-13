@@ -112,7 +112,7 @@ export function LearningProposalCardView({
           {isProposed ? <Sparkles className="h-4 w-4 shrink-0 text-accent-bright" /> : <BookOpenCheck className="h-4 w-4 shrink-0 text-ok-bright" />}
           <strong className="text-xs font-semibold text-bright">This is what I want to learn</strong>
           {cardState.source_summary && (
-            <span className="truncate rounded border border-border bg-deep px-2 py-0.5 text-[10px] text-dim">
+            <span className="truncate rounded border border-border bg-deep px-2 py-0.5 text-[0.625rem] text-dim">
               {cardState.source_summary}
             </span>
           )}
@@ -199,7 +199,7 @@ export function LearningProposalCardView({
                       })
                     }
                     placeholder="tag1, tag2"
-                    className="h-7 flex-1 font-mono text-[11px]"
+                    className="h-7 flex-1 font-mono text-[0.6875rem]"
                   />
                   <Button
                     type="button"
@@ -236,16 +236,16 @@ export function LearningProposalCardView({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-bright">{item.title}</span>
-                      <Badge variant="secondary" className="font-mono text-[9.5px]">
+                      <Badge variant="secondary" className="font-mono text-[0.59375rem]">
                         {item.category}
                       </Badge>
-                      <Badge variant="cyan" className="font-mono text-[9.5px]">
+                      <Badge variant="cyan" className="font-mono text-[0.59375rem]">
                         {scopeLabel}
                       </Badge>
                     </div>
                     <p className="mt-1 leading-relaxed text-foreground">{item.lesson}</p>
                     {item.rationale && (
-                      <p className="mt-1 text-[11px] text-muted-foreground">
+                      <p className="mt-1 text-[0.6875rem] text-muted-foreground">
                         Why: {item.rationale}
                       </p>
                     )}
@@ -254,7 +254,7 @@ export function LearningProposalCardView({
                         {item.tags.map((tag) => (
                           <span
                             key={tag}
-                            className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[9.5px] text-dim"
+                            className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim"
                           >
                             #{tag}
                           </span>
@@ -283,14 +283,14 @@ export function LearningProposalCardView({
       </div>
 
       {error && (
-        <div className="mt-2 rounded border border-rose-500/50 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-300">
+        <div className="mt-2 rounded border border-rose-500/50 bg-rose-950/30 px-2.5 py-1.5 text-[0.6875rem] text-rose-300">
           {error}
         </div>
       )}
 
       {isProposed && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-[0.6875rem] text-muted-foreground">
             {selectedItems.length} of {draftItems.length} selected
           </span>
           <div className="flex flex-wrap items-center gap-1.5">

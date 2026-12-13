@@ -59,8 +59,8 @@ export function SearchableSelectField({
   return (
     <div className={highlight ? "space-y-1 rounded-md border border-cyan/35 bg-cyan-bg/10 p-2" : "space-y-1"}>
       <div className="flex items-center justify-between gap-1.5">
-        <span className="text-[11px] font-semibold text-muted-foreground">{label}</span>
-        <span className="text-[10px] text-dim">{loading ? "Loading..." : `${options.length}`}</span>
+        <span className="text-[0.6875rem] font-semibold text-muted-foreground">{label}</span>
+        <span className="text-[0.625rem] text-dim">{loading ? "Loading..." : `${options.length}`}</span>
       </div>
       {options.length > 0 && (
         <div className="relative">
@@ -71,7 +71,7 @@ export function SearchableSelectField({
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             placeholder={placeholder}
-            className="h-6 w-full rounded border border-border/80 bg-background pl-6 pr-2 text-[11px] text-foreground placeholder:text-dim focus:outline-none focus:ring-1 focus:ring-ring"
+            className="h-6 w-full rounded border border-border/80 bg-background pl-6 pr-2 text-[0.6875rem] text-foreground placeholder:text-dim focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
       )}
@@ -291,34 +291,34 @@ export function ServiceNowHydratedFields({
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <label className="space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Category</span>
+          <span className="text-[0.6875rem] font-semibold text-muted-foreground">Category</span>
           <select aria-label="ServiceNow Category" value={form.category} onChange={(e) => onCategoryChange(e.target.value)} className={TRIO_SELECT_CLS}>
             <option value="">Unspecified</option>
             {categoryChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </label>
         <label className="space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Subcategory</span>
+          <span className="text-[0.6875rem] font-semibold text-muted-foreground">Subcategory</span>
           <select aria-label="ServiceNow Subcategory" value={form.subcategory} onChange={(e) => onPatchForm({ subcategory: e.target.value })} className={TRIO_SELECT_CLS}>
             <option value="">Unspecified</option>
             {subcategoryChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </label>
         <label className="space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Contact Type</span>
+          <span className="text-[0.6875rem] font-semibold text-muted-foreground">Contact Type</span>
           <select aria-label="ServiceNow Contact Type" value={form.contactType} onChange={(e) => onPatchForm({ contactType: e.target.value })} className={TRIO_SELECT_CLS}>
             <option value="">Default</option>
             {contactTypeChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </label>
         <label className="space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Urgency</span>
+          <span className="text-[0.6875rem] font-semibold text-muted-foreground">Urgency</span>
           <select aria-label="ServiceNow Urgency" value={form.urgency} onChange={(e) => onPatchForm({ urgency: e.target.value })} className={TRIO_SELECT_CLS}>
             {urgencyChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </label>
         <label className="space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Impact</span>
+          <span className="text-[0.6875rem] font-semibold text-muted-foreground">Impact</span>
           <select aria-label="ServiceNow Impact" value={form.impact} onChange={(e) => onPatchForm({ impact: e.target.value })} className={TRIO_SELECT_CLS}>
             {impactChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>

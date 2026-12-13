@@ -202,7 +202,7 @@ export function QueueTable({
       case "source":
         return (
           <TableCell key="source" className={cellPad}>
-            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[10px]" title={prov.display_name}>
+            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.625rem]" title={prov.display_name}>
               {prov.short_badge}
             </Badge>
           </TableCell>
@@ -218,7 +218,7 @@ export function QueueTable({
               {sla && sla.status !== "closed" && (
                 <Badge
                   variant={sla.status === "breached" ? "destructive" : sla.status === "at_risk" ? "warn" : "meta"}
-                  className="shrink-0 whitespace-nowrap font-mono text-[9.5px] leading-tight"
+                  className="shrink-0 whitespace-nowrap font-mono text-[0.59375rem] leading-tight"
                   title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
                 >
                   {sla.label}
@@ -232,7 +232,7 @@ export function QueueTable({
         return (
           <TableCell key="tenant" className={cellPad}>
             <div className="truncate font-semibold text-bright">{item.tenant_id || "—"}</div>
-            <div className="truncate font-mono text-[10px] text-dim">{item.external_id}</div>
+            <div className="truncate font-mono text-[0.625rem] text-dim">{item.external_id}</div>
           </TableCell>
         );
       case "rule":
@@ -248,7 +248,7 @@ export function QueueTable({
               {item.title}
             </div>
             {density === "spacious" && draftPreview && (
-              <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{draftPreview}</div>
+              <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{draftPreview}</div>
             )}
           </TableCell>
         );
@@ -261,19 +261,19 @@ export function QueueTable({
                 <Badge
                   variant="cyan"
                   data-testid={`row-triaging-${item.id}`}
-                  className="mt-0.5 shrink-0 animate-pulse whitespace-nowrap font-mono text-[9.5px]"
+                  className="mt-0.5 shrink-0 animate-pulse whitespace-nowrap font-mono text-[0.59375rem]"
                 >
                   <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />
                   Triaging...
                 </Badge>
               ) : (
-                <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[9.5px]">{vp.label}</Badge>
+                <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">{vp.label}</Badge>
               )}
               {!ultraTight && draftPreview && (
                 <span
                   title={draftPreview}
                   className={cn(
-                    "min-w-0 text-[11px] leading-snug text-muted-foreground",
+                    "min-w-0 text-[0.6875rem] leading-snug text-muted-foreground",
                     allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate",
                   )}
                 >
@@ -286,13 +286,13 @@ export function QueueTable({
       }
       case "assignee":
         return (
-          <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[11px]")}>
+          <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[0.6875rem]")}>
             {item.assignee ? (
               <span className="truncate font-medium text-foreground">{item.assignee}</span>
             ) : (
               <span
                 data-testid="unassigned-pill"
-                className="inline-flex items-center rounded-full border border-dashed border-border-strong/70 bg-deep/70 px-2 py-0.5 text-[10px] italic text-dim"
+                className="inline-flex items-center rounded-full border border-dashed border-border-strong/70 bg-deep/70 px-2 py-0.5 text-[0.625rem] italic text-dim"
               >
                 unassigned
               </span>
@@ -301,15 +301,15 @@ export function QueueTable({
         );
       case "time":
         return (
-          <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[11px] text-dim")} title={item.occurred_at}>
+          <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[0.6875rem] text-dim")} title={item.occurred_at}>
             {formatAgeCompact(item.occurred_at)}
           </TableCell>
         );
       case "id":
-        return <TableCell key="id" className={cn(rowPadding, "font-mono text-[11px]")}>{item.external_id}</TableCell>;
+        return <TableCell key="id" className={cn(rowPadding, "font-mono text-[0.6875rem]")}>{item.external_id}</TableCell>;
       case "status":
         return (
-          <TableCell key="status" className={cn(rowPadding, "max-w-[180px] truncate text-[11px]")} title={resolveStatusDisplayLabel(item, prov)}>
+          <TableCell key="status" className={cn(rowPadding, "max-w-[180px] truncate text-[0.6875rem]")} title={resolveStatusDisplayLabel(item, prov)}>
             {resolveStatusDisplayLabel(item, prov)}
           </TableCell>
         );
@@ -318,14 +318,14 @@ export function QueueTable({
           <TableCell key="entities" className={rowPadding}>
             <div className="flex flex-wrap gap-1">
               {item.entities.slice(0, 2).map((e) => (
-                <Badge key={e} variant="meta" className="font-mono text-[9.5px]">{e}</Badge>
+                <Badge key={e} variant="meta" className="font-mono text-[0.59375rem]">{e}</Badge>
               ))}
             </div>
           </TableCell>
         );
       case "verdict":
         return (
-          <TableCell key="verdict" className={cn(rowPadding, "max-w-[200px] truncate text-[11px]")} title={resolveDispositionDisplayLabel(item, prov)}>
+          <TableCell key="verdict" className={cn(rowPadding, "max-w-[200px] truncate text-[0.6875rem]")} title={resolveDispositionDisplayLabel(item, prov)}>
             {resolveDispositionDisplayLabel(item, prov)}
           </TableCell>
         );
@@ -453,7 +453,7 @@ export function QueueTable({
 
       {checkedAlerts.length >= 2 && (
         <div className="sticky bottom-3 left-1/2 z-30 mx-auto flex w-fit items-center gap-2 rounded-full border border-border-strong bg-popover/95 px-3.5 py-1.5 shadow-2xl backdrop-blur">
-          <Badge variant="default" className="font-mono text-[10.5px]">{checkedAlerts.length} selected</Badge>
+          <Badge variant="default" className="font-mono text-[0.65625rem]">{checkedAlerts.length} selected</Badge>
           <Button type="button" size="xs" variant="cyan" onClick={onCorrelateSelected}>
             <GitMerge className="h-3 w-3" />AI Correlate in Copilot
           </Button>

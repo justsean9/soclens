@@ -60,8 +60,8 @@ export function ChatDragGhost({ activeDrag }: ChatDragGhostProps) {
         <div
           className={
             hasTarget
-              ? "truncate text-[10.5px] font-medium text-cyan-bright"
-              : "truncate text-[10.5px] text-dim"
+              ? "truncate text-[0.65625rem] font-medium text-cyan-bright"
+              : "truncate text-[0.65625rem] text-dim"
           }
         >
           {hint}

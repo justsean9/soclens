@@ -124,7 +124,7 @@ export function QueueActionDock({
               >
                 <Ticket className="h-3.5 w-3.5 text-ok-bright" />
                 <span>Escalate &amp; Close</span>
-                <Badge variant="meta" className="ml-0.5 px-1 py-0 font-mono text-[9px]">
+                <Badge variant="meta" className="ml-0.5 px-1 py-0 font-mono text-[0.5625rem]">
                   {ticketingLabel}
                 </Badge>
               </Button>
@@ -148,21 +148,21 @@ export function QueueActionDock({
       </div>
 
       {(isClosed || lastOutcome) && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.65625rem]">
           {isClosed && (
             <>
-              <Badge variant="ok" className="text-[10px]" data-testid="closed-status-badge">
+              <Badge variant="ok" className="text-[0.625rem]" data-testid="closed-status-badge">
                 {statusDisplayLabel}
               </Badge>
               {alert.disposition && (
-                <Badge variant="secondary" className="text-[10px]" data-testid="closed-disposition-badge">
+                <Badge variant="secondary" className="text-[0.625rem]" data-testid="closed-disposition-badge">
                   {dispositionDisplayLabel}
                 </Badge>
               )}
             </>
           )}
           {lastOutcome && (
-            <Badge variant="ok" className="max-w-full truncate text-[10px]">
+            <Badge variant="ok" className="max-w-full truncate text-[0.625rem]">
               {lastOutcome}
             </Badge>
           )}

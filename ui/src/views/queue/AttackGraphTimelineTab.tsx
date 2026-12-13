@@ -71,7 +71,7 @@ export function AttackGraphTimelineTab({
               Entity &amp; Attack Relationship Graph ({nodes.length} nodes · {edges.length} edges)
             </span>
             {truncatedEntities > 0 && (
-              <Badge variant="meta" className="text-[10px]">
+              <Badge variant="meta" className="text-[0.625rem]">
                 +{truncatedEntities} capped
               </Badge>
             )}
@@ -180,15 +180,15 @@ export function AttackGraphTimelineTab({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/50 bg-surface px-3 py-2 text-xs">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <Badge variant="cyan" className="text-[9.5px] uppercase">
+                <Badge variant="cyan" className="text-[0.59375rem] uppercase">
                   {selected.kind}
                 </Badge>
                 <strong className="truncate text-bright">{selected.label}</strong>
               </div>
               {selected.sublabel && (
-                <div className="text-[10.5px] text-muted-foreground">{selected.sublabel}</div>
+                <div className="text-[0.65625rem] text-muted-foreground">{selected.sublabel}</div>
               )}
-              {copiedMsg && <div className="text-[10.5px] text-ok-bright">{copiedMsg}</div>}
+              {copiedMsg && <div className="text-[0.65625rem] text-ok-bright">{copiedMsg}</div>}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {selected.iocValue && (
@@ -256,9 +256,9 @@ export function AttackGraphTimelineTab({
           {timeline.map((ev) => (
             <div
               key={ev.id}
-              className="flex items-start gap-2 rounded border border-border/40 bg-surface px-2.5 py-2 text-[11px]"
+              className="flex items-start gap-2 rounded border border-border/40 bg-surface px-2.5 py-2 text-[0.6875rem]"
             >
-              <span className="shrink-0 font-mono text-[10px] text-dim">
+              <span className="shrink-0 font-mono text-[0.625rem] text-dim">
                 {ev.timestamp.slice(0, 19).replace("T", " ")}
               </span>
               <div className="min-w-0 flex-1">

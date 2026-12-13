@@ -427,7 +427,7 @@ export function KnowledgeView({
               <Network className="h-3.5 w-3.5" />
               Entity Map &amp; Exposure ({entities.length})
               {suggestions.length > 0 && (
-                <Badge variant="destructive" className="ml-1 h-4 px-1 text-[10px]">
+                <Badge variant="destructive" className="ml-1 h-4 px-1 text-[0.625rem]">
                   {suggestions.length}
                 </Badge>
               )}
@@ -438,7 +438,7 @@ export function KnowledgeView({
             </TabsTrigger>
           </TabsList>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
             <span>{counts.approved} approved</span>
             <span>·</span>
             <span>{counts.pending} pending</span>
@@ -549,7 +549,7 @@ export function KnowledgeView({
           {/* Split Master-Detail */}
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[360px_minmax(0,1fr)]">
             <Card className="flex min-h-0 flex-col overflow-hidden p-2.5">
-              <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="mb-2 flex items-center justify-between text-[0.6875rem] text-muted-foreground">
                 <span>Showing {formatEntryCount(filtered.length)}</span>
               </div>
               <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -573,14 +573,14 @@ export function KnowledgeView({
                       )}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[9.5px]">
+                        <Badge variant={entry.status === "approved" ? "ok" : entry.status === "rejected" ? "destructive" : "warn"} className="text-[0.59375rem]">
                           {entry.status}
                         </Badge>
-                        <span className="truncate font-mono text-[10px] text-cyan-bright">{entry.tenant_id}</span>
+                        <span className="truncate font-mono text-[0.625rem] text-cyan-bright">{entry.tenant_id}</span>
                       </div>
                       <div className="mt-1 line-clamp-1 text-xs font-semibold text-bright">{entry.title}</div>
-                      <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{entry.lesson}</div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-dim">
+                      <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{entry.lesson}</div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[0.625rem] text-dim">
                         <span>{formatCategoryLabel(entry.category)}</span>
                         <span>·</span>
                         <span>{formatSourceLabel(entry.source)}</span>
@@ -593,7 +593,7 @@ export function KnowledgeView({
                               disabled={!isAdmin}
                               title={isAdmin ? undefined : "Administrator role required"}
                               onClick={() => void handleReview(entry.id, "approved")}
-                              className="h-5 px-1.5 text-[10px]"
+                              className="h-5 px-1.5 text-[0.625rem]"
                             >
                               Approve
                             </Button>
@@ -603,7 +603,7 @@ export function KnowledgeView({
                               disabled={!isAdmin}
                               title={isAdmin ? undefined : "Administrator role required"}
                               onClick={() => void handleReview(entry.id, "rejected")}
-                              className="h-5 px-1.5 text-[10px]"
+                              className="h-5 px-1.5 text-[0.625rem]"
                             >
                               Reject
                             </Button>

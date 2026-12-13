@@ -149,7 +149,7 @@ export function ChatShareModal({
                 <Lock className="h-3.5 w-3.5 text-dim" />
                 Private (Owner Only)
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[0.6875rem] text-muted-foreground">
                 Visible only to {channel.owner}.
               </div>
             </div>
@@ -172,7 +172,7 @@ export function ChatShareModal({
                 <UsersRound className="h-3.5 w-3.5 text-cyan-bright" />
                 Entire Team
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[0.6875rem] text-muted-foreground">
                 All analysts in this workspace can view and collaborate.
               </div>
             </div>
@@ -195,7 +195,7 @@ export function ChatShareModal({
                 <Users className="h-3.5 w-3.5 text-accent-bright" />
                 Specific Individual Users
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[0.6875rem] text-muted-foreground">
                 Only you and the listed analysts can access this chat.
               </div>
             </div>
@@ -232,13 +232,13 @@ export function ChatShareModal({
 
             {suggestions.length > 0 && canEdit && (
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[10px] text-dim">Known:</span>
+                <span className="text-[0.625rem] text-dim">Known:</span>
                 {suggestions.slice(0, 8).map((a) => (
                   <button
                     key={a}
                     type="button"
                     onClick={() => addRecipient(a)}
-                    className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-foreground hover:border-accent-brand hover:text-bright"
+                    className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[0.625rem] text-foreground hover:border-accent-brand hover:text-bright"
                   >
                     + {a}
                   </button>
@@ -248,10 +248,10 @@ export function ChatShareModal({
 
             <div className="flex flex-wrap gap-1.5">
               {recipients.length === 0 ? (
-                <span className="text-[11px] text-dim">No recipients added yet.</span>
+                <span className="text-[0.6875rem] text-dim">No recipients added yet.</span>
               ) : (
                 recipients.map((r) => (
-                  <Badge key={r} variant="cyan" className="gap-1 font-mono text-[10.5px]">
+                  <Badge key={r} variant="cyan" className="gap-1 font-mono text-[0.65625rem]">
                     {r}
                     {canEdit && (
                       <button
@@ -271,7 +271,7 @@ export function ChatShareModal({
         )}
 
         {error && (
-          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright">
+          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}

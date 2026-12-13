@@ -185,7 +185,7 @@ export function SalesforceInstancesEditor({
             <h4 className="text-xs font-semibold text-bright">
               Multi-Instance Salesforce Service Cloud
             </h4>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[0.6875rem] text-muted-foreground">
               Configure multiple orgs with OAuth2 &amp; separated Lightning web URLs.
             </p>
           </div>
@@ -234,7 +234,7 @@ export function SalesforceInstancesEditor({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Badge variant="meta" className="font-mono text-[10px]">
+                  <Badge variant="meta" className="font-mono text-[0.625rem]">
                     {inst.id || `sf-${idx + 1}`}
                   </Badge>
                   <Switch
@@ -242,7 +242,7 @@ export function SalesforceInstancesEditor({
                     onCheckedChange={(v) => updateField(idx, { enabled: v })}
                     aria-label={`Enable ${inst.name || inst.id}`}
                   />
-                  <span className="text-[11px] text-muted-foreground">Enabled</span>
+                  <span className="text-[0.6875rem] text-muted-foreground">Enabled</span>
                 </div>
                 <Button
                   type="button"

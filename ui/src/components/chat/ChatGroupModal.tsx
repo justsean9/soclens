@@ -130,7 +130,7 @@ export function ChatGroupModal({
 
         {targetChannel && (
           <div className="space-y-2 rounded-md border border-border bg-deep p-3">
-            <label className="text-[11px] font-semibold text-bright">
+            <label className="text-[0.6875rem] font-semibold text-bright">
               Assign Chat to Group
             </label>
             <div className="flex items-center gap-2">
@@ -161,7 +161,7 @@ export function ChatGroupModal({
         )}
 
         <div className="space-y-2 rounded-md border border-border bg-deep p-3">
-          <div className="text-[11px] font-semibold text-bright">Create New Group</div>
+          <div className="text-[0.6875rem] font-semibold text-bright">Create New Group</div>
           <div className="flex gap-1.5">
             <Input
               value={name}
@@ -185,7 +185,7 @@ export function ChatGroupModal({
               Create
             </Button>
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+          <label className="flex cursor-pointer items-center gap-2 text-[0.6875rem] text-muted-foreground">
             <Checkbox
               checked={isShared}
               onChange={(e) => setIsShared(e.target.checked)}
@@ -196,7 +196,7 @@ export function ChatGroupModal({
 
         <div className="max-h-48 space-y-1.5 overflow-y-auto">
           {groups.length === 0 ? (
-            <div className="rounded border border-dashed border-border p-3 text-center text-[11px] text-dim">
+            <div className="rounded border border-dashed border-border p-3 text-center text-[0.6875rem] text-dim">
               No chat groups created yet.
             </div>
           ) : (
@@ -233,7 +233,7 @@ export function ChatGroupModal({
                   <>
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-semibold text-bright">{g.name}</span>
-                      <Badge variant={g.is_shared ? "cyan" : "secondary"} className="text-[9px]">
+                      <Badge variant={g.is_shared ? "cyan" : "secondary"} className="text-[0.5625rem]">
                         {g.is_shared ? "Shared" : "Private"}
                       </Badge>
                     </div>
@@ -271,7 +271,7 @@ export function ChatGroupModal({
         </div>
 
         {error && (
-          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[11px] text-destructive-bright">
+          <div className="rounded border border-destructive/60 bg-destructive-bg px-2.5 py-1.5 text-[0.6875rem] text-destructive-bright">
             {error}
           </div>
         )}

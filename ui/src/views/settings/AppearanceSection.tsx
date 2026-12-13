@@ -100,7 +100,7 @@ export function AppearanceSection({
             <strong className="text-xs text-bright">
               UI Color Theme ({themes.length} Themes)
             </strong>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[0.6875rem] text-muted-foreground">
               Editor, Gaming, Sci-Fi, Retro, Light, High-Contrast, and Original SOCLens themes apply live across all views.
             </div>
           </div>
@@ -119,7 +119,7 @@ export function AppearanceSection({
                   aria-pressed={themeFilter === id}
                   onClick={() => setThemeFilter(id)}
                   className={cn(
-                    "rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                    "rounded border px-2 py-0.5 text-[0.65625rem] font-medium transition-colors",
                     themeFilter === id
                       ? "border-accent-brand bg-accent-active text-bright"
                       : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
@@ -143,7 +143,7 @@ export function AppearanceSection({
               onChange={(e) => setSearchQuery(e.target.value)}
               aria-label="Search themes"
               placeholder="Search themes by name, game, or style..."
-              className="h-7 pl-7 pr-7 text-[11px] [&::-webkit-search-cancel-button]:hidden"
+              className="h-7 pl-7 pr-7 text-[0.6875rem] [&::-webkit-search-cancel-button]:hidden"
             />
             {searchQuery && (
               <button
@@ -165,7 +165,7 @@ export function AppearanceSection({
                 aria-pressed={styleFilter === f.id}
                 onClick={() => setStyleFilter(f.id)}
                 className={cn(
-                  "rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                  "rounded border px-2 py-0.5 text-[0.65625rem] font-medium transition-colors",
                   styleFilter === f.id
                     ? "border-accent-brand bg-accent-active text-bright"
                     : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
@@ -210,7 +210,7 @@ export function AppearanceSection({
                   data-testid={`theme-card-${t.id}`}
                   onClick={() => onSelectTheme(t.id)}
                   className={cn(
-                    "flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 text-left text-[11px] transition-colors",
+                    "flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 text-left text-[0.6875rem] transition-colors",
                     selected
                       ? "border-accent-brand bg-accent-active font-semibold text-bright"
                       : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
@@ -233,7 +233,7 @@ export function AppearanceSection({
                     </span>
                     <span className="truncate">{t.name}</span>
                   </span>
-                  <span className="shrink-0 font-mono text-[9px] uppercase opacity-75">
+                  <span className="shrink-0 font-mono text-[0.5625rem] uppercase opacity-75">
                     {t.scope === "builtin" ? t.mode : t.scope}
                   </span>
                 </button>
@@ -271,7 +271,7 @@ export function AppearanceSection({
                         aria-label="Theme preview dropdown"
                         value={previewEnv}
                         onChange={(e) => setPreviewEnv(e.target.value)}
-                        className="h-5 rounded border border-input bg-deep px-1.5 text-[9.5px] text-foreground"
+                        className="h-5 rounded border border-input bg-deep px-1.5 text-[0.59375rem] text-foreground"
                       >
                         <option value="splunk_es">Source: Splunk ES</option>
                         <option value="sentinel_one">Source: SentinelOne</option>
@@ -294,7 +294,7 @@ export function AppearanceSection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <strong className="text-xs text-bright">Display Zoom &amp; Text Size</strong>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[0.6875rem] text-muted-foreground">
               Scale the entire SOCLens interface (<kbd className="font-mono">Ctrl/Cmd + +/-/0</kbd>) or adjust base text size independently.
             </div>
           </div>
@@ -322,7 +322,7 @@ export function AppearanceSection({
 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-muted-foreground">UI Zoom</span>
+            <span className="text-[0.6875rem] font-semibold text-muted-foreground">UI Zoom</span>
             <div className="flex items-center gap-1">
               <Button
                 type="button"
@@ -366,7 +366,7 @@ export function AppearanceSection({
                   type="button"
                   onClick={() => onChangeUiZoom?.(step)}
                   className={cn(
-                    "rounded border px-2 py-1 font-mono text-[11px] transition-colors",
+                    "rounded border px-2 py-1 font-mono text-[0.6875rem] transition-colors",
                     active
                       ? "border-accent-brand bg-accent-active font-semibold text-bright"
                       : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
@@ -381,8 +381,8 @@ export function AppearanceSection({
 
         <div className="space-y-1.5 pt-1">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-muted-foreground">Text Size</span>
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="text-[0.6875rem] font-semibold text-muted-foreground">Text Size</span>
+            <span className="font-mono text-[0.6875rem] text-muted-foreground">
               {Math.round(textScale * 100)}%
             </span>
           </div>
@@ -395,7 +395,7 @@ export function AppearanceSection({
                   type="button"
                   onClick={() => onChangeTextScale?.(preset.scale)}
                   className={cn(
-                    "rounded border px-2 py-1.5 text-center text-[11px] transition-colors",
+                    "rounded border px-2 py-1.5 text-center text-[0.6875rem] transition-colors",
                     active
                       ? "border-accent-brand bg-accent-active font-semibold text-bright"
                       : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
@@ -415,7 +415,7 @@ export function AppearanceSection({
             <div className="flex items-center justify-between gap-2">
               <div>
                 <strong className="text-xs text-bright">Follow OS Appearance</strong>
-                <div className="text-[11px] text-muted-foreground">
+                <div className="text-[0.6875rem] text-muted-foreground">
                   Automatically switch between your preferred Dark and Light themes when OS mode
                   changes.
                 </div>

@@ -205,10 +205,10 @@ export function QueueInspectorSheet({
       <div className="shrink-0 border-b border-border/55 bg-header px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[10px]">
+            <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[0.625rem]">
               {provider.short_badge}
             </Badge>
-            <h2 className="line-clamp-2 min-w-0 text-[13px] font-bold leading-snug text-bright">
+            <h2 className="line-clamp-2 min-w-0 text-[0.8125rem] font-bold leading-snug text-bright">
               {alert.title}
             </h2>
           </div>
@@ -297,27 +297,27 @@ export function QueueInspectorSheet({
       {/* Row 2: Metadata Strip + Clean Tabs + Copilot Pill */}
       <Tabs value={dockTab} onValueChange={(v) => onDockTabChange(v as InspectorTab)} className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-bar px-3.5 py-1.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[0.65625rem]">
             <Badge variant={severityVariant(alert.severity)} className="capitalize">{alert.severity}</Badge>
             <Badge variant="meta">{resolveStatusDisplayLabel(alert, provider)}</Badge>
             {alert.disposition && alert.disposition !== "undetermined" && (
-              <Badge variant="meta" className="text-[10px]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
+              <Badge variant="meta" className="text-[0.625rem]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
             )}
             {alert.tenant_id && (
-              <span className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+              <span className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-foreground">
                 {alert.tenant_id}
               </span>
             )}
-            <span className="text-[10.5px] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
+            <span className="text-[0.65625rem] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
             <TabsList className="h-7 p-0.5">
-              <TabsTrigger value="details" data-testid="inspector-tab-details" className="h-6 px-2.5 py-0 text-[11.5px]">Details</TabsTrigger>
-              <TabsTrigger value="evidence" data-testid="inspector-tab-evidence" className="h-6 px-2.5 py-0 text-[11.5px]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
-              <TabsTrigger value="graph" data-testid="inspector-tab-graph" className="h-6 px-2.5 py-0 text-[11.5px]">Graph</TabsTrigger>
-              <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[11.5px]">AI Chat</TabsTrigger>
-              <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[11.5px]">Raw JSON</TabsTrigger>
+              <TabsTrigger value="details" data-testid="inspector-tab-details" className="h-6 px-2.5 py-0 text-[0.71875rem]">Details</TabsTrigger>
+              <TabsTrigger value="evidence" data-testid="inspector-tab-evidence" className="h-6 px-2.5 py-0 text-[0.71875rem]">Evidence{evidenceCount > 0 ? ` (${evidenceCount})` : ""}</TabsTrigger>
+              <TabsTrigger value="graph" data-testid="inspector-tab-graph" className="h-6 px-2.5 py-0 text-[0.71875rem]">Graph</TabsTrigger>
+              <TabsTrigger value="chat" data-testid="inspector-tab-chat" className="h-6 px-2.5 py-0 text-[0.71875rem]">AI Chat</TabsTrigger>
+              <TabsTrigger value="raw" data-testid="inspector-tab-raw" className="h-6 px-2.5 py-0 text-[0.71875rem]">Raw JSON</TabsTrigger>
             </TabsList>
 
             <div className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
@@ -373,7 +373,7 @@ export function QueueInspectorSheet({
                     >
                       <div className="min-w-0">
                         <div className="font-semibold text-bright">{sg.title}</div>
-                        <div className="text-[11px] text-muted-foreground">{sg.reason}</div>
+                        <div className="text-[0.6875rem] text-muted-foreground">{sg.reason}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <Button
@@ -511,7 +511,7 @@ export function QueueInspectorSheet({
               {copiedJson ? "Copied JSON" : "Copy Raw JSON"}
             </Button>
           </div>
-          <pre className="overflow-x-auto rounded-md border border-border bg-deep p-3 font-mono text-[11px] leading-relaxed text-foreground">
+          <pre className="overflow-x-auto rounded-md border border-border bg-deep p-3 font-mono text-[0.6875rem] leading-relaxed text-foreground">
             {JSON.stringify(alert.raw_json, null, 2)}
           </pre>
         </TabsContent>

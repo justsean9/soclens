@@ -446,7 +446,7 @@ export function HuntSidebar({
             {hasUnread && (
               <span
                 data-testid={`unread-badge-${ch.id}`}
-                className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-cyan-bright/20 px-1 text-[9.5px] font-bold text-cyan-bright"
+                className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-cyan-bright/20 px-1 text-[0.59375rem] font-bold text-cyan-bright"
                 title={`${unreadCount} unread response${unreadCount === 1 ? "" : "s"}`}
               >
                 {unreadCount}
@@ -513,13 +513,13 @@ export function HuntSidebar({
 
         <Tabs value={scope} onValueChange={(v) => onScopeChange(v as typeof scope)}>
           <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="all" className="text-[10.5px]">
+            <TabsTrigger value="all" className="text-[0.65625rem]">
               All Visible
             </TabsTrigger>
-            <TabsTrigger value="mine" className="text-[10.5px]">
+            <TabsTrigger value="mine" className="text-[0.65625rem]">
               My Private
             </TabsTrigger>
-            <TabsTrigger value="shared" className="text-[10.5px]">
+            <TabsTrigger value="shared" className="text-[0.65625rem]">
               Shared
             </TabsTrigger>
           </TabsList>
@@ -538,7 +538,7 @@ export function HuntSidebar({
       <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         {pinned.length > 0 && (
           <div className="space-y-0.5">
-            <div className="flex items-center gap-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-dim">
+            <div className="flex items-center gap-1 px-1 text-[0.625rem] font-semibold uppercase tracking-wide text-dim">
               <Pin className="h-2.5 w-2.5" />
               <span>Pinned</span>
             </div>
@@ -566,7 +566,7 @@ export function HuntSidebar({
                   e.stopPropagation();
                   setContextTarget({ kind: "group", group, x: e.clientX, y: e.clientY });
                 }}
-                className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground"
+                className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[0.65625rem] font-semibold uppercase tracking-wide text-muted-foreground"
               >
                 {isRenamingGroup ? (
                   <Input
@@ -582,7 +582,7 @@ export function HuntSidebar({
                         setRenamingGroupId(null);
                       }
                     }}
-                    className="h-5 flex-1 px-1 text-[10.5px]"
+                    className="h-5 flex-1 px-1 text-[0.65625rem]"
                     aria-label={`Rename group ${group.name}`}
                   />
                 ) : (
@@ -597,7 +597,7 @@ export function HuntSidebar({
                       <ChevronDown className="h-3 w-3 shrink-0" />
                     )}
                     <span className="truncate">{group.name}</span>
-                    <span className="text-[9.5px] text-dim">({items.length})</span>
+                    <span className="text-[0.59375rem] text-dim">({items.length})</span>
                   </button>
                 )}
                 <button
@@ -613,7 +613,7 @@ export function HuntSidebar({
               {!group.is_collapsed && (
                 <div className="space-y-0.5 pl-1">
                   {items.length === 0 ? (
-                    <div className="rounded border border-dashed border-border/60 px-2 py-1 text-[10px] text-dim">
+                    <div className="rounded border border-dashed border-border/60 px-2 py-1 text-[0.625rem] text-dim">
                       Drop chat here
                     </div>
                   ) : (
@@ -635,7 +635,7 @@ export function HuntSidebar({
             )}
           >
             {chatGroups.length > 0 && (
-              <div className="rounded px-1 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-dim">
+              <div className="rounded px-1 py-0.5 text-[0.65625rem] font-semibold uppercase tracking-wide text-dim">
                 Ungrouped ({ungrouped.length})
               </div>
             )}
@@ -644,7 +644,7 @@ export function HuntSidebar({
         )}
 
         {filtered.length === 0 && (
-          <div className="rounded border border-dashed border-border p-3 text-center text-[11px] text-dim">
+          <div className="rounded border border-dashed border-border p-3 text-center text-[0.6875rem] text-dim">
             {channels.length === 0 ? "No chats yet. Start typing to begin." : "No chats match this filter."}
           </div>
         )}

@@ -258,10 +258,10 @@ export function SettingsCategoryPanel({
                 key={card.id}
                 className={
                   card.ok
-                    ? "flex items-center justify-between gap-2 rounded-md border border-ok/35 bg-ok-bg px-3 py-1.5 text-[11px]"
+                    ? "flex items-center justify-between gap-2 rounded-md border border-ok/35 bg-ok-bg px-3 py-1.5 text-[0.6875rem]"
                     : card.error
-                      ? "flex items-center justify-between gap-2 rounded-md border border-destructive/45 bg-destructive-bg px-3 py-1.5 text-[11px]"
-                      : "flex items-center justify-between gap-2 rounded-md bg-surface px-3 py-1.5 text-[11px]"
+                      ? "flex items-center justify-between gap-2 rounded-md border border-destructive/45 bg-destructive-bg px-3 py-1.5 text-[0.6875rem]"
+                      : "flex items-center justify-between gap-2 rounded-md bg-surface px-3 py-1.5 text-[0.6875rem]"
                 }
               >
                 <div className="min-w-0">
@@ -313,17 +313,17 @@ export function SettingsCategoryPanel({
                         <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
                         <span>{item.label}</span>
                         {showTechnicalKeys && (
-                          <span className="font-mono text-[10.5px] font-normal text-dim">
+                          <span className="font-mono text-[0.65625rem] font-normal text-dim">
                             ({item.key})
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-[0.6875rem] text-muted-foreground">
                         TLS Verification: Always Enforced. Use a custom PEM CA bundle for internal PKI.
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge variant="ok" className="text-[10px]">
+                      <Badge variant="ok" className="text-[0.625rem]">
                         Always Enforced
                       </Badge>
                       {onNavigateNetworkPki && selectedCat !== "network" && (
@@ -351,12 +351,12 @@ export function SettingsCategoryPanel({
                       {isReadOnly && <Lock className="h-3 w-3 text-warn-bright" aria-hidden="true" />}
                       <span>{item.label}</span>
                       {showTechnicalKeys && (
-                        <span className="font-mono text-[10.5px] font-normal text-dim">
+                        <span className="font-mono text-[0.65625rem] font-normal text-dim">
                           ({item.key})
                         </span>
                       )}
                       {q && (
-                        <Badge variant="secondary" className="text-[9.5px]">
+                        <Badge variant="secondary" className="text-[0.59375rem]">
                           {item.category}
                         </Badge>
                       )}
@@ -365,7 +365,7 @@ export function SettingsCategoryPanel({
                       {isCleared ? (
                         <Badge variant="destructive">WILL CLEAR</Badge>
                       ) : isReadOnly ? (
-                        <Badge variant="secondary" className="text-[10px]">
+                        <Badge variant="secondary" className="text-[0.625rem]">
                           Managed by Org Admin
                         </Badge>
                       ) : (
@@ -426,7 +426,7 @@ export function SettingsCategoryPanel({
                       }
                     />
                   )}
-                  <div className="text-[11px] text-dim">{item.description}</div>
+                  <div className="text-[0.6875rem] text-dim">{item.description}</div>
                 </div>
               );
             })}

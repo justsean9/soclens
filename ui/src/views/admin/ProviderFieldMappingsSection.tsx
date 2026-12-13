@@ -65,7 +65,7 @@ export function ProviderFieldMappingsSection({
           aria-label="Mapping Provider"
           value={newProvider}
           onChange={(e) => setNewProvider(e.target.value)}
-          className="h-7 rounded-md border border-border bg-deep px-2 text-[11px] text-foreground"
+          className="h-7 rounded-md border border-border bg-deep px-2 text-[0.6875rem] text-foreground"
         >
           <option value="*">All Providers (*)</option>
           {providers.map((p) => (
@@ -78,7 +78,7 @@ export function ProviderFieldMappingsSection({
           value={newPath}
           onChange={(e) => setNewPath(e.target.value)}
           placeholder="JSON field path (e.g. tenant_code or custom.bunit)..."
-          className="h-7 flex-1 font-mono text-[11px]"
+          className="h-7 flex-1 font-mono text-[0.6875rem]"
         />
         <Button
           type="button"
@@ -99,17 +99,17 @@ export function ProviderFieldMappingsSection({
         value={search}
         onChange={(e) => setSearch(e.target.value)}
         placeholder="Filter mappings..."
-        className="h-7 text-[11px]"
+        className="h-7 text-[0.6875rem]"
       />
 
       {filtered.length === 0 ? (
-        <div className="rounded border border-dashed border-border p-3 text-center text-[11px] text-muted-foreground">
+        <div className="rounded border border-dashed border-border p-3 text-center text-[0.6875rem] text-muted-foreground">
           No shared field mappings defined yet. Map any unmapped field from the Alert Inspector or above.
         </div>
       ) : (
         <div className="sl-table-surface max-h-56 overflow-auto rounded-md border border-border/60 bg-table">
-          <table className="w-full border-collapse text-left text-[11px]">
-            <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[10px] uppercase text-dim">
+          <table className="w-full border-collapse text-left text-[0.6875rem]">
+            <thead className="sticky top-0 border-b border-border/60 bg-table-head text-[0.625rem] uppercase text-dim">
               <tr>
                 <th className="px-2.5 py-1.5">Provider</th>
                 <th className="px-2.5 py-1.5">Path</th>
@@ -130,7 +130,7 @@ export function ProviderFieldMappingsSection({
                     </span>
                   </td>
                   <td className="px-2.5 py-1.5">
-                    <Badge variant="secondary" className="px-1.5 py-0 text-[9.5px]">
+                    <Badge variant="secondary" className="px-1.5 py-0 text-[0.59375rem]">
                       {m.target_section} / {m.semantic_type}
                     </Badge>
                   </td>

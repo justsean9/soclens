@@ -94,7 +94,7 @@ export function ComposerCommandMenu({
       aria-label={kind === "/" ? "SOC Skills Menu" : "Persona Mention Menu"}
       className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 overflow-hidden rounded-xl border border-border-strong bg-card shadow-2xl"
     >
-      <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1.5 text-[10.5px] text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-border bg-bar/80 px-3 py-1.5 text-[0.65625rem] text-muted-foreground">
         <span className="flex items-center gap-1.5 font-semibold text-bright">
           {kind === "/" ? (
             <>
@@ -111,7 +111,7 @@ export function ComposerCommandMenu({
         <button
           type="button"
           onClick={onClose}
-          className="rounded px-1.5 py-0.5 text-[10px] text-dim hover:bg-accent hover:text-bright"
+          className="rounded px-1.5 py-0.5 text-[0.625rem] text-dim hover:bg-accent hover:text-bright"
         >
           Esc
         </button>
@@ -125,7 +125,7 @@ export function ComposerCommandMenu({
         ) : kind === "/" ? (
           grouped.map((group) => (
             <div key={group.category} className="mb-1.5 last:mb-0">
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-dim">
+              <div className="px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-wider text-dim">
                 {group.label}
               </div>
               {group.items.map((skill) => {
@@ -156,16 +156,16 @@ export function ComposerCommandMenu({
                           {skill.command}
                         </span>
                         {skill.arg_hint && (
-                          <span className="truncate font-mono text-[10.5px] text-dim">
+                          <span className="truncate font-mono text-[0.65625rem] text-dim">
                             {skill.arg_hint}
                           </span>
                         )}
                       </div>
-                      <div className="truncate text-[11px] text-muted-foreground">
+                      <div className="truncate text-[0.6875rem] text-muted-foreground">
                         {skill.description}
                       </div>
                     </div>
-                    <span className="shrink-0 rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-dim">
+                    <span className="shrink-0 rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.59375rem] uppercase text-dim">
                       {KIND_BADGE[skill.kind]}
                     </span>
                   </button>
@@ -196,7 +196,7 @@ export function ComposerCommandMenu({
                       : "text-foreground hover:bg-accent/50",
                   )}
                 >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-strong bg-deep text-[11px] font-bold text-accent-bright">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-strong bg-deep text-[0.6875rem] font-bold text-accent-bright">
                     {persona.avatar_badge || <Sparkles className="h-3 w-3" />}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -208,7 +208,7 @@ export function ComposerCommandMenu({
                         {persona.name}
                       </span>
                     </div>
-                    <div className="truncate text-[11px] text-muted-foreground">
+                    <div className="truncate text-[0.6875rem] text-muted-foreground">
                       {persona.role_title}
                     </div>
                   </div>

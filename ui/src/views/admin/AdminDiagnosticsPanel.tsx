@@ -154,8 +154,8 @@ export function AdminDiagnosticsPanel({
                   <div
                     className={
                       !c.ok && c.error
-                        ? "truncate text-[11px] text-destructive-bright"
-                        : "truncate text-[11px] text-muted-foreground"
+                        ? "truncate text-[0.6875rem] text-destructive-bright"
+                        : "truncate text-[0.6875rem] text-muted-foreground"
                     }
                     title={!c.ok && c.error ? c.error : c.detail}
                   >

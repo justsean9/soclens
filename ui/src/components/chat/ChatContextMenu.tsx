@@ -117,7 +117,7 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
                     {item.icon && <span className="shrink-0 opacity-80">{item.icon}</span>}
                     <span className="truncate">{item.label}</span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-1 text-[10px] text-dim">
+                  <span className="flex shrink-0 items-center gap-1 text-[0.625rem] text-dim">
                     {item.shortcut && <kbd className="font-mono">{item.shortcut}</kbd>}
                     {hasSubmenu && (
                       <ChevronRight
@@ -144,7 +144,7 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
                           onClose();
                         }}
                         className={cn(
-                          "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[11.5px] transition-colors",
+                          "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[0.71875rem] transition-colors",
                           sub.disabled
                             ? "pointer-events-none opacity-45"
                             : "text-foreground hover:bg-accent/60 hover:text-bright",

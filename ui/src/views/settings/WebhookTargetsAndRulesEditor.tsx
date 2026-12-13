@@ -200,7 +200,7 @@ export function WebhookTargetsAndRulesEditor({
             <Webhook className="h-4 w-4 text-cyan-bright" />
             <div>
               <h4 className="text-xs font-semibold text-bright">Outbound Webhook Targets</h4>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[0.6875rem] text-muted-foreground">
                 HTTPS-enforced, SSRF-guarded receivers with optional HMAC-SHA256 &amp; Jinja templates.
               </p>
             </div>
@@ -221,7 +221,7 @@ export function WebhookTargetsAndRulesEditor({
           <div key={`${t.id}-${idx}`} className="space-y-2 rounded-lg border border-border/55 bg-surface p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Badge variant="meta" className="font-mono text-[10px]">
+                <Badge variant="meta" className="font-mono text-[0.625rem]">
                   {t.id}
                 </Badge>
                 <Switch
@@ -231,7 +231,7 @@ export function WebhookTargetsAndRulesEditor({
                     setTargets((prev) => prev.map((x, i) => (i === idx ? { ...x, enabled: v } : x)))
                   }
                 />
-                <span className="text-[11px] text-muted-foreground">Enabled</span>
+                <span className="text-[0.6875rem] text-muted-foreground">Enabled</span>
               </div>
               <div className="flex items-center gap-1">
                 <Button
@@ -335,7 +335,7 @@ export function WebhookTargetsAndRulesEditor({
                 )
               }
               placeholder='Optional payload template (uses {{ title }}, {{ severity }}, {{ summary }})'
-              className="font-mono text-[11px]"
+              className="font-mono text-[0.6875rem]"
             />
           </div>
         ))}
@@ -347,7 +347,7 @@ export function WebhookTargetsAndRulesEditor({
             <ShieldAlert className="h-4 w-4 text-warn-bright" />
             <div>
               <h4 className="text-xs font-semibold text-bright">Policy-Gated Routing Rules</h4>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[0.6875rem] text-muted-foreground">
                 Off by default. Automatically suppressed whenever the Global AI Kill Switch is active.
               </p>
             </div>

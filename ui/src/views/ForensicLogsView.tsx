@@ -349,13 +349,13 @@ export function ForensicLogsView({
                 role="status"
                 aria-live="polite"
                 aria-atomic="true"
-                className="font-mono text-[10.5px] tabular-nums"
+                className="font-mono text-[0.65625rem] tabular-nums"
               >
                 {countLabel}
               </Badge>
             </div>
             <div className="flex items-center gap-2">
-              <span className="hidden text-[11px] text-dim xl:inline">
+              <span className="hidden text-[0.6875rem] text-dim xl:inline">
                 ↑/↓ or j/k navigate • Enter expand • / search
               </span>
               <div
@@ -368,7 +368,7 @@ export function ForensicLogsView({
                   aria-pressed={density === "compact"}
                   onClick={() => setDensity("compact")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors",
+                    "rounded px-2 py-0.5 text-[0.65625rem] font-semibold transition-colors",
                     density === "compact"
                       ? "bg-accent-active text-bright"
                       : "text-muted-foreground hover:text-bright",
@@ -381,7 +381,7 @@ export function ForensicLogsView({
                   aria-pressed={density === "detailed"}
                   onClick={() => setDensity("detailed")}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors",
+                    "rounded px-2 py-0.5 text-[0.65625rem] font-semibold transition-colors",
                     density === "detailed"
                       ? "bg-accent-active text-bright"
                       : "text-muted-foreground hover:text-bright",
@@ -395,7 +395,7 @@ export function ForensicLogsView({
                 size="xs"
                 variant={allExpanded ? "default" : "outline"}
                 aria-pressed={allExpanded}
-                className="sl-win98-btn h-6 px-2 text-[10.5px]"
+                className="sl-win98-btn h-6 px-2 text-[0.65625rem]"
                 onClick={() => {
                   if (allExpanded) {
                     setExpandedIds(new Set());
@@ -424,7 +424,7 @@ export function ForensicLogsView({
                 <button
                   type="button"
                   onClick={() => void refresh()}
-                  className="rounded border border-destructive/50 px-2 py-0.5 text-[11px] font-semibold hover:bg-destructive/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="rounded border border-destructive/50 px-2 py-0.5 text-[0.6875rem] font-semibold hover:bg-destructive/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   Retry
                 </button>
@@ -511,28 +511,28 @@ export function ForensicLogsView({
                             </TableCell>
                             <TableCell
                               className={cn(
-                                "whitespace-nowrap align-top font-mono text-[11px] tabular-nums text-dim",
+                                "whitespace-nowrap align-top font-mono text-[0.6875rem] tabular-nums text-dim",
                                 cellPad,
                               )}
                             >
                               {n.formattedTime}
                             </TableCell>
                             <TableCell className={cn("align-top", cellPad)}>
-                              <Badge variant={lvlVariant} className="font-mono text-[10px]">
+                              <Badge variant={lvlVariant} className="font-mono text-[0.625rem]">
                                 {n.level}
                               </Badge>
                             </TableCell>
                             <TableCell className={cn("align-top", cellPad)}>
-                              <div className="font-mono text-[11px] font-semibold text-accent-soft">
+                              <div className="font-mono text-[0.6875rem] font-semibold text-accent-soft">
                                 {n.raw.action}
                               </div>
-                              <div className="text-[10px] text-dim">
+                              <div className="text-[0.625rem] text-dim">
                                 {n.stream} • {n.module}
                               </div>
                             </TableCell>
                             <TableCell
                               className={cn(
-                                "whitespace-nowrap align-top font-mono text-[10.5px] text-muted-foreground",
+                                "whitespace-nowrap align-top font-mono text-[0.65625rem] text-muted-foreground",
                                 cellPad,
                               )}
                             >
@@ -553,10 +553,10 @@ export function ForensicLogsView({
                                 {summaryText}
                               </div>
                               <div className="mt-0.5 flex items-center gap-1.5">
-                                <Badge variant="meta" className="px-1.5 py-0 font-mono text-[9.5px]">
+                                <Badge variant="meta" className="px-1.5 py-0 font-mono text-[0.59375rem]">
                                   {n.service}
                                 </Badge>
-                                <span className="truncate text-[10px] text-dim">{n.raw.actor}</span>
+                                <span className="truncate text-[0.625rem] text-dim">{n.raw.actor}</span>
                               </div>
                             </TableCell>
                           </TableRow>
@@ -564,7 +564,7 @@ export function ForensicLogsView({
                           {isExpanded && (
                             <TableRow id={detailRowId} className="bg-bar/60">
                               <TableCell colSpan={6} className="align-top p-3">
-                                <div className="grid grid-cols-2 gap-2 pb-2 text-[11px] sm:grid-cols-4">
+                                <div className="grid grid-cols-2 gap-2 pb-2 text-[0.6875rem] sm:grid-cols-4">
                                   <div>
                                     <span className="text-dim">Stream/Level: </span>
                                     <strong className="text-bright">

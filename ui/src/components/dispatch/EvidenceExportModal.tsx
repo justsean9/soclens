@@ -84,7 +84,7 @@ export function EvidenceExportModal({
           <DialogTitle className="flex items-center gap-2 text-sm">
             <FileText className="h-4 w-4 text-cyan-bright" />
             <span>Redacted Evidence Locker &amp; Case Export</span>
-            <Badge variant="ok" className="text-[10px]">
+            <Badge variant="ok" className="text-[0.625rem]">
               <ShieldCheck className="mr-1 h-3 w-3" />
               Secret-Scrubbed
             </Badge>
@@ -120,7 +120,7 @@ export function EvidenceExportModal({
           </div>
         ) : (
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <div className="flex items-center justify-between text-[0.6875rem] text-muted-foreground">
               <span className="font-mono">{bundle?.filename}</span>
               <span>Redactions applied: {bundle?.redaction_count ?? 0}</span>
             </div>
@@ -128,7 +128,7 @@ export function EvidenceExportModal({
               readOnly
               rows={12}
               value={bundle?.content ?? ""}
-              className="font-mono text-[11px]"
+              className="font-mono text-[0.6875rem]"
               data-testid="evidence-export-preview"
             />
           </div>

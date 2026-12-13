@@ -69,7 +69,7 @@ export function TileDropOverlay({ visible, activeZone }: TileDropOverlayProps) {
           {meta.icon}
           <span>{meta.label}</span>
         </div>
-        <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+        <span className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
           <Columns2 className="h-3 w-3" />
           Drop chat to tile
         </span>
