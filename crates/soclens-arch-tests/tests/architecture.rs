@@ -139,6 +139,7 @@ fn zero_external_cdn_urls_in_ui() {
         let s = p.to_string_lossy().replace('\\', "/");
         if s.contains("node_modules")
             || s.contains("/dist/")
+            || s.contains("/coverage/")
             || s.contains("/src/test/")
             || s.contains(".test.")
         {
@@ -251,6 +252,7 @@ fn zero_dangerous_dom_sinks_in_ui() {
         let s = p.to_string_lossy().replace('\\', "/");
         if s.contains("node_modules")
             || s.contains("/dist/")
+            || s.contains("/coverage/")
             || s.contains("/src/test/")
             || s.contains(".test.")
         {
