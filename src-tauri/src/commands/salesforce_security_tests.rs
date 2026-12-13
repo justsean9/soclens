@@ -642,27 +642,6 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
         ),
         MockResponse::Status(204, String::new()),
     );
-    mock.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(
-            200,
-            json!({
-                "records": [{
-                    "Id": "500xx0000000099AAA",
-                    "CaseNumber": "00001099",
-                    "Subject": "Host infected with ransomware",
-                    "Description": "Malware exploit detected",
-                    "Status": "Closed",
-                    "Reason": "False Positive",
-                    "IsClosed": true
-                }]
-            }),
-        ),
-    );
-    mock.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(200, json!({ "totalSize": 0, "done": true, "records": [] })),
-    );
     update_salesforce_case_with_transport(
         &state,
         Some("primary".into()),
@@ -673,6 +652,7 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
     )
     .await
     .unwrap();
+    assert_eq!(mock.recorded_requests().len(), 1);
     let learnings = knowledge_repo::list_all_learnings(&state.storage.pool)
         .await
         .unwrap();

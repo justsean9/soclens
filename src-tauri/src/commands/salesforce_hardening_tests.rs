@@ -266,20 +266,6 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
         ),
         MockResponse::Status(204, String::new()),
     );
-    tx.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(
-            200,
-            json!({"records": [{"Id": "500xx0000000333AAA", "CaseNumber": "00003333", "Subject": "Periodic sweep", "Status": "Closed", "Reason": "False Positive", "IsClosed": true}]}),
-        ),
-    );
-    tx.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(
-            200,
-            json!({"records": [{"Id": "00axx0000000333AAA", "ParentId": "500xx0000000333AAA", "CommentBody": "False positive. Incorrect assessment."}]}),
-        ),
-    );
     update_salesforce_case_with_transport(
         &state,
         None,
@@ -294,6 +280,7 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
     )
     .await
     .unwrap();
+    assert_eq!(tx.recorded_requests().len(), 1);
     assert!(knowledge_repo::list_all_learnings(&state.storage.pool)
         .await
         .unwrap()

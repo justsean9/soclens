@@ -752,4 +752,19 @@ fn wrap_dek_and_passphrase_envelopes_use_distinct_non_zero_salts_and_nonces_and_
         load_settings_from_path(&tp_pw, &keyfile, Some("strong-passphrase-test")).is_err(),
         "tampered passphrase salt must fail closed"
     );
+
+    // Corrupt existing local keyfile must fail closed and NEVER be silently overwritten
+    let corrupt_keyfile = dir.path().join("corrupt.settings.key");
+    let corrupt_bytes = b"{not valid json";
+    fs::write(&corrupt_keyfile, corrupt_bytes).unwrap();
+    let err = super::keystore::get_or_create_local_kek(&corrupt_keyfile).unwrap_err();
+    assert!(
+        err.to_string().contains("Corrupt local keyfile"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        fs::read(&corrupt_keyfile).unwrap(),
+        corrupt_bytes,
+        "corrupt keyfile must never be overwritten"
+    );
 }

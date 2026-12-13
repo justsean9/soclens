@@ -693,6 +693,14 @@ async fn measure_postgres_backup_consolidation() {
         "entities_extracted": rebuild.entities_upserted,
         "edges_extracted": rebuild.edges_upserted,
     });
+    assert!(
+        report.remaining_entries <= after_upsert,
+        "consolidation must not increase entries"
+    );
+    assert!(
+        rebuild.entities_upserted > 0 || after_upsert == 0,
+        "expected entities extracted when learnings exist"
+    );
     println!("[PG-CONSOLIDATION] {}", out);
     if let Some(out_path) = env_opt("SOCLENS_CONSOLIDATION_OUT") {
         std::fs::write(&out_path, serde_json::to_string_pretty(&out).unwrap()).unwrap();

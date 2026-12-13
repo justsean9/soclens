@@ -201,29 +201,47 @@ pub(crate) fn fetch_kek_from_local_keyfile(
 pub(crate) fn get_or_create_local_kek(
     keyfile: &Path,
 ) -> Result<(String, Zeroizing<Vec<u8>>), SecretError> {
-    let mut existing_keys = Map::new();
-    if keyfile.is_file() {
-        if let Ok(raw) = fs::read_to_string(keyfile) {
-            let raw = Zeroizing::new(raw);
-            if let Ok(parsed) = serde_json::from_str::<Value>(raw.as_str()) {
-                if let Some(keys_obj) = parsed.get("keys").and_then(Value::as_object) {
-                    existing_keys = keys_obj.clone();
-                    if let Some(active) = parsed.get("active_key_id").and_then(Value::as_str) {
-                        if validate_key_id(active).is_ok() {
-                            if let Some(b64) = keys_obj.get(active).and_then(Value::as_str) {
-                                if let Ok(bytes) = STANDARD.decode(b64.trim()) {
-                                    let bytes = Zeroizing::new(bytes);
-                                    if bytes.len() == 32 {
-                                        return Ok((active.to_string(), bytes));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    if keyfile.exists() {
+        let raw = fs::read_to_string(keyfile)
+            .map_err(|e| SecretError::Crypto(format!("Failed to read local keyfile: {e}")))?;
+        let raw = Zeroizing::new(raw);
+        let parsed: Value = serde_json::from_str(raw.as_str()).map_err(|e| {
+            SecretError::Crypto(format!(
+                "Corrupt local keyfile JSON (refusing overwrite): {e}"
+            ))
+        })?;
+        let keys_obj = parsed
+            .get("keys")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                SecretError::Crypto("Corrupt local keyfile missing 'keys' object".into())
+            })?;
+        let active = parsed
+            .get("active_key_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SecretError::Crypto("Corrupt local keyfile missing 'active_key_id'".into())
+            })?;
+        validate_key_id(active)?;
+        let b64 = keys_obj
+            .get(active)
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SecretError::Crypto("Local keyfile active_key_id not found in keys".into())
+            })?;
+        let bytes =
+            Zeroizing::new(STANDARD.decode(b64.trim()).map_err(|e| {
+                SecretError::Crypto(format!("Invalid local keyfile base64 KEK: {e}"))
+            })?);
+        if bytes.len() != 32 {
+            return Err(SecretError::Crypto(
+                "Invalid local keyfile KEK length (expected 32 bytes)".into(),
+            ));
         }
+        return Ok((active.to_string(), bytes));
     }
+
+    let mut existing_keys = Map::new();
 
     let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
     let kek = Zeroizing::new(kek_bytes.to_vec());

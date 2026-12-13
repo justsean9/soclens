@@ -328,8 +328,12 @@ async fn cortex_xdr_and_wiz_contract_and_negative_security() {
         assert_eq!((r.method, hv(r, "x-xdr-auth-id")), (Post, Some("42")));
         let ts = hv(r, "x-xdr-timestamp").unwrap();
         let n = hv(r, "x-xdr-nonce").unwrap();
-        let sig = compute_cortex_advanced_signature(key, n, ts);
-        if n.len() != 64 || hv(r, "authorization") != Some(sig.as_str()) {
+        // Independent SHA-256 verification (hex(sha256(api_key + nonce + timestamp))) — never call prod helper in mock
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(format!("{key}{n}{ts}").as_bytes());
+        let expected_sig = hex::encode(h.finalize());
+        if n.len() != 64 || hv(r, "authorization") != Some(expected_sig.as_str()) {
             return st(401, "invalid sha256 auth");
         }
         let rd = &jb(r)["request_data"];

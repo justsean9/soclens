@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EvidenceExportModal } from "../components/dispatch/EvidenceExportModal";
 import { buildAttackGraphAndTimeline } from "../lib/attackGraph";
@@ -119,35 +120,74 @@ describe("4B: MitreAttackHeatmapPanel", () => {
 });
 
 describe("4C: EvidenceExportModal", () => {
-  it("generates redacted Markdown, OCSF v1.3, and STIX 2.1 bundles", async () => {
-    render(
-      <EvidenceExportModal
-        open={true}
-        onOpenChange={vi.fn()}
-        scopeType="queue"
-        scopeId="alert-1"
-        fallbackTitle="Test Evidence Case"
-        fallbackSummary="Investigated indicator 198.51.100.42"
-      />,
-    );
-
-    await waitFor(() => {
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("SOCLens Investigation Brief");
+  it("generates redacted Markdown, OCSF v1.3, and STIX 2.1 bundles via live IPC", async () => {
+    const user = userEvent.setup();
+    const win = window as unknown as Record<string, unknown>;
+    const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "export_investigation_bundle") {
+        const format = String(args?.format ?? "markdown");
+        if (format === "ocsf_json") {
+          return {
+            format,
+            filename: "bundle.ocsf.json",
+            content: JSON.stringify({ class_uid: 2004, finding_info: { title: "Test Evidence Case" } }),
+          };
+        }
+        if (format === "stix2_json") {
+          return {
+            format,
+            filename: "bundle.stix.json",
+            content: JSON.stringify({ type: "bundle", id: "bundle--11111111-1111-4111-8111-111111111111" }),
+          };
+        }
+        return {
+          format,
+          filename: "bundle.md",
+          content: "# SOCLens Investigation Brief\nRedacted indicator: 198.51.100.42",
+        };
+      }
+      return {};
     });
-
-    const ocsfTab = screen.getByRole("tab", { name: /OCSF v1\.3 JSON/i });
-    fireEvent.mouseDown(ocsfTab, { button: 0 });
-    fireEvent.click(ocsfTab);
-    await waitFor(() => {
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("class_uid");
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      writable: true,
+      value: { invoke: invokeSpy },
     });
+    try {
+      render(
+        <EvidenceExportModal
+          open={true}
+          onOpenChange={vi.fn()}
+          scopeType="queue"
+          scopeId="alert-1"
+          fallbackTitle="Test Evidence Case"
+          fallbackSummary="Investigated indicator 198.51.100.42"
+        />,
+      );
 
-    const stixTab = screen.getByRole("tab", { name: /STIX 2\.1 Bundle/i });
-    fireEvent.mouseDown(stixTab, { button: 0 });
-    fireEvent.click(stixTab);
-    await waitFor(() => {
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("bundle--");
-    });
+      await waitFor(() => {
+        expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("SOCLens Investigation Brief");
+      });
+      expect(invokeSpy).toHaveBeenCalledWith(
+        "export_investigation_bundle",
+        expect.objectContaining({ scopeType: "queue", scopeId: "alert-1", format: "markdown" }),
+        undefined,
+      );
+
+      const ocsfTab = screen.getByRole("tab", { name: /OCSF v1\.3 JSON/i });
+      await user.click(ocsfTab);
+      await waitFor(() => {
+        expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("class_uid");
+      });
+
+      const stixTab = screen.getByRole("tab", { name: /STIX 2\.1 Bundle/i });
+      await user.click(stixTab);
+      await waitFor(() => {
+        expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("bundle--");
+      });
+    } finally {
+      delete win.__TAURI_INTERNALS__;
+    }
   });
 });
 

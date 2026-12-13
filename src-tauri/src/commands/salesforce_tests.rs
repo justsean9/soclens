@@ -860,36 +860,6 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
         ),
         MockResponse::Status(204, String::new()),
     );
-    tx.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(
-            200,
-            json!({
-                "records": [{
-                    "Id": "500xx0000000111AAA",
-                    "CaseNumber": "00001111",
-                    "Subject": "Periodic alert",
-                    "Status": "Closed",
-                    "Reason": "False Positive",
-                    "IsClosed": true
-                }]
-            }),
-        ),
-    );
-    tx.enqueue(
-        RequestMatcher::new(HttpMethod::Get, "/services/data/v60.0/query"),
-        MockResponse::json(
-            200,
-            json!({
-                "records": [{
-                    "Id": "00axx0000000222AAA",
-                    "ParentId": "500xx0000000111AAA",
-                    "CommentBody": "Reviewed: NOT a false positive and NOT benign.",
-                    "IsPublished": false
-                }]
-            }),
-        ),
-    );
     update_salesforce_case_with_transport(
         &state,
         None,
@@ -904,6 +874,7 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
     )
     .await
     .unwrap();
+    assert_eq!(tx.recorded_requests().len(), 1);
     let learnings = knowledge_repo::list_all_learnings(&state.storage.pool)
         .await
         .unwrap();

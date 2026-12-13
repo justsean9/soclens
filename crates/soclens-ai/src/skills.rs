@@ -502,14 +502,28 @@ async fn run_ioc_skill(
             active_hits.join("\n")
         }
     );
+    let any_ok = bundle.feeds.iter().any(|f| f.status == "ok");
+    let any_error = bundle
+        .feeds
+        .iter()
+        .any(|f| f.status == "error" || f.status == "unavailable");
+    let status_str = if !any_ok && any_error { "error" } else { "ok" };
     let summary = format!("Checked 16 feeds for {}", bundle.indicator);
     out.tool_calls.push(ToolTrace {
         tool_name: "osint_lookup_ioc".into(),
         summary: summary.clone(),
-        status: "ok".into(),
+        status: status_str.into(),
         duration_ms: t0.elapsed().as_millis() as u64,
     });
-    record_fast_path_audit(storage, params, "osint_lookup_ioc", target, "ok", &summary).await;
+    record_fast_path_audit(
+        storage,
+        params,
+        "osint_lookup_ioc",
+        target,
+        status_str,
+        &summary,
+    )
+    .await;
     out
 }
 

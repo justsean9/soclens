@@ -60,7 +60,7 @@ describe("Tauri v2 IPC Contract: Ticketing & Notifications", () => {
     });
   });
 
-  it("invokes all 11 Salesforce Service Cloud commands with exact arg keys", async () => {
+  it("invokes all 12 Salesforce Service Cloud commands with exact arg keys", async () => {
     await ticketingApi.listSalesforceInstances();
     await ticketingApi.saveSalesforceInstances({
       profile: "default",
@@ -130,6 +130,45 @@ describe("Tauri v2 IPC Contract: Ticketing & Notifications", () => {
       "add_salesforce_case_comment",
       "escalate_to_salesforce_and_close_source",
     ]);
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "create_salesforce_case",
+      expect.objectContaining({
+        instanceId: "primary",
+        confirmed: true,
+        request: expect.objectContaining({ subject: "Test", description: "Body" }),
+      }),
+      undefined,
+    );
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "update_salesforce_case",
+      expect.objectContaining({
+        instanceId: "primary",
+        caseId: "500000000000001AAA",
+        confirmed: true,
+      }),
+      undefined,
+    );
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "add_salesforce_case_comment",
+      expect.objectContaining({
+        instanceId: "primary",
+        confirmed: true,
+        publishedConfirmed: false,
+      }),
+      undefined,
+    );
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "escalate_to_salesforce_and_close_source",
+      expect.objectContaining({
+        input: expect.objectContaining({
+          alert_id: "al-1",
+          close_source: true,
+          confirmed_salesforce: true,
+          confirmed_source: true,
+        }),
+      }),
+      undefined,
+    );
   });
 
   it("invokes all 13 Slack, Teams, Webhooks, Routing Rules, and xMatters commands", async () => {
@@ -226,5 +265,25 @@ describe("Tauri v2 IPC Contract: Ticketing & Notifications", () => {
       "evaluate_notification_rules",
       "list_xmatters_recipients",
     ]);
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "send_slack_notification",
+      expect.objectContaining({ confirmed: true, request: expect.objectContaining({ title: "Alert" }) }),
+      undefined,
+    );
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "send_test_notification",
+      expect.objectContaining({ platform: "teams", targetId: "primary", confirmed: true }),
+      undefined,
+    );
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "send_webhook_notification",
+      expect.objectContaining({ targetId: "soar-relay", confirmed: true }),
+      undefined,
+    );
+    expect(invokeSpy).toHaveBeenCalledWith(
+      "save_notification_rules",
+      expect.objectContaining({ profile: "default", rules: [] }),
+      undefined,
+    );
   });
 });

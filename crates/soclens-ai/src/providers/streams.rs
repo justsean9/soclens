@@ -180,15 +180,21 @@ pub(super) async fn stream_anthropic(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
+    let mut raw_buf: Vec<u8> = Vec::new();
     let mut emitted_text = false;
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-        append_bounded_stream_chunk(&mut buf, &bytes, MAX_SSE_BUFFER_BYTES)?;
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf = buf[pos + 1..].to_string();
-            let Some(data) = line.strip_prefix("data: ") else {
+        if raw_buf.len().saturating_add(bytes.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(AiError::Provider(format!(
+                "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
+            )));
+        }
+        raw_buf.extend_from_slice(&bytes);
+        while let Some(pos) = raw_buf.iter().position(|&b| b == b'\n') {
+            let raw_line: Vec<u8> = raw_buf.drain(..=pos).collect();
+            let line_str = String::from_utf8_lossy(&raw_line);
+            let line = line_str.trim();
+            let Some(data) = line.strip_prefix("data:").map(str::trim_start) else {
                 continue;
             };
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {

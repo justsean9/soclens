@@ -674,7 +674,7 @@ async fn updating_channel_sharing_never_leaves_shared_channel_in_private_group()
     .await
     .unwrap();
 
-    if let Ok(updated) = channels_repo::update_channel_sharing(
+    let updated = channels_repo::update_channel_sharing(
         &engine.pool,
         "ch_priv_grouped",
         "alice",
@@ -682,13 +682,12 @@ async fn updating_channel_sharing_never_leaves_shared_channel_in_private_group()
         vec![],
     )
     .await
-    {
-        assert_eq!(
-            updated.group_id, None,
-            "Team-shared channel must not remain assigned to a private group ({:?})",
-            updated.group_id
-        );
-    }
+    .expect("update_channel_sharing must succeed");
+    assert_eq!(
+        updated.group_id, None,
+        "Team-shared channel must not remain assigned to a private group ({:?})",
+        updated.group_id
+    );
 }
 
 #[tokio::test]

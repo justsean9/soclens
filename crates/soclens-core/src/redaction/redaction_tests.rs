@@ -20,14 +20,18 @@ fn redacts_tokens_and_streaming_chunks() {
     let mut redactor = StreamingSecretRedactor::new(32);
     let mut collected = String::new();
     let tok = ["super_secret_", "token_1234567890abcd"].concat();
-    let secret = format!("Authorization: Bearer {tok} and done");
+    let pad = "safe_log_prefix ".repeat(40); // > 512B MIN_TAIL_BYTES so push() flushes mid-stream
+    let secret = format!("{pad}Authorization: Bearer {tok} and done");
     for chunk in secret.as_bytes().chunks(7) {
         let part = std::str::from_utf8(chunk).unwrap();
-        collected.push_str(&redactor.push(part));
+        let emitted = redactor.push(part);
+        assert_canary_redacted(&emitted, "streaming_tok_mid", &tok);
+        collected.push_str(&emitted);
     }
     collected.push_str(&redactor.finish());
     assert!(!collected.contains(&tok));
     assert!(collected.contains("[REDACTED]"));
+    assert!(collected.contains("safe_log_prefix"));
 }
 
 #[test]
@@ -413,5 +417,19 @@ fn percent_encoded_nested_urls_redact_userinfo_and_tokens() {
     assert_eq!(
         schemeless_nested,
         "[REDACTED]@proxy.example.com:8443/p?next=https%3A%2F%2F[REDACTED]%40dest.example.com%2Fv1&contact=ops@example.com"
+    );
+
+    // Non-ASCII UTF-8 userinfo must never panic on byte-offset slicing near [REDACTED] (10 bytes)
+    let utf8_nested =
+        "https://edge.example.com/r?next=https%3A%2F%2Faaaa\u{00FC}1234567890%40loki.example.com";
+    let redacted_utf8 = crate::settings_specs::redact_urls_in_text(utf8_nested);
+    assert!(!redacted_utf8.contains("1234567890"));
+    assert!(redacted_utf8.contains("%40loki.example.com"));
+
+    let already_encoded_redacted =
+        "https://edge.example.com/r?next=https%3A%2F%2Fuser%3A[REDACTED]%40loki.example.com";
+    assert_eq!(
+        crate::settings_specs::redact_urls_in_text(already_encoded_redacted),
+        already_encoded_redacted
     );
 }

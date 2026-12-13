@@ -88,6 +88,20 @@ pub fn sanitize_ini_value(val: &str) -> String {
     out.trim().to_string()
 }
 
+/// Sanitize an INI `search = ...` SPL value by neutralizing line breaks and control chars
+/// while preserving `[` and `]` needed for SPL subsearches and regex character classes.
+fn sanitize_ini_spl_value(val: &str) -> String {
+    let mut out = String::with_capacity(val.len());
+    for ch in val.chars() {
+        match ch {
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
 /// Sanitize a bulk-export bucket identifier strictly to `[A-Za-z0-9_-]+` (max 64 chars).
 pub fn sanitize_bucket_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(64));
@@ -165,7 +179,7 @@ pub fn render_savedsearch_stanza(
     };
 
     let description = sanitize_ini_value(rule.description.as_deref().unwrap_or(&rule.title));
-    let clean_spl = sanitize_ini_value(spl);
+    let clean_spl = sanitize_ini_spl_value(spl);
 
     format!(
         "[{stanza_title}]\n\

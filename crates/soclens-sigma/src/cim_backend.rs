@@ -200,11 +200,19 @@ fn eval_field_ref(field: &str) -> String {
 }
 
 fn escape_spl_like_literal(input: &str) -> String {
-    let escaped = input
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    escape_spl_str(&escaped)
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '%' => out.push_str("\\%"),
+            '_' => out.push_str("\\_"),
+            '"' => out.push_str("\\\""),
+            '`' => {}
+            '\r' | '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn scalar_to_string(s: &SigmaScalar) -> String {
@@ -366,6 +374,17 @@ fn render_eval_fm(
     let is_b64off = fm.modifiers.contains(&SigmaModifier::Base64Offset);
     let is_windash = fm.modifiers.contains(&SigmaModifier::Windash);
     let is_exists = fm.modifiers.contains(&SigmaModifier::Exists);
+    let cmp_op = if fm.modifiers.contains(&SigmaModifier::Gt) {
+        Some(">")
+    } else if fm.modifiers.contains(&SigmaModifier::Gte) {
+        Some(">=")
+    } else if fm.modifiers.contains(&SigmaModifier::Lt) {
+        Some("<")
+    } else if fm.modifiers.contains(&SigmaModifier::Lte) {
+        Some("<=")
+    } else {
+        None
+    };
 
     if is_exists {
         let want = matches!(fm.values.first(), Some(SigmaScalar::Bool(true)));
@@ -389,6 +408,14 @@ fn render_eval_fm(
         }
         if is_re {
             terms.push(format!("match({fref}, \"{}\")", escape_spl_str(&s)));
+            continue;
+        }
+        if let Some(op) = cmp_op {
+            match val {
+                SigmaScalar::Int(i) => terms.push(format!("{fref}{op}{i}")),
+                SigmaScalar::Float(f) => terms.push(format!("{fref}{op}{f}")),
+                _ => terms.push(format!("{fref}{op}\"{}\"", escape_spl_str(&s))),
+            }
             continue;
         }
         let mut expanded = if is_windash {
@@ -433,4 +460,17 @@ fn render_eval_fm(
     }
     let joiner = if is_all { " AND " } else { " OR " };
     Ok(format!("({})", terms.join(joiner)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_spl_like_literal;
+
+    #[test]
+    fn escape_spl_like_literal_single_escapes_wildcards_and_backslashes() {
+        assert_eq!(
+            escape_spl_like_literal(r#"foo%bar_baz\qux"quote"#),
+            r#"foo\%bar\_baz\\qux\"quote"#
+        );
+    }
 }
