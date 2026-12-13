@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 async fn setup_sf_escalate_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let mut sec_map = HashMap::new();
     sec_map.insert(
         "primary".into(),

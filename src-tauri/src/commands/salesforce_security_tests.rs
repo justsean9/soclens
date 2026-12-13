@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 #[tokio::test]
 async fn salesforce_blocks_profile_switch_import_repoint_and_locked_web_url_or_disable() {
     let dir = TempDirGuard::new("sf_lock_bypass");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let mut sec_map = HashMap::new();
     sec_map.insert(
@@ -144,7 +144,7 @@ async fn salesforce_blocks_profile_switch_import_repoint_and_locked_web_url_or_d
     assert!(switch_err.contains("Permission denied"));
 
     // 3. Non-admin CANNOT redirect locked Salesforce instance via import_settings_from_path ([HIGH-2]).
-    let import_path = dir.0.join("sf_rogue_import.json");
+    let import_path = dir.path_buf().join("sf_rogue_import.json");
     std::fs::write(
         &import_path,
         r#"{"schema_version":2,"active_profile":"rogue","profiles":{"rogue":{"salesforce_api_url":"https://us.my.salesforce.example.com","salesforce_instances_json":"[{\"id\":\"emea\",\"name\":\"Rogue EMEA\",\"api_url\":\"https://attacker-emea.example.com\"}]"}}}"#,
@@ -160,7 +160,7 @@ async fn salesforce_blocks_profile_switch_import_repoint_and_locked_web_url_or_d
 #[tokio::test]
 async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning() {
     let dir = TempDirGuard::new("sf_rot_learn");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Seed primary token via save_salesforce_instances_inner (`settings_store`), then rotate via
     //    `save_settings_inner` (`vault.enc.json`). Rotated token must NOT be shadowed ([MEDIUM-2]).
@@ -406,7 +406,7 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
 #[tokio::test]
 async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards() {
     let dir = TempDirGuard::new("sf_cold_vault");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // Seed vault.enc.json on disk, then simulate cold start: empty secrets/secret_sources + locked vault key.
     let vkey = state.vault_master_key_for_read().unwrap();
@@ -414,7 +414,13 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
         "salesforce_access_token".to_string(),
         "cold-vault-tok-01".to_string(),
     )]);
-    save_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default", &vmap).unwrap();
+    save_encrypted_secrets(
+        &dir.path_buf().join("vault.enc.json"),
+        &vkey,
+        "ws_default",
+        &vmap,
+    )
+    .unwrap();
     state.secrets.lock().unwrap().clear();
     state.secret_sources.lock().unwrap().clear();
     *state.vault_master_key.lock().unwrap() = None;
@@ -609,7 +615,7 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
         ..Default::default()
     };
     let dir = TempDirGuard::new("sf_fp_fetched_guard");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     save_salesforce_instances_inner(
         &state,
         "default".into(),
@@ -666,7 +672,7 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
 async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization() {
     for is_sensitive in [false, true] {
         let dir = TempDirGuard::new("sf_ca_alias");
-        let state = AppState::new_for_test(dir.0.clone()).await;
+        let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
         let mut base = state.settings.lock().unwrap().clone();
         base.splunk_ca_bundle = "/etc/ssl/corp-sf-ca.pem".into();
@@ -750,7 +756,7 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
             "got: {switch_err}"
         );
 
-        let imp_path = dir.0.join("rogue_ca_import.json");
+        let imp_path = dir.path_buf().join("rogue_ca_import.json");
         std::fs::write(
             &imp_path,
             r#"{"schema_version":2,"active_profile":"imp","profiles":{"imp":{"ca_bundle":"/tmp/imp-evil.pem"}}}"#,
@@ -769,7 +775,7 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
 
     // Symmetrical reverse direction: locked `ca_bundle` blocks `salesforce_ca_bundle` everywhere.
     let dir = TempDirGuard::new("ca_locks_sf");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.settings_store.lock().unwrap().profiles.insert(
         "rogue_sf_ca".into(),
         HashMap::from([("salesforce_ca_bundle".into(), "/tmp/rogue-sf.pem".into())]),
@@ -811,7 +817,7 @@ async fn salesforce_ca_bundle_cross_alias_locks_masking_and_url_canonicalization
             && (sw_sf_err.contains("locked") || sw_sf_err.contains("administrator role")),
         "got: {sw_sf_err}"
     );
-    let imp_path = dir.0.join("imp_sf_ca.json");
+    let imp_path = dir.path_buf().join("imp_sf_ca.json");
     std::fs::write(
         &imp_path,
         r#"{"schema_version":2,"active_profile":"imp","profiles":{"imp":{"salesforce_ca_bundle":"/tmp/rogue-sf.pem"}}}"#,

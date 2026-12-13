@@ -1,5 +1,5 @@
 import path from "node:path";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import {
   buildCaptureUrl,
   ensureDir,
@@ -9,6 +9,21 @@ import {
 import { SHOT_LIST } from "../src/shots";
 
 const envCfg = resolveCaptureEnv();
+
+function attachErrorCollectors(page: Page) {
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  return () => {
+    expect(pageErrors, `Uncaught pageerror(s): ${pageErrors.join("; ")}`).toEqual([]);
+    expect(consoleErrors, `Console error(s): ${consoleErrors.join("; ")}`).toEqual([]);
+  };
+}
 
 test.describe("SOCLens Deterministic Screenshot Suite @screenshots", () => {
   test.beforeAll(async () => {
@@ -26,6 +41,7 @@ test.describe("SOCLens Deterministic Screenshot Suite @screenshots", () => {
         colorScheme: shot.colorScheme ?? "dark",
       });
       const page = await context.newPage();
+      const assertNoErrors = attachErrorCollectors(page);
       await page.clock.install({ time: new Date("2026-01-15T14:30:00Z") });
 
       try {
@@ -48,6 +64,7 @@ test.describe("SOCLens Deterministic Screenshot Suite @screenshots", () => {
           animations: "disabled",
         });
         await expect(page.getByTestId("app-shell")).toBeVisible();
+        assertNoErrors();
       } finally {
         await context.close();
       }
@@ -72,6 +89,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
       },
     });
     const page = await context.newPage();
+    const assertNoErrors = attachErrorCollectors(page);
     await page.clock.install({ time: new Date("2026-01-15T14:30:00Z") });
 
     try {
@@ -79,6 +97,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
         waitUntil: "domcontentloaded",
       });
       await waitForDeterministicRender(page);
+      await expect(page.getByTestId("free-chat-view")).toBeVisible();
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_01_ai_threat_hunt.png"),
         animations: "disabled",
@@ -87,32 +106,34 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
       await page.getByTestId("nav-tab-queue-chat").click();
       await page.getByTestId("queue-view").waitFor({ state: "visible" });
       await waitForDeterministicRender(page);
+      await expect(page.getByTestId("queue-view")).toBeVisible();
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_02_queue_overview.png"),
         animations: "disabled",
       });
 
       const firstRow = page.locator("[data-testid^='queue-row-']").first();
-      if (await firstRow.count()) {
-        await firstRow.click();
-        await page.getByTestId("queue-inspector-drawer").waitFor({ state: "visible" });
-        await waitForDeterministicRender(page);
-        await page.screenshot({
-          path: path.join(envCfg.walkthroughDir, "step_03_queue_inspector_details.png"),
-          animations: "disabled",
-        });
+      await expect(firstRow).toBeVisible();
+      await firstRow.click();
+      await page.getByTestId("queue-inspector-drawer").waitFor({ state: "visible" });
+      await waitForDeterministicRender(page);
+      await expect(page.getByTestId("queue-inspector-drawer")).toBeVisible();
+      await page.screenshot({
+        path: path.join(envCfg.walkthroughDir, "step_03_queue_inspector_details.png"),
+        animations: "disabled",
+      });
 
-        await page.getByTestId("inspector-tab-evidence").click();
-        await waitForDeterministicRender(page);
-        await page.screenshot({
-          path: path.join(envCfg.walkthroughDir, "step_04_queue_inspector_evidence.png"),
-          animations: "disabled",
-        });
-      }
+      await page.getByTestId("inspector-tab-evidence").click();
+      await waitForDeterministicRender(page);
+      await page.screenshot({
+        path: path.join(envCfg.walkthroughDir, "step_04_queue_inspector_evidence.png"),
+        animations: "disabled",
+      });
 
       await page.getByTestId("nav-tab-knowledge").click();
       await page.getByTestId("knowledge-view").waitFor({ state: "visible" });
       await waitForDeterministicRender(page);
+      await expect(page.getByTestId("knowledge-view")).toBeVisible();
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_05_knowledge_base.png"),
         animations: "disabled",
@@ -122,6 +143,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
       await page.getByTestId("tools-view").waitFor({ state: "visible" });
       await page.getByTestId("sigma-studio-workbench").waitFor({ state: "visible" });
       await waitForDeterministicRender(page);
+      await expect(page.getByTestId("sigma-studio-workbench")).toBeVisible();
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_05b_tools_sigma_studio.png"),
         animations: "disabled",
@@ -131,6 +153,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
       await page.getByTestId("settings-view").waitFor({ state: "visible" });
       await page.getByTestId("settings-nav-ai_policy").click();
       await waitForDeterministicRender(page);
+      await expect(page.getByTestId("settings-view")).toBeVisible();
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_06_admin_rbac_policy.png"),
         animations: "disabled",
@@ -146,10 +169,12 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
       await page.getByTestId("nav-tab-logs").click();
       await page.getByTestId("forensic-logs-view").waitFor({ state: "visible" });
       await waitForDeterministicRender(page);
+      await expect(page.getByTestId("forensic-logs-view")).toBeVisible();
       await page.screenshot({
         path: path.join(envCfg.walkthroughDir, "step_08_forensic_logs.png"),
         animations: "disabled",
       });
+      assertNoErrors();
     } finally {
       await context.close();
     }
@@ -167,6 +192,7 @@ test.describe("SOCLens Theme Query Override @themes", () => {
         locale: "en-US",
       });
       const page = await context.newPage();
+      const assertNoErrors = attachErrorCollectors(page);
 
       try {
         const targetUrl = buildCaptureUrl(envCfg.baseUrl, {
@@ -175,9 +201,11 @@ test.describe("SOCLens Theme Query Override @themes", () => {
         });
         await page.goto(targetUrl, { waitUntil: "domcontentloaded" });
         await waitForDeterministicRender(page);
-        // Allow async getUiPrefs() microtasks/promises to settle and verify ?theme= is not overwritten
-        await page.waitForTimeout(300);
+        // Wait for async getUiPrefs() microtasks/promises and network to settle, then verify ?theme= is preserved
+        await page.waitForLoadState("networkidle");
+        await expect(page.getByTestId("queue-view")).toBeVisible();
         await expect(page.getByTestId("app-shell")).toHaveAttribute("data-active-theme", theme);
+        assertNoErrors();
       } finally {
         await context.close();
       }

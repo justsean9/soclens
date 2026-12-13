@@ -11,6 +11,7 @@
     "tauri:build": "tauri build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "e2e:typecheck": "npm --prefix ../e2e run typecheck",
     "e2e:capture": "npm --prefix ../e2e run capture",
     "e2e:walkthrough": "npm --prefix ../e2e run walkthrough"

@@ -25,7 +25,7 @@ const USER_ID: &str = "aabbccddeeff00112233445566778899";
 
 async fn snow_test_state() -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new("snow_cmd_tests");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf()).await;
     {
         let mut s = state.settings.lock().unwrap();
         s.custom_fields.insert(

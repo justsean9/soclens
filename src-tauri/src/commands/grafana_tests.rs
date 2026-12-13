@@ -33,23 +33,8 @@ use soclens_storage::admin_settings_repo::{
 };
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use uuid::Uuid;
 
-struct TempDirGuard(PathBuf);
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TempDirGuard;
 fn synthetic_secret_token() -> String {
     ["sk-proj-", "grafanatest9876543210abcdef12345"].concat()
 }
@@ -72,7 +57,7 @@ fn sample_instance(id: &str, url: &str) -> GrafanaInstanceInput {
 #[tokio::test]
 async fn rejects_raw_secrets_in_grafana_instances_json_and_verify_ssl_false() {
     let dir = TempDirGuard::new("grafana_validate");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // Raw secret key embedded in grafana_instances_json MUST fail closed!
     let mut bad_json_updates = HashMap::new();
@@ -131,7 +116,7 @@ async fn rejects_raw_secrets_in_grafana_instances_json_and_verify_ssl_false() {
 #[tokio::test]
 async fn multi_instance_secrets_hydrate_isolated_from_custom_fields_and_respect_admin_locks() {
     let dir = TempDirGuard::new("grafana_hydrate");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let mut sec_map = HashMap::new();
     sec_map.insert(
@@ -320,7 +305,7 @@ fn dynamic_secret_hydration_pam_ref_collection_and_auto_grafana_learning_policy(
 #[tokio::test]
 async fn writeback_enforces_rbac_silence_confirmation_and_secret_redaction_with_mock_transport() {
     let dir = TempDirGuard::new("grafana_wb");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let fixture = MockGrafanaFixture::new();
     let leak_tok = synthetic_secret_token();
 
@@ -440,7 +425,7 @@ async fn writeback_enforces_rbac_silence_confirmation_and_secret_redaction_with_
 #[tokio::test]
 async fn connection_test_deep_links_health_reserved_slugs_and_lib_registration() {
     let dir = TempDirGuard::new("grafana_probe");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let fixture = MockGrafanaFixture::new();
 
     let mut sec = HashMap::new();
@@ -531,7 +516,7 @@ async fn connection_test_deep_links_health_reserved_slugs_and_lib_registration()
 #[tokio::test]
 async fn multi_instance_writeback_routes_by_grafana_instance_id_and_fails_closed() {
     let dir = TempDirGuard::new("grafana_multi_wb");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
 
     // Build real AlertQueueItem via GrafanaClient::list_active_alerts_with_transport
@@ -670,7 +655,7 @@ async fn multi_instance_writeback_routes_by_grafana_instance_id_and_fails_closed
 async fn structured_settings_rejects_unknown_fields_and_secret_values_and_canonicalizes_grafana_json(
 ) {
     let dir = TempDirGuard::new("grafana_canon");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Unknown field `sa_key` smuggling a secret MUST fail closed.
     let smuggled = ["glsa_", "mocksmuggled1234567890abcdef1234"].concat();
@@ -729,7 +714,7 @@ async fn structured_settings_rejects_unknown_fields_and_secret_values_and_canoni
 #[tokio::test]
 async fn knowledge_learning_policy_defaults_manual_only_and_rejects_prompt_injection_labels() {
     let dir = TempDirGuard::new("grafana_knowledge_policy");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let boot = super::get_bootstrap_state_inner(&state).await.unwrap();
     assert_eq!(boot.policy.learning_mode, "manual");
     let entry: soclens_core::StaticContextEntry = serde_json::from_value(json!({
@@ -757,7 +742,7 @@ async fn knowledge_learning_policy_defaults_manual_only_and_rejects_prompt_injec
 #[tokio::test]
 async fn query_grafana_loki_promql_search_and_get_dashboard_audit_and_redact() {
     let dir = TempDirGuard::new("grafana_queries");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.soc".into());
 

@@ -11,7 +11,7 @@ use soclens_storage::audit_repo;
 
 async fn setup_trio_state(prefix: &str) -> (TempDirGuard, AppState) {
     let dir = TempDirGuard::new(prefix);
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let (settings, secrets, _) = hydrate_top25();
     *state.settings.lock().unwrap() = settings;
     *state.secrets.lock().unwrap() = secrets;

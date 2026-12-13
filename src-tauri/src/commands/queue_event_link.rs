@@ -164,31 +164,16 @@ mod tests {
     use soclens_secrets::legacy_settings::OriginalSettingsStore;
     use soclens_storage::{audit_repo, StorageEngine};
     use std::collections::HashMap;
-    use std::path::PathBuf;
+
     use std::sync::{Arc, Mutex};
-    use uuid::Uuid;
 
-    struct TempDirGuard(PathBuf);
-    impl TempDirGuard {
-        fn new(prefix: &str) -> Self {
-            let p =
-                std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
+    use crate::commands::test_support::TestWorkspace as TempDirGuard;
     async fn test_state(settings: ConnectorSettings) -> (TempDirGuard, AppState) {
         let dir = TempDirGuard::new("event_links");
-        let db = dir.0.join("event_links.db");
+        let db = dir.path_buf().join("event_links.db");
         let storage = StorageEngine::connect_sqlite(&db).await.expect("sqlite");
         let state = AppState {
-            workspace_dir: dir.0.clone(),
+            workspace_dir: dir.path_buf().clone(),
             storage,
             kill_switch: KillSwitchController::default(),
             policy: Arc::new(Mutex::new(AIPolicyConfig::default())),
@@ -200,7 +185,7 @@ mod tests {
             secret_sources: Arc::new(Mutex::new(HashMap::new())),
             db_admin_rows: Arc::new(Mutex::new(Vec::new())),
             settings_store: Arc::new(Mutex::new(OriginalSettingsStore::default())),
-            settings_path: dir.0.join("settings.json").display().to_string(),
+            settings_path: dir.path_buf().join("settings.json").display().to_string(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
             migrated_from_legacy: false,
             vault_master_key: Arc::new(Mutex::new(None)),

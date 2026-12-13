@@ -1,4 +1,4 @@
-use super::DeterministicRng;
+use proptest::prelude::*;
 use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
 
 #[test]
@@ -118,20 +118,6 @@ fn streaming_redactor_zero_leak_across_chunk_sizes_and_random_offsets() {
         assert_clean_stream(&body, chunks, &format!("fixed_{chunk_size}"));
     }
 
-    for seed in 1u64..=24 {
-        let mut rng = DeterministicRng::new(seed * 0x9E37_79B9);
-        let pad_len = rng.next_range(0, 575);
-        let padded = format!("{}{body}", "x".repeat(pad_len));
-        let mut chunks = Vec::new();
-        let mut idx = 0usize;
-        while idx < padded.len() {
-            let step = rng.next_range(1, 137).min(padded.len() - idx);
-            chunks.push(&padded[idx..idx + step]);
-            idx += step;
-        }
-        assert_clean_stream(&padded, chunks, &format!("rand_seed_{seed}_pad_{pad_len}"));
-    }
-
     let mut r_pem = StreamingSecretRedactor::default();
     let mut pem_out = r_pem.push(&format!("lead\n{}PRIVATE KEY-----\n", "-----BEGIN "));
     pem_out.push_str(&r_pem.push(&rsa_line.repeat(5)));
@@ -241,4 +227,50 @@ fn redaction_handles_at_in_uri_password_spaced_kv_splits_and_large_non_key_pems(
         "Secrets emitted after large non-private-key PEM must still be redacted"
     );
     assert!(cert_out.contains("[REDACTED]"));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn proptest_streaming_redactor_utf8_bounds_and_zero_canary_leak(
+        prefix in "[a-zA-Z0-9 _.:-]{0,128}",
+        chunk_sizes in proptest::collection::vec(1usize..=64, 1..=32),
+        token_suffix in "[A-Za-z0-9]{32}",
+    ) {
+        let canary = format!("ghp_Canary{token_suffix}");
+        let input = format!("SafePrefix {prefix} token={canary} SafeSuffix");
+        let mut redactor = StreamingSecretRedactor::new(32);
+        let mut out = String::new();
+        let chars: Vec<char> = input.chars().collect();
+        let mut idx = 0usize;
+        let mut step_i = 0usize;
+        while idx < chars.len() {
+            let step = chunk_sizes[step_i % chunk_sizes.len()];
+            let end = (idx + step).min(chars.len());
+            let slice: String = chars[idx..end].iter().collect();
+            let piece = redactor.push(&slice);
+            prop_assert!(!piece.contains(&canary), "Canary leaked mid-stream");
+            out.push_str(&piece);
+            idx = end;
+            step_i += 1;
+        }
+        out.push_str(&redactor.finish());
+        prop_assert!(!out.contains(&canary), "Canary leaked in final output");
+        prop_assert!(out.contains("SafePrefix ") && out.contains("SafeSuffix"));
+        prop_assert!(out.contains("[REDACTED"));
+    }
+
+    #[test]
+    fn proptest_redact_secrets_arbitrary_utf8_never_panics(s in "\\PC{0,256}") {
+        let direct = redact_secrets(&s);
+        let mut r = StreamingSecretRedactor::new(16);
+        let mut streamed = String::new();
+        for ch in s.chars() {
+            let mut buf = [0u8; 4];
+            streamed.push_str(&r.push(ch.encode_utf8(&mut buf)));
+        }
+        streamed.push_str(&r.finish());
+        prop_assert_eq!(direct.is_empty(), streamed.is_empty() && s.is_empty());
+    }
 }

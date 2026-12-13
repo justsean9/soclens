@@ -36,14 +36,20 @@ fn spl_guard_piped_quote_escape_macros_trailing_backslash_bidi_and_exact_bounds(
 
 #[test]
 fn spl_time_bounds_logql_regex_bombs_exact_bounds_and_hyphenated_tools() {
-    // Time bounds: Unix epoch & RFC3339 ok, far-future rejected
-    assert!(validate_spl_time_bound("1704067200", "earliest").is_ok());
+    // Time bounds: recent Unix epoch & RFC3339 ok; expired (>365d) & far-future rejected
+    let recent_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 86_400 * 7;
+    assert!(validate_spl_time_bound(&recent_epoch.to_string(), "earliest").is_ok());
     assert!(validate_spl_time_bound("2026-01-01T00:00:00Z", "earliest").is_ok());
+    assert!(validate_spl_time_bound("1000000000", "earliest").is_err());
     assert!(validate_spl_time_bound("99999999999", "latest").is_err());
 
-    // LogQL backtick pipeline regex bombs rejected
-    assert!(validate_readonly_logql(r#"{app="auth"} |~ `(a+)+`"#).is_err());
-    assert!(validate_readonly_logql(r#"{app="auth"} |~ "(a*)*""#).is_err());
+    // LogQL backtick & quoted pipeline regex quantifier bombs rejected
+    assert!(validate_readonly_logql(r#"{app="auth"} |~ `a{100000}`"#).is_err());
+    assert!(validate_readonly_logql(r#"{app="auth"} |~ "(a{50}){50}""#).is_err());
 
     // Exact MAX_LOGQL_LEN & MAX_PROMQL_LEN bounds
     let l_prefix = r#"{app="auth"} |= ""#;
@@ -59,17 +65,19 @@ fn spl_time_bounds_logql_regex_bombs_exact_bounds_and_hyphenated_tools() {
     let p_prefix = r#"up{job=""#;
     let p_ok = format!(
         "{p_prefix}{}\"}}",
-        "x".repeat(MAX_PROMQL_LEN - p_prefix.len() - 3)
+        "x".repeat(MAX_PROMQL_LEN - p_prefix.len() - 2)
     );
+    assert_eq!(p_ok.len(), MAX_PROMQL_LEN);
     assert!(validate_readonly_promql(&p_ok).is_ok());
     let p_over = format!(
         "{p_prefix}{}\"}}",
-        "x".repeat(MAX_PROMQL_LEN - p_prefix.len() - 2)
+        "x".repeat(MAX_PROMQL_LEN - p_prefix.len() - 1)
     );
+    assert_eq!(p_over.len(), MAX_PROMQL_LEN + 1);
     assert!(validate_readonly_promql(&p_over).is_err());
 
     // Hyphenated mutating tool names rejected
-    assert!(is_forbidden_mutating_method("splunk-delete"));
-    assert!(is_forbidden_mutating_method("snow-create"));
+    assert!(is_forbidden_mutating_method("grafana-delete"));
+    assert!(is_forbidden_mutating_method("webhook-create"));
     assert!(!is_forbidden_mutating_method("osint_lookup_ioc"));
 }

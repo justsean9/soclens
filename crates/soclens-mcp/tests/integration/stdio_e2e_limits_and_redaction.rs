@@ -1,4 +1,4 @@
-mod common;
+use super::common;
 
 use common::{parse_tool_payload, McpClientHarness};
 use serde_json::{json, Value};

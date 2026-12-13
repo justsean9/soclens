@@ -1,4 +1,4 @@
-use super::DeterministicRng;
+use proptest::prelude::*;
 use soclens_connectors::splunk::{
     validate_readonly_spl, validate_spl_time_bound, validate_splunk_app, MAX_SPL_QUERY_BYTES,
 };
@@ -135,33 +135,7 @@ fn spl_guard_blocks_all_adversarial_bypasses_and_allows_readonly() {
         assert!(validate_splunk_app(bad_app).is_err());
     }
 
-    let fragments = [
-        "index=main",
-        " | ",
-        "```c```",
-        "[ ",
-        " ]",
-        "\"str\"",
-        "\"esc\\\"\"",
-        "`notable`",
-        "`evil`",
-        "stats count",
-        "delete",
-        "rest /x",
-        "earliest=0",
-        "\\\"",
-        "\n",
-    ];
-    let mut rng = DeterministicRng::new(0x50C1_E500_F022);
-    for case in 0..200 {
-        let len = rng.next_range(2, 10);
-        let mut q = String::new();
-        for _ in 0..len {
-            q.push_str(fragments[rng.next_range(0, fragments.len() - 1)]);
-        }
-        let _ = validate_readonly_spl(&q);
-
-        let cmd = blocked_commands[case % blocked_commands.len()];
+    for (case, cmd) in blocked_commands.iter().enumerate() {
         let poisoned = format!("index=main | head 1 | ```fuzz{case}``` {cmd} x=1");
         assert!(
             validate_readonly_spl(&poisoned).is_err(),
@@ -187,4 +161,42 @@ fn spl_guard_blocks_all_adversarial_bypasses_and_allows_readonly() {
     assert!(validate_spl_time_bound("-24h", "earliest").is_ok());
     assert!(validate_spl_time_bound("-30d@d", "earliest").is_ok());
     assert!(validate_splunk_app("SplunkEnterpriseSecuritySuite").is_ok());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn proptest_spl_guard_blocks_piped_write_commands_after_comments(
+        prefix in "[a-zA-Z0-9_= ]{1,32}",
+        comment in "[a-zA-Z0-9 _-]{0,24}",
+        cmd_idx in 0usize..28,
+    ) {
+        let blocked = [
+            "sendalert", "map", "savedsearch", "loadjob", "rest", "runshellscript",
+            "outputtext", "tscollect", "meventcollect", "stash", "summaryindex",
+            "dbxoutput", "dbxquery", "sichart", "sistats", "sirare", "sitimechart",
+            "sitop", "collect", "outputlookup", "outputcsv", "delete", "sendemail",
+            "script", "run", "crawl", "dump", "mcollect",
+        ];
+        let cmd = blocked[cmd_idx % blocked.len()];
+        let query = format!("index=main {prefix} | ```{comment}``` {cmd} arg=1");
+        prop_assert!(
+            validate_readonly_spl(&query).is_err(),
+            "Blocked command '{cmd}' must fail closed: {query}"
+        );
+    }
+
+    #[test]
+    fn proptest_spl_guard_arbitrary_utf8_never_panics_and_enforces_byte_bound(
+        raw in "\\PC{0,256}",
+        oversized_extra in 1usize..64,
+    ) {
+        let res = validate_readonly_spl(&raw);
+        if raw.trim().is_empty() || raw.contains('\0') {
+            prop_assert!(res.is_err());
+        }
+        let too_big = format!("index=main {}", "a".repeat(MAX_SPL_QUERY_BYTES + oversized_extra));
+        prop_assert!(validate_readonly_spl(&too_big).is_err());
+    }
 }

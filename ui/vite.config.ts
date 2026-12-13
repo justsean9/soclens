@@ -12,6 +12,14 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
-    fileParallelism: false,
+    pool: "forks",
+    fileParallelism: true,
+    testTimeout: 15000,
+    maxWorkers: 4,
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/test/**", "src/**/*.d.ts"],
+    },
   },
 });

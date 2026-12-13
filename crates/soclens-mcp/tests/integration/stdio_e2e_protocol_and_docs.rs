@@ -1,4 +1,4 @@
-mod common;
+use super::common;
 
 use common::{run_cli_oneshot, McpClientHarness};
 use serde_json::{json, Value};

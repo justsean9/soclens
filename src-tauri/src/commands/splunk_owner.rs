@@ -294,24 +294,8 @@ mod tests {
     use super::*;
     use crate::commands::closeout_alert_inner;
     use crate::commands::queue_v2::{bulk_closeout_alerts_inner, execute_provider_action_inner};
-    use std::path::PathBuf;
-    use uuid::Uuid;
 
-    struct TempDirGuard(PathBuf);
-    impl TempDirGuard {
-        fn new(prefix: &str) -> Self {
-            let p =
-                std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
+    use crate::commands::test_support::TestWorkspace as TempDirGuard;
     fn sample_splunk_alert(id: &str, ext_id: &str) -> AlertQueueItem {
         AlertQueueItem {
             id: id.into(),
@@ -334,7 +318,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_self_owner_enforces_priority_fail_closed_and_injection_guard() {
         let dir = TempDirGuard::new("splunk_owner_resolve");
-        let state = AppState::new_for_test(dir.0.clone()).await;
+        let state = AppState::new_for_test(dir.path_buf().clone()).await;
         state.preferences.lock().unwrap().manual_analyst_id = Some("local.analyst".into());
 
         // Splunk ES with neither splunk_es_user nor splunk_username MUST fail closed.
@@ -404,7 +388,7 @@ mod tests {
     #[tokio::test]
     async fn es_users_cache_and_invalidation_work_cleanly() {
         let dir = TempDirGuard::new("splunk_users_cache");
-        let state = AppState::new_for_test(dir.0.clone()).await;
+        let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
         // Unconfigured Splunk returns empty list cleanly.
         assert!(list_splunk_es_users_inner(&state, Some(false))
@@ -446,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn assign_and_closeout_enforce_owner_and_persist_assignee() {
         let dir = TempDirGuard::new("splunk_assign_close");
-        let state = AppState::new_for_test(dir.0.clone()).await;
+        let state = AppState::new_for_test(dir.path_buf().clone()).await;
         state.preferences.lock().unwrap().manual_analyst_id = Some("local.analyst".into());
 
         let a1 = sample_splunk_alert("splunk_evt_1", "evt-1@@notable@@1");

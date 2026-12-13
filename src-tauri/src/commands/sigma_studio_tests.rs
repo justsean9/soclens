@@ -30,23 +30,8 @@ use soclens_connectors::ConnectorError;
 use soclens_core::ConnectorSettings;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use uuid::Uuid;
 
-struct TempDirGuard(PathBuf);
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TempDirGuard;
 const SAMPLE_RULE: &str = r#"title: Suspicious PowerShell Encoded Command
 id: 11111111-2222-3333-4444-555555555555
 status: test
@@ -94,7 +79,7 @@ fn sigma_studio_ipc_json_contract_roundtrips() {
 #[tokio::test]
 async fn sigma_studio_commands_allow_verified_analyst_and_fail_closed_on_invalid_identity() {
     let dir = TempDirGuard::new("sigma_rbac");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_role(&state, CallerRole::Analyst);
 
     // 1. Verified non-admin analyst can transpile and check read-only validation targets.
@@ -166,7 +151,7 @@ async fn sigma_studio_commands_allow_verified_analyst_and_fail_closed_on_invalid
 #[tokio::test]
 async fn sigma_transpile_admin_contract_pipelines_and_errors() {
     let dir = TempDirGuard::new("sigma_transpile");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_role(&state, CallerRole::Admin);
 
     let resp = sigma_transpile_inner(
@@ -278,7 +263,7 @@ async fn sigma_transpile_admin_contract_pipelines_and_errors() {
 #[tokio::test]
 async fn sigma_validate_live_and_targets_with_mock_transport() {
     let dir = TempDirGuard::new("sigma_live");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_role(&state, CallerRole::Admin);
     {
         let mut s = state.settings.lock().unwrap();
@@ -400,7 +385,7 @@ async fn sigma_validate_live_and_targets_with_mock_transport() {
 #[tokio::test]
 async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits() {
     let dir = TempDirGuard::new("sigma_neg");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_role(&state, CallerRole::Admin);
     let mock = MockJsonTransport::new();
 
@@ -553,7 +538,7 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
 #[tokio::test]
 async fn ui_pipelines_e2e_transpile_to_live_rbac_key_and_ca_precedence() {
     let dir = TempDirGuard::new("sigma_ui_parity");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_role(&state, CallerRole::Admin);
 
     for opt in [
@@ -780,7 +765,7 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
 
     // 2. Real RBAC + admin_controlled_settings + hydration sync for `loki_allow_loopback_http`
     let dir = TempDirGuard::new("sigma_hydration");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_role(&state, CallerRole::Analyst);
     let mut updates = HashMap::new();
     updates.insert("loki_allow_loopback_http".into(), "true".into());
@@ -957,7 +942,7 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
 #[tokio::test]
 async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_settings_store() {
     let dir = TempDirGuard::new("sigma_no_db_leak");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Admin upserts `loki_allow_loopback_http = "true"` (even unlocked) into DB policy
     set_role(&state, CallerRole::Admin);

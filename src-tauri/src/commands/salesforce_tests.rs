@@ -25,23 +25,8 @@ use soclens_connectors::transport::HttpMethod;
 use soclens_secrets::local_vault::{load_encrypted_secrets, save_encrypted_secrets};
 use soclens_storage::{audit_repo, knowledge_repo};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use uuid::Uuid;
 
-pub(super) struct TempDirGuard(pub(super) PathBuf);
-impl TempDirGuard {
-    pub(super) fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+pub(super) use crate::commands::test_support::TestWorkspace as TempDirGuard;
 pub(super) fn sample_sf_instance(id: &str, url: &str) -> SalesforceInstanceInput {
     SalesforceInstanceInput {
         id: id.into(),
@@ -60,7 +45,7 @@ pub(super) fn sample_sf_instance(id: &str, url: &str) -> SalesforceInstanceInput
 #[tokio::test]
 async fn salesforce_instance_persistence_masks_secrets_and_blocks_tls_disable() {
     let dir = TempDirGuard::new("sf_store");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     assert!(is_salesforce_instance_secret_key(
         "salesforce_instance_emea_client_secret"
@@ -136,7 +121,7 @@ async fn salesforce_instance_persistence_masks_secrets_and_blocks_tls_disable() 
 #[tokio::test]
 async fn salesforce_ipc_enforces_confirmation_gates_identity_assign_and_audit() {
     let dir = TempDirGuard::new("sf_ipc");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let mut sec_map = HashMap::new();
     sec_map.insert(
         "primary".into(),
@@ -323,7 +308,7 @@ async fn salesforce_ipc_enforces_confirmation_gates_identity_assign_and_audit() 
 #[tokio::test]
 async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_ambiguity() {
     let dir = TempDirGuard::new("sf_rbac");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Seed initial primary + emea instances as Admin, plus vault entry for emea.
     let mut sec_map = HashMap::new();
@@ -361,7 +346,13 @@ async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_am
             "salesforce_instance_emea_client_secret".into(),
             "mock-sf-emea-sec-01".into(),
         );
-        save_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default", &vmap).unwrap();
+        save_encrypted_secrets(
+            &dir.path_buf().join("vault.enc.json"),
+            &vkey,
+            "ws_default",
+            &vmap,
+        )
+        .unwrap();
     }
 
     // Lock primary API URL & emea client_secret as Admin.
@@ -537,7 +528,8 @@ async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_am
     .unwrap();
     if let Some(vkey) = state.vault_master_key_for_read() {
         let vault_after =
-            load_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default").unwrap();
+            load_encrypted_secrets(&dir.path_buf().join("vault.enc.json"), &vkey, "ws_default")
+                .unwrap();
         assert!(!vault_after.contains_key("salesforce_instance_emea_client_secret"));
     }
 }
@@ -545,7 +537,7 @@ async fn salesforce_rbac_locks_url_repointing_learning_toggle_vault_prune_and_am
 #[tokio::test]
 async fn salesforce_sensitive_mask_roundtrip_connection_masking_and_text_validation() {
     let dir = TempDirGuard::new("sf_round5_sec");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Setup primary + named instance (`emea`) with real credentials.
     let mut named_in = sample_sf_instance("emea", "https://emea-secret.my.salesforce.example.com");
@@ -837,7 +829,7 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
     // [MEDIUM-4]: Cross-clause split negations and question forms must fail closed.
     // End-to-end `update_salesforce_case_with_transport` never auto-learns on closure.
     let dir = TempDirGuard::new("sf_fp_comment_deny");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let mut s = state.settings.lock().unwrap().clone();
     s.custom_fields.insert(
         "salesforce_api_url".into(),

@@ -17,23 +17,8 @@ use soclens_core::{
 };
 use soclens_storage::{admin_settings_repo, audit_repo, knowledge_repo, queue_repo};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use uuid::Uuid;
 
-struct TempDirGuard(PathBuf);
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TempDirGuard;
 fn custom_cfg(id: &str, poll_url: &str) -> CustomProviderConfig {
     let field_map = CustomProviderFieldMap {
         external_id: "GUID".into(),
@@ -86,7 +71,7 @@ async fn import_one(
 #[tokio::test]
 async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
     let dir = TempDirGuard::new("qv2_e2e");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.zero".into());
     state.rbac.lock().unwrap().role_override = Some(crate::commands::rbac::CallerRole::Admin);
 
@@ -226,7 +211,7 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
 #[tokio::test]
 async fn find_similar_alerts_enforces_strict_cross_tenant_isolation() {
     let dir = TempDirGuard::new("qv2_tenant");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let mk = |id, tenant| {
         format!(
             r#"{{"responseData":[{{"entityId":"{id}","senderEmail":"phish@lookalike.example","recipients":["u@acme.example"],"subject":"Q4 Wire","quarantineStatus":"quarantined","threatType":"Phishing","severity":"high","tenant":"{tenant}"}}]}}"#
@@ -254,7 +239,7 @@ async fn find_similar_alerts_enforces_strict_cross_tenant_isolation() {
 #[tokio::test]
 async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
     let dir = TempDirGuard::new("qv2_sec");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Invalid & reserved slugs
     for slug in [
@@ -443,7 +428,7 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
 #[tokio::test]
 async fn destructive_action_confirmation_and_bulk_downgrade_guards() {
     let dir = TempDirGuard::new("qv2_destr");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let cp_raw = r#"{"responseData":[{"entityId":"cp-destr-1","senderEmail":"sender@partner.example","recipients":["u@acme.example"],"subject":"Newsletter","quarantineStatus":"quarantined","threatType":"Spam","severity":"medium","tenant":"acme-corp"}]}"#;
     let alert = import_one(&state, cp_raw, None, None, None, false).await;
@@ -575,7 +560,7 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
     );
 
     let dir = TempDirGuard::new("qv2_health");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     *state.settings.lock().unwrap() = settings;
     *state.secrets.lock().unwrap() = secrets;
     let health = test_connector_health_mode_inner(&state, false)
@@ -610,7 +595,7 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
 #[tokio::test]
 async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() {
     let dir = TempDirGuard::new("qv2_notes_es");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.preferences.lock().unwrap().manual_analyst_id = Some("analyst.notes".into());
 
     let alert = AlertQueueItem {

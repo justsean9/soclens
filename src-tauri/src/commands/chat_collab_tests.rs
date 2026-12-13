@@ -17,25 +17,8 @@ use crate::commands::{
 use crate::state::AppState;
 use soclens_core::{ChatToolConfig, ShareScope};
 use soclens_storage::{audit_repo, channels_repo, queue_repo};
-use std::path::PathBuf;
-use uuid::Uuid;
 
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TestDir;
 fn set_analyst(state: &AppState, analyst: &str) {
     let mut prefs = state.preferences.lock().unwrap();
     prefs.manual_analyst_id = Some(analyst.to_string());
@@ -44,7 +27,7 @@ fn set_analyst(state: &AppState, analyst: &str) {
 #[tokio::test]
 async fn channel_sharing_and_command_access_control_enforced() {
     let dir = TestDir::new("ipc_sharing");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // Alice creates a private channel with generic placeholder name
     set_analyst(&state, "alice");
@@ -212,7 +195,7 @@ async fn channel_sharing_and_command_access_control_enforced() {
 #[tokio::test]
 async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     let dir = TestDir::new("ipc_collab");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let mut rx = state.storage.events_tx.subscribe();
 
     assert_eq!(list_available_tools_inner(&state, false).unwrap().len(), 7);
@@ -494,7 +477,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
 #[tokio::test]
 async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
     let dir = TestDir::new("collab_cmd_crud");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_analyst(&state, "alice");
 
     // Fresh workspace has 0 pre-baked channels
@@ -620,7 +603,7 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
 #[tokio::test]
 async fn ai_learn_proposal_commit_and_dismiss_lifecycle() {
     let dir = TestDir::new("learn_proposal_ipc");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     set_analyst(&state, "alice");
 
     let ch = create_channel_inner(
@@ -737,7 +720,7 @@ async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
     use std::collections::HashMap;
 
     let dir = TestDir::new("integ_rbac");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1. Non-admin analyst is denied from toggling any integration *_enabled key.
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
@@ -830,7 +813,7 @@ async fn disabled_integrations_block_dry_run_grafana_webhooks_writebacks_and_sen
     use std::collections::HashMap;
 
     let dir = TestDir::new("integ_block_matrix");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // Configure credentials + settings, but explicitly disable all 5 integrations.
     let cfg_updates = HashMap::from([

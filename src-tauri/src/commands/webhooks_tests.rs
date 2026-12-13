@@ -26,24 +26,9 @@ use soclens_core::settings_specs::is_secret_setting_key;
 use soclens_secrets::local_vault::load_encrypted_secrets;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use uuid::Uuid;
 
-struct TempDirGuard(PathBuf);
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("soclens_{prefix}_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
+use crate::commands::test_support::TestWorkspace as TempDirGuard;
 fn sample_target_input(id: &str, url: &str) -> WebhookTargetInput {
     WebhookTargetInput {
         id: id.into(),
@@ -64,7 +49,7 @@ fn sample_target_input(id: &str, url: &str) -> WebhookTargetInput {
 #[tokio::test]
 async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
     let dir = TempDirGuard::new("webhooks_ipc");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     assert!(is_webhook_target_secret_key(
         "webhook_target_soc1_auth_token"
@@ -189,7 +174,7 @@ async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
 #[tokio::test]
 async fn rbac_blocks_non_admin_ssrf_opt_in_and_rule_mutations() {
     let dir = TempDirGuard::new("webhooks_rbac");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
     let mut priv_target = sample_target_input("internal-hook", "https://10.0.0.5/hook");
@@ -216,7 +201,7 @@ async fn rbac_blocks_non_admin_ssrf_opt_in_and_rule_mutations() {
 #[tokio::test]
 async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration() {
     let dir = TempDirGuard::new("webhooks_rules");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let xm_target = WebhookTargetInput {
         id: "xm-flow".into(),
@@ -370,7 +355,7 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
 #[tokio::test]
 async fn edge_audit_paths_and_corrupt_rules_fail_closed() {
     let dir = TempDirGuard::new("webhooks_audit_edges");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     let mut secrets = HashMap::new();
     secrets.insert(
@@ -512,7 +497,7 @@ async fn edge_audit_paths_and_corrupt_rules_fail_closed() {
 #[tokio::test]
 async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
     let dir = TempDirGuard::new("webhooks_save_rbac");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // Seed an admin-configured private webhook target and locked webhook_rules_json
     let mut priv_target = sample_target_input("corp-hook", "https://10.20.30.40/hook");
@@ -756,7 +741,7 @@ async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
 #[tokio::test]
 async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enforced() {
     let dir = TempDirGuard::new("webhooks_hardening_deep");
-    let state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
 
     // 1) Admin configures an unlocked public HTTPS target ("pub-xm", signed_url) and binds an admin rule to it.
     let pub_xm = WebhookTargetInput {
@@ -898,7 +883,7 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
             r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"webhook_targets_json":"[{\"id\":\"s\",\"auth_mode\":\"signed_url\",\"url\":\"\"}]","webhook_target_s_url":"https://010.0.0.1/hook"}}}"#,
         ),
     ] {
-        let p = dir.0.join(fname);
+        let p = dir.path_buf().join(fname);
         std::fs::write(&p, payload).unwrap();
         let err = import_settings_from_path_inner(&state, p.to_string_lossy().into(), false)
             .await
@@ -1003,7 +988,8 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     save_settings_inner(&state, p_vault).await.unwrap();
     let vkey = state.vault_master_key_for_read().unwrap();
     let before_vault =
-        load_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default").unwrap();
+        load_encrypted_secrets(&dir.path_buf().join("vault.enc.json"), &vkey, "ws_default")
+            .unwrap();
     assert!(before_vault.contains_key("webhook_target_tmp-prune_auth_token"));
 
     // Now admin deletes "tmp-prune" via save_webhook_targets_inner
@@ -1017,7 +1003,8 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     .await
     .unwrap();
     let after_vault =
-        load_encrypted_secrets(&dir.0.join("vault.enc.json"), &vkey, "ws_default").unwrap();
+        load_encrypted_secrets(&dir.path_buf().join("vault.enc.json"), &vkey, "ws_default")
+            .unwrap();
     assert!(!after_vault.contains_key("webhook_target_tmp-prune_auth_token"));
 
     // Re-create "tmp-prune" empty and rehydrate -> stale secret stays gone

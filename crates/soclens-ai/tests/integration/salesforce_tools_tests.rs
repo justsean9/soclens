@@ -2,7 +2,7 @@
 //! Dual-Chat parity (`channel` vs `queue`), cross-tenant isolation, mutating-method
 //! blocks, and `auto_salesforce_learning_enabled` FP closure learning. Zero sockets.
 
-mod top25_support;
+use super::top25_support;
 
 use serde_json::{json, Map};
 use soclens_ai::learning::discover_salesforce_tenant_and_unmapped_fields;

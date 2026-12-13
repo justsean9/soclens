@@ -550,28 +550,11 @@ mod tests {
     use soclens_core::entity_map::{EntityKind, SocEntity};
     use soclens_core::{AlertQueueItem, AlertSource};
     use soclens_storage::queue_repo;
-    use std::path::PathBuf;
 
-    struct TestDir(PathBuf);
-    impl TestDir {
-        fn new(prefix: &str) -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "soclens_sc_ipc_{prefix}_{}",
-                Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
+    use crate::commands::test_support::TestWorkspace as TestDir;
     async fn build_rbac_test_state(analyst: &str, is_admin: bool) -> (TestDir, AppState) {
         let dir = TestDir::new(analyst);
-        let state = AppState::new_for_test(dir.0.clone()).await;
+        let state = AppState::new_for_test(dir.path_buf().clone()).await;
         {
             let mut rbac = state.rbac.lock().unwrap();
             rbac.admin_analysts.clear();

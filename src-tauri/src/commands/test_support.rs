@@ -30,6 +30,11 @@ impl TestWorkspace {
         self.dir.path()
     }
 
+    #[allow(dead_code)]
+    pub fn path_buf(&self) -> std::path::PathBuf {
+        self.dir.path().to_path_buf()
+    }
+
     pub async fn state(&self) -> AppState {
         AppState::new_for_test(self.dir.path().to_path_buf()).await
     }
