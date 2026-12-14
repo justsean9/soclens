@@ -541,7 +541,11 @@ describe("OSINT Enrichment Workbench", () => {
     expect(isSafeExternalHttpsUrl(`https://${allowedHost}/host/1.1.1.1`)).toBe(true);
     expect(isSafeExternalHttpsUrl(`https://${allowedHost}/\u200Bhost/1.1.1.1`)).toBe(false);
     expect(isSafeExternalHttpsUrl(`https://${allowedHost}/\u202Ehost/1.1.1.1`)).toBe(false);
+    expect(isSafeExternalHttpsUrl(`https://${allowedHost}/\u00ADhost/1.1.1.1`)).toBe(false);
+    expect(isSafeExternalHttpsUrl(`https://${allowedHost}/\u061Chost/1.1.1.1`)).toBe(false);
+    expect(stripInvisibleUnicode("a\u00ADb\u034Fc\u061Cd")).toBe("abcd");
     expect(detectIndicatorKind("ftp://example.com/file").isBlockedPrivate).toBe(true);
+    expect(detectIndicatorKind("https://010.0.0.1\\foo").isBlockedPrivate).toBe(true);
     expect(detectIndicatorKind("https://example.com/file").isBlockedPrivate).toBe(false);
   });
 });

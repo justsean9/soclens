@@ -394,25 +394,50 @@ fn find_scheme_sep(slice: &str) -> Option<(usize, usize)> {
     None
 }
 
+fn starts_with_pct_query_param_key(after_pct_amp: &str) -> bool {
+    let bytes = after_pct_amp.as_bytes();
+    let mut i = 0;
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.'))
+    {
+        i += 1;
+    }
+    i > 0
+        && bytes[0].is_ascii_alphabetic()
+        && i + 3 <= bytes.len()
+        && bytes[i] == b'%'
+        && bytes[i + 1] == b'3'
+        && bytes[i + 2].eq_ignore_ascii_case(&b'd')
+}
+
 fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool, in_query: bool) -> usize {
     let bytes = after_scheme.as_bytes();
     let mut i = 0;
-    let mut seen_colon = false;
     while i < bytes.len() {
-        if bytes[i] == b':' {
-            seen_colon = true;
+        if matches!(bytes[i], b'/' | b'?' | b'#') {
+            return i;
         }
-        if matches!(bytes[i], b'/' | b'?' | b'#')
-            || ((percent_encoded_scheme || in_query) && bytes[i] == b'&')
-            || (matches!(bytes[i], b',' | b';') && !seen_colon)
+        if (percent_encoded_scheme || in_query)
+            && bytes[i] == b'&'
+            && crate::redaction::credentials::starts_with_query_param_key(&after_scheme[i + 1..])
+        {
+            return i;
+        }
+        if matches!(bytes[i], b',' | b';')
+            && crate::redaction::credentials::is_host_list_email_boundary(
+                &after_scheme[..i],
+                &after_scheme[i + 1..],
+            )
         {
             return i;
         }
         if percent_encoded_scheme
             && i + 3 <= bytes.len()
             && bytes[i] == b'%'
-            && ((bytes[i + 1] == b'2'
-                && (bytes[i + 2].eq_ignore_ascii_case(&b'f') || bytes[i + 2] == b'6'))
+            && ((bytes[i + 1] == b'2' && bytes[i + 2].eq_ignore_ascii_case(&b'f'))
+                || (bytes[i + 1] == b'2'
+                    && bytes[i + 2] == b'6'
+                    && starts_with_pct_query_param_key(&after_scheme[i + 3..]))
                 || (bytes[i + 1] == b'3' && bytes[i + 2].eq_ignore_ascii_case(&b'f'))
                 || (bytes[i + 1] == b'2' && bytes[i + 2] == b'3'))
         {
@@ -470,12 +495,8 @@ fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool, in_query: bo
         let authority = &after_scheme[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
             let userinfo = &authority[..at_pos];
-            let already_redacted = userinfo.ends_with(":[REDACTED]")
-                || userinfo.strip_suffix("[REDACTED]").is_some_and(|prefix| {
-                    prefix.len() >= 3
-                        && prefix.is_char_boundary(prefix.len() - 3)
-                        && prefix[prefix.len() - 3..].eq_ignore_ascii_case("%3A")
-                });
+            let already_redacted =
+                crate::redaction::credentials::is_already_redacted_userinfo(userinfo);
             if preserve_redacted_user && already_redacted {
                 return url.to_string();
             }

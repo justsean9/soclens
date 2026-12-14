@@ -203,10 +203,47 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
     Ok(())
 }
 
+fn lossy_percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn contains_embedded_secret(input: &str) -> bool {
+    // Reject already-redacted placeholders (e.g. `[REDACTED]@example.com`, `[REDACTED_SLACK_WEBHOOK]`)
+    // so redacted chat prompts never strip the placeholder and leak surrounding hostnames to OSINT.
+    if input.contains("[REDACTED") {
+        return true;
+    }
+    if soclens_core::redaction::redact_secrets(input) != input {
+        return true;
+    }
     let refanged = soclens_core::ioc::refang_text(input);
-    soclens_core::redaction::redact_secrets(&refanged) != refanged
-        || soclens_core::redaction::redact_secrets(input) != input
+    if soclens_core::redaction::redact_secrets(&refanged) != refanged {
+        return true;
+    }
+    if refanged.contains('%') {
+        let decoded = lossy_percent_decode_once(&refanged);
+        if soclens_core::redaction::redact_secrets(&decoded) != decoded {
+            return true;
+        }
+    }
+    false
 }
 
 fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
@@ -301,7 +338,9 @@ fn is_canonical_hash_or_cve(trimmed: &str) -> bool {
 fn validate_email_local_part(local: &str) -> Result<(), ConnectorError> {
     if local.is_empty()
         || local.chars().any(|c| {
-            matches!(c, ':' | '/' | '\\' | '@' | '%') || c.is_whitespace() || c.is_control()
+            matches!(c, ':' | '/' | '\\' | '@' | '%' | '[' | ']')
+                || c.is_whitespace()
+                || c.is_control()
         })
     {
         return Err(ConnectorError::GuardBlocked(

@@ -86,6 +86,7 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
     let mut url_spans: Vec<(usize, usize)> = Vec::new();
     let mut non_http_url_spans: Vec<(usize, usize)> = Vec::new();
     let mut email_spans: Vec<(usize, usize)> = Vec::new();
+    let mut excluded_cred_spans: Vec<(usize, usize)> = Vec::new();
 
     for m in ANY_SCHEME_URL_RE.find_iter(&text) {
         let s = m.as_str();
@@ -121,12 +122,6 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
             continue;
         }
         // Never peel a password off `user:pass@host` or path-prefixed credential strings.
-        if m.start() > 0 {
-            let prev = text.as_bytes()[m.start() - 1];
-            if matches!(prev, b':' | b'/' | b'\\' | b'@') {
-                continue;
-            }
-        }
         let tok_start = text[..m.start()]
             .char_indices()
             .rev()
@@ -135,6 +130,13 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         let tok_end = text[m.end()..]
             .find(char::is_whitespace)
             .map_or(text.len(), |off| m.end() + off);
+        if m.start() > 0 {
+            let prev = text.as_bytes()[m.start() - 1];
+            if matches!(prev, b':' | b'/' | b'\\' | b'@') {
+                excluded_cred_spans.push((tok_start, tok_end));
+                continue;
+            }
+        }
         let enclosing_tok = &text[tok_start..tok_end];
         if let Some((before_at, _)) = enclosing_tok.rsplit_once('@') {
             let before_lc = before_at.to_ascii_lowercase();
@@ -146,6 +148,7 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
                 || before_lc.contains("%5c")
                 || before_lc.contains("%40")
             {
+                excluded_cred_spans.push((tok_start, tok_end));
                 continue;
             }
         }
@@ -219,6 +222,9 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
             .iter()
             .any(|&(s, e)| m.start() >= s && m.end() <= e)
             || non_http_url_spans
+                .iter()
+                .any(|&(s, e)| m.start() >= s && m.end() <= e)
+            || excluded_cred_spans
                 .iter()
                 .any(|&(s, e)| m.start() >= s && m.end() <= e)
         {
@@ -318,6 +324,7 @@ mod tests {
             format!("Alert foo/bar!{cred_pw}@example.com"),
             format!("Alert alice%3A{cred_pw}@example.com"),
             format!("Alert https%3A%2F%2Falice%3A{cred_pw}@example.com"),
+            format!("Alert alice:{cred_pw}.example@host.example"),
         ] {
             let iocs = extract_iocs(&bad);
             assert!(

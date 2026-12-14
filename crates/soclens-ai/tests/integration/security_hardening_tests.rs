@@ -431,6 +431,14 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
     let ks = KillSwitchController::default();
     let cfg = ChatToolConfig::default();
     let mut params = turn_params("channel", "ch_egress", "tenant-alpha", "check");
+    params
+        .settings
+        .custom_fields
+        .insert("osint_enabled".into(), "true".into());
+    params
+        .settings
+        .custom_fields
+        .insert("recorded_future_enabled".into(), "true".into());
     params.settings.rf_base_url = "https://api.recordedfuture.com".into();
     params
         .secrets
@@ -458,6 +466,11 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
             rf_out.status, "blocked",
             "rf_lookup_ioc_or_cve must block {indicator}"
         );
+        assert!(
+            !rf_out.summary.to_lowercase().contains("disabled"),
+            "rf_lookup_ioc_or_cve must hit IOC guard rather than integration-disabled gate: {}",
+            rf_out.summary
+        );
 
         let osint_out = execute_native_tool(
             &engine,
@@ -471,6 +484,12 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         assert_eq!(
             osint_out.status, "blocked",
             "osint_lookup_ioc must block {indicator}"
+        );
+        assert!(
+            osint_out.summary.contains("OSINT lookup blocked")
+                && !osint_out.summary.to_lowercase().contains("disabled"),
+            "osint_lookup_ioc must hit IOC guard rather than disabled gate: {}",
+            osint_out.summary
         );
     }
 
@@ -509,6 +528,20 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         defang_pw,
     ]
     .concat();
+    let soft_hyphen_slack = [
+        "https://hooks.sl\u{00AD}",
+        "ack",
+        ".com/services/T12345678/B12345678/",
+        defang_pw,
+    ]
+    .concat();
+    let defanged_slack = [
+        "hxxps://hooks[.]",
+        "slack",
+        "[.]com/services/T12345678/B12345678/",
+        defang_pw,
+    ]
+    .concat();
     for bad_cred in [
         format!("https[:]//alice:{defang_pw}@example.com/login"),
         format!("https(:)//alice:{defang_pw}(@)example.com/login"),
@@ -519,8 +552,14 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         format!("Alert ftp:alice:{defang_pw}@example.com"),
         format!("Alert\u{00A0}alice:{defang_pw}@example.com"),
         format!("https://ok.example/?u=alice:{defang_pw}@evil.example"),
+        format!("https://ok.example/?u=alice:Pass&{defang_pw}=@evil.example"),
+        format!("https://ok.example/?u=mailto:a!b:{defang_pw}@example.com"),
+        format!("https://ok.example/?u=alice:{defang_pw}:[REDACTED]@evil.example"),
         format!("https://phish.example.com/reset?api_key=sk-proj-{defang_pw}"),
+        format!("https://app.example.com/callback#access_token={defang_pw}"),
         slack_hook_bad,
+        soft_hyphen_slack,
+        defanged_slack,
         format!("alice:{defang_pw}@\u{200B}example.com"),
         format!("https:\u{200B}//{defang_pw}@example.com/login"),
         format!("alice:{defang_pw}@b\u{00FC}cher.example"),
@@ -537,6 +576,12 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         )
         .await;
         assert_eq!(osint_cred_out.status, "blocked");
+        assert!(
+            osint_cred_out.summary.contains("OSINT lookup blocked")
+                && !osint_cred_out.summary.to_lowercase().contains("disabled"),
+            "osint_lookup_ioc must block via IOC guard for `{bad_cred}`: {}",
+            osint_cred_out.summary
+        );
         let osint_cred_json = serde_json::to_string(&osint_cred_out.result_json).unwrap();
         assert!(!osint_cred_out.summary.contains(defang_pw));
         assert!(!osint_cred_json.contains(defang_pw));
@@ -550,6 +595,15 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
             &json!({ "indicator": bad_cred }),
         )
         .await;
+        let unified_osint = &unified_out.result_json["data"]["osint"];
+        assert!(
+            unified_osint.is_object()
+                && unified_osint["feeds"]
+                    .as_array()
+                    .is_some_and(|fs| !fs.is_empty() && fs.iter().all(|f| f["status"] == "blocked")),
+            "unified_research_target must execute guarded OSINT path with all feeds blocked for `{bad_cred}`: {}",
+            unified_out.result_json
+        );
         let unified_json = serde_json::to_string(&unified_out.result_json).unwrap();
         assert!(!unified_out.summary.contains(defang_pw));
         assert!(!unified_json.contains(defang_pw));
@@ -558,6 +612,61 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
             .iter()
             .all(|f| !f.contains(defang_pw)));
     }
+
+    // Verify recorded_future_enabled = "false" blocks RF egress in osint_enrich_target & unified_research_target
+    // even when RF URL and token are configured.
+    let rf_mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&rf_mock)
+        .await;
+    let mut rf_disabled_params = params.clone();
+    rf_disabled_params.settings.rf_base_url = rf_mock.uri();
+    rf_disabled_params
+        .settings
+        .custom_fields
+        .insert("recorded_future_enabled".into(), "false".into());
+    rf_disabled_params
+        .settings
+        .custom_fields
+        .insert("osint_enabled".into(), "false".into());
+    let unified_no_rf = execute_native_tool(
+        &engine,
+        &ks,
+        &rf_disabled_params,
+        &cfg,
+        "unified_research_target",
+        &json!({ "indicator": "1.1.1.1" }),
+    )
+    .await;
+    assert!(
+        unified_no_rf.result_json["data"].is_object()
+            && unified_no_rf.result_json["data"]["recorded_future"].is_null(),
+        "disabled recorded_future must never query RF in unified_research_target"
+    );
+    rf_disabled_params
+        .settings
+        .custom_fields
+        .insert("osint_enabled".into(), "true".into());
+    // MD5 hash triggers zero external calls on all 16 OSINT feeds (not_applicable/needs_key) while
+    // passing validate_external_ioc_target("hash"), proving `rf_enabled` gates RF wire egress.
+    let enrich_no_rf = execute_native_tool(
+        &engine,
+        &ks,
+        &rf_disabled_params,
+        &cfg,
+        "osint_enrich_target",
+        &json!({ "indicator": "d41d8cd98f00b204e9800998ecf8427e" }),
+    )
+    .await;
+    assert_eq!(enrich_no_rf.status, "ok");
+    assert!(
+        enrich_no_rf.result_json["data"].is_object()
+            && enrich_no_rf.result_json["data"]["recorded_future"].is_null(),
+        "disabled recorded_future must never query RF in osint_enrich_target: {}",
+        enrich_no_rf.result_json
+    );
 
     // H-4: Verify persisted record_tool_audit logs never store plaintext defanged or colon credentials.
     let tool_logs = audit_repo::list_audit_logs(&engine.pool, 100)
@@ -618,6 +727,13 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
     let colon_ioc_prompt = format!("/ioc alice:{defang_pw}@example.com");
     let zwsp_ioc_prompt = format!("/ioc https:\u{200B}//{defang_pw}@example.com/login");
     let idn_semi_prompt = format!("/ioc alice:Pass;{defang_pw}@b\u{00FC}cher.example");
+    let defang_slack_prompt = [
+        "/ioc hxxps://hooks[.]",
+        "slack",
+        "[.]com/services/T12345678/B12345678/",
+        defang_pw,
+    ]
+    .concat();
 
     for prompt in [
         format!("/spl index=main token={secret} | delete"),
@@ -626,11 +742,23 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         colon_ioc_prompt,
         zwsp_ioc_prompt,
         idn_semi_prompt,
+        defang_slack_prompt,
         "/sigma".to_string(),
     ] {
         let mut p = turn_params("channel", "ch_general_hunt", "tenant-alpha", &prompt);
+        p.settings
+            .custom_fields
+            .insert("osint_enabled".into(), "true".into());
         p.settings.llm_provider.clear();
         let turn = execute_dual_chat_turn(&engine, &ks, p).await.unwrap();
+        if prompt.starts_with("/ioc ") {
+            assert!(
+                turn.content.contains("OSINT Enrichment **BLOCKED**")
+                    && !turn.content.to_lowercase().contains("disabled"),
+                "/ioc must exercise IOC guard (not policy-disabled) for `{prompt}`: {}",
+                turn.content
+            );
+        }
         let turn_json = serde_json::to_string(&turn).unwrap();
         assert!(
             !turn_json.contains(defang_pw),

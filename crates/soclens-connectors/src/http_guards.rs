@@ -3,17 +3,10 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-/// Returns `true` if `ch` is an invisible Unicode format/tag character or BiDi override.
+/// Returns `true` if `ch` is an invisible Unicode format/tag character, BiDi override, or
+/// UTS #46 / IDNA-ignored default-ignorable character.
 pub fn is_forbidden_invisible_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{E0000}'..='\u{E007F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2060}'
-            | '\u{FEFF}'
-    )
+    soclens_core::redaction::is_forbidden_invisible_char(ch)
 }
 
 /// Returns `true` if `input` contains invisible Unicode format/tag characters or BiDi overrides.

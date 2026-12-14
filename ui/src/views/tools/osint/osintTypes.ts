@@ -128,7 +128,7 @@ function extractRawAuthorityHost(urlStr: string): string | null {
   const idx = urlStr.indexOf("://");
   if (idx < 0) return null;
   const after = urlStr.slice(idx + 3);
-  const endIdx = after.search(/[/?#]/);
+  const endIdx = after.search(/[\\/?#]/);
   const authority = endIdx >= 0 ? after.slice(0, endIdx) : after;
   const atIdx = authority.lastIndexOf("@");
   const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
@@ -518,7 +518,7 @@ export const ALLOWED_OSINT_PORTAL_HOSTS = new Set<string>([
 
 const MAX_EXTERNAL_URL_LEN = 2048;
 const FORBIDDEN_INVISIBLE_UNICODE_RE =
-  /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/u;
+  /[\u00AD\u034F\u061C\u1806\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]|[\u{E0000}-\u{E007F}]/u;
 
 export function isSafeExternalHttpsUrl(raw?: string | null): raw is string {
   if (!raw || typeof raw !== "string") return false;
@@ -549,7 +549,10 @@ export function isSafePivotTag(tag: string): boolean {
 
 export function stripInvisibleUnicode(raw: string): string {
   return raw
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu, "")
+    .replace(
+      /[\u00AD\u034F\u061C\u1806\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu,
+      "",
+    )
     .replace(/[\u{E0000}-\u{E007F}]/gu, "");
 }
 

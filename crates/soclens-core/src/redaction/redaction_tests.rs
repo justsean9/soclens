@@ -536,6 +536,79 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         format!("https://ok.example/?u=alice:Pass;{pw}@evil.example&contact=ops@example.com"),
         format!("https://ok.example/?u=alice:Pass&{pw}@evil.example&contact=ops@example.com"),
         format!("https://ok.example/?u=alice:{pw}==@evil.example&contact=ops@example.com"),
+        // UTS #46 / IDNA-ignored invisible chars (`U+00AD`, `U+034F`, `U+061C`, `U+2061`)
+        [
+            "https://hooks.sl\u{00AD}",
+            "ack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        format!("https://ok.example/?u=alice:{pw}@\u{00AD}evil.example"),
+        format!("https://ok.example/?u=alice:{pw}@\u{061C}evil.example"),
+        // Webhooks with `:443`, trailing root dot, defanged notation, and percent-encoding
+        [
+            "https://hooks.",
+            "slack",
+            ".com:443/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            ".com./services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "hxxps://hooks[.]",
+            "slack",
+            "[.]com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://edge.example/r?next=https%3A%2F%2Fhooks.",
+            "slack",
+            ".com%2Fservices%2FT12345678%2FB12345678%2F",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://contoso.webhook.",
+            "office",
+            ".com:443/webhookb2/",
+            pw,
+        ]
+        .concat(),
+        // OAuth `#access_token=` fragments & percent-encoded nested query secrets
+        format!("https://app.example.com/callback#access_token={pw}"),
+        format!("https://edge.example/r?next=https%3A%2F%2Fapi.example%2Fv1%3Fapi_key%3D{pw}"),
+        // Passwords containing BOTH `&` and `=`
+        format!("https://ok.example/?u=alice:Pass&{pw}=@evil.example"),
+        format!("https://ok.example/?u=https:/alice:Pass&{pw}=@evil.example"),
+        format!("alice:Pass&{pw}=@example.com"),
+        // Exemption bypasses (`mailto:` / `soclens:assignee:` / `19:` with embedded `:`)
+        format!("https://ok.example/?u=mailto:a!b:{pw}@example.com"),
+        format!("mailto:a!b:{pw}@example.com"),
+        format!("soclens:assignee:a!b:{pw}@example.com"),
+        format!("19:a!b:{pw}@thread.example.com"),
+        // Bare-token URLs containing `;`, `,`, `&`, and `%26`
+        format!(
+            "https://ok.example/?next={}://tok;{pw}@evil.example/login",
+            "https"
+        ),
+        format!("https://ok.example/?next=https%3A%2F%2Ftok%26{pw}%40evil.example"),
+        format!("{}://tok;{pw}@example.com/login", "https"),
+        format!("{}://tok,{pw}@example.com/login", "https"),
+        format!("//tok&{pw}@example.com/login"),
+        // `:[REDACTED]` suffix spoofing, non-ASCII usernames, and IPv4-mapped IPv6 hosts
+        format!("https://ok.example/?u=alice:{pw}:[REDACTED]@evil.example"),
+        format!("https:/alice:{pw}:[REDACTED]@example.com/login"),
+        format!("https://ok.example/?next=https%3A%2F%2Falice%3A{pw}%3A[REDACTED]%40evil.example"),
+        format!("https://ok.example/?u=\u{00FC}:{pw}@evil.example"),
+        format!("https://ok.example/?u=alice:{pw}@[::ffff:10.0.0.1]"),
     ];
     for c in &cases {
         let out = redact_secrets(c);
@@ -544,8 +617,8 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
             "secret password leaked from `{c}` -> `{out}`"
         );
         assert!(
-            out.contains("[REDACTED]"),
-            "expected [REDACTED] marker for `{c}` -> `{out}`"
+            out.contains("[REDACTED"),
+            "expected [REDACTED...] marker for `{c}` -> `{out}`"
         );
         assert_eq!(
             redact_secrets(&out),
@@ -574,6 +647,7 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         "path:/home/bob@example.com",
         "https://example.com:8443/path?email=bob@example.com",
         "https://ok.example/?u=https://other.example&contact=ops@example.com",
+        "https://ok.example/?time=12:30&contact=ops@example.com",
         "https://a.example,bob@example.com",
         "https://a.example;bob@example.com",
     ] {

@@ -909,6 +909,43 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     let semi_cred = format!("https:/alice:Pass;{secret_pw}@example.com/login");
     let amp_cred = format!("//alice:Pass&{secret_pw}@example.com/login");
     let zwsp_cred = format!("https:\u{200B}//{secret_pw}@example.com/login");
+    let soft_hyphen_slack = [
+        "https://hooks.sl\u{00AD}",
+        "ack",
+        ".com/services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let soft_hyphen_query = format!("https://ok.example/?u=alice:{secret_pw}@\u{00AD}evil.example");
+    let slack_443 = [
+        "https://hooks.",
+        "slack",
+        ".com:443/services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let slack_dot = [
+        "https://hooks.",
+        "slack",
+        ".com./services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let oauth_frag = format!("https://app.example.com/callback#access_token={secret_pw}");
+    let pct_nested_key = format!(
+        "https://edge.example/r?next=https%3A%2F%2Fapi.example%2Fv1%3Fapi_key%3D{secret_pw}"
+    );
+    let amp_eq_query = format!("https://ok.example/?u=alice:Pass&{secret_pw}=@evil.example");
+    let mailto_colon_query = format!("https://ok.example/?u=mailto:a!b:{secret_pw}@example.com");
+    let bare_tok_semi = format!(
+        "https://ok.example/?next={}://tok;{secret_pw}@evil.example/login",
+        "https"
+    );
+    let bare_tok_pct26 =
+        format!("https://ok.example/?next=https%3A%2F%2Ftok%26{secret_pw}%40evil.example");
+    let spoof_redacted = format!("https://ok.example/?u=alice:{secret_pw}:[REDACTED]@evil.example");
+    let non_ascii_user = format!("https://ok.example/?u=\u{00FC}:{secret_pw}@evil.example");
+    let ipv4_mapped_v6 = format!("https://ok.example/?u=alice:{secret_pw}@[::ffff:10.0.0.1]");
     let pct_email_cred = format!("alice%3A{secret_pw}@example.com");
     let nbsp_cred = format!("Alert\u{00A0}{pair}@example.com");
     for raw in [
@@ -940,6 +977,19 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         &semi_cred,
         &amp_cred,
         &zwsp_cred,
+        &soft_hyphen_slack,
+        &soft_hyphen_query,
+        &slack_443,
+        &slack_dot,
+        &oauth_frag,
+        &pct_nested_key,
+        &amp_eq_query,
+        &mailto_colon_query,
+        &bare_tok_semi,
+        &bare_tok_pct26,
+        &spoof_redacted,
+        &non_ascii_user,
+        &ipv4_mapped_v6,
         &pct_email_cred,
         &nbsp_cred,
     ] {
