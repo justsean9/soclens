@@ -269,7 +269,7 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     document.documentElement.style.fontSize = "";
   });
 
-  it("renders unified AppSidebar, slim 40px Topbar with portal slot, and StatusBar without legacy nav toggle", async () => {
+  it("renders unified AppSidebar, slim 40px Topbar with portal slot, and StatusBar without nav orientation toggle", async () => {
     makeAppMocks();
     render(<App />);
 
