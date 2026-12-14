@@ -880,6 +880,7 @@ pub async fn test_connector_health_mode_inner(
 pub async fn list_discovered_tenants(
     state: State<'_, AppState>,
 ) -> Result<Vec<DiscoveredTenant>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     knowledge_repo::list_discovered_tenants(&state.pool())
         .await
         .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))

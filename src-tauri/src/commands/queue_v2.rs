@@ -75,6 +75,7 @@ pub async fn list_alert_providers_inner(
 pub async fn list_alert_providers(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderDescriptor>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_alert_providers_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)

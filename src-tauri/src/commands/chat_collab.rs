@@ -81,6 +81,7 @@ pub async fn list_known_analysts_inner(state: &AppState) -> Result<Vec<String>, 
 pub async fn list_known_analysts(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_known_analysts_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -97,6 +98,7 @@ pub async fn list_chat_groups_inner(state: &AppState) -> Result<Vec<ChatGroup>, 
 pub async fn list_chat_groups(
     state: State<'_, AppState>,
 ) -> Result<Vec<ChatGroup>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_chat_groups_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -541,6 +543,7 @@ pub async fn list_available_tools(
     state: State<'_, AppState>,
     include_policy_disabled: Option<bool>,
 ) -> Result<Vec<ToolDefinition>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_available_tools_inner(&state, include_policy_disabled.unwrap_or(false))
         .map_err(crate::ipc_error::IpcError::from)
 }
@@ -846,7 +849,10 @@ pub fn list_chat_skills_inner() -> Vec<ChatSkillDefinition> {
 }
 
 #[tauri::command]
-pub async fn list_chat_skills() -> Result<Vec<ChatSkillDefinition>, crate::ipc_error::IpcError> {
+pub async fn list_chat_skills(
+    state: State<'_, AppState>,
+) -> Result<Vec<ChatSkillDefinition>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     Ok(list_chat_skills_inner())
 }
 

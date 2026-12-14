@@ -1,6 +1,7 @@
 //! Administrator-controlled database settings commands with fail-closed RBAC,
 //! envelope encryption (`AdminSettingsKey`), and forensic audit logging.
 
+use crate::commands::auth::require_unlocked;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, policy_key_aliases, redacted_audit_log, refresh_active_db_admin_rows,
@@ -32,6 +33,7 @@ pub async fn list_admin_controlled_settings_inner(
     state: &AppState,
     profile: Option<String>,
 ) -> Result<Vec<AdminControlledSettingItem>, String> {
+    require_unlocked(state)?;
     let active = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         profile
@@ -253,6 +255,7 @@ pub async fn rehydrate_settings_inner(
     state: &AppState,
     profile: Option<String>,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let actor = resolve_verified_identity(state)?.analyst_id;
     let current_db_rows = refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;

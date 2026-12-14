@@ -49,6 +49,7 @@ pub(crate) async fn ensure_scope_access(
 }
 
 pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapState, String> {
+    crate::commands::auth::require_unlocked(state)?;
     let mut workspaces = state
         .storage()
         .list_workspaces()
@@ -309,6 +310,7 @@ pub async fn get_chat_messages(
     scope_id: String,
     sub_id: String,
 ) -> Result<Vec<ChatMessage>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_chat_messages_inner(&state, scope_type, scope_id, sub_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -334,6 +336,7 @@ pub async fn get_live_chat_states(
     scope_id: String,
     sub_id: String,
 ) -> Result<Vec<LiveChatState>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_live_chat_states_inner(&state, scope_type, scope_id, sub_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -657,6 +660,7 @@ pub async fn stop_ai_run(
 pub async fn list_active_runs(
     state: State<'_, AppState>,
 ) -> Result<Vec<ActiveRunInfo>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     let actor = resolve_verified_identity(&state)?.analyst_id;
     let is_admin = refresh_and_is_caller_admin(&state).await?;
     let runs = state.kill_switch.list_active_runs();
@@ -680,6 +684,7 @@ pub async fn list_active_runs(
 pub async fn list_queue_items(
     state: State<'_, AppState>,
 ) -> Result<Vec<AlertQueueItem>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     queue_repo::list_queue_items(&state.pool(), "ws_default")
         .await
         .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))

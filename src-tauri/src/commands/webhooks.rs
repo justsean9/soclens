@@ -165,6 +165,7 @@ pub async fn save_webhook_targets(
 pub async fn list_notification_rules(
     state: State<'_, AppState>,
 ) -> Result<Vec<NotificationRule>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_notification_rules_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
@@ -646,6 +647,7 @@ pub async fn evaluate_notification_rules(
     context: NotificationContext,
     confirmed: Option<bool>,
 ) -> Result<RuleEvaluationReport, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     evaluate_notification_rules_with_transport(
         &state,
         context,
@@ -797,6 +799,7 @@ pub async fn list_xmatters_recipients(
     state: State<'_, AppState>,
     query: Option<String>,
 ) -> Result<XMattersRecipientsResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_xmatters_recipients_with_transport(&state, query, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)

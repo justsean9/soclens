@@ -41,6 +41,7 @@ pub async fn list_static_context_inner(
     query: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<StaticContextEntry>, String> {
+    crate::commands::auth::require_unlocked(state)?;
     let parsed_kind = match kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => match raw.to_ascii_lowercase().as_str() {
             "asset_identity"
@@ -309,6 +310,7 @@ pub async fn list_entity_suggestions(
     status: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<EntityMappingSuggestion>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_entity_suggestions_inner(&state, tenant_id, status, limit)
         .await
         .map_err(crate::ipc_error::IpcError::from)

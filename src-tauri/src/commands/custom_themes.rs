@@ -602,6 +602,7 @@ pub async fn delete_org_custom_theme_inner(
 pub async fn list_custom_themes(
     state: State<'_, AppState>,
 ) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_custom_themes_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)

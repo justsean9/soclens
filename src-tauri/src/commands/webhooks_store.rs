@@ -1,6 +1,7 @@
 //! Multi-target Webhook & xMatters settings persistence, sanitized listing,
 //! RBAC guards, and admin-only policy-gated notification rule storage.
 
+use crate::commands::auth::require_unlocked;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, locked_webhook_target_ids, redacted_audit_log, require_admin,
@@ -101,6 +102,7 @@ fn resolve_secret_source(
 }
 
 pub fn list_webhook_targets_inner(state: &AppState) -> Result<Vec<WebhookTargetSummary>, String> {
+    require_unlocked(state)?;
     let _ = resolve_verified_identity(state)?;
     let settings = state.snapshot()?.settings.clone();
     if !crate::commands::connectors::connector_not_disabled(&settings, "webhooks_enabled") {
@@ -162,6 +164,7 @@ pub async fn save_webhook_targets_inner(
     target_secrets: Option<HashMap<String, WebhookTargetSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let targets = ZeroizeWebhookTargets(targets);
     let target_secrets = ZeroizeWebhookSecretMap(target_secrets);
     let target_profile = if profile.trim().is_empty() {

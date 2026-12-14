@@ -31,6 +31,7 @@ use tauri::State;
 pub async fn list_salesforce_instances(
     state: State<'_, AppState>,
 ) -> Result<Vec<SalesforceInstanceSummary>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_salesforce_instances_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
@@ -290,6 +291,7 @@ pub async fn get_salesforce_hydrated_reference_data(
     state: State<'_, AppState>,
     instance_id: Option<String>,
 ) -> Result<Option<SalesforceHydrationBundle>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_salesforce_hydrated_reference_data_inner(&state, instance_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)

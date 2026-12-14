@@ -4525,6 +4525,7 @@ dependencies = [
  "soclens-sigma",
  "soclens-storage",
  "sqlx",
+ "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-notification",

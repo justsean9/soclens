@@ -122,6 +122,7 @@ pub async fn list_containment_blocks(
     provider_filter: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<ContainmentBlockRecord>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_containment_blocks_inner(
         &state,
         workspace_id,

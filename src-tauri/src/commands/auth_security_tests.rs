@@ -2,10 +2,18 @@
 //! Onboarding, Idle Auto-Lock, and Lock-State Secret Scrubbing.
 
 use crate::auth_state::{AuthPhase, UnlockMode};
-use crate::commands::auth::{
-    export_admin_settings_key_inner, get_auth_status_inner, lock_workspace_inner, require_unlocked,
-    unlock_workspace_inner,
+use crate::commands::admin_settings::{
+    list_admin_controlled_settings_inner, rehydrate_settings_inner,
 };
+use crate::commands::auth::{
+    export_admin_settings_key_inner, get_auth_status_inner, lock_workspace_inner,
+    perform_lock_workspace_sync, require_unlocked, unlock_workspace_inner,
+};
+use crate::commands::auth_preferences::{
+    update_auth_preferences_inner, UpdateAuthPreferencesPayload,
+};
+use crate::commands::chat_core::get_bootstrap_state_inner;
+use crate::commands::grafana_store::save_grafana_instances_inner;
 use crate::commands::onboarding::{
     complete_onboarding_inner, probe_onboarding_database_inner, CompleteOnboardingPayload,
 };
@@ -364,4 +372,132 @@ fn t10_auth_modules_stay_within_500_loc_discipline() {
         prefs_loc <= 500,
         "auth_preferences.rs must be <= 500 LOC, got {prefs_loc}"
     );
+}
+
+#[tokio::test]
+async fn t11_locked_workspace_rejects_reads_rehydrate_and_connector_saves() {
+    let ws = TestWorkspace::new("t11_locked_reads_saves");
+    let state =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+
+    assert!(get_bootstrap_state_inner(&state)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    assert!(get_structured_settings_inner_check(&state).await);
+    assert!(list_admin_controlled_settings_inner(&state, None)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    assert!(rehydrate_settings_inner(&state, None)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    assert!(
+        save_grafana_instances_inner(&state, "default".into(), vec![], None, false)
+            .await
+            .unwrap_err()
+            .contains("locked")
+    );
+}
+
+async fn get_structured_settings_inner_check(state: &AppState) -> bool {
+    crate::commands::settings_store::get_structured_settings_inner(state, None)
+        .await
+        .unwrap_err()
+        .contains("locked")
+}
+
+#[tokio::test]
+async fn t12_perform_lock_workspace_sync_scrubs_settings_store_and_snapshot() {
+    let ws = TestWorkspace::new("t12_lock_scrub");
+    let state = ws.state().await;
+    {
+        let mut store = state.settings_store.lock().unwrap();
+        store.active_profile = "prod".to_string();
+        let mut prof = std::collections::HashMap::new();
+        prof.insert(
+            "db_dsn".to_string(),
+            "postgres://socuser:supersecret@db.example.com/soclens".to_string(),
+        );
+        store.profiles.insert("prod".to_string(), prof);
+    }
+    state
+        .update_snapshot(|snap| {
+            snap.settings.custom_fields.insert(
+                "splunk_base_url".into(),
+                "https://splunk.example.com".into(),
+            );
+            snap.db_admin_rows.push(
+                soclens_storage::admin_settings_repo::AdminControlledSettingRow {
+                    profile_name: "prod".into(),
+                    key: "splunk_base_url".into(),
+                    value_text: "https://splunk.example.com".into(),
+                    category: "connectors".into(),
+                    is_sensitive: false,
+                    locked_for_analysts: true,
+                    updated_by: "admin".into(),
+                    updated_at: 1_700_000_000.0,
+                },
+            );
+        })
+        .unwrap();
+
+    perform_lock_workspace_sync(&state);
+
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
+    {
+        let store = state.settings_store.lock().unwrap();
+        assert_eq!(store.active_profile, "default");
+        assert_eq!(store.profiles.len(), 1);
+        assert!(store.profiles.get("default").is_some_and(|m| m.is_empty()));
+    }
+    let snap = state.snapshot().unwrap();
+    assert!(snap.settings.custom_fields.is_empty());
+    assert!(snap.db_admin_rows.is_empty());
+}
+
+#[tokio::test]
+async fn t13_update_auth_preferences_rate_limits_wrong_current_passphrase() {
+    let ws = TestWorkspace::new("t13_auth_prefs_rl");
+    let state = ws.state().await;
+    {
+        let mut auth = state.auth.lock().unwrap();
+        auth.unlock_mode = UnlockMode::MasterPassphrase;
+        auth.settings_passphrase = Some(Zeroizing::new("correct-master-passphrase-99".into()));
+    }
+
+    for attempt in 1..=5 {
+        let err = update_auth_preferences_inner(
+            &state,
+            UpdateAuthPreferencesPayload {
+                unlock_mode: UnlockMode::MasterPassphrase,
+                current_passphrase: Some("wrong-passphrase".into()),
+                new_master_passphrase: Some("new-master-passphrase-123".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+        if attempt == 5 {
+            assert!(
+                err.contains("locked out"),
+                "expected lockout on 5th attempt, got: {err}"
+            );
+        } else {
+            assert!(err.contains("incorrect"));
+        }
+    }
+
+    let blocked = update_auth_preferences_inner(
+        &state,
+        UpdateAuthPreferencesPayload {
+            unlock_mode: UnlockMode::MasterPassphrase,
+            current_passphrase: Some("correct-master-passphrase-99".into()),
+            new_master_passphrase: Some("new-master-passphrase-123".into()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(blocked.contains("Too many failed passphrase attempts"));
 }

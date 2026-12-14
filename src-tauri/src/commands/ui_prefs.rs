@@ -309,6 +309,7 @@ pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, S
 pub async fn get_ui_prefs(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_ui_prefs_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)

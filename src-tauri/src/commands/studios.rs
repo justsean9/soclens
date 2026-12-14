@@ -46,14 +46,19 @@ use zeroize::Zeroizing;
 
 #[tauri::command]
 pub async fn convert_sigma(
+    state: State<'_, AppState>,
     yaml: String,
     profile: SigmaConversionProfile,
 ) -> Result<Vec<SigmaConversionOutput>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     convert_sigma_yaml(&yaml, &profile).map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
 
 #[tauri::command]
-pub async fn list_sigma_library() -> Result<Vec<SigmaLibraryEntry>, crate::ipc_error::IpcError> {
+pub async fn list_sigma_library(
+    state: State<'_, AppState>,
+) -> Result<Vec<SigmaLibraryEntry>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     Ok(list_starter_rules())
 }
 
@@ -956,6 +961,7 @@ pub async fn list_ai_models(
     base_url: Option<String>,
     probe: Option<bool>,
 ) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_ai_models_inner(&state, provider, base_url, probe)
         .await
         .map_err(crate::ipc_error::IpcError::from)

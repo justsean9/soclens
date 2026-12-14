@@ -68,6 +68,7 @@ pub async fn get_caller_rbac_role_inner(state: &AppState) -> Result<CallerRbacRo
 pub async fn get_caller_rbac_role(
     state: State<'_, AppState>,
 ) -> Result<CallerRbacRoleInfo, String> {
+    crate::commands::auth::require_unlocked(&state)?;
     get_caller_rbac_role_inner(&state).await
 }
 

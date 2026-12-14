@@ -1,5 +1,6 @@
 //! Helper operations and inner implementations for Swarm IPC commands.
 
+use crate::commands::auth::require_unlocked;
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, require_swarm_operator,
     CallerRole,
@@ -329,6 +330,7 @@ pub async fn create_swarm_schedule_inner(
     timezone: String,
     ttl_secs: Option<u64>,
 ) -> Result<SwarmSchedule, String> {
+    require_unlocked(state)?;
     let clean_kind = kind.trim().to_ascii_lowercase();
     let (actor, sched) = if clean_kind == "watch" {
         let (actor, _role) = require_swarm_operator(state, "create_swarm_schedule").await?;

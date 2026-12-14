@@ -148,6 +148,7 @@ pub async fn get_alert_event_url(
     state: State<'_, AppState>,
     alert_id: String,
 ) -> Result<Option<String>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_alert_event_url_inner(&state, alert_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)

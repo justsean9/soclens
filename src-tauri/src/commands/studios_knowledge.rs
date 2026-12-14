@@ -26,6 +26,7 @@ pub async fn list_knowledge(
     tenant_id: Option<String>,
     status_filter: Option<String>,
 ) -> Result<Vec<SocLearningEntry>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     knowledge_repo::query_relevant_learnings(
         &state.pool(),
         tenant_id.as_deref(),
@@ -98,6 +99,7 @@ pub async fn list_audit_logs(
 }
 
 pub async fn list_personas_inner(state: &AppState) -> Result<Vec<Persona>, String> {
+    crate::commands::auth::require_unlocked(state)?;
     channels_repo::list_personas(&state.pool())
         .await
         .map_err(|e| e.to_string())

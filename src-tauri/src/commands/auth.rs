@@ -11,45 +11,21 @@ use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring_async, read_db_backend_kind,
     resolve_vault_master_key_for_read_async, store_db_dsn_in_keyring_async, AppState,
 };
-use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::BootstrapState;
 use soclens_secrets::local_vault::load_encrypted_secrets_zeroizing_async;
 use soclens_secrets::settings_store::{
     default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
 };
-use soclens_secrets::{
-    inspect_settings_protection_mode, OsAuthAvailability, SettingsProtectionMode,
-};
+use soclens_secrets::{inspect_settings_protection_mode, SettingsProtectionMode};
 use soclens_storage::{audit_repo, DbPool, StorageEngine};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::State;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::commands::auth_preferences::*;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RoleElevationSummary {
-    pub base_role: String,
-    pub effective_role: String,
-    pub elevated_until_epoch_ms: Option<i64>,
-    pub can_write_admin_settings: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuthStatusPayload {
-    pub phase: AuthPhase,
-    pub os_auth: OsAuthAvailability,
-    pub unlock_mode: UnlockMode,
-    pub idle_auto_lock_minutes: u64,
-    pub os_identity: String,
-    pub backend_kind: String,
-    pub role_elevation: RoleElevationSummary,
-    pub admin_settings_key_present: bool,
-    pub db_connection_error: Option<String>,
-}
 
 fn read_idle_auto_lock_minutes(state: &AppState) -> u64 {
     let Ok(snap) = state.snapshot() else {
@@ -82,12 +58,22 @@ pub fn perform_lock_workspace_sync(state: &AppState) {
         *vk = None;
     }
     state.set_admin_settings_key_in_memory(None);
+    if let Ok(mut store) = state.settings_store.lock() {
+        for profile_map in store.profiles.values_mut() {
+            for val in profile_map.values_mut() {
+                val.zeroize();
+            }
+        }
+        *store = SettingsStore::default();
+    }
     let _ = state.update_snapshot(|snap| {
         snap.secrets.clear();
         snap.pam_secrets.clear();
         snap.secret_sources.clear();
         snap.effective_secrets.clear();
         snap.effective_secret_sources.clear();
+        snap.settings = Default::default();
+        snap.db_admin_rows.clear();
     });
     if let Ok(mut rbac) = state.rbac.lock() {
         rbac.elevated_role = None;

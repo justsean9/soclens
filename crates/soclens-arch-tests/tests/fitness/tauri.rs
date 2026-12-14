@@ -353,61 +353,14 @@ enum CommandPolicy {
 }
 
 const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
-    // PublicReadOnly (no mutation / pre-unlock / local read-only state & catalogs)
+    // PublicReadOnly (strictly pre-unlock / onboarding / lock lifecycle)
     ("complete_onboarding", CommandPolicy::PublicReadOnly),
-    ("convert_sigma", CommandPolicy::PublicReadOnly),
-    (
-        "evaluate_notification_routing",
-        CommandPolicy::PublicReadOnly,
-    ),
-    ("evaluate_notification_rules", CommandPolicy::PublicReadOnly),
-    ("get_alert_event_url", CommandPolicy::PublicReadOnly),
     ("get_auth_status", CommandPolicy::PublicReadOnly),
-    ("get_bootstrap_state", CommandPolicy::PublicReadOnly),
-    ("get_caller_rbac_role", CommandPolicy::PublicReadOnly),
-    ("get_chat_messages", CommandPolicy::PublicReadOnly),
-    ("get_entity_neighborhood", CommandPolicy::PublicReadOnly),
-    ("get_live_chat_states", CommandPolicy::PublicReadOnly),
     ("get_role_elevation_status", CommandPolicy::PublicReadOnly),
-    (
-        "get_salesforce_hydrated_reference_data",
-        CommandPolicy::PublicReadOnly,
-    ),
-    ("get_structured_settings", CommandPolicy::PublicReadOnly),
-    ("get_ui_prefs", CommandPolicy::PublicReadOnly),
-    ("list_active_runs", CommandPolicy::PublicReadOnly),
-    (
-        "list_admin_controlled_settings",
-        CommandPolicy::PublicReadOnly,
-    ),
-    ("list_ai_models", CommandPolicy::PublicReadOnly),
-    ("list_alert_providers", CommandPolicy::PublicReadOnly),
-    ("list_audit_logs", CommandPolicy::PublicReadOnly),
-    ("list_available_tools", CommandPolicy::PublicReadOnly),
-    ("list_chat_groups", CommandPolicy::PublicReadOnly),
-    ("list_chat_skills", CommandPolicy::PublicReadOnly),
-    ("list_containment_blocks", CommandPolicy::PublicReadOnly),
-    ("list_custom_themes", CommandPolicy::PublicReadOnly),
-    ("list_discovered_tenants", CommandPolicy::PublicReadOnly),
-    ("list_entity_suggestions", CommandPolicy::PublicReadOnly),
-    ("list_grafana_instances", CommandPolicy::PublicReadOnly),
-    ("list_knowledge", CommandPolicy::PublicReadOnly),
-    ("list_knowledge_edges", CommandPolicy::PublicReadOnly),
-    ("list_knowledge_entities", CommandPolicy::PublicReadOnly),
-    ("list_known_analysts", CommandPolicy::PublicReadOnly),
-    ("list_notification_rules", CommandPolicy::PublicReadOnly),
-    ("list_notification_targets", CommandPolicy::PublicReadOnly),
-    ("list_personas", CommandPolicy::PublicReadOnly),
-    ("list_queue_items", CommandPolicy::PublicReadOnly),
-    ("list_salesforce_instances", CommandPolicy::PublicReadOnly),
-    ("list_sigma_library", CommandPolicy::PublicReadOnly),
-    ("list_static_context", CommandPolicy::PublicReadOnly),
-    ("list_webhook_targets", CommandPolicy::PublicReadOnly),
-    ("list_xmatters_recipients", CommandPolicy::PublicReadOnly),
+    ("lock_workspace", CommandPolicy::PublicReadOnly),
     ("probe_onboarding_database", CommandPolicy::PublicReadOnly),
-    ("sigma_validation_targets", CommandPolicy::PublicReadOnly),
     ("unlock_workspace", CommandPolicy::PublicReadOnly),
-    // AnalystVerified (authenticated analyst actions / external queries / triage)
+    // AnalystVerified (authenticated analyst actions / workspace reads / external queries / triage)
     ("add_alert_note", CommandPolicy::AnalystVerified),
     ("add_knowledge_entry", CommandPolicy::AnalystVerified),
     (
@@ -423,6 +376,7 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("closeout_alert", CommandPolicy::AnalystVerified),
     ("commit_learning_proposals", CommandPolicy::AnalystVerified),
     ("configure_database_backend", CommandPolicy::AnalystVerified),
+    ("convert_sigma", CommandPolicy::AnalystVerified),
     ("create_alert_thread", CommandPolicy::AnalystVerified),
     ("create_channel", CommandPolicy::AnalystVerified),
     ("create_chat_group", CommandPolicy::AnalystVerified),
@@ -451,6 +405,14 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
         "escalate_to_servicenow_and_close_source",
         CommandPolicy::AnalystVerified,
     ),
+    (
+        "evaluate_notification_routing",
+        CommandPolicy::AnalystVerified,
+    ),
+    (
+        "evaluate_notification_rules",
+        CommandPolicy::AnalystVerified,
+    ),
     ("execute_provider_action", CommandPolicy::AnalystVerified),
     ("expire_containment_blocks", CommandPolicy::AnalystVerified),
     (
@@ -460,15 +422,27 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("export_sigma_bulk", CommandPolicy::AnalystVerified),
     ("fetch_alert_notes", CommandPolicy::AnalystVerified),
     ("find_similar_alerts", CommandPolicy::AnalystVerified),
+    ("get_alert_event_url", CommandPolicy::AnalystVerified),
     ("get_alert_threads", CommandPolicy::AnalystVerified),
+    ("get_bootstrap_state", CommandPolicy::AnalystVerified),
+    ("get_caller_rbac_role", CommandPolicy::AnalystVerified),
+    ("get_chat_messages", CommandPolicy::AnalystVerified),
     ("get_chat_tool_config", CommandPolicy::AnalystVerified),
+    ("get_entity_neighborhood", CommandPolicy::AnalystVerified),
     ("get_grafana_dashboard", CommandPolicy::AnalystVerified),
+    ("get_live_chat_states", CommandPolicy::AnalystVerified),
     ("get_salesforce_case", CommandPolicy::AnalystVerified),
+    (
+        "get_salesforce_hydrated_reference_data",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("get_structured_settings", CommandPolicy::AnalystVerified),
     ("get_swarm_mission_detail", CommandPolicy::AnalystVerified),
     (
         "get_servicenow_catalog_item",
         CommandPolicy::AnalystVerified,
     ),
+    ("get_ui_prefs", CommandPolicy::AnalystVerified),
     ("get_xmatters_on_call", CommandPolicy::AnalystVerified),
     ("hydrate_pam_secrets", CommandPolicy::AnalystVerified),
     (
@@ -477,12 +451,39 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ),
     ("hydrate_servicenow_options", CommandPolicy::AnalystVerified),
     ("import_alert_payload", CommandPolicy::AnalystVerified),
+    ("list_active_runs", CommandPolicy::AnalystVerified),
+    (
+        "list_admin_controlled_settings",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("list_ai_models", CommandPolicy::AnalystVerified),
+    ("list_alert_providers", CommandPolicy::AnalystVerified),
+    ("list_audit_logs", CommandPolicy::AnalystVerified),
+    ("list_available_tools", CommandPolicy::AnalystVerified),
+    ("list_chat_groups", CommandPolicy::AnalystVerified),
+    ("list_chat_skills", CommandPolicy::AnalystVerified),
+    ("list_containment_blocks", CommandPolicy::AnalystVerified),
+    ("list_custom_themes", CommandPolicy::AnalystVerified),
+    ("list_discovered_tenants", CommandPolicy::AnalystVerified),
+    ("list_entity_suggestions", CommandPolicy::AnalystVerified),
+    ("list_grafana_instances", CommandPolicy::AnalystVerified),
+    ("list_knowledge", CommandPolicy::AnalystVerified),
+    ("list_knowledge_edges", CommandPolicy::AnalystVerified),
+    ("list_knowledge_entities", CommandPolicy::AnalystVerified),
+    ("list_known_analysts", CommandPolicy::AnalystVerified),
+    ("list_notification_rules", CommandPolicy::AnalystVerified),
+    ("list_notification_targets", CommandPolicy::AnalystVerified),
+    ("list_personas", CommandPolicy::AnalystVerified),
     (
         "list_provider_field_mappings",
         CommandPolicy::AnalystVerified,
     ),
+    ("list_queue_items", CommandPolicy::AnalystVerified),
+    ("list_salesforce_instances", CommandPolicy::AnalystVerified),
+    ("list_sigma_library", CommandPolicy::AnalystVerified),
     ("list_slack_channels", CommandPolicy::AnalystVerified),
     ("list_splunk_es_users", CommandPolicy::AnalystVerified),
+    ("list_static_context", CommandPolicy::AnalystVerified),
     (
         "list_swarm_accessible_models",
         CommandPolicy::AnalystVerified,
@@ -490,7 +491,8 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("list_swarm_escalations", CommandPolicy::AnalystVerified),
     ("list_swarm_missions", CommandPolicy::AnalystVerified),
     ("list_swarm_schedules", CommandPolicy::AnalystVerified),
-    ("lock_workspace", CommandPolicy::AnalystVerified),
+    ("list_webhook_targets", CommandPolicy::AnalystVerified),
+    ("list_xmatters_recipients", CommandPolicy::AnalystVerified),
     ("lookup_ioc_intel", CommandPolicy::AnalystVerified),
     ("mark_channel_read", CommandPolicy::AnalystVerified),
     ("open_alert_event_url", CommandPolicy::AnalystVerified),
@@ -529,6 +531,7 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("set_admin_settings_key", CommandPolicy::AnalystVerified),
     ("set_channel_pinned", CommandPolicy::AnalystVerified),
     ("set_chat_tool_config", CommandPolicy::AnalystVerified),
+    ("sigma_validation_targets", CommandPolicy::AnalystVerified),
     ("slack_escalate_or_war_room", CommandPolicy::AnalystVerified),
     ("start_copilot_oauth", CommandPolicy::AnalystVerified),
     ("stop_ai_run", CommandPolicy::AnalystVerified),
@@ -636,6 +639,36 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
     );
 }
 
+/// Extract only top-level statements inside a function's outer `{ ... }` block
+/// (brace depth == 1, skipping nested `{ ... }` blocks such as `if`, `match`,
+/// loops, and closures, as well as string literals).
+fn top_level_statements(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    for ch in body.chars() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 1 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[test]
 fn all_non_public_commands_require_unlocked_workspace() {
     let root = repo_root();
@@ -646,35 +679,51 @@ fn all_non_public_commands_require_unlocked_workspace() {
         }
         let prod = strip_production_code(&std::fs::read_to_string(&path).unwrap());
         for (name, body) in extract_functions(&prod) {
+            let top = top_level_statements(&body);
             fn_map
                 .entry(name)
                 .and_modify(|existing| {
                     existing.push('\n');
-                    existing.push_str(&body);
+                    existing.push_str(&top);
                 })
-                .or_insert(body);
+                .or_insert(top);
         }
+    }
+
+    // Verify that the central RBAC guards themselves enforce `require_unlocked` unconditionally at top level.
+    for guard in [
+        "authorize_analyst_or_admin",
+        "require_admin",
+        "require_swarm_operator",
+    ] {
+        let top = fn_map
+            .get(guard)
+            .unwrap_or_else(|| panic!("Missing RBAC guard `{guard}`"));
+        assert!(
+            top.contains("require_unlocked"),
+            "RBAC guard `{guard}` must call `require_unlocked` unconditionally at top level"
+        );
     }
 
     let call_re = Regex::new(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(").unwrap();
     let mut missing_unlock: Vec<String> = Vec::new();
 
     for &(cmd, policy) in COMMAND_POLICY_ENTRIES {
-        if policy == CommandPolicy::PublicReadOnly || cmd == "lock_workspace" {
+        if policy == CommandPolicy::PublicReadOnly {
             continue;
         }
-        let mut combined = String::new();
+        let mut combined_top = String::new();
         let mut visited: HashSet<String> = HashSet::new();
         let mut stack = vec![(cmd.to_string(), 0usize)];
         while let Some((name, depth)) = stack.pop() {
             if !visited.insert(name.clone()) {
                 continue;
             }
-            if let Some(body) = fn_map.get(&name) {
-                combined.push_str(body);
-                combined.push('\n');
+            if let Some(top_body) = fn_map.get(&name) {
+                combined_top.push_str(top_body);
+                combined_top.push('\n');
                 if depth < 4 {
-                    for cap in call_re.captures_iter(body) {
+                    for cap in call_re.captures_iter(top_body) {
                         let callee = &cap[1];
                         if fn_map.contains_key(callee) {
                             stack.push((callee.to_string(), depth + 1));
@@ -683,14 +732,18 @@ fn all_non_public_commands_require_unlocked_workspace() {
                 }
             }
         }
-        if !combined.contains("require_unlocked") {
+        let has_unconditional_unlock = combined_top.contains("require_unlocked")
+            || combined_top.contains("authorize_analyst_or_admin")
+            || combined_top.contains("require_admin")
+            || combined_top.contains("require_swarm_operator");
+        if !has_unconditional_unlock {
             missing_unlock.push(cmd.to_string());
         }
     }
     missing_unlock.sort();
     assert!(
         missing_unlock.is_empty(),
-        "Non-public IPC commands missing `require_unlocked` in call tree: {missing_unlock:?}"
+        "Non-public IPC commands missing unconditional top-level `require_unlocked` (or RBAC guard): {missing_unlock:?}"
     );
 }
 

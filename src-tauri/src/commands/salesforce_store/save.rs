@@ -1,4 +1,5 @@
 use super::{set_or_clear, ZeroizeSalesforceSecretMap, ZeroizeVaultSecretsMap};
+use crate::commands::auth::require_unlocked;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, is_secret_store_key, redacted_audit_log, require_admin,
@@ -62,6 +63,7 @@ pub async fn save_salesforce_instances_inner(
     instance_secrets: Option<HashMap<String, SalesforceInstanceSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let sec_guard = ZeroizeSalesforceSecretMap(instance_secrets);
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()

@@ -37,6 +37,7 @@ pub async fn list_knowledge_entities(
     query: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<SocEntity>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_knowledge_entities_inner(&state, tenant_id, kind, query, limit)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -47,6 +48,7 @@ pub async fn list_knowledge_edges_inner(
     tenant_id: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<SocEntityEdge>, String> {
+    crate::commands::auth::require_unlocked(state)?;
     entity_repo::list_edges_for_tenant(
         &state.pool(),
         tenant_id.as_deref(),
@@ -72,6 +74,7 @@ pub async fn get_entity_neighborhood_inner(
     entity_id: String,
     tenant_id: Option<String>,
 ) -> Result<Option<EntityNeighborhood>, String> {
+    crate::commands::auth::require_unlocked(state)?;
     let clean_id = entity_id.trim();
     if clean_id.is_empty() {
         return Err("Validation error: entity_id cannot be empty.".into());

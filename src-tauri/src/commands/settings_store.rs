@@ -4,6 +4,7 @@
 
 pub use crate::commands::ui_prefs::*;
 
+use crate::commands::auth::require_unlocked;
 use crate::commands::fs_guard::validate_settings_import_file;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
@@ -69,6 +70,7 @@ pub async fn get_structured_settings_inner(
     state: &AppState,
     profile: Option<String>,
 ) -> Result<StructuredSettingsPayload, String> {
+    require_unlocked(state)?;
     let store = state
         .settings_store
         .lock()
@@ -188,6 +190,7 @@ pub async fn save_structured_settings_inner(
     clear_keys: Vec<String>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
     } else {
@@ -603,6 +606,7 @@ pub async fn switch_or_create_profile_inner(
     profile: String,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let clean = profile.trim();
     if clean.is_empty() {
         return Err("Profile name cannot be empty.".into());
@@ -738,6 +742,7 @@ pub async fn import_settings_from_path_inner(
     path: String,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let actor = resolve_verified_identity(state)?.analyst_id;
     let canonical_path = validate_settings_import_file(state, &path)?;
     let keyfile = default_local_keyfile_path();

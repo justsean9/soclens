@@ -1,13 +1,13 @@
 //! Unlock-mode preferences, `SettingsStore` persistence helper, and `AdminSettingsKey`
 //! import/export IPC commands.
 
-use crate::auth_state::{load_onboarding_state, save_onboarding_state, UnlockMode};
-use crate::commands::auth::{get_auth_status_inner, require_unlocked, AuthStatusPayload};
+use crate::auth_state::{load_onboarding_state, save_onboarding_state, AuthPhase, UnlockMode};
+use crate::commands::auth::{get_auth_status_inner, require_unlocked};
 use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log, require_admin};
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::AppState;
 use crate::state_persistence::{ADMIN_KEYRING_ACCOUNT, VAULT_KEYRING_SERVICE};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use soclens_secrets::local_vault::{
     load_from_os_keyring_zeroizing_async, save_encrypted_secrets_zeroizing_async,
     store_in_os_keyring_async,
@@ -17,11 +17,34 @@ use soclens_secrets::settings_store::{
     default_local_keyfile_path, save_settings_store_async, save_settings_to_path_async,
     KeystoreFallbackPolicy, SettingsStore,
 };
+use soclens_secrets::OsAuthAvailability;
 use soclens_storage::{admin_crypto, audit_repo, AdminSettingsKey, DbPool};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use subtle::ConstantTimeEq;
 use tauri::State;
 use zeroize::{Zeroize, Zeroizing};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleElevationSummary {
+    pub base_role: String,
+    pub effective_role: String,
+    pub elevated_until_epoch_ms: Option<i64>,
+    pub can_write_admin_settings: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthStatusPayload {
+    pub phase: AuthPhase,
+    pub os_auth: OsAuthAvailability,
+    pub unlock_mode: UnlockMode,
+    pub idle_auto_lock_minutes: u64,
+    pub os_identity: String,
+    pub backend_kind: String,
+    pub role_elevation: RoleElevationSummary,
+    pub admin_settings_key_present: bool,
+    pub db_connection_error: Option<String>,
+}
 
 /// Persist `SettingsStore` using passphrase encryption when `UnlockMode::MasterPassphrase`
 /// is active, or OS keystore encryption otherwise.
@@ -147,6 +170,14 @@ pub async fn update_auth_preferences_inner(
         .map_err(|e| format!("OS authentication task failed: {e}"))?
         .map_err(|e| format!("Permission denied: {e}"))?;
     } else if current_mode == UnlockMode::MasterPassphrase {
+        {
+            let mut auth = state.auth.lock().map_err(|e| e.to_string())?;
+            if let Err(secs) = auth.role_rate_limiter.check("update_auth_preferences") {
+                return Err(format!(
+                    "Too many failed passphrase attempts. Try again in {secs}s."
+                ));
+            }
+        }
         let cur = payload
             .current_passphrase
             .as_deref()
@@ -157,8 +188,29 @@ pub async fn update_auth_preferences_inner(
             .lock()
             .ok()
             .and_then(|a| a.settings_passphrase.clone());
-        if cached.as_deref().map(String::as_str) != Some(cur) {
-            return Err("Permission denied: current master passphrase is incorrect.".to_string());
+        let matches = cached
+            .as_deref()
+            .map(|c| bool::from(c.as_bytes().ct_eq(cur.as_bytes())))
+            .unwrap_or(false);
+        if !matches {
+            let mut lockout_msg = None;
+            if let Ok(mut auth) = state.auth.lock() {
+                if let Some(secs) = auth
+                    .role_rate_limiter
+                    .record_failure("update_auth_preferences")
+                {
+                    lockout_msg = Some(secs);
+                }
+            }
+            return Err(match lockout_msg {
+                Some(secs) => format!(
+                    "Permission denied: current master passphrase is incorrect. Too many attempts; locked out for {secs}s."
+                ),
+                None => "Permission denied: current master passphrase is incorrect.".to_string(),
+            });
+        }
+        if let Ok(mut auth) = state.auth.lock() {
+            auth.role_rate_limiter.reset("update_auth_preferences");
         }
     }
 

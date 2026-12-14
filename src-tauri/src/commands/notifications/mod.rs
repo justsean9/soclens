@@ -304,6 +304,7 @@ pub use routing::{evaluate_notification_routing_inner, send_test_notification_wi
 pub async fn list_notification_targets(
     state: State<'_, AppState>,
 ) -> Result<NotificationTargetListResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_notification_targets_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -352,6 +353,7 @@ pub async fn evaluate_notification_routing(
     state: State<'_, AppState>,
     context: RoutingAlertContext,
 ) -> Result<NotificationRoutingEvalResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     evaluate_notification_routing_inner(&state, context)
         .await
         .map_err(crate::ipc_error::IpcError::from)
