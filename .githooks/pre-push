@@ -25,11 +25,7 @@ while read -r _ local_sha remote_ref remote_sha; do
 done
 
 # 2. Native Rust repository anti-leak scan on ALL branches
-if [ -x "$REPO_ROOT/target/release/soclens" ]; then
-  "$REPO_ROOT/target/release/soclens" leak-check --repo "$REPO_ROOT"
-else
-  cargo run --quiet -p soclens-cli -- leak-check --repo "$REPO_ROOT"
-fi
+cargo run --quiet -p soclens-core --example leak_check -- --repo "$REPO_ROOT"
 
 # 3. Mechanical architecture & security fitness tests on ALL branches
 cargo test -p soclens-arch-tests

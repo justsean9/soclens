@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { soclensApi } from "../ipc/client";
-import { themesApi } from "../ipc/themesApi";
 import { hydrateWorkspaceUiStateFromBackend } from "../lib/workspaceUiState";
 import {
   applyUiZoomAndTextScale,
@@ -11,13 +10,8 @@ import {
 } from "../lib/uiZoom";
 import {
   applyTheme,
-  applyThemeDefinition,
-  ensureThemeLoaded,
   getAllThemeDefinitions,
-  loadAllBuiltinThemes,
-  setCustomThemesInRegistry,
   SOCLENS_THEMES,
-  type ThemeDefinition,
 } from "../themes";
 import type { QueueUiPrefs } from "../types";
 
@@ -50,9 +44,7 @@ export function useDisplayPrefs() {
   const [textScale, setTextScale] = useState<number>(DEFAULT_TEXT_SCALE);
   const [initialQueuePrefs, setInitialQueuePrefs] = useState<Partial<QueueUiPrefs> | null>(null);
 
-  const [personalThemes, setPersonalThemes] = useState<ThemeDefinition[]>([]);
-  const [orgThemes, setOrgThemes] = useState<ThemeDefinition[]>([]);
-  const [allThemes, setAllThemes] = useState<ThemeDefinition[]>(() => getAllThemeDefinitions());
+  const allThemes = getAllThemeDefinitions();
   const [followOsAppearance, setFollowOsAppearance] = useState<boolean>(false);
   const [preferredDarkTheme, setPreferredDarkTheme] = useState<string>(DEFAULT_THEME_ID);
   const [preferredLightTheme, setPreferredLightTheme] = useState<string>(DEFAULT_LIGHT_THEME_ID);
@@ -75,16 +67,6 @@ export function useDisplayPrefs() {
     lightPrefRef.current = preferredLightTheme;
   });
 
-  const syncRegistry = useCallback(
-    (personal: ThemeDefinition[], org: ThemeDefinition[]) => {
-      setCustomThemesInRegistry(personal, org);
-      setPersonalThemes(personal);
-      setOrgThemes(org);
-      setAllThemes(getAllThemeDefinitions());
-    },
-    [],
-  );
-
   useEffect(() => {
     const queryTheme = readValidThemeQueryOverride();
     if (queryTheme) {
@@ -92,18 +74,9 @@ export function useDisplayPrefs() {
       applyTheme(queryTheme);
     }
 
-    void Promise.allSettled([
-      themesApi.listCustomThemes(),
-      soclensApi.getUiPrefs(),
-      loadAllBuiltinThemes(),
-    ])
-      .then(([themesRes, prefsRes]) => {
-        if (themesRes.status === "fulfilled") {
-          syncRegistry(themesRes.value.personal ?? [], themesRes.value.org_themes ?? []);
-        } else {
-          setAllThemes(getAllThemeDefinitions());
-        }
-        const prefs = prefsRes.status === "fulfilled" ? prefsRes.value : null;
+    void soclensApi
+      .getUiPrefs()
+      .then((prefs) => {
         const followOs = Boolean(prefs?.follow_os_appearance);
         const darkId = prefs?.preferred_dark_theme || DEFAULT_THEME_ID;
         const lightId = prefs?.preferred_light_theme || DEFAULT_LIGHT_THEME_ID;
@@ -121,14 +94,14 @@ export function useDisplayPrefs() {
         setTextScale(scale);
         if (prefs?.queue_prefs) setInitialQueuePrefs(prefs.queue_prefs);
         if (prefs?.workspace_ui_state) hydrateWorkspaceUiStateFromBackend(prefs.workspace_ui_state);
-        void ensureThemeLoaded(effectiveTheme).then(() => applyTheme(effectiveTheme));
+        applyTheme(effectiveTheme);
         applyUiZoomAndTextScale(zoom, scale);
       })
       .catch(() => {
         applyTheme(queryTheme ?? DEFAULT_THEME_ID);
         applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
       });
-  }, [syncRegistry]);
+  }, []);
 
   useEffect(() => {
     if (!followOsAppearance || readValidThemeQueryOverride()) return;
@@ -193,66 +166,6 @@ export function useDisplayPrefs() {
     [persistPrefs],
   );
 
-  const handleSaveCustomTheme = useCallback(
-    async (theme: ThemeDefinition, applyImmediately = true) => {
-      const res = await themesApi.saveCustomTheme(theme);
-      syncRegistry(res.personal ?? [], res.org_themes ?? []);
-      if (applyImmediately) {
-        setActiveThemeId(theme.id);
-        applyTheme(theme.id);
-        await persistPrefs(theme.id);
-      }
-    },
-    [syncRegistry, persistPrefs],
-  );
-
-  const handleDeleteCustomTheme = useCallback(
-    async (themeId: string) => {
-      const res = await themesApi.deleteCustomTheme(themeId);
-      syncRegistry(res.personal ?? [], res.org_themes ?? []);
-      if (activeThemeRef.current === themeId) {
-        setActiveThemeId(DEFAULT_THEME_ID);
-        applyTheme(DEFAULT_THEME_ID);
-        await persistPrefs(DEFAULT_THEME_ID);
-      }
-    },
-    [syncRegistry, persistPrefs],
-  );
-
-  const handleSaveOrgTheme = useCallback(
-    async (theme: ThemeDefinition, applyImmediately = false) => {
-      const res = await themesApi.saveOrgCustomTheme(theme);
-      syncRegistry(res.personal ?? [], res.org_themes ?? []);
-      if (applyImmediately) {
-        setActiveThemeId(theme.id);
-        applyTheme(theme.id);
-        await persistPrefs(theme.id);
-      }
-    },
-    [syncRegistry, persistPrefs],
-  );
-
-  const handleDeleteOrgTheme = useCallback(
-    async (themeId: string) => {
-      const res = await themesApi.deleteOrgCustomTheme(themeId);
-      syncRegistry(res.personal ?? [], res.org_themes ?? []);
-      if (activeThemeRef.current === themeId) {
-        setActiveThemeId(DEFAULT_THEME_ID);
-        applyTheme(DEFAULT_THEME_ID);
-        await persistPrefs(DEFAULT_THEME_ID);
-      }
-    },
-    [syncRegistry, persistPrefs],
-  );
-
-  const previewThemeDefinition = useCallback((def: ThemeDefinition) => {
-    applyThemeDefinition(def);
-  }, []);
-
-  const revertThemePreview = useCallback(() => {
-    applyTheme(activeThemeRef.current);
-  }, []);
-
   const handleToggleNavOrientation = useCallback(async () => {
     const next = navLayoutRef.current === "horizontal" ? "vertical" : "horizontal";
     setNavLayout(next);
@@ -298,8 +211,6 @@ export function useDisplayPrefs() {
     setVerticalNavOpen,
     activeThemeId,
     allThemes,
-    personalThemes,
-    orgThemes,
     followOsAppearance,
     preferredDarkTheme,
     preferredLightTheme,
@@ -309,12 +220,6 @@ export function useDisplayPrefs() {
     initialQueuePrefs,
     handleSelectTheme,
     handleUpdateOsSync,
-    handleSaveCustomTheme,
-    handleDeleteCustomTheme,
-    handleSaveOrgTheme,
-    handleDeleteOrgTheme,
-    previewThemeDefinition,
-    revertThemePreview,
     handleToggleNavOrientation,
     handleChangeUiZoom,
     handleChangeTextScale,
@@ -325,12 +230,6 @@ export function useDisplayPrefs() {
       preferredDarkTheme,
       preferredLightTheme,
       onUpdateOsSync: handleUpdateOsSync,
-      onSavePersonal: handleSaveCustomTheme,
-      onDeletePersonal: handleDeleteCustomTheme,
-      onSaveOrg: handleSaveOrgTheme,
-      onDeleteOrg: handleDeleteOrgTheme,
-      onPreview: previewThemeDefinition,
-      onRevertPreview: revertThemePreview,
     },
   };
 }

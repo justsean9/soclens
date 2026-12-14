@@ -1,5 +1,4 @@
 mod discovery;
-mod local_dev;
 mod openai;
 mod openai_sse;
 pub mod routing;
@@ -9,10 +8,6 @@ pub use discovery::{
     can_attach_provider_key, curated_models_for_provider, discover_ai_models,
     is_embedding_model_id, is_non_chat_modality_model_id, partition_chat_and_embedding_models,
     resolve_provider_base_url, AiModelsCatalog,
-};
-pub use local_dev::{
-    LocalByoLlmDevConfig, HERMES_PROXY_ADVERTISED_MODELS, HERMES_PROXY_DEFAULT_BASE_URL,
-    HERMES_PROXY_DEFAULT_DEV_MODEL, HERMES_PROXY_DEFAULT_REASONING_EFFORT,
 };
 pub use openai::{
     build_openai_assistant_tool_call_message, build_openai_chat_request_body,

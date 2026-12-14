@@ -4,9 +4,8 @@ use crate::commands::swarm::{
     create_swarm_schedule_inner, delete_swarm_schedule_inner, get_caller_rbac_role_inner,
     get_swarm_mission_detail_inner, list_swarm_accessible_models_inner,
     list_swarm_escalations_inner, list_swarm_missions_inner, list_swarm_schedules_inner,
-    plan_swarm_mission_inner, request_tier2_swarm_escalation_inner,
-    run_local_model_benchmark_inner, start_swarm_mission_inner, steer_swarm_worker_inner,
-    stop_swarm_mission_inner,
+    plan_swarm_mission_inner, request_tier2_swarm_escalation_inner, start_swarm_mission_inner,
+    steer_swarm_worker_inner, stop_swarm_mission_inner,
 };
 use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
 use soclens_core::{SwarmMission, SwarmPlanMessage, SwarmRole, SwarmWorkerAssignment};
@@ -91,8 +90,6 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
     .await
     .is_err());
 
-    assert!(run_local_model_benchmark_inner(&state, None).await.is_err());
-
     let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
@@ -105,7 +102,6 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
     assert!(denied_actions.contains(&"start_swarm_mission"));
     assert!(denied_actions.contains(&"steer_swarm_worker"));
     assert!(denied_actions.contains(&"create_swarm_schedule"));
-    assert!(denied_actions.contains(&"run_local_model_benchmark"));
 
     // Tier-1 CAN request escalation and read missions/escalations.
     let esc = request_tier2_swarm_escalation_inner(
@@ -262,12 +258,10 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
     .await
     .is_err());
 
-    // Tier-2 CAN delete own watch schedule and run local benchmark.
+    // Tier-2 CAN delete own watch schedule.
     delete_swarm_schedule_inner(&state, "ws_default".into(), "global".into(), watch.id)
         .await
         .unwrap();
-    let report = run_local_model_benchmark_inner(&state, None).await.unwrap();
-    assert_eq!(report.metrics.total_scenarios, 0);
 }
 
 #[tokio::test]

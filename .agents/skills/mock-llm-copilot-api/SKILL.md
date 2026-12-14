@@ -34,5 +34,5 @@ Model `MockLlmTransport` around a `VecDeque<MockTurnScript>` and a captured-requ
 ```bash
 cargo test -p soclens-ai
 cargo test -p soclens-arch-tests
-cargo run -p soclens-cli -- leak-check
+cargo run --locked -p soclens-core --example leak_check
 ```

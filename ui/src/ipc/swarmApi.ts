@@ -1,7 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AccessibleSwarmModelsReport,
-  BenchmarkReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
   SwarmDraftPlan,
@@ -194,7 +193,5 @@ export function createSwarmApi(
       }),
     deleteSwarmSchedule: (workspaceId: string, tenantId: string, scheduleId: string) =>
       ipcInvoke<void>("delete_swarm_schedule", { workspaceId, tenantId, scheduleId }),
-    runLocalModelBenchmark: (modelId?: string) =>
-      ipcInvoke<BenchmarkReport>("run_local_model_benchmark", modelId ? { modelId } : {}),
   };
 }

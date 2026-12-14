@@ -53,6 +53,6 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p soclens-arch-tests
-cargo run -p soclens-cli -- leak-check
+cargo run --locked -p soclens-core --example leak_check
 npm --prefix ui run typecheck && npm --prefix ui test
 ```

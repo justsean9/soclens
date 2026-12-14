@@ -169,14 +169,6 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
         invoke_ipc(&webview, "sync_connectors_now", json!({})).expect("sync_connectors_now");
     assert_eq!(sync_count, 0);
 
-    let themes = invoke_ipc(
-        &webview,
-        "delete_custom_theme",
-        json!({ "themeId": "nonexistent_theme_id" }),
-    )
-    .expect("delete_custom_theme");
-    assert!(themes.get("personal").is_some() && themes.get("org_themes").is_some());
-
     let static_ctx = invoke_ipc(
         &webview,
         "list_static_context",

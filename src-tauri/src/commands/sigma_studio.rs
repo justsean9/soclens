@@ -1,5 +1,5 @@
 //! RBAC-authorized Sigma Studio IPC commands: multi-dialect transpilation
-//! (`sigma-studio`) and bounded read-only live validation against Splunk and Loki.
+//! (`soclens-sigma`) and bounded read-only live validation against Splunk and Loki.
 
 use crate::commands::connectors::resolve_connector_http_options;
 use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
@@ -9,9 +9,6 @@ use crate::commands::sigma_studio_config::{
 };
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use sigma_studio::{
-    available_pipelines, parse_sigma_rule, transpile_rule, Dialect, LogqlParser, TranspileOptions,
-};
 use soclens_connectors::http_client::contains_forbidden_invisible_char;
 use soclens_connectors::sigma_validation::{
     check_loki_health_with_transport, check_splunk_health_with_transport,
@@ -20,6 +17,9 @@ use soclens_connectors::sigma_validation::{
 };
 use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
+use soclens_sigma::{
+    available_pipelines, parse_sigma_rule, transpile_rule, Dialect, LogqlParser, TranspileOptions,
+};
 use soclens_storage::audit_repo;
 use tauri::State;
 

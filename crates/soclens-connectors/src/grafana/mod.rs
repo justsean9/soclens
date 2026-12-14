@@ -9,6 +9,7 @@ pub mod client;
 mod client_queries;
 pub mod dashboard;
 pub mod instances;
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod mock_fixture;
 pub mod models;
 mod normalize;
@@ -26,6 +27,7 @@ pub use instances::{
     grafana_instance_token_secret_key, resolve_grafana_instances, validate_grafana_instances_json,
     GrafanaInstanceMeta, MAX_GRAFANA_INSTANCES,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use mock_fixture::{MockGrafanaFixture, MockGrafanaState};
 pub use models::{
     GrafanaActiveAlert, GrafanaAlertRule, GrafanaAnnotation, GrafanaAuthMode, GrafanaConfig,

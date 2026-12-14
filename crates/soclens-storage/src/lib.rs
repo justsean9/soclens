@@ -7,7 +7,6 @@ pub mod admin_settings_repo;
 pub mod audit_repo;
 pub mod channels_repo;
 pub mod containment_blocks_repo;
-pub mod e2e_seed;
 pub mod embeddings_repo;
 pub mod entity_repo;
 pub mod field_mappings_repo;

@@ -983,12 +983,6 @@ export interface CustomThemeControls {
   preferredDarkTheme: string;
   preferredLightTheme: string;
   onUpdateOsSync: (follow: boolean, darkId: string, lightId: string) => Promise<void>;
-  onSavePersonal: (theme: import("./themes").ThemeDefinition, applyImmediately?: boolean) => Promise<void>;
-  onDeletePersonal: (themeId: string) => Promise<void>;
-  onSaveOrg?: (theme: import("./themes").ThemeDefinition, applyImmediately?: boolean) => Promise<void>;
-  onDeleteOrg?: (themeId: string) => Promise<void>;
-  onPreview: (theme: import("./themes").ThemeDefinition) => void;
-  onRevertPreview: () => void;
 }
 
 export interface SettingsViewProps {

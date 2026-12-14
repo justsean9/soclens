@@ -5,7 +5,6 @@ mod integration_tool_gating_tests;
 mod openai_compat_tests;
 mod openai_sse_tools_tests;
 mod provider_error_tests;
-mod purple_team_corpus_tests;
 mod salesforce_tools_tests;
 mod security_hardening_tests;
 mod security_regression_tests;

@@ -463,9 +463,6 @@ fn inward_crate_dependency_isolation() {
                 "soclens-ai",
                 "soclens-secrets",
                 "soclens-sigma",
-                "sigma-studio",
-                "soclens-mcp",
-                "soclens-cli",
                 "reqwest",
                 "sqlx",
             ],
@@ -491,10 +488,6 @@ fn inward_crate_dependency_isolation() {
             &["tauri", "tauri-build", "soclens-app", "reqwest", "sqlx"],
         ),
         (
-            "crates/sigma-studio/Cargo.toml",
-            &["tauri", "tauri-build", "soclens-app"],
-        ),
-        (
             "crates/soclens-secrets/Cargo.toml",
             &["tauri", "tauri-build", "soclens-app"],
         ),
@@ -504,14 +497,6 @@ fn inward_crate_dependency_isolation() {
         ),
         (
             "crates/soclens-ai/Cargo.toml",
-            &["tauri", "tauri-build", "soclens-app"],
-        ),
-        (
-            "crates/soclens-mcp/Cargo.toml",
-            &["tauri", "tauri-build", "soclens-app"],
-        ),
-        (
-            "crates/soclens-cli/Cargo.toml",
             &["tauri", "tauri-build", "soclens-app"],
         ),
     ];

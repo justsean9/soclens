@@ -8,7 +8,6 @@ on:
     paths:
       - "ui/**"
       - "e2e/**"
-      - "scripts/e2e-demo/**"
       - "scripts/regenerate-demo-assets.sh"
       - ".github/workflows/e2e-screenshots.yml"
   pull_request:
@@ -18,7 +17,6 @@ on:
     paths:
       - "ui/**"
       - "e2e/**"
-      - "scripts/e2e-demo/**"
       - "scripts/regenerate-demo-assets.sh"
       - ".github/workflows/e2e-screenshots.yml"
   workflow_dispatch:

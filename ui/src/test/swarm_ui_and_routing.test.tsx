@@ -344,29 +344,6 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
           created_at: "2026-12-06T14:12:00Z",
         };
       }
-      if (cmd === "run_local_model_benchmark") {
-        return {
-          schema_version: "1.0",
-          mode: "multi-provider",
-          metrics: {
-            total_scenarios: 12,
-            tp: 7,
-            fp: 0,
-            tn: 4,
-            fn_count: 1,
-            precision: 1.0,
-            recall: 0.875,
-            f1: 0.933,
-            false_positive_rate: 0.0,
-            severity_match_rate: 0.917,
-            mitre_f1: 0.89,
-            entity_recall: 0.94,
-            p50_ms: 410,
-            p95_ms: 880,
-          },
-          scenarios: [],
-        };
-      }
       return null;
     });
   });
@@ -627,7 +604,6 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
   });
 
   it("renders AiTaskRoutingPanel with provider-agnostic title, Active Default Model, excludes embeddings, and passes axe", async () => {
-    const user = userEvent.setup();
     const onChange = vi.fn();
 
     const { container } = render(
@@ -645,11 +621,6 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     expect(screen.getByLabelText("Bypass HTTP proxy for local/private AI endpoints")).toBeInTheDocument();
     expect(screen.getAllByText("Active Default Model").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByLabelText(/Tier-2 Swarm Operators/i)).not.toBeDisabled();
-
-    await user.click(screen.getByTestId("run-benchmark-btn"));
-    expect(await screen.findByTestId("benchmark-metrics-cards")).toBeInTheDocument();
-    expect(screen.getByText("100.0%")).toBeInTheDocument();
-    expect(screen.getByText("880ms")).toBeInTheDocument();
 
     await expectNoA11yViolations(container);
   });

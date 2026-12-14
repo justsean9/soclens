@@ -26,6 +26,7 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+soclens-connectors = { path = "../soclens-connectors", features = ["test-fixtures"] }
 tempfile = { workspace = true }
 wiremock = "0.6"
 

@@ -1,6 +1,5 @@
 import type {
   AccessibleSwarmModelsReport,
-  BenchmarkReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
   SwarmBoardEvent,
@@ -843,45 +842,6 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
           requireOperator("delete_swarm_schedule");
           schedules.splice(idx, 1);
         }
-      },
-      run_local_model_benchmark: (a: Record<string, unknown>): BenchmarkReport => {
-        requireOperator("run_local_model_benchmark");
-        const modelId = typeof a.modelId === "string" && a.modelId ? a.modelId : "gpt-4o";
-        return {
-          schema_version: "1.0",
-          mode: `benchmark (${modelId})`,
-          metrics: {
-            total_scenarios: 12,
-            tp: 7,
-            fp: 0,
-            tn: 4,
-            fn_count: 1,
-            precision: 1.0,
-            recall: 0.875,
-            f1: 0.933,
-            false_positive_rate: 0.0,
-            severity_match_rate: 0.917,
-            mitre_f1: 0.89,
-            entity_recall: 0.94,
-            p50_ms: 410,
-            p95_ms: 880,
-          },
-          scenarios: [
-            {
-              scenario_id: "pt-01-encoded-ps",
-              category: "edr_detection",
-              expected_tp: true,
-              predicted_tp: true,
-              predicted_verdict: "true_positive",
-              expected_severity: "high",
-              predicted_severity: "high",
-              severity_matched: true,
-              mitre_f1: 0.95,
-              entity_recall: 1.0,
-              latency_ms: 390,
-            },
-          ],
-        };
       },
     },
   };

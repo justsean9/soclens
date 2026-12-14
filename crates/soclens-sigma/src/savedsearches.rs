@@ -20,15 +20,19 @@ fn write_file_no_symlink_atomic(
 ) -> Result<PathBuf, SigmaError> {
     let out_path = canonical_dir.join(filename);
     if !out_path.starts_with(canonical_dir) || out_path.parent() != Some(canonical_dir) {
-        return Err(SigmaError::InvalidRule(
-            "Export target escaped output directory.".into(),
-        ));
+        return Err(SigmaError::InvalidRule {
+            field: None,
+            message: "Export target escaped output directory.".into(),
+            line: None,
+        });
     }
     if let Ok(meta) = fs::symlink_metadata(&out_path) {
         if meta.file_type().is_symlink() {
-            return Err(SigmaError::InvalidRule(format!(
-                "Refusing to write export to symlink target '{filename}'."
-            )));
+            return Err(SigmaError::InvalidRule {
+                field: None,
+                message: format!("Refusing to write export to symlink target '{filename}'."),
+                line: None,
+            });
         }
     }
 
@@ -47,20 +51,22 @@ fn write_file_no_symlink_atomic(
     })();
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(SigmaError::Io(err));
+        return Err(SigmaError::from(err));
     }
 
     if let Ok(meta) = fs::symlink_metadata(&out_path) {
         if meta.file_type().is_symlink() {
             let _ = fs::remove_file(&tmp_path);
-            return Err(SigmaError::InvalidRule(format!(
-                "Refusing to overwrite symlink target '{filename}'."
-            )));
+            return Err(SigmaError::InvalidRule {
+                field: None,
+                message: format!("Refusing to overwrite symlink target '{filename}'."),
+                line: None,
+            });
         }
     }
     if let Err(err) = fs::rename(&tmp_path, &out_path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(SigmaError::Io(err));
+        return Err(SigmaError::from(err));
     }
     Ok(out_path)
 }
@@ -284,9 +290,11 @@ pub fn export_directory_to_splunk(
         let valid_single_name =
             matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none();
         if !valid_single_name {
-            return Err(SigmaError::InvalidRule(format!(
-                "Invalid export filename '{filename}'."
-            )));
+            return Err(SigmaError::InvalidRule {
+                field: None,
+                message: format!("Invalid export filename '{filename}'."),
+                line: None,
+            });
         }
         let out_path =
             write_file_no_symlink_atomic(&canonical_output_dir, &filename, &stanzas.join("\n"))?;

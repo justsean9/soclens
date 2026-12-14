@@ -22,10 +22,13 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 url = { workspace = true }
 uuid = { workspace = true }
-yaml-rust2 = { workspace = true }
 zeroize = { workspace = true }
 
+[features]
+test-fixtures = []
+
 [dev-dependencies]
+soclens-connectors = { path = ".", features = ["test-fixtures"] }
 tempfile = { workspace = true }
 wiremock = "0.6"
 

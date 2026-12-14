@@ -18,5 +18,5 @@
 - [ ] `cargo test --workspace` passes
 - [ ] `cargo test -p soclens-arch-tests` passes
 - [ ] `cargo audit && cargo deny check` passes
-- [ ] `cargo run -p soclens-cli -- leak-check` and `gitleaks detect --no-banner --redact` pass
+- [ ] `cargo run --locked -p soclens-core --example leak_check` and `gitleaks detect --no-banner --redact` pass
 - [ ] `actionlint && zizmor .github/workflows` pass (if workflows modified)

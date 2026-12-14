@@ -1,7 +1,6 @@
-import { useMemo, useState } from "react";
-import { Activity, Cpu, Lock, Play, Users } from "lucide-react";
+import { useMemo } from "react";
+import { Cpu, Lock, Users } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import {
@@ -12,15 +11,14 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
-import { soclensApi } from "../../ipc/client";
-import type { AiModelsCatalog, AiTaskRoutingConfig, BenchmarkReport } from "../../types";
+import type { AiModelsCatalog, AiTaskRoutingConfig } from "../../types";
 
 export interface AiTaskRoutingPanelProps {
   catalog: AiModelsCatalog | null;
   draft: Record<string, string>;
   allowLocked: boolean;
   onChange: (key: string, value: string) => void;
-  onStatus: (msg: string) => void;
+  onStatus?: (msg: string) => void;
 }
 
 const ACTIVE_DEFAULT_SENTINEL = "__active_default__";
@@ -65,12 +63,7 @@ export function AiTaskRoutingPanel({
   draft,
   allowLocked,
   onChange,
-  onStatus,
 }: AiTaskRoutingPanelProps) {
-  const [benchmark, setBenchmark] = useState<BenchmarkReport | null>(null);
-  const [benchBusy, setBenchBusy] = useState(false);
-  const [benchError, setBenchError] = useState("");
-
   const routing: AiTaskRoutingConfig = useMemo(() => {
     try {
       const parsed = draft.ai_task_routing_json ? JSON.parse(draft.ai_task_routing_json) : {};
@@ -126,22 +119,6 @@ export function AiTaskRoutingPanel({
   function updateRouting(patch: Partial<AiTaskRoutingConfig>) {
     const next: AiTaskRoutingConfig = { ...routing, ...patch };
     onChange("ai_task_routing_json", JSON.stringify(next));
-  }
-
-  async function handleRunBenchmark() {
-    setBenchBusy(true);
-    setBenchError("");
-    try {
-      const report = await soclensApi.runLocalModelBenchmark(routing.triage_fast_model);
-      setBenchmark(report);
-      onStatus(
-        `Purple-Team Benchmark complete: F1=${(report.metrics.f1 * 100).toFixed(1)}%, p95=${report.metrics.p95_ms}ms`,
-      );
-    } catch (err) {
-      setBenchError(String(err));
-    } finally {
-      setBenchBusy(false);
-    }
   }
 
   return (
@@ -227,71 +204,6 @@ export function AiTaskRoutingPanel({
           placeholder="Comma-separated analyst IDs (e.g. alice.analyst, bob.tier2)"
           className="h-8 font-mono text-xs"
         />
-      </div>
-
-      <div className="space-y-3 border-t border-border/50 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
-            <span className="text-xs font-bold text-bright">Purple-Team Triage Benchmark</span>
-          </div>
-          <Button
-            type="button"
-            variant="cyan"
-            size="sm"
-            disabled={benchBusy}
-            onClick={() => void handleRunBenchmark()}
-            data-testid="run-benchmark-btn"
-            className="gap-1.5"
-          >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            {benchBusy ? "Running Benchmark..." : "Run Live Purple-Team Benchmark"}
-          </Button>
-        </div>
-
-        {benchError && (
-          <div className="rounded border border-danger/50 bg-danger-bg px-3 py-2 text-xs text-danger-bright">
-            {benchError}
-          </div>
-        )}
-
-        {benchmark && (
-          <div
-            className="grid grid-cols-2 gap-2 sm:grid-cols-5"
-            data-testid="benchmark-metrics-cards"
-          >
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">Precision</div>
-              <div className="font-mono text-sm font-bold text-ok-bright">
-                {(benchmark.metrics.precision * 100).toFixed(1)}%
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">Recall</div>
-              <div className="font-mono text-sm font-bold text-cyan-bright">
-                {(benchmark.metrics.recall * 100).toFixed(1)}%
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">F1 Score</div>
-              <div className="font-mono text-sm font-bold text-bright">
-                {(benchmark.metrics.f1 * 100).toFixed(1)}%
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">p50 Latency</div>
-              <div className="font-mono text-sm font-bold text-bright">
-                {benchmark.metrics.p50_ms}ms
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">p95 Latency</div>
-              <div className="font-mono text-sm font-bold text-bright">
-                {benchmark.metrics.p95_ms}ms
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </Card>
   );

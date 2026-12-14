@@ -17,7 +17,6 @@ use crate::commands::sigma_studio_config::{
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::AppState;
 use serde_json::{json, Value};
-use sigma_studio::Dialect;
 use soclens_connectors::sigma_validation::{
     LokiValidationConfig, SigmaLiveTarget, SigmaLiveValidationResult, SigmaValidationTargetStatus,
     SplunkValidationConfig,
@@ -28,6 +27,7 @@ use soclens_connectors::transport::{
 };
 use soclens_connectors::ConnectorError;
 use soclens_core::ConnectorSettings;
+use soclens_sigma::Dialect;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 

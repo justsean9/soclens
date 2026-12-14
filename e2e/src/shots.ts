@@ -104,22 +104,22 @@ export const SHOT_LIST: readonly ShotDefinition[] = [
     },
   },
   {
-    id: "retro_win98",
-    filename: "09_retro_win98.png",
-    description: "Windows 98 Classic Retro Theme on Unified Queue",
+    id: "theme_high_contrast",
+    filename: "09_theme_high_contrast.png",
+    description: "High Contrast (WCAG AAA) Theme on Unified Queue",
     view: "queue-chat",
-    theme: "retro-win98",
-    colorScheme: "light",
+    theme: "high-contrast",
+    colorScheme: "dark",
     prepare: async (page) => {
       await page.getByTestId("queue-view").waitFor({ state: "visible" });
     },
   },
   {
-    id: "retro_pipboy",
-    filename: "10_retro_pipboy.png",
-    description: "Pip-Boy 3000 Retro Theme on Knowledge Base",
+    id: "theme_tokyo_night",
+    filename: "10_theme_tokyo_night.png",
+    description: "Tokyo Night Theme on Knowledge Base",
     view: "knowledge",
-    theme: "retro-pipboy",
+    theme: "tokyo-night",
     colorScheme: "dark",
     prepare: async (page) => {
       await page.getByTestId("knowledge-view").waitFor({ state: "visible" });

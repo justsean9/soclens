@@ -2,10 +2,10 @@ use crate::ast::{ConditionExpr, SigmaRule};
 use crate::pipelines::{
     lookup_logsource_mapping, map_field_for_pipeline, resolve_index_clause, SigmaConversionProfile,
 };
+use crate::Dialect;
 use crate::{validate_field_identifier, SigmaError};
-use sigma_studio::Dialect;
 
-pub use sigma_studio::backends::spl::escape_spl_str;
+pub use crate::backends::spl::escape_spl_str;
 
 pub fn render_spl(
     rule: &SigmaRule,
@@ -36,7 +36,7 @@ pub fn render_spl(
     let options = profile.to_transpile_options(Dialect::Spl, None);
     let mut studio_warnings = Vec::new();
     let (use_where, body) =
-        sigma_studio::backends::spl::render_spl_body(rule, &options, &mut studio_warnings)?;
+        crate::backends::spl::render_spl_body(rule, &options, &mut studio_warnings)?;
     for w in studio_warnings {
         warnings.push(w.message);
     }
@@ -87,13 +87,8 @@ pub fn render_condition_expr(
 ) -> Result<String, SigmaError> {
     let options = profile.to_transpile_options(Dialect::Spl, None);
     let mut studio_warnings = Vec::new();
-    let rendered = sigma_studio::backends::spl::render_expr(
-        expr,
-        rule,
-        &options,
-        false,
-        &mut studio_warnings,
-    )?;
+    let rendered =
+        crate::backends::spl::render_expr(expr, rule, &options, false, &mut studio_warnings)?;
     for w in studio_warnings {
         warnings.push(w.message);
     }

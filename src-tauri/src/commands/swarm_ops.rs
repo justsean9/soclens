@@ -7,13 +7,11 @@ use crate::commands::rbac::{
 };
 use crate::state::AppState;
 use chrono::Utc;
-use soclens_ai::benchmark::{evaluate_benchmark_suite_with_config, BenchmarkReport};
 use soclens_ai::providers::routing::{load_admin_task_routing, resolve_routing_config};
 use soclens_ai::swarm::{
     create_cron_schedule, create_watch_schedule, discover_accessible_swarm_models,
     swarm_models_cache_fingerprint,
 };
-use soclens_ai::triage::TriageLlmConfig;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AccessibleSwarmModelsReport, ConnectorSettings, SwarmBoardEvent, SwarmEscalationRequest,
@@ -468,34 +466,4 @@ pub async fn delete_swarm_schedule_inner(
     )
     .await;
     Ok(())
-}
-
-pub async fn run_local_model_benchmark_inner(
-    state: &AppState,
-    model_id: Option<String>,
-) -> Result<BenchmarkReport, String> {
-    let (actor, _role) = require_swarm_operator(state, "run_local_model_benchmark").await?;
-    let snap = state.snapshot()?;
-    let mut settings = snap.settings.clone();
-    if let Some(m) = model_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        settings.llm_model = m.to_string();
-    }
-    let secrets = snap.effective_secrets.clone();
-    let llm_cfg = TriageLlmConfig { settings, secrets };
-    let report = evaluate_benchmark_suite_with_config(&[], true, Some(&llm_cfg)).await?;
-    let _ = audit_repo::append_audit_log(
-        &state.pool(),
-        &redacted_audit_log(
-            &actor,
-            "run_local_model_benchmark",
-            "local_benchmark",
-            "ok",
-            &format!(
-                "Ran local model benchmark ({} scenarios)",
-                report.metrics.total_scenarios
-            ),
-        ),
-    )
-    .await;
-    Ok(report)
 }

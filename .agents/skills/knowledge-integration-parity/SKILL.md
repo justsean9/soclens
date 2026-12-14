@@ -30,4 +30,4 @@ Use this skill whenever adding or modifying SOC platform connectors, AI lookup t
 ## Verification
 
 - Add negative unit/integration tests proving: (a) Tenant A triage queries never retrieve Tenant B alerts or learnings, (b) prompt-injection strings embedded in alert payloads are framed/rejected before persistence, and (c) secrets are stripped before DB writes.
-- Run `cargo test --workspace`, `cargo test -p soclens-arch-tests`, and `cargo run -p soclens-cli -- leak-check`.
+- Run `cargo test --workspace`, `cargo test -p soclens-arch-tests`, and `cargo run --locked -p soclens-core --example leak_check`.

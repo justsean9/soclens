@@ -30,5 +30,5 @@ Represent all 5 PAM providers through a unified in-memory trait returning determ
 ```bash
 cargo test -p soclens-secrets
 cargo test -p soclens-arch-tests
-cargo run -p soclens-cli -- leak-check
+cargo run --locked -p soclens-core --example leak_check
 ```

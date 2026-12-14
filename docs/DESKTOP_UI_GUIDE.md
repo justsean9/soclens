@@ -176,9 +176,9 @@ Press `?` anywhere in the desktop app to open the live Keyboard Shortcut Cheat S
 
 ---
 
-## 32 Built-In WCAG AA Themes (Including 6 Retro Themes)
+## 9 Curated WCAG AA/AAA Themes
 
-SOCLens ships with **32 built-in, offline, WCAG AA contrast-verified themes** (`26 dark`, `6 light`) selectable in **User Settings -> Appearance & Theme** (`ui/src/themes/`): **21 Modern Dark**, **5 Modern Light**, and **6 Retro Themes** (`5 dark`, `1 light`).
+SOCLens ships with **9 curated, offline, WCAG AA/AAA contrast-verified themes** (`7 dark`, `2 light`) selectable in **User Settings -> Appearance & Theme** (`ui/src/themes/`), with automatic OS light/dark appearance sync.
 
 ### Modern Light Theme Showcase — `GitHub Light`
 
@@ -186,22 +186,10 @@ Clean, high-legibility daylight palette for bright SOC operations floors:
 
 ![SOCLens GitHub Light Modern Theme on Unified Queue](screenshots/08_theme_light_modern.png)
 
-### Retro Theme Showcase
-
-#### Windows 98 Classic (`28. Windows 98 Classic (Retro)`)
-Beveled 3D grey window controls, navy title bars, and crisp light triage tables for classic workstation nostalgia:
-
-![SOCLens Windows 98 Classic Retro Theme on Unified Queue](screenshots/09_retro_win98.png)
-
-#### Pip-Boy 3000 (`31. Pip-Boy 3000 (Retro)`)
-Monochrome phosphor green terminal borders and high-contrast CRT aesthetics built for late-night shifts:
-
-![SOCLens Pip-Boy 3000 Retro Theme on Knowledge Base](screenshots/10_retro_pipboy.png)
-
-### Complete Theme Catalog (32 Themes)
+### Curated Theme Catalog (9 Themes)
 
 | Category | Count | Included Themes |
 | :--- | :---: | :--- |
-| **Modern Dark** | **21** | `SOCLens Default`, `1. Dracula`, `2. Tokyo Night`, `3. Catppuccin Mocha`, `5. Nord`, `6. One Dark Pro`, `7. Gruvbox Dark`, `9. Solarized Dark`, `11. Monokai Pro`, `12. GitHub Dark`, `14. Rosé Pine`, `16. Kanagawa`, `17. Everforest Dark`, `18. Ayu Dark`, `19. Ayu Mirage`, `20. Night Owl`, `21. SynthWave '84`, `22. Material Palenight`, `23. Cobalt2`, `24. Horizon`, `25. Vesper` |
-| **Modern Light** | **5** | `4. Catppuccin Latte (Light)`, `8. Gruvbox Light (Light)`, `10. Solarized Light (Light)`, `13. GitHub Light (Light)`, `15. Rosé Pine Dawn (Light)` |
-| **Retro** *(5 Dark, 1 Light)* | **6** | `26. Green Phosphor CRT (Retro)` *(dark)*, `27. Amber VT220 CRT (Retro)` *(dark)*, `28. Windows 98 Classic (Retro)` *(light)*, `29. DOS / QBasic Blue (Retro)` *(dark)*, `30. Commodore 64 (Retro)` *(dark)*, `31. Pip-Boy 3000 (Retro)` *(dark)* |
+| **Dark** | **6** | `SOCLens Default`, `GitHub Dark`, `Tokyo Night`, `Dracula`, `Nord`, `Catppuccin Mocha` |
+| **High Contrast (WCAG AAA)** | **1** | `High Contrast (WCAG AAA)` |
+| **Light** | **2** | `GitHub Light`, `Catppuccin Latte` |

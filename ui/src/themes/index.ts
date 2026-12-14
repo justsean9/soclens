@@ -1,28 +1,27 @@
 import {
+  ALLOWED_THEME_TOKEN_KEYS,
   applyThemeDefinition,
   BUILTIN_THEMES,
-  ensureThemeLoaded,
+  BUILTIN_THEME_ID_SET,
   getAllThemeDefinitions,
   getThemeDefinitionById,
-  loadAllBuiltinThemes,
-  setCustomThemesInRegistry,
-  type BuiltinThemeDef,
+  isSafeCssColorValue,
+  type ThemeDef,
+  type ThemeDefinition,
 } from "./themeRegistry";
-import type { ThemeDefinition } from "./themeSchema";
 
-export type ThemeDef = BuiltinThemeDef;
 export const SOCLENS_THEMES: ThemeDef[] = BUILTIN_THEMES;
 
 export {
+  ALLOWED_THEME_TOKEN_KEYS,
   applyThemeDefinition,
   BUILTIN_THEMES,
-  ensureThemeLoaded,
+  BUILTIN_THEME_ID_SET,
   getAllThemeDefinitions,
   getThemeDefinitionById,
-  loadAllBuiltinThemes,
-  setCustomThemesInRegistry,
+  isSafeCssColorValue,
 };
-export type { ThemeDefinition };
+export type { ThemeDef, ThemeDefinition };
 
 export function getThemeById(themeId: string): ThemeDef {
   const found = getThemeDefinitionById(themeId);
@@ -36,6 +35,5 @@ export function getThemeById(themeId: string): ThemeDef {
 }
 
 export function applyTheme(themeId: string): void {
-  const def = getThemeDefinitionById(themeId);
-  applyThemeDefinition(def);
+  applyThemeDefinition(getThemeDefinitionById(themeId));
 }
