@@ -840,3 +840,122 @@ async fn channel_crud_delete_clear_duplicate_pin_and_delete_triage_thread() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn list_known_analysts_includes_credentials_and_allowlists_and_excludes_system_and_pg_roles()
+{
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("known_analysts.db"))
+        .await
+        .unwrap();
+    migrations::run_migrations(&engine.pool).await.unwrap();
+
+    // Seed channel owned by system + soclens ai + alice
+    channels_repo::upsert_channel(
+        &engine.pool,
+        &make_channel("ch_sys", "system", ShareScope::Team),
+    )
+    .await
+    .unwrap();
+    channels_repo::upsert_channel(
+        &engine.pool,
+        &make_channel("ch_ai", "SOCLens AI", ShareScope::Team),
+    )
+    .await
+    .unwrap();
+    channels_repo::upsert_channel(
+        &engine.pool,
+        &make_channel("ch_alice", "alice", ShareScope::Team),
+    )
+    .await
+    .unwrap();
+
+    // Verify missing user_credentials table is ignored gracefully before creating it
+    let initial_analysts = groups_repo::list_known_analysts(&engine.pool, "eve")
+        .await
+        .unwrap();
+    assert_eq!(
+        initial_analysts,
+        vec!["alice".to_string(), "eve".to_string()]
+    );
+
+    // Seed user_credentials (including a pg_* prefix that must be filtered out)
+    if let soclens_storage::DbPool::Sqlite(sq) = &engine.pool {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS user_credentials (analyst_id TEXT NOT NULL, integration_id TEXT NOT NULL, auth_json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(sq)
+        .await
+        .unwrap();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO user_credentials (analyst_id, integration_id, auth_json, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind("cred_bob")
+        .bind("splunk")
+        .bind("{}")
+        .bind(&now)
+        .execute(sq)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO user_credentials (analyst_id, integration_id, auth_json, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind("pg_read_all_data")
+        .bind("splunk")
+        .bind("{}")
+        .bind(&now)
+        .execute(sq)
+        .await
+        .unwrap();
+    }
+
+    // Seed admin_controlled_settings allowlists with CSV/semicolon/newline + duplicate case + pg_*
+    soclens_storage::admin_settings_repo::upsert_admin_controlled_setting(
+        &engine.pool,
+        None,
+        "soclens_admin_analysts",
+        "Alice, charlie; pg_monitor\nsystem",
+        Some("ai"),
+        Some(false),
+        Some(true),
+        "alice",
+    )
+    .await
+    .unwrap();
+    soclens_storage::admin_settings_repo::upsert_admin_controlled_setting(
+        &engine.pool,
+        None,
+        "soclens_tier2_analysts",
+        "dana; BOB\nSOCLens AI",
+        Some("ai"),
+        Some(false),
+        Some(true),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    let analysts = groups_repo::list_known_analysts(&engine.pool, "eve")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        analysts,
+        vec![
+            "alice".to_string(),
+            "BOB".to_string(),
+            "charlie".to_string(),
+            "cred_bob".to_string(),
+            "dana".to_string(),
+            "eve".to_string(),
+        ]
+    );
+    assert!(!analysts.iter().any(|a| a.eq_ignore_ascii_case("system")));
+    assert!(!analysts
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("soclens ai")));
+    assert!(!analysts
+        .iter()
+        .any(|a| a.to_ascii_lowercase().starts_with("pg_")));
+}

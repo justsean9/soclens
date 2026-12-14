@@ -81,6 +81,20 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "",
         "Comma-separated AI providers to display in AI Threat Hunt & Queue Triage (blank = all).",
     ),
+    text(
+        "ai_task_routing",
+        "ai",
+        "AI Task & Swarm Role Routing",
+        "",
+        "JSON configuration mapping AI task roles, context limits, and failover models.",
+    ),
+    text(
+        "soclens_tier2_analysts",
+        "ai",
+        "Tier-2 Swarm Operators",
+        "",
+        "Comma-separated analyst IDs authorized as Tier-2 Swarm Operators.",
+    ),
     choice(
         "ms_copilot_auth_mode",
         "ai",

@@ -3,12 +3,60 @@ use serde_json::Value;
 use soclens_core::{AiTaskRoutingConfig, ConnectorSettings};
 use soclens_storage::{admin_settings_repo, DbPool};
 
+const MAX_AI_TASK_ROUTING_JSON_BYTES: usize = 16_384;
+
+/// Validate an `ai_task_routing` JSON payload (size cap <= 16 KiB, valid JSON object,
+/// and no embedding or non-chat modality models assigned to chat/triage/reasoning/naming slots).
+pub fn validate_ai_task_routing_json(raw: &str) -> Result<AiTaskRoutingConfig, String> {
+    if raw.len() > MAX_AI_TASK_ROUTING_JSON_BYTES {
+        return Err(format!(
+            "AI task routing JSON exceeds maximum size of {MAX_AI_TASK_ROUTING_JSON_BYTES} bytes (got {} bytes).",
+            raw.len()
+        ));
+    }
+    let raw_val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid AI task routing JSON: {e}"))?;
+    if !raw_val.is_object() {
+        return Err("AI task routing JSON must be a JSON object.".into());
+    }
+    let cfg: AiTaskRoutingConfig = serde_json::from_value(raw_val.clone())
+        .map_err(|e| format!("Invalid AI task routing configuration: {e}"))?;
+
+    let naming_model = raw_val
+        .get("naming_model")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    for (slot, model_id) in [
+        ("triage_fast_model", cfg.triage_fast_model.as_str()),
+        ("chat_tool_model", cfg.chat_tool_model.as_str()),
+        ("reasoning_lead_model", cfg.reasoning_lead_model.as_str()),
+        ("learn_model", cfg.learn_model.as_str()),
+        ("verifier_report_model", cfg.verifier_report_model.as_str()),
+        ("naming_model", naming_model),
+    ] {
+        let trimmed = model_id.trim();
+        if !trimmed.is_empty() && super::discovery::is_non_chat_modality_model_id(trimmed) {
+            return Err(format!(
+                "Model `{trimmed}` in `{slot}` is an embedding or non-chat modality model and cannot be used for chat/triage tasks."
+            ));
+        }
+    }
+    Ok(cfg)
+}
+
 /// Load `AiTaskRoutingConfig` from `admin_settings_repo` if persisted.
+/// Reads `"ai_task_routing"` first, falling back to legacy `"ai_task_routing_json"`.
 pub async fn load_admin_task_routing(pool: &DbPool) -> Option<AiTaskRoutingConfig> {
     let rows = admin_settings_repo::load_effective_admin_rows(pool, None)
         .await
         .ok()?;
-    let row = rows.into_iter().find(|r| r.key == "ai_task_routing")?;
+    let row = rows
+        .iter()
+        .find(|r| r.key == "ai_task_routing" && !r.value_text.trim().is_empty())
+        .or_else(|| {
+            rows.iter()
+                .find(|r| r.key == "ai_task_routing_json" && !r.value_text.trim().is_empty())
+        })?;
     serde_json::from_str::<AiTaskRoutingConfig>(&row.value_text).ok()
 }
 
@@ -30,12 +78,19 @@ pub fn resolve_routing_config(
     admin_routing: Option<&AiTaskRoutingConfig>,
 ) -> AiTaskRoutingConfig {
     let mut cfg = admin_routing.cloned().unwrap_or_default();
-    if let Some(raw_json) = settings
+    let raw_routing_json = settings
         .custom_fields
         .get("ai_task_routing")
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty())
-    {
+        .or_else(|| {
+            settings
+                .custom_fields
+                .get("ai_task_routing_json")
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+        });
+    if let Some(raw_json) = raw_routing_json {
         if let Ok(parsed) = serde_json::from_str::<AiTaskRoutingConfig>(raw_json) {
             cfg = parsed;
         }
@@ -56,11 +111,7 @@ pub fn resolve_routing_config(
     override_str("learn_model", &mut cfg.learn_model);
     override_str("verifier_report_model", &mut cfg.verifier_report_model);
     override_str("embedding_model", &mut cfg.embedding_model);
-    let has_routing_override = admin_routing.is_some()
-        || settings
-            .custom_fields
-            .get("ai_task_routing")
-            .is_some_and(|s| !s.trim().is_empty());
+    let has_routing_override = admin_routing.is_some() || raw_routing_json.is_some();
     if !has_routing_override || settings.llm_bypass_proxy {
         cfg.llm_bypass_proxy = settings.llm_bypass_proxy;
     }

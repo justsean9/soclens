@@ -506,6 +506,66 @@ pub async fn list_known_analysts(
             .filter_map(|r| r.try_get::<String, _>("val").ok())
             .collect(),
     };
+
+    // Include analysts with saved personal credentials (ignoring missing-table errors gracefully).
+    let creds_sql = "SELECT DISTINCT analyst_id FROM user_credentials WHERE analyst_id IS NOT NULL AND TRIM(analyst_id) <> ''";
+    let cred_rows: Vec<String> = match pool {
+        DbPool::Sqlite(sq) => sqlx::query(creds_sql)
+            .fetch_all(sq)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r.try_get::<String, _>("analyst_id").ok())
+            .collect(),
+        DbPool::Postgres(pg) => sqlx::query(creds_sql)
+            .fetch_all(pg)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r.try_get::<String, _>("analyst_id").ok())
+            .collect(),
+    };
+    raw_values.extend(cred_rows);
+
+    // Include analysts from admin allowlist settings (soclens_admin_analysts, soclens_tier2_analysts).
+    let allowlist_sql = "SELECT value_text FROM admin_controlled_settings WHERE LOWER(TRIM(setting_key)) IN ('soclens_admin_analysts', 'soclens_tier2_analysts')";
+    let allowlist_rows: Vec<String> = match pool {
+        DbPool::Sqlite(sq) => sqlx::query(allowlist_sql)
+            .fetch_all(sq)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r.try_get::<String, _>("value_text").ok())
+            .collect(),
+        DbPool::Postgres(pg) => sqlx::query(allowlist_sql)
+            .fetch_all(pg)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r.try_get::<String, _>("value_text").ok())
+            .collect(),
+    };
+    for raw_list in allowlist_rows {
+        for entry in raw_list.split([',', ';', '\n', '\r']) {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() {
+                raw_values.push(trimmed.to_string());
+            }
+        }
+    }
+
+    // On Postgres, include login roles (ignoring permission errors gracefully).
+    if let DbPool::Postgres(pg) = pool {
+        let pg_roles_sql = "SELECT rolname::text AS val FROM pg_roles WHERE rolcanlogin = true AND rolname NOT LIKE 'pg_%' AND rolname <> 'postgres'";
+        if let Ok(rows) = sqlx::query(pg_roles_sql).fetch_all(pg).await {
+            for r in rows {
+                if let Ok(val) = r.try_get::<String, _>("val") {
+                    raw_values.push(val);
+                }
+            }
+        }
+    }
+
     if !current_analyst_id.trim().is_empty() {
         raw_values.push(current_analyst_id.trim().to_string());
     }
@@ -517,7 +577,11 @@ pub async fn list_known_analysts(
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if lower == "system" || lower == "soclens ai" || !seen.insert(lower) {
+        if lower == "system"
+            || lower == "soclens ai"
+            || lower.starts_with("pg_")
+            || !seen.insert(lower)
+        {
             continue;
         }
         out.push(trimmed.to_string());
