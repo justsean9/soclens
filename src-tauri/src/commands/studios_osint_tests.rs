@@ -126,6 +126,19 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
     let proto_rel_cred = format!("//{alice_pair}@example.com/login");
     let paren_defang_cred = format!("https(:)//{alice_pair}(@)example.com/login");
     let path_prefixed_cred = format!("foo/{alice_pair}@example.com");
+    let query_nested_cred = format!("https://ok.example/?u={alice_pair}@evil.example");
+    let query_api_key_url =
+        format!("https://phish.example.com/reset?api_key=sk-proj-{cred_canary}");
+    let slack_webhook_url = [
+        "https://hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/",
+        cred_canary,
+    ]
+    .concat();
+    let idn_cred = format!("alice:{cred_canary}@b\u{00FC}cher.example");
+    let semi_cred = format!("https:/alice:Pass;{cred_canary}@example.com/login");
+    let zwsp_cred = format!("https:\u{200B}//{cred_canary}@example.com/login");
     let nbsp_cred = format!("Alert\u{00A0}{alice_pair}@example.com");
     let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
     let idna_octal = format!("010{}0{}0{}1", '\u{3002}', '\u{3002}', '\u{3002}');
@@ -148,7 +161,14 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
         proto_rel_cred,
         paren_defang_cred,
         path_prefixed_cred,
+        query_nested_cred,
+        query_api_key_url,
+        slack_webhook_url,
+        idn_cred,
+        semi_cred,
+        zwsp_cred,
         nbsp_cred,
+        "Alert prod-db-01".to_string(),
         "https:010.0.0.1#://8.0.0.1".to_string(),
         "https:/010.0.0.1#://8.0.0.1".to_string(),
         idna_octal_scheme_decoy,

@@ -10,6 +10,7 @@ use soclens_connectors::osint::{lookup_ioc_across_16_feeds_with_http_options, Os
 use soclens_connectors::recorded_future::RecordedFutureConnector;
 use soclens_connectors::splunk::{validate_readonly_spl, SplunkConnector};
 use soclens_connectors::ConnectorError;
+use soclens_core::integrations::is_integration_enabled_for_ai;
 use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
 use soclens_core::{AlertQueueItem, SigmaEmbedCard};
 use soclens_sigma::convert_sigma_yaml;
@@ -197,15 +198,25 @@ pub(crate) async fn execute_external_tool(
             let osint_json = format_osint_tool_bundle_json(bundle);
             let refanged = refang_text(&ind);
             let etype = infer_rf_entity_type(&refanged, "");
-            let rf = match (
-                validate_external_ioc_target(&refanged, Some(etype)),
-                rf_connector(params),
-            ) {
-                (Ok(()), Some(c)) => c
-                    .lookup_entity_with_http_options(etype, &refanged, ca_bundle, https_proxy)
-                    .await
-                    .ok(),
-                _ => None,
+            let rf_enabled = is_integration_enabled_for_ai(
+                "recorded_future",
+                &params.settings,
+                Some(&params.secrets),
+                &params.policy,
+            );
+            let rf = if rf_enabled {
+                match (
+                    validate_external_ioc_target(&refanged, Some(etype)),
+                    rf_connector(params),
+                ) {
+                    (Ok(()), Some(c)) => c
+                        .lookup_entity_with_http_options(etype, &refanged, ca_bundle, https_proxy)
+                        .await
+                        .ok(),
+                    _ => None,
+                }
+            } else {
+                None
             };
             ToolExecutionOutput {
                 summary: format!("OSINT + RF enrichment for {indicator}"),

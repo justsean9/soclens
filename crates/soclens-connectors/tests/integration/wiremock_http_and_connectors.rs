@@ -208,12 +208,17 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         .mount(&server)
         .await;
 
-    let huge_crit = format!("Critical {} token={} end", "C".repeat(120), tok);
-    let huge_summary = format!(
-        "Risk summary {} raw={} pct={} end",
-        "S".repeat(620),
-        tok,
-        tok.replace('-', "%2D")
+    let rf_opaque = ["RfOpaqueTok9", "+a/b=c987654321"].concat();
+    let rf_opaque_pct = rf_opaque
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D");
+    let huge_crit = format!("Critical token={} {}", rf_opaque, "C".repeat(120));
+    let huge_risk_str = format!(
+        "3/10 raw={} pct={} pad={}",
+        rf_opaque,
+        rf_opaque_pct,
+        "S".repeat(620)
     );
     Mock::given(method("GET"))
         .and(path_regex(r"^/v2/ip/.*"))
@@ -222,9 +227,8 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
                 "id": "ip:198.51.100.10",
                 "risk": {
                     "score": 85,
-                    "riskString": "3/10",
-                    "criticalityLabel": huge_crit,
-                    "riskSummary": huge_summary
+                    "riskString": huge_risk_str,
+                    "criticalityLabel": huge_crit
                 }
             }
         })))
@@ -233,7 +237,7 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
 
     let rf = RecordedFutureConnector {
         base_url: server.uri(),
-        api_token: tok.clone(),
+        api_token: rf_opaque.clone(),
         verify_ssl: true,
     };
 
@@ -255,28 +259,52 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
             .is_err(),
         "scheme-decoy octal URL must be blocked before Recorded Future egress"
     );
+    let slack_hook = [
+        "https://hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    assert!(
+        rf.lookup_entity("url", &slack_hook).await.is_err(),
+        "Slack webhook URL must be blocked before Recorded Future egress"
+    );
+    let query_secret_url = [
+        "https://phish.example.com/reset?api_key=sk-",
+        "proj-RealSecret1234567890",
+    ]
+    .concat();
+    assert!(
+        rf.lookup_entity("url", &query_secret_url).await.is_err(),
+        "query-secret URL must be blocked before Recorded Future egress"
+    );
     let intel = rf
         .lookup_entity("ip", "8.8.8.8")
         .await
         .expect("rf lookup_entity");
     assert_eq!(intel.risk_score, 85);
     assert!(
-        !intel.criticality.contains(&tok) && intel.criticality.chars().count() <= 83,
-        "RF HTTP 200 criticality must scrub token and stay bounded: {}",
+        !intel.criticality.contains(&rf_opaque)
+            && intel.criticality.contains("[REDACTED]")
+            && intel.criticality.ends_with("...")
+            && intel.criticality.chars().count() <= 83,
+        "RF HTTP 200 criticality must scrub opaque token and stay bounded: {}",
         intel.criticality
     );
     assert!(
-        !intel.summary.contains(&tok)
-            && !intel.summary.contains(&tok.replace('-', "%2D"))
+        !intel.summary.contains(&rf_opaque)
+            && !intel.summary.contains(&rf_opaque_pct)
+            && intel.summary.contains("[REDACTED]")
+            && intel.summary.ends_with("...")
             && intel.summary.chars().count() <= 503,
-        "RF HTTP 200 summary must scrub token and stay bounded: {}",
+        "RF HTTP 200 summary (riskString) must scrub opaque token (raw + pct) and stay bounded: {}",
         intel.summary
     );
 
     // Upstream 401 echoing secret must be redacted
     Mock::given(method("POST"))
         .and(path("/v2/alert/update"))
-        .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad key {tok}")))
+        .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad key {rf_opaque}")))
         .mount(&server)
         .await;
     let err = rf
@@ -284,7 +312,7 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         .await
         .unwrap_err()
         .to_string();
-    assert!(!err.contains(&tok), "rf error leaked token: {err}");
+    assert!(!err.contains(&rf_opaque), "rf error leaked token: {err}");
 }
 
 #[tokio::test]

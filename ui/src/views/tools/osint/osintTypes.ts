@@ -222,7 +222,9 @@ export function detectIndicatorKind(raw: string): DetectedIndicatorInfo {
     if (!blockReason) {
       try {
         const parsed = new URL(normalized);
-        if (parsed.username || parsed.password) {
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          blockReason = `Unsupported URL scheme (${parsed.protocol}) blocked from outbound OSINT egress.`;
+        } else if (parsed.username || parsed.password) {
           blockReason = "URLs containing embedded credentials are blocked from outbound OSINT egress.";
         } else {
           blockReason = isPrivateOrInternalHost(parsed.hostname, true);

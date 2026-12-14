@@ -138,9 +138,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
     ]
 });
 
-/// Redact API keys, Bearer/Basic/SSWS/ApiKey/JWT tokens, Slack/Teams webhooks, Tenable X-ApiKeys,
-/// private keys, JSON secret pairs, and embedded URI credentials (`user:pass@` and `token@`).
-pub fn redact_secrets(input: &str) -> String {
+fn redact_secrets_direct(input: &str) -> String {
     let mut out = std::borrow::Cow::Borrowed(input);
     for (re, rep) in SECRET_PATTERNS.iter() {
         if let std::borrow::Cow::Owned(replaced) = re.replace_all(&out, *rep) {
@@ -149,6 +147,22 @@ pub fn redact_secrets(input: &str) -> String {
     }
     let url_redacted = crate::settings_specs::redact_urls_in_text(&out);
     credentials::redact_embedded_credentials(&url_redacted)
+}
+
+/// Redact API keys, Bearer/Basic/SSWS/ApiKey/JWT tokens, Slack/Teams webhooks, Tenable X-ApiKeys,
+/// private keys, JSON secret pairs, and embedded URI credentials (`user:pass@` and `token@`).
+pub fn redact_secrets(input: &str) -> String {
+    if input.chars().any(credentials::is_forbidden_invisible_char) {
+        let stripped: String = input
+            .chars()
+            .filter(|&c| !credentials::is_forbidden_invisible_char(c))
+            .collect();
+        let redacted_stripped = redact_secrets_direct(&stripped);
+        if redacted_stripped != stripped {
+            return redacted_stripped;
+        }
+    }
+    redact_secrets_direct(input)
 }
 
 pub(crate) fn is_credential_lead_token(word: &str) -> bool {

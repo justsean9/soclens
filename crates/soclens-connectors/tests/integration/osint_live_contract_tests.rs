@@ -808,7 +808,7 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         ("pulsedive_api_key".into(), "pd-canary-tok".into()),
     ]);
     let url_res = lookup_ioc_across_16_feeds_with_transport(
-        "https://phish.example.com/reset?api_key=querysecret9876543210#fragtoken",
+        "https://phish.example.com/reset?session=queryvalue9876543210#fragtoken",
         &keys,
         &mock,
     )
@@ -820,8 +820,8 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
             .as_deref()
             .unwrap_or_else(|| panic!("{feed_id} external_url must be present"));
         assert!(
-            !ext_url.contains("querysecret9876543210") && !ext_url.contains("fragtoken"),
-            "{feed_id} leaked URL query/fragment secret into external_url: {ext_url}"
+            !ext_url.contains("queryvalue9876543210") && !ext_url.contains("fragtoken"),
+            "{feed_id} leaked URL query/fragment into external_url: {ext_url}"
         );
     }
     let ip_res = lookup_ioc_across_16_feeds_with_transport("1.1.1.1", &keys, &mock).await;
@@ -892,6 +892,24 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     let path_prefixed_cred = format!("foo/{pair}@example.com");
     let query_nested_cred = format!("https://ok.example/?u={pair}@evil.example");
     let query_nested_sep_cred = format!("https://ok.example/?u=://{pair}@evil.example");
+    let nested_redirect_cred =
+        format!("https://ok.example/?next={}://{pair}@evil.example", "https");
+    let pct_nested_redirect_cred =
+        format!("https://ok.example/?next=https%3A%2F%2Falice%3A{secret_pw}%40evil.example");
+    let path_in_url_cred = format!("https://ok.example/{pair}@evil.example");
+    let query_api_key_url = format!("https://phish.example.com/reset?api_key=sk-proj-{secret_pw}");
+    let slack_webhook_url = [
+        "https://hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let idn_cred = format!("alice:{secret_pw}@b\u{00FC}cher.example");
+    let semi_cred = format!("https:/alice:Pass;{secret_pw}@example.com/login");
+    let amp_cred = format!("//alice:Pass&{secret_pw}@example.com/login");
+    let zwsp_cred = format!("https:\u{200B}//{secret_pw}@example.com/login");
+    let pct_email_cred = format!("alice%3A{secret_pw}@example.com");
     let nbsp_cred = format!("Alert\u{00A0}{pair}@example.com");
     for raw in [
         &ws_ftp_dom,
@@ -911,12 +929,24 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         &paren_defang_cred,
         &paren_at_cred,
         &path_prefixed_cred,
+        &query_nested_cred,
+        &query_nested_sep_cred,
+        &nested_redirect_cred,
+        &pct_nested_redirect_cred,
+        &path_in_url_cred,
+        &query_api_key_url,
+        &slack_webhook_url,
+        &idn_cred,
+        &semi_cred,
+        &amp_cred,
+        &zwsp_cred,
+        &pct_email_cred,
         &nbsp_cred,
     ] {
         let res = lookup_ioc_across_16_feeds_with_transport(raw, &keys, &ws_mock).await;
         assert!(
             res.feeds.iter().all(|f| f.status == "blocked"),
-            "expected all feeds blocked for `{raw}`"
+            "expected all feeds blocked with zero egress for `{raw}`"
         );
         assert!(
             !res.indicator.contains(secret_pw),
@@ -927,13 +957,6 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         assert!(
             !disp.contains(secret_pw),
             "password leaked in redact_indicator_for_display for `{raw}`: {disp}"
-        );
-    }
-    for nested_disp in [&query_nested_cred, &query_nested_sep_cred] {
-        let disp = redact_indicator_for_display(nested_disp);
-        assert!(
-            !disp.contains(secret_pw),
-            "query-nested password leaked in redact_indicator_for_display for `{nested_disp}`: {disp}"
         );
     }
     assert!(ws_mock.recorded_requests().is_empty());
@@ -1007,6 +1030,10 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     assert!(validate_external_ioc_target("example.com", Some("domain")).is_ok());
     assert!(validate_external_ioc_target(&email_kind_url, Some("email")).is_err());
     assert!(validate_external_ioc_target(&colon_email, Some("email")).is_err());
+    assert!(validate_external_ioc_target(&pct_email_cred, Some("email")).is_err());
+    assert!(validate_external_ioc_target("[1.1.1.1]", Some("ip")).is_err());
+    assert!(validate_external_ioc_target("[[1.1.1.1]]", Some("ip")).is_err());
+    assert!(validate_external_ioc_target("[2001:4860:4860::8888]", Some("ip")).is_ok());
 
     // H-4: Explicit hash / cve / vulnerability kinds enforce canonical format
     for (bad_val, kind) in [

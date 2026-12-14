@@ -203,10 +203,22 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
     Ok(())
 }
 
+fn contains_embedded_secret(input: &str) -> bool {
+    let refanged = soclens_core::ioc::refang_text(input);
+    soclens_core::redaction::redact_secrets(&refanged) != refanged
+        || soclens_core::redaction::redact_secrets(input) != input
+}
+
 fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
     if trimmed.chars().any(char::is_whitespace) {
         return Err(ConnectorError::GuardBlocked(
             "URL indicator cannot contain whitespace.".into(),
+        ));
+    }
+    if contains_embedded_secret(trimmed) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound enrichment for URL containing embedded credentials or secrets."
+                .into(),
         ));
     }
     if !has_explicit_http_scheme_authority(trimmed) {
@@ -288,9 +300,9 @@ fn is_canonical_hash_or_cve(trimmed: &str) -> bool {
 
 fn validate_email_local_part(local: &str) -> Result<(), ConnectorError> {
     if local.is_empty()
-        || local
-            .chars()
-            .any(|c| matches!(c, ':' | '/' | '\\' | '@') || c.is_whitespace() || c.is_control())
+        || local.chars().any(|c| {
+            matches!(c, ':' | '/' | '\\' | '@' | '%') || c.is_whitespace() || c.is_control()
+        })
     {
         return Err(ConnectorError::GuardBlocked(
             "Blocked malformed or credentialed email/userinfo indicator.".into(),
@@ -345,6 +357,12 @@ pub fn validate_scheme_tokens_in_text(text: &str) -> Result<(), ConnectorError> 
                 .into(),
         ));
     }
+    if contains_embedded_secret(text) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound enrichment for indicator containing embedded credentials or secrets."
+                .into(),
+        ));
+    }
     for raw_tok in text.split_whitespace() {
         let tok = raw_tok.trim_matches(|c| {
             matches!(
@@ -381,6 +399,12 @@ pub fn validate_external_ioc_target(
     {
         return Err(ConnectorError::GuardBlocked(
             "External indicator cannot be empty or contain control or invisible Unicode characters."
+                .into(),
+        ));
+    }
+    if contains_embedded_secret(trimmed) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound enrichment for indicator containing embedded credentials or secrets."
                 .into(),
         ));
     }
@@ -440,12 +464,27 @@ pub fn validate_external_ioc_target(
                     "Blocked non-canonical/obfuscated IP indicator.".into(),
                 ));
             }
-            let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
-            let ip = bare.parse::<IpAddr>().map_err(|_| {
-                ConnectorError::GuardBlocked(
-                    "Blocked malformed or non-canonical IP indicator.".into(),
-                )
-            })?;
+            let ip = if trimmed.starts_with('[') || trimmed.ends_with(']') {
+                let inner = trimmed
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .ok_or_else(|| {
+                        ConnectorError::GuardBlocked(
+                            "Blocked malformed bracketed IP indicator.".into(),
+                        )
+                    })?;
+                IpAddr::V6(inner.parse::<Ipv6Addr>().map_err(|_| {
+                    ConnectorError::GuardBlocked(
+                        "Blocked bracketed non-IPv6 address indicator.".into(),
+                    )
+                })?)
+            } else {
+                trimmed.parse::<IpAddr>().map_err(|_| {
+                    ConnectorError::GuardBlocked(
+                        "Blocked malformed or non-canonical IP indicator.".into(),
+                    )
+                })?
+            };
             if !is_public_ip(ip) {
                 return Err(ConnectorError::GuardBlocked(
                     "Blocked outbound enrichment for non-public IP address.".into(),

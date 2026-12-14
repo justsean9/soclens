@@ -304,6 +304,11 @@ pub(crate) fn validate_indicator_for_external_lookup(raw_indicator: &str) -> Res
         } else {
             check_host_public_for_external_lookup(candidate)?;
         }
+    } else if extracted.is_empty() {
+        return Err(
+            "Blocked outbound OSINT/TI lookup: no valid public IOC indicator detected in input."
+                .into(),
+        );
     }
 
     for ioc in extracted {

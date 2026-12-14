@@ -6,6 +6,18 @@ const DEFANGED_AUTHORITY_SEPS: &[&str] = &[
     ":(//)", "[:]/", "(:)/", "[:]\\", "(:)\\", "://",
 ];
 
+pub(crate) fn is_forbidden_invisible_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
+}
+
 fn is_scheme_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
 }
@@ -32,6 +44,18 @@ fn is_protocol_relative_boundary(text: &str, pos: usize) -> bool {
                     '"' | '\'' | '=' | '(' | '[' | '<' | ',' | ';' | '&' | '?' | '#'
                 )
     )
+}
+
+fn token_preceded_by_query(text: &str, pos: usize) -> bool {
+    for c in text[..pos].chars().rev() {
+        if c == '?' {
+            return true;
+        }
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '{' | '}') {
+            return false;
+        }
+    }
+    false
 }
 
 fn match_authority_sep(text: &str, pos: usize) -> Option<usize> {
@@ -112,27 +136,28 @@ fn scrub_authority_userinfo(input: &str) -> String {
             after_start += 1;
         }
         let after = &input[after_start..];
-        let auth_end = after
-            .char_indices()
-            .find(|&(_, c)| {
-                c.is_whitespace()
-                    || matches!(
-                        c,
-                        '/' | '\\'
-                            | '?'
-                            | '#'
-                            | '"'
-                            | '\''
-                            | '<'
-                            | '>'
-                            | '{'
-                            | '}'
-                            | ','
-                            | ';'
-                            | '&'
-                    )
-            })
-            .map_or(after.len(), |(idx, _)| idx);
+        let in_query = token_preceded_by_query(input, i);
+        let mut seen_colon = false;
+        let mut auth_end = after.len();
+        for (idx, c) in after.char_indices() {
+            if c == ':' {
+                seen_colon = true;
+            }
+            let hard_delim = c.is_whitespace()
+                || matches!(
+                    c,
+                    '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>' | '{' | '}'
+                );
+            let soft_delim = match c {
+                ',' | ';' => !seen_colon,
+                '&' => in_query || !seen_colon,
+                _ => false,
+            };
+            if hard_delim || soft_delim {
+                auth_end = idx;
+                break;
+            }
+        }
         let authority = &after[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_marker(authority) {
             let userinfo = &authority[..at_pos];
@@ -159,44 +184,57 @@ fn scrub_authority_userinfo(input: &str) -> String {
     out
 }
 
+// Pass 2a: supports `;`, `,`, and `=` (e.g. Base64) inside passwords while stopping at `&` query boundaries.
+// Supports Unicode/IDN host labels and IDNA dots (U+3002, U+FF0E, U+FF61).
 static COLON_AT_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)((?:[A-Za-z0-9._%+\-]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\},;/?#&]+)(@|\[@\]|\(@\)|%40)((?:[A-Za-z0-9\-]+(?:\.|\[\.\]|\(\.\))[A-Za-z0-9.\-\[\]()]*[A-Za-z0-9]|localhost\b|\[[0-9a-fA-F:]+\]|[A-Za-z0-9][A-Za-z0-9\-]{1,62}))"#,
+        r#"(?i)((?:[A-Za-z0-9._%+\-]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#&]+)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}]|localhost\b|\[[0-9a-fA-F:]+\]|[\p{L}\p{N}][\p{L}\p{N}\-]{1,62}))"#,
     )
     .unwrap()
 });
 
+// Pass 2b: supports `&` inside passwords while excluding `=` so query-adjacent `&contact=ops@example.com`
+// is never consumed.
+static COLON_AT_AMP_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)((?:[A-Za-z0-9._%+\-]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#=]+)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}]|localhost\b|\[[0-9a-fA-F:]+\]|[\p{L}\p{N}][\p{L}\p{N}\-]{1,62}))"#,
+    )
+    .unwrap()
+});
+
+fn replace_colon_at_match(caps: &Captures<'_>) -> String {
+    let full = caps.get(0).map_or("", |m| m.as_str());
+    let prefix_lc = caps[1].to_ascii_lowercase();
+    let pass = &caps[2];
+    let at = &caps[3];
+    let host = &caps[4];
+    let host_lc = host.to_ascii_lowercase();
+    if pass == "[REDACTED]" || pass.eq_ignore_ascii_case("%2f%2f[REDACTED]") {
+        return full.to_string();
+    }
+    // Preserve legitimate non-credential SOC identifiers (Teams channels, SOCLens assignee
+    // tags, plain `mailto:` without password, and OCI image digests `@sha256:`).
+    if prefix_lc == "19:" && (host_lc.starts_with("thread.") || host_lc == "unq.gbl.spaces") {
+        return full.to_string();
+    }
+    if prefix_lc == "soclens:assignee:" || prefix_lc == "mailto:" {
+        return full.to_string();
+    }
+    if matches!(host_lc.as_str(), "sha256" | "sha384" | "sha512") {
+        return full.to_string();
+    }
+    format!("[REDACTED]{at}{host}")
+}
+
 fn scrub_colon_at_credentials(input: &str) -> String {
-    COLON_AT_CRED_RE
-        .replace_all(input, |caps: &Captures<'_>| {
-            let full = caps.get(0).map_or("", |m| m.as_str());
-            let prefix_lc = caps[1].to_ascii_lowercase();
-            let pass = &caps[2];
-            let at = &caps[3];
-            let host = &caps[4];
-            let host_lc = host.to_ascii_lowercase();
-            if pass == "[REDACTED]" || pass.eq_ignore_ascii_case("%2f%2f[REDACTED]") {
-                return full.to_string();
-            }
-            // Preserve legitimate non-credential SOC identifiers (Teams channels, SOCLens assignee
-            // tags, plain `mailto:` without password, and OCI image digests `@sha256:`).
-            if prefix_lc == "19:" && (host_lc.starts_with("thread.") || host_lc == "unq.gbl.spaces")
-            {
-                return full.to_string();
-            }
-            if prefix_lc == "soclens:assignee:" || prefix_lc == "mailto:" {
-                return full.to_string();
-            }
-            if matches!(host_lc.as_str(), "sha256" | "sha384" | "sha512") {
-                return full.to_string();
-            }
-            format!("[REDACTED]{at}{host}")
-        })
+    let step1 = COLON_AT_CRED_RE.replace_all(input, replace_colon_at_match);
+    COLON_AT_AMP_CRED_RE
+        .replace_all(&step1, replace_colon_at_match)
         .into_owned()
 }
 
 /// Scrub defanged/single-slash/protocol-relative URL authority userinfo and colon-separated
-/// `user:pass@host` credentials (including bare, path-prefixed, and query-nested forms).
+/// `user:pass@host` credentials (including bare, path-prefixed, query-nested, IDN, and `;`/`,`/`&` forms).
 pub(crate) fn redact_embedded_credentials(input: &str) -> String {
     let step1 = scrub_authority_userinfo(input);
     scrub_colon_at_credentials(&step1)

@@ -394,11 +394,18 @@ fn find_scheme_sep(slice: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool) -> usize {
+fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool, in_query: bool) -> usize {
     let bytes = after_scheme.as_bytes();
     let mut i = 0;
+    let mut seen_colon = false;
     while i < bytes.len() {
-        if matches!(bytes[i], b'/' | b'?' | b'#') || (percent_encoded_scheme && bytes[i] == b'&') {
+        if bytes[i] == b':' {
+            seen_colon = true;
+        }
+        if matches!(bytes[i], b'/' | b'?' | b'#')
+            || ((percent_encoded_scheme || in_query) && bytes[i] == b'&')
+            || (matches!(bytes[i], b',' | b';') && !seen_colon)
+        {
             return i;
         }
         if percent_encoded_scheme
@@ -456,10 +463,10 @@ fn find_next_scheme_start(slice: &str) -> Option<usize> {
     None
 }
 
-fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool) -> String {
+fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool, in_query: bool) -> String {
     if let Some((scheme_pos, sep_len)) = find_scheme_sep(url) {
         let after_scheme = &url[scheme_pos + sep_len..];
-        let auth_end = find_auth_end(after_scheme, sep_len == 9);
+        let auth_end = find_auth_end(after_scheme, sep_len == 9, in_query);
         let authority = &after_scheme[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
             let userinfo = &authority[..at_pos];
@@ -518,10 +525,16 @@ fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String 
             .map(|r| sep + sep_len + r)
             .unwrap_or(delim_end);
         let url_end = delim_end.min(next_scheme_end);
+        let in_query = raw[..scheme_start]
+            .chars()
+            .rev()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '{' | '}'))
+            .any(|c| c == '?');
         out.push_str(&raw[cursor..scheme_start]);
         out.push_str(&scrub_single_scheme_url(
             &raw[scheme_start..url_end],
             preserve_redacted_user,
+            in_query,
         ));
         cursor = url_end;
     }

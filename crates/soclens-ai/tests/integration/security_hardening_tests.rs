@@ -502,6 +502,13 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
     // H-1 & H-2: unified_research_target and osint_lookup_ioc must block & scrub
     // defanged [:]//, bracketed [://], and colon-separated credential strings
     let defang_pw = "UnifiedDefangSecret987654";
+    let slack_hook_bad = [
+        "https://hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/",
+        defang_pw,
+    ]
+    .concat();
     for bad_cred in [
         format!("https[:]//alice:{defang_pw}@example.com/login"),
         format!("https(:)//alice:{defang_pw}(@)example.com/login"),
@@ -511,6 +518,14 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         format!("alice:{defang_pw}@example.com"),
         format!("Alert ftp:alice:{defang_pw}@example.com"),
         format!("Alert\u{00A0}alice:{defang_pw}@example.com"),
+        format!("https://ok.example/?u=alice:{defang_pw}@evil.example"),
+        format!("https://phish.example.com/reset?api_key=sk-proj-{defang_pw}"),
+        slack_hook_bad,
+        format!("alice:{defang_pw}@\u{200B}example.com"),
+        format!("https:\u{200B}//{defang_pw}@example.com/login"),
+        format!("alice:{defang_pw}@b\u{00FC}cher.example"),
+        format!("https:/alice:Pass;{defang_pw}@example.com/login"),
+        format!("//alice:Pass&{defang_pw}@example.com/login"),
     ] {
         let osint_cred_out = execute_native_tool(
             &engine,
@@ -601,12 +616,16 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
     let defang_pw = "FastPathCredSecret987654";
     let defang_ioc_prompt = format!("/ioc https[:]//alice:{defang_pw}@example.com/login");
     let colon_ioc_prompt = format!("/ioc alice:{defang_pw}@example.com");
+    let zwsp_ioc_prompt = format!("/ioc https:\u{200B}//{defang_pw}@example.com/login");
+    let idn_semi_prompt = format!("/ioc alice:Pass;{defang_pw}@b\u{00FC}cher.example");
 
     for prompt in [
         format!("/spl index=main token={secret} | delete"),
         "/ioc 10.0.0.1".to_string(),
         defang_ioc_prompt,
         colon_ioc_prompt,
+        zwsp_ioc_prompt,
+        idn_semi_prompt,
         "/sigma".to_string(),
     ] {
         let mut p = turn_params("channel", "ch_general_hunt", "tenant-alpha", &prompt);

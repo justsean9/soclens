@@ -137,7 +137,15 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
             .map_or(text.len(), |off| m.end() + off);
         let enclosing_tok = &text[tok_start..tok_end];
         if let Some((before_at, _)) = enclosing_tok.rsplit_once('@') {
-            if before_at.contains(':') {
+            let before_lc = before_at.to_ascii_lowercase();
+            if before_at
+                .chars()
+                .any(|c| matches!(c, ':' | '/' | '\\' | '@'))
+                || before_lc.contains("%3a")
+                || before_lc.contains("%2f")
+                || before_lc.contains("%5c")
+                || before_lc.contains("%40")
+            {
                 continue;
             }
         }
@@ -301,5 +309,23 @@ mod tests {
             refang_text("hxxps(:)(//)phish(.)example/login?u=a(@)b(.)example"),
             "https://phish.example/login?u=a@b.example"
         );
+
+        // Percent-encoded and punctuation-delimited path/protocol-relative credentials must
+        // never be peeled off as standalone emails.
+        let cred_pw = "PctOrPathCred987654";
+        for bad in [
+            format!("Alert //alice!{cred_pw}@example.com"),
+            format!("Alert foo/bar!{cred_pw}@example.com"),
+            format!("Alert alice%3A{cred_pw}@example.com"),
+            format!("Alert https%3A%2F%2Falice%3A{cred_pw}@example.com"),
+        ] {
+            let iocs = extract_iocs(&bad);
+            assert!(
+                !iocs
+                    .iter()
+                    .any(|i| i.value.contains(&cred_pw.to_lowercase())),
+                "must never extract credential from `{bad}`: {iocs:?}"
+            );
+        }
     }
 }

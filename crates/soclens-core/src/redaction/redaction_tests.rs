@@ -516,6 +516,26 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         format!("Alert\u{00A0}{pair}@example.com"),
         format!("Alert\u{3000}https[:]//{pair}(@)example.com/p"),
         format!("mailto:{pair}@example.com"),
+        // Invisible Unicode / BiDi evasion around separators and hosts
+        format!("alice:{pw}@\u{200B}example.com"),
+        format!("alice:{pw}@\u{202E}example.com"),
+        format!("https:\u{200B}//{pw}@example.com/login"),
+        format!("https://alice:\u{200B}{pw}@example.com/login"),
+        // Non-ASCII / IDN hosts & IDNA fullwidth/ideographic dots
+        format!("alice:{pw}@b\u{00FC}cher.example"),
+        format!("alice:{pw}@\u{4F8B}\u{3048}.example"),
+        format!("alice:{pw}@a\u{3002}example"),
+        // Passwords containing `;`, `,`, `&`, and `=` on non-`://` forms
+        format!("https:/alice:Pass;{pw}@example.com/login"),
+        format!("https[:]//alice:Pass;{pw}@example.com/login"),
+        format!("https:/alice:Pass,{pw}@example.com/login"),
+        format!("//alice:Pass&{pw}@example.com/login"),
+        format!("alice:Pass;{pw}@example.com"),
+        format!("alice:Pass,{pw}@example.com"),
+        format!("alice:Pass&{pw}@example.com"),
+        format!("https://ok.example/?u=alice:Pass;{pw}@evil.example&contact=ops@example.com"),
+        format!("https://ok.example/?u=alice:Pass&{pw}@evil.example&contact=ops@example.com"),
+        format!("https://ok.example/?u=alice:{pw}==@evil.example&contact=ops@example.com"),
     ];
     for c in &cases {
         let out = redact_secrets(c);
@@ -527,9 +547,23 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
             out.contains("[REDACTED]"),
             "expected [REDACTED] marker for `{c}` -> `{out}`"
         );
+        assert_eq!(
+            redact_secrets(&out),
+            out,
+            "redact_secrets must be idempotent for `{c}` -> `{out}`"
+        );
     }
 
-    // Zero false positives on legitimate non-credential SOC identifiers & JSON.
+    // Verify `&contact=ops@example.com` adjacent to redacted query creds is preserved intact.
+    let query_adj =
+        format!("https://ok.example/?u=alice:Pass&{pw}@evil.example&contact=ops@example.com");
+    let query_adj_out = redact_secrets(&query_adj);
+    assert!(
+        query_adj_out.ends_with("&contact=ops@example.com"),
+        "got: {query_adj_out}"
+    );
+
+    // Zero false positives on legitimate non-credential SOC identifiers, URLs & JSON.
     for safe in [
         "19:abc123def456@thread.tacv2",
         "soclens:assignee:admin@example.com",
@@ -539,6 +573,9 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         "// comment mentioning bob@example.com",
         "path:/home/bob@example.com",
         "https://example.com:8443/path?email=bob@example.com",
+        "https://ok.example/?u=https://other.example&contact=ops@example.com",
+        "https://a.example,bob@example.com",
+        "https://a.example;bob@example.com",
     ] {
         assert_eq!(
             redact_secrets(safe),
