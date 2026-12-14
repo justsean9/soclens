@@ -127,6 +127,8 @@ mod sigma_studio_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
 #[cfg(test)]
+mod studios_osint_tests;
+#[cfg(test)]
 mod swarm_rbac_tests;
 #[cfg(test)]
 mod test_support;

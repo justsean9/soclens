@@ -156,7 +156,13 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
                 ));
             }
         }
-        Ok(Host::Domain(_)) => {}
+        Ok(Host::Domain(dom)) => {
+            if !dom.contains('.') {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound enrichment for single-label internal hostname.".into(),
+                ));
+            }
+        }
         Err(_) => {
             return Err(ConnectorError::GuardBlocked(
                 "Blocked outbound enrichment for malformed host/IP indicator.".into(),
@@ -166,9 +172,81 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
     Ok(())
 }
 
+fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(ConnectorError::GuardBlocked(
+            "URL indicator cannot contain whitespace.".into(),
+        ));
+    }
+    let raw_host = extract_raw_url_authority_host(trimmed)
+        .ok_or_else(|| ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into()))?;
+    if raw_host.contains('%') {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked obfuscated or percent-encoded URL host.".into(),
+        ));
+    }
+    validate_external_host_target(raw_host)?;
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into()))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked URL indicator containing embedded credentials.".into(),
+        ));
+    }
+    match parsed.host() {
+        Some(Host::Ipv4(v4)) => {
+            validate_canonical_parsed_ipv4(trimmed, v4)?;
+            if !is_public_ip(IpAddr::V4(v4)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound enrichment for non-public IP address.".into(),
+                ));
+            }
+            Ok(())
+        }
+        Some(Host::Ipv6(v6)) => {
+            if !is_public_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound enrichment for non-public IP address.".into(),
+                ));
+            }
+            Ok(())
+        }
+        Some(Host::Domain(dom)) => validate_external_host_target(dom),
+        None => Err(ConnectorError::GuardBlocked(
+            "URL indicator missing host.".into(),
+        )),
+    }
+}
+
+fn is_canonical_hash_or_cve(trimmed: &str) -> bool {
+    let len = trimmed.len();
+    if matches!(len, 32 | 40 | 64) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("CVE-")
+        .or_else(|| trimmed.strip_prefix("cve-"))
+        .or_else(|| {
+            trimmed
+                .get(..4)
+                .filter(|p| p.eq_ignore_ascii_case("cve-"))
+                .and_then(|_| trimmed.get(4..))
+        })
+    {
+        if let Some((year, num)) = rest.split_once('-') {
+            return year.len() == 4
+                && year.bytes().all(|b| b.is_ascii_digit())
+                && (4..=7).contains(&num.len())
+                && num.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
 /// Fail-closed validation preventing non-public IPs, obfuscated IPv4 notations
-/// (`010.0.0.1`, `127.00.00.01`, `0x7f000001`, `2130706433`, `127.1`), or URLs targeting
-/// internal/private/metadata hosts from leaving SOCLens to external OSINT or threat-intel feeds.
+/// (`010.0.0.1`, `127.00.00.01`, `0x7f000001`, `2130706433`, `127.1`), single-label internal
+/// hostnames, or URLs targeting internal/private/metadata hosts or containing credentials
+/// from leaving SOCLens to external OSINT or threat-intel feeds.
 pub fn validate_external_ioc_target(
     indicator: &str,
     expected_kind: Option<&str>,
@@ -207,53 +285,7 @@ pub fn validate_external_ioc_target(
             })?;
             validate_external_host_target(domain)
         }
-        Some("url") => {
-            if trimmed.chars().any(char::is_whitespace) {
-                return Err(ConnectorError::GuardBlocked(
-                    "URL indicator cannot contain whitespace.".into(),
-                ));
-            }
-            let raw_host = extract_raw_url_authority_host(trimmed).ok_or_else(|| {
-                ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into())
-            })?;
-            if raw_host.contains('%') {
-                return Err(ConnectorError::GuardBlocked(
-                    "Blocked obfuscated or percent-encoded URL host.".into(),
-                ));
-            }
-            validate_external_host_target(raw_host)?;
-            let parsed = Url::parse(trimmed).map_err(|_| {
-                ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into())
-            })?;
-            if !parsed.username().is_empty() || parsed.password().is_some() {
-                return Err(ConnectorError::GuardBlocked(
-                    "Blocked URL indicator containing embedded credentials.".into(),
-                ));
-            }
-            match parsed.host() {
-                Some(Host::Ipv4(v4)) => {
-                    validate_canonical_parsed_ipv4(trimmed, v4)?;
-                    if !is_public_ip(IpAddr::V4(v4)) {
-                        return Err(ConnectorError::GuardBlocked(
-                            "Blocked outbound enrichment for non-public IP address.".into(),
-                        ));
-                    }
-                    Ok(())
-                }
-                Some(Host::Ipv6(v6)) => {
-                    if !is_public_ip(IpAddr::V6(v6)) {
-                        return Err(ConnectorError::GuardBlocked(
-                            "Blocked outbound enrichment for non-public IP address.".into(),
-                        ));
-                    }
-                    Ok(())
-                }
-                Some(Host::Domain(dom)) => validate_external_host_target(dom),
-                None => Err(ConnectorError::GuardBlocked(
-                    "URL indicator missing host.".into(),
-                )),
-            }
-        }
+        Some("url") => validate_external_url_target(trimmed),
         _ => {
             let has_scheme_without_authority = !trimmed.contains("://")
                 && (trimmed
@@ -268,55 +300,13 @@ pub fn validate_external_ioc_target(
                 ));
             }
             if trimmed.contains("://") {
-                if trimmed.chars().any(char::is_whitespace) {
-                    return Err(ConnectorError::GuardBlocked(
-                        "URL indicator cannot contain whitespace.".into(),
-                    ));
-                }
-                if let Some(raw_host) = extract_raw_url_authority_host(trimmed) {
-                    if raw_host.contains('%') {
-                        return Err(ConnectorError::GuardBlocked(
-                            "Blocked obfuscated or percent-encoded URL host.".into(),
-                        ));
-                    }
-                    validate_external_host_target(raw_host)?;
-                } else {
-                    return Err(ConnectorError::GuardBlocked(
-                        "Blocked malformed URL indicator.".into(),
-                    ));
-                }
-                if let Ok(parsed) = Url::parse(trimmed) {
-                    match parsed.host() {
-                        Some(Host::Ipv4(v4)) => {
-                            validate_canonical_parsed_ipv4(trimmed, v4)?;
-                            if !is_public_ip(IpAddr::V4(v4)) {
-                                return Err(ConnectorError::GuardBlocked(
-                                    "Blocked outbound enrichment for non-public IP address.".into(),
-                                ));
-                            }
-                        }
-                        Some(Host::Ipv6(v6)) => {
-                            if !is_public_ip(IpAddr::V6(v6)) {
-                                return Err(ConnectorError::GuardBlocked(
-                                    "Blocked outbound enrichment for non-public IP address.".into(),
-                                ));
-                            }
-                        }
-                        Some(Host::Domain(dom)) => validate_external_host_target(dom)?,
-                        None => {
-                            return Err(ConnectorError::GuardBlocked(
-                                "Blocked malformed URL indicator.".into(),
-                            ));
-                        }
-                    }
-                    return Ok(());
-                }
-                return Err(ConnectorError::GuardBlocked(
-                    "Blocked malformed URL indicator.".into(),
-                ));
+                return validate_external_url_target(trimmed);
             }
             if let Some((_, domain)) = trimmed.rsplit_once('@') {
                 return validate_external_host_target(domain);
+            }
+            if is_canonical_hash_or_cve(trimmed) {
+                return Ok(());
             }
             validate_external_host_target(trimmed)
         }

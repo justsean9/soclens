@@ -6,7 +6,7 @@ use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
-use soclens_connectors::osint::lookup_ioc_across_16_feeds_with_http_options;
+use soclens_connectors::osint::{lookup_ioc_across_16_feeds_with_http_options, OsintLookupBundle};
 use soclens_connectors::recorded_future::RecordedFutureConnector;
 use soclens_connectors::splunk::{validate_readonly_spl, SplunkConnector};
 use soclens_connectors::ConnectorError;
@@ -128,6 +128,30 @@ fn osint_blocked_out(summary: String, result_json: Value) -> ToolExecutionOutput
     }
 }
 
+pub(crate) fn format_osint_tool_bundle_json(mut bundle: OsintLookupBundle) -> Value {
+    bundle.strip_raw_data();
+    serde_json::to_value(bundle).unwrap_or(Value::Null)
+}
+
+pub(crate) fn build_osint_lookup_tool_output(mut bundle: OsintLookupBundle) -> ToolExecutionOutput {
+    bundle.strip_raw_data();
+    let ok_count = bundle.feeds.iter().filter(|f| f.status == "ok").count();
+    ToolExecutionOutput {
+        summary: format!(
+            "Checked 16 OSINT feeds for {} ({ok_count} responded)",
+            bundle.indicator
+        ),
+        result_json: json!({
+            "indicator": bundle.indicator,
+            "kind": bundle.kind,
+            "feeds": bundle.feeds
+        }),
+        status: "ok".into(),
+        matched_findings: vec![format!("{} ({})", bundle.indicator, bundle.kind)],
+        sigma_card: None,
+    }
+}
+
 pub(crate) async fn execute_external_tool(
     params: &ChatTurnParams,
     tool_name: &str,
@@ -166,21 +190,11 @@ pub(crate) async fn execute_external_tool(
                     )
                 };
             }
-            let mut bundle = bundle;
-            bundle.strip_raw_data();
             if tool_name == "osint_lookup_ioc" {
-                let ok_count = bundle.feeds.iter().filter(|f| f.status == "ok").count();
-                return ToolExecutionOutput {
-                    summary: format!(
-                        "Checked 16 OSINT feeds for {} ({ok_count} responded)",
-                        bundle.indicator
-                    ),
-                    result_json: json!({ "indicator": bundle.indicator, "kind": bundle.kind, "feeds": bundle.feeds }),
-                    status: "ok".into(),
-                    matched_findings: vec![format!("{} ({})", bundle.indicator, bundle.kind)],
-                    sigma_card: None,
-                };
+                return build_osint_lookup_tool_output(bundle);
             }
+            let indicator = bundle.indicator.clone();
+            let osint_json = format_osint_tool_bundle_json(bundle);
             let refanged = refang_text(&ind);
             let etype = infer_rf_entity_type(&refanged, "");
             let rf = match (
@@ -194,10 +208,10 @@ pub(crate) async fn execute_external_tool(
                 _ => None,
             };
             ToolExecutionOutput {
-                summary: format!("OSINT + RF enrichment for {}", bundle.indicator),
-                result_json: json!({ "osint": bundle, "recorded_future": rf }),
+                summary: format!("OSINT + RF enrichment for {indicator}"),
+                result_json: json!({ "osint": osint_json, "recorded_future": rf }),
                 status: "ok".into(),
-                matched_findings: vec![bundle.indicator],
+                matched_findings: vec![indicator],
                 sigma_card: None,
             }
         }
@@ -351,5 +365,59 @@ pub(crate) async fn execute_external_tool(
             }
         }
         other => err_out(format!("Unknown tool `{other}`"), "not implemented"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soclens_connectors::osint::{endpoints, lookup_ioc_across_16_feeds_with_transport};
+    use soclens_connectors::transport::mock::MockJsonTransport;
+    use soclens_connectors::transport::TransportResponse;
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn osint_llm_tool_serializers_strip_raw_data_before_wrapping() {
+        let mock = MockJsonTransport::new();
+        mock.set_handler(|req| {
+            if req.url.starts_with(endpoints::SHODAN_BASE) {
+                return Ok(TransportResponse::new(
+                    200,
+                    serde_json::json!({
+                        "ports": [80, 443],
+                        "hostnames": ["edge.example.com"],
+                        "vulns": ["CVE-2024-3094"],
+                        "tags": ["cloud"],
+                        "raw_only_marker": "MUST_BE_STRIPPED_FOR_LLM"
+                    })
+                    .to_string(),
+                ));
+            }
+            Ok(TransportResponse::new(404, "{}"))
+        });
+
+        let bundle =
+            lookup_ioc_across_16_feeds_with_transport("1.1.1.1", &HashMap::new(), &mock).await;
+        let shodan = bundle
+            .feeds
+            .iter()
+            .find(|f| f.feed == "shodan_internetdb")
+            .expect("shodan hit present");
+        assert!(
+            shodan.raw_data.is_some(),
+            "fixture must populate raw_data so stripping is non-tautological"
+        );
+
+        let lookup_out = build_osint_lookup_tool_output(bundle.clone());
+        let lookup_serialized = serde_json::to_string(&lookup_out.result_json).unwrap();
+        assert!(!lookup_serialized.contains("MUST_BE_STRIPPED_FOR_LLM"));
+        assert!(!lookup_serialized.contains("\"raw_data\""));
+        assert!(lookup_serialized.contains("shodan_internetdb"));
+
+        let unified_val = format_osint_tool_bundle_json(bundle);
+        let unified_serialized = serde_json::to_string(&unified_val).unwrap();
+        assert!(!unified_serialized.contains("MUST_BE_STRIPPED_FOR_LLM"));
+        assert!(!unified_serialized.contains("\"raw_data\""));
+        assert!(unified_serialized.contains("shodan_internetdb"));
     }
 }

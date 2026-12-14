@@ -148,7 +148,9 @@ export function OsintFeedInspectorSheet({
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {hit.tags.map((tag, idx) => {
-                    const isPivotable = /^CVE-\d{4}-\d+/i.test(tag) || /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(tag);
+                    const isPivotable =
+                      /^CVE-\d{4}-\d{4,7}$/i.test(tag) ||
+                      /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(tag);
                     return isPivotable ? (
                       <button
                         key={`${tag}-${idx}`}

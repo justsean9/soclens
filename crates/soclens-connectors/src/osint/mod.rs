@@ -84,7 +84,7 @@ pub struct OsintFeedHit {
     pub metrics: Vec<OsintFeedDetailField>,
     #[serde(default)]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_data: Option<serde_json::Value>,
     #[serde(default)]
     pub external_url: Option<String>,
@@ -133,6 +133,16 @@ pub(crate) struct NormalizedTarget {
 
 fn classify_indicator(raw: &str) -> NormalizedTarget {
     let refanged = refang_text(raw).trim().to_string();
+    // Preserve full scheme://... single-token indicators before substring IOC extraction
+    // so non-HTTP or credentialed URLs (e.g. ftp://u:p@host, HTTPS://u:p@1.1.1.1) are
+    // never downgraded into inner email/IP substrings that bypass URL credential guards.
+    if !refanged.is_empty() && !refanged.contains(char::is_whitespace) && refanged.contains("://") {
+        return NormalizedTarget {
+            value: refanged,
+            kind_str: "url".into(),
+            kind: TargetKind::Url,
+        };
+    }
     let extracted = extract_iocs(raw);
     if let Some(first) = extracted.first() {
         let kind = match first.kind {
@@ -182,7 +192,7 @@ pub(crate) fn make_hit(
         feed: feed.into(),
         status: status.into(),
         verdict: verdict.into(),
-        summary: redact_secrets(summary.as_ref()),
+        summary: truncate_chars(&redact_secrets(summary.as_ref()), MAX_SUMMARY_LEN),
         display_name: display_name.into(),
         tier: tier.into(),
         latency_ms: 0,
@@ -192,6 +202,42 @@ pub(crate) fn make_hit(
         raw_data: None,
         external_url: None,
     }
+}
+
+/// Construct a bounded, secret-scrubbed Recorded Future `OsintFeedHit` through the same
+/// redaction and length-cap pipeline used by all 16 passive OSINT feeds.
+pub fn build_recorded_future_hit(
+    risk_score: i64,
+    criticality: &str,
+    summary: &str,
+    entity_type: &str,
+    latency_ms: u64,
+    api_token: &str,
+) -> OsintFeedHit {
+    let tok = api_token.trim();
+    let secret = (!tok.is_empty()).then_some(tok);
+    let clamped_score = risk_score.clamp(0, 100) as u8;
+    let clean_crit = truncate_chars(&scrub_secret(criticality, secret), MAX_TAG_LEN);
+    let clean_summary = scrub_secret(summary, secret);
+    let mut hit = make_hit(
+        "recorded_future",
+        "ok",
+        &clean_crit,
+        format!("Risk Score: {risk_score} — {clean_summary}"),
+    );
+    hit.latency_ms = latency_ms;
+    enrich_hit(
+        hit,
+        Some(clamped_score),
+        vec![
+            ("Risk Score", format!("{risk_score}/100")),
+            ("Criticality", clean_crit.clone()),
+            ("Entity Type", entity_type.to_string()),
+        ],
+        vec![clean_crit],
+        None,
+        secret,
+    )
 }
 
 pub(crate) const MAX_SUMMARY_LEN: usize = 500;
@@ -207,6 +253,18 @@ impl OsintLookupBundle {
             hit.raw_data = None;
         }
     }
+}
+
+pub fn redact_indicator_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("[REDACTED]");
+            let _ = parsed.set_password(None);
+            return redact_secrets(parsed.as_str());
+        }
+    }
+    redact_secrets(trimmed)
 }
 
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -247,17 +305,41 @@ pub(crate) fn enrich_hit(
     hit
 }
 
+fn lowercase_percent_escapes(encoded: &str) -> String {
+    let bytes = encoded.as_bytes();
+    let mut out = String::with_capacity(encoded.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push((bytes[i + 1] as char).to_ascii_lowercase());
+            out.push((bytes[i + 2] as char).to_ascii_lowercase());
+            i += 3;
+        } else {
+            let ch = encoded[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 pub(crate) fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     let mut out = redact_secrets(text);
     if let Some(s) = secret.map(str::trim).filter(|s| !s.is_empty()) {
         out = out.replace(s, "[REDACTED]");
         let pct = encode_path_segment(s);
-        if !pct.is_empty() && pct != s {
-            out = out.replace(&pct, "[REDACTED]");
-        }
         let form: String = url::form_urlencoded::byte_serialize(s.as_bytes()).collect();
-        if !form.is_empty() && form != s && form != pct {
-            out = out.replace(&form, "[REDACTED]");
+        let pct_lower = lowercase_percent_escapes(&pct);
+        let form_lower = lowercase_percent_escapes(&form);
+        for variant in [pct, pct_lower, form, form_lower] {
+            if !variant.is_empty() && variant != s {
+                out = out.replace(&variant, "[REDACTED]");
+            }
         }
     }
     out
@@ -409,14 +491,22 @@ async fn lookup_inner(
     let queried_at = chrono::Utc::now().to_rfc3339();
     let target = classify_indicator(raw_indicator);
     let expected_kind = (target.kind != TargetKind::Unknown).then_some(target.kind_str.as_str());
-    if let Err(err) = validate_external_ioc_target(&target.value, expected_kind) {
+    let refanged_raw = refang_text(raw_indicator).trim().to_string();
+    let raw_guard = if !refanged_raw.contains(char::is_whitespace) && refanged_raw.contains("://") {
+        validate_external_ioc_target(&refanged_raw, Some("url"))
+    } else {
+        Ok(())
+    };
+    if let Err(err) =
+        raw_guard.and_then(|()| validate_external_ioc_target(&target.value, expected_kind))
+    {
         let reason = redact_secrets(&err.to_string());
         let feeds = ALL_OSINT_FEEDS
             .iter()
             .map(|&feed| make_hit(feed, "blocked", "private_ip", &reason))
             .collect();
         return OsintLookupBundle {
-            indicator: redact_secrets(&target.value),
+            indicator: redact_indicator_for_display(&target.value),
             kind: target.kind_str,
             feeds,
             queried_at,
@@ -466,7 +556,7 @@ async fn lookup_inner(
 
     let feeds = join_all(futures).await;
     OsintLookupBundle {
-        indicator: redact_secrets(&target.value),
+        indicator: redact_indicator_for_display(&target.value),
         kind: target.kind_str,
         feeds,
         queried_at,

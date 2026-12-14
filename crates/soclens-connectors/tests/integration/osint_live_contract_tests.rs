@@ -700,3 +700,146 @@ async fn osint_security_hardening_redaction_bounds_rf_key_and_url_allowlist() {
         );
     }
 }
+
+#[tokio::test]
+async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_query_secrets_and_dotless_hosts(
+) {
+    use soclens_connectors::http_client::validate_external_ioc_target;
+    use soclens_connectors::osint::catalog::redact_json_value;
+
+    // 1. Sensitive JSON header keys (hyphenated & camelCase) + lowercase %xx & space form-encoded secrets.
+    let spaced_secret = "pd secret+key/val=1";
+    let pct_upper = "pd%20secret%2Bkey%2Fval%3D1";
+    let pct_lower = "pd%20secret%2bkey%2fval%3d1";
+    let form_upper = "pd+secret%2Bkey%2Fval%3D1";
+    let form_lower = "pd+secret%2bkey%2fval%3d1";
+    let payload = serde_json::json!({
+        "API-Key": "urlscan-header-secret",
+        "Auth-Key": "abusech-header-secret",
+        "accessToken": "camel-access-token",
+        "clientSecret": "camel-client-secret",
+        "passphrase": "vault-passphrase-val",
+        "credentials": "nested-creds-val",
+        "echo": format!("{spaced_secret} | {pct_upper} | {pct_lower} | {form_upper} | {form_lower}"),
+    });
+    let redacted = redact_json_value(payload, Some(spaced_secret), 0);
+    let obj = redacted.as_object().expect("redacted object");
+    for key in [
+        "API-Key",
+        "Auth-Key",
+        "accessToken",
+        "clientSecret",
+        "passphrase",
+        "credentials",
+    ] {
+        assert_eq!(
+            obj.get(key).and_then(|v| v.as_str()),
+            Some("[REDACTED]"),
+            "sensitive key `{key}` was not redacted"
+        );
+    }
+    let echo = obj.get("echo").and_then(|v| v.as_str()).expect("echo str");
+    for variant in [spaced_secret, pct_upper, pct_lower, form_upper, form_lower] {
+        assert!(
+            !echo.contains(variant),
+            "secret encoding variant `{variant}` leaked: {echo}"
+        );
+    }
+
+    // 2. Global 400-node budget & bounded array truncation (no trailing unbounded "[truncated]" flood).
+    fn count_nodes(v: &serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Array(arr) => 1 + arr.iter().map(count_nodes).sum::<usize>(),
+            serde_json::Value::Object(map) => 1 + map.values().map(count_nodes).sum::<usize>(),
+            _ => 1,
+        }
+    }
+    let many_objects: Vec<serde_json::Value> = (0..30)
+        .map(|i| {
+            let mut m = serde_json::Map::new();
+            for j in 0..25 {
+                m.insert(format!("f_{i}_{j}"), serde_json::json!(j));
+            }
+            serde_json::Value::Object(m)
+        })
+        .collect();
+    let bounded_tree = redact_json_value(serde_json::Value::Array(many_objects), None, 0);
+    let total = count_nodes(&bounded_tree);
+    assert!(
+        total <= 410,
+        "global node budget must bound total JSON nodes (got {total})"
+    );
+
+    // 3. URL IOC query-string secrets never leak raw or percent-encoded into hit.external_url,
+    //    and Pulsedive error strings are strictly bounded at <= 503 chars.
+    let mock = MockJsonTransport::new();
+    let huge_pd_err = format!("pd-canary-tok {}", "E".repeat(1500));
+    mock.set_handler(move |req| {
+        if req.url.starts_with(endpoints::URLSCAN_SEARCH) {
+            return Ok(TransportResponse::new(
+                200,
+                serde_json::json!({ "total": 1, "results": [] }).to_string(),
+            ));
+        }
+        if req.url.starts_with(endpoints::PULSEDIVE_INDICATOR) {
+            return Ok(TransportResponse::new(
+                200,
+                serde_json::json!({ "error": huge_pd_err }).to_string(),
+            ));
+        }
+        Ok(TransportResponse::new(404, "{}"))
+    });
+    let keys = HashMap::from([
+        ("urlscan_api_key".into(), "us-key-1".into()),
+        ("pulsedive_api_key".into(), "pd-canary-tok".into()),
+    ]);
+    let url_res = lookup_ioc_across_16_feeds_with_transport(
+        "https://phish.example.com/reset?api_key=querysecret9876543210#fragtoken",
+        &keys,
+        &mock,
+    )
+    .await;
+    let us_hit = find_hit(&url_res.feeds, "urlscan");
+    let ext_url = us_hit
+        .external_url
+        .as_deref()
+        .expect("urlscan external_url present");
+    assert!(
+        !ext_url.contains("querysecret9876543210") && !ext_url.contains("fragtoken"),
+        "URL query/fragment secret leaked into external_url: {ext_url}"
+    );
+    let ip_res = lookup_ioc_across_16_feeds_with_transport("1.1.1.1", &keys, &mock).await;
+    let pd_hit = find_hit(&ip_res.feeds, "pulsedive");
+    assert!(
+        pd_hit.summary.chars().count() <= 503,
+        "Pulsedive error summary must be length-bounded (got {})",
+        pd_hit.summary.chars().count()
+    );
+    assert!(!pd_hit.summary.contains("pd-canary-tok"));
+
+    // 4. H-1 & M-5: validate_external_ioc_target blocks uppercase/non-HTTP credentialed URLs
+    //    (including None kind fallback arm) and single-label dotless internal hostnames.
+    let cred_cases = [
+        format!("HTTPS://{}:{}@example.com/login", "alice", "tok"),
+        format!("HTTPS://{}:{}@1.1.1.1/login", "alice", "tok"),
+        format!("ftp://{}:{}@example.com/file", "alice", "tok"),
+        format!("https://{}@example.com/login", "onlytok"),
+        "https://intranet/admin".to_string(),
+        "prod-db-01".to_string(),
+    ];
+    for c in &cred_cases {
+        assert!(
+            validate_external_ioc_target(c, None).is_err(),
+            "expected None-kind validate_external_ioc_target to block `{c}`"
+        );
+    }
+    let zero_mock = MockJsonTransport::new();
+    for c in &cred_cases {
+        let res = lookup_ioc_across_16_feeds_with_transport(c, &keys, &zero_mock).await;
+        assert!(
+            res.feeds.iter().all(|f| f.status == "blocked"),
+            "expected all feeds blocked for `{c}`"
+        );
+    }
+    assert!(zero_mock.recorded_requests().is_empty());
+}

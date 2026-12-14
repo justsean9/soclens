@@ -669,13 +669,10 @@ async fn run_ioc_skill(
         .get("https_proxy")
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
-    let bundle = lookup_ioc_across_16_feeds_with_http_options(
-        target,
-        &params.secrets,
-        ca_bundle,
-        https_proxy,
-    )
-    .await;
+    let osint_keys = soclens_connectors::osint::filter_osint_secrets(&params.secrets);
+    let bundle =
+        lookup_ioc_across_16_feeds_with_http_options(target, &osint_keys, ca_bundle, https_proxy)
+            .await;
     if !bundle.feeds.is_empty() && bundle.feeds.iter().all(|f| f.status == "blocked") {
         let reason = bundle
             .feeds

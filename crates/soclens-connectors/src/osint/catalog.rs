@@ -5,6 +5,7 @@ use crate::http_client::{encode_path_segment, validate_and_encode_path_segment};
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
 use url::{Host, Url};
 
@@ -411,6 +412,16 @@ pub fn validate_osint_external_url(raw_url: &str) -> Result<String, ConnectorErr
     Ok(parsed.into())
 }
 
+fn sanitize_url_for_portal_query(raw: &str) -> Option<String> {
+    let mut parsed = Url::parse(raw).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(redact_secrets(parsed.as_str()))
+}
+
 pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Option<String> {
     let val = target.value.trim();
     if val.is_empty() {
@@ -456,7 +467,8 @@ pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Optio
                 Some(format!("https://www.virustotal.com/gui/file/{enc}"))
             }
             TargetKind::Url => {
-                let enc = encode_path_segment(val);
+                let sanitized = sanitize_url_for_portal_query(val)?;
+                let enc = encode_path_segment(&sanitized);
                 Some(format!("https://www.virustotal.com/gui/search/{enc}"))
             }
             _ => None,
@@ -475,7 +487,8 @@ pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Optio
                 Some(format!("https://urlscan.io/search/#{enc}"))
             }
             TargetKind::Url => {
-                let enc = encode_path_segment(val);
+                let sanitized = sanitize_url_for_portal_query(val)?;
+                let enc = encode_path_segment(&sanitized);
                 Some(format!("https://urlscan.io/search/#{enc}"))
             }
             _ => None,
@@ -523,54 +536,55 @@ pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Optio
 }
 
 fn is_sensitive_json_key(key: &str) -> bool {
-    let low = key.trim().to_ascii_lowercase();
+    let compact: String = key
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     if matches!(
-        low.as_str(),
-        "api_key"
-            | "apikey"
-            | "access_token"
-            | "refresh_token"
-            | "client_secret"
-            | "secret_key"
-            | "private_key"
+        compact.as_str(),
+        "apikey"
+            | "accesstoken"
+            | "refreshtoken"
+            | "clientsecret"
+            | "secretkey"
+            | "privatekey"
             | "password"
             | "passwd"
-            | "auth_token"
-            | "auth_key"
+            | "passphrase"
+            | "authtoken"
+            | "authkey"
             | "authorization"
-            | "proxy-authorization"
+            | "proxyauthorization"
             | "cookie"
-            | "set-cookie"
-            | "x-api-key"
-            | "x-apikey"
-            | "x-rftoken"
-            | "x-otx-api-key"
+            | "setcookie"
+            | "xapikey"
+            | "xrftoken"
+            | "xotxapikey"
             | "token"
             | "secret"
-            | "session_id"
             | "sessionid"
             | "bearer"
+            | "credential"
+            | "credentials"
     ) {
         return true;
     }
     [
-        "_api_key",
-        "-api-key",
-        "_secret",
-        "-secret",
-        "_token",
-        "-token",
-        "_password",
-        "-password",
-        "_passwd",
-        "-passwd",
-        "_auth_key",
-        "-auth-key",
-        "_private_key",
-        "-private-key",
+        "apikey",
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "passphrase",
+        "authkey",
+        "privatekey",
+        "credential",
+        "credentials",
     ]
     .iter()
-    .any(|suffix| low.ends_with(suffix))
+    .any(|suffix| compact.ends_with(suffix))
 }
 
 pub fn redact_json_value(val: Value, secret: Option<&str>, depth: usize) -> Value {
@@ -592,12 +606,22 @@ fn redact_json_bounded(
         Value::String(s) => {
             Value::String(truncate_chars(&scrub_secret(&s, secret), MAX_JSON_STR_LEN))
         }
-        Value::Array(arr) => Value::Array(
-            arr.into_iter()
-                .take(MAX_JSON_ARRAY_LEN)
-                .map(|item| redact_json_bounded(item, secret, depth + 1, remaining_nodes))
-                .collect(),
-        ),
+        Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len().min(MAX_JSON_ARRAY_LEN));
+            for item in arr.into_iter().take(MAX_JSON_ARRAY_LEN) {
+                if *remaining_nodes == 0 {
+                    out.push(Value::String("[truncated]".into()));
+                    break;
+                }
+                out.push(redact_json_bounded(
+                    item,
+                    secret,
+                    depth + 1,
+                    remaining_nodes,
+                ));
+            }
+            Value::Array(out)
+        }
         Value::Object(map) => {
             let cap = map.len().min(MAX_JSON_OBJECT_KEYS);
             let mut out = Map::with_capacity(cap);

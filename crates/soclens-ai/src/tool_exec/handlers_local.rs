@@ -1,4 +1,6 @@
-use super::handlers_external::{connector_http_options, infer_rf_entity_type, rf_connector};
+use super::handlers_external::{
+    connector_http_options, format_osint_tool_bundle_json, infer_rf_entity_type, rf_connector,
+};
 use super::helpers::{arg_str, osint_api_keys};
 use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
@@ -28,15 +30,14 @@ pub(crate) async fn execute_local_or_unified_tool(
             );
             let bundle_val = if osint_enabled {
                 let osint_keys = osint_api_keys(params);
-                let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
+                let bundle = lookup_ioc_across_16_feeds_with_http_options(
                     &ind,
                     &osint_keys,
                     ca_bundle,
                     https_proxy,
                 )
                 .await;
-                bundle.strip_raw_data();
-                serde_json::to_value(bundle).unwrap_or(Value::Null)
+                format_osint_tool_bundle_json(bundle)
             } else {
                 Value::Null
             };

@@ -22,8 +22,9 @@ use soclens_connectors::http_client::{
     is_loopback_host, is_public_ip, validate_external_ioc_target,
 };
 use soclens_connectors::osint::{
-    build_osint_feed_catalog, filter_osint_secrets, lookup_ioc_across_16_feeds_with_http_options,
-    OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedHit, OsintLookupBundle,
+    build_osint_feed_catalog, build_recorded_future_hit, filter_osint_secrets,
+    lookup_ioc_across_16_feeds_with_http_options, redact_indicator_for_display,
+    OsintFeedCatalogResponse, OsintFeedHit, OsintLookupBundle,
 };
 use soclens_connectors::splunk::validate_readonly_spl;
 use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
@@ -361,7 +362,7 @@ pub async fn lookup_ioc_intel_inner(
             eprintln!("[soclens] Forensic audit write failed: {err}");
         }
         return Ok(OsintLookupBundle {
-            indicator: redact_secrets(indicator.trim()),
+            indicator: redact_indicator_for_display(&indicator),
             kind: "blocked".into(),
             feeds: vec![OsintFeedHit {
                 feed: "security_guard".into(),
@@ -433,48 +434,16 @@ pub async fn lookup_ioc_intel_inner(
                     .await
                 {
                     let rf_latency = rf_started.elapsed().as_millis() as u64;
-                    let clamped_score = hit.risk_score.clamp(0, 100) as u8;
-                    let tok = rf.api_token.trim();
-                    let scrub_rf = |s: &str| {
-                        let out = redact_secrets(s);
-                        if tok.is_empty() {
-                            out
-                        } else {
-                            out.replace(tok, "[REDACTED]")
-                        }
-                    };
-                    let clean_crit = scrub_rf(&hit.criticality);
-                    let clean_summary = scrub_rf(&hit.summary);
-                    let rf_metrics = vec![
-                        OsintFeedDetailField {
-                            label: "Risk Score".into(),
-                            value: format!("{}/100", hit.risk_score),
-                        },
-                        OsintFeedDetailField {
-                            label: "Criticality".into(),
-                            value: clean_crit.clone(),
-                        },
-                        OsintFeedDetailField {
-                            label: "Entity Type".into(),
-                            value: etype.into(),
-                        },
-                    ];
                     bundle.feeds.insert(
                         0,
-                        OsintFeedHit {
-                            feed: "recorded_future".into(),
-                            status: "ok".into(),
-                            verdict: clean_crit.clone(),
-                            summary: format!("Risk Score: {} — {}", hit.risk_score, clean_summary),
-                            display_name: "Recorded Future".into(),
-                            tier: "commercial".into(),
-                            latency_ms: rf_latency,
-                            score: Some(clamped_score),
-                            metrics: rf_metrics,
-                            tags: vec![clean_crit],
-                            raw_data: None,
-                            external_url: None,
-                        },
+                        build_recorded_future_hit(
+                            hit.risk_score,
+                            &hit.criticality,
+                            &hit.summary,
+                            etype,
+                            rf_latency,
+                            &rf.api_token,
+                        ),
                     );
                 }
             }
