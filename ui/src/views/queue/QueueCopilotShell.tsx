@@ -102,6 +102,7 @@ export interface QueueCopilotShellProps {
   llmBaseUrl?: string;
   toolConfigRevision?: number;
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
+  onEscalateToSwarm?: (alert: AlertQueueItem) => void;
 }
 
 type ResizeEdge = "se" | "w" | "s" | "sw";
@@ -383,6 +384,20 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
           <div className="flex shrink-0 items-center gap-1">
             {showFollowSelected && selectedAlert && (
               <Button type="button" size="xs" variant="cyan" className="h-5 px-1.5 text-[10px]" onClick={props.onTogglePinned} title={`Switch copilot context to ${selectedAlert.external_id}`}>Follow selected</Button>
+            )}
+            {alert && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="h-5 px-1.5 text-[10px]"
+                onClick={() => props.onEscalateToSwarm?.(alert)}
+                title="Escalate alert to 4x H100 Swarm"
+                data-testid="queue-escalate-swarm"
+              >
+                <Sparkles className="h-2.5 w-2.5 text-cyan-bright" />
+                <span>Escalate to Swarm</span>
+              </Button>
             )}
             {alert && (
               <Button type="button" size="xs" variant={pinned ? "cyan" : "ghost"} aria-pressed={pinned} className="h-5 px-1.5 text-[10px]" onClick={props.onTogglePinned} title={pinned ? "Context pinned — click to follow queue selection" : "Pin context while browsing queue"}>

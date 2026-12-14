@@ -87,6 +87,7 @@ export function getInitialShellUiState() {
 const VALID_INITIAL_VIEWS: readonly ViewId[] = [
   "free-chat",
   "queue-chat",
+  "swarm",
   "settings",
   "logs",
   "knowledge",

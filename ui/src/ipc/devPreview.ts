@@ -3,6 +3,7 @@ import { DEFAULT_BUILT_IN_PROVIDERS, resolveProviderDescriptor } from "../lib/al
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { FALLBACK_TOOL_CATALOG, filterToolsByEnabledIntegrations } from "../lib/toolCatalog";
 import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
+import { createDevPreviewSwarmState } from "./devPreviewSwarm";
 import { buildSyntheticTriage, parseRawEml, seedQueueAlerts } from "./devPreviewSeed";
 import { buildDefaultPreviewEntities, buildEntityPreviewHandlers, readWindowPreviewSeed } from "./devPreviewEntities";
 import { buildDefaultStaticContextAndSuggestions, buildStaticContextPreviewHandlers } from "./devPreviewStaticContext";
@@ -264,6 +265,11 @@ function installDevPreviewIpc(): void {
     },
   });
 
+  const swarmState = createDevPreviewSwarmState({
+    getAnalystId: () => bootstrap.identity.analyst_id,
+    isKillSwitchEngaged: () => bootstrap.policy.kill_switch_engaged,
+  });
+
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     "plugin:event|listen": (a) => {
       const ev = String(a.event ?? ""); const id = Number(a.handler ?? 0);
@@ -505,11 +511,13 @@ function installDevPreviewIpc(): void {
     list_personas: () => personas,
     upsert_persona: (a) => { const p = a.persona as Persona; const idx = personas.findIndex((x) => x.id === p.id); if (idx >= 0) personas[idx] = p; else personas.push(p); return p; },
     list_ai_models: (): AiModelsCatalog => ({
-      default_provider: "openai", default_model: "gpt-4o",
-      provider_defaults: { openai: "gpt-4o", anthropic: "claude-3-7-sonnet", ollama: "qwen2.5:14b" },
+      default_provider: "openai", default_model: "gemma-4-26B",
+      provider_defaults: { openai: "gemma-4-26B", anthropic: "claude-3-7-sonnet", ollama: "gemma-4-26B" },
+      embedding_models: ["nomic-embed-text"],
       providers: [
-        { provider: "openai", ok: true, models: ["gpt-4o", "o3-mini"], base_url: "openai.example.com/v1" },
+        { provider: "openai", ok: true, models: ["gemma-4-26B", "gemma-4-31B-w4a16", "inkling2-mini", "muse-glimmer-30b", "gpt-4o"], base_url: "openai.example.com/v1" },
         { provider: "anthropic", ok: true, models: ["claude-3-7-sonnet"], base_url: "anthropic.example.com" },
+        { provider: "ollama", ok: true, models: ["gemma-4-26B", "gemma-4-31B-w4a16", "inkling2-mini", "muse-glimmer-30b"], base_url: "localhost:11434" },
       ],
     }),
     list_knowledge: (a) => knowledge.filter((k) => (!a.tenantId || k.tenant_id === a.tenantId) && (!a.statusFilter || k.status === a.statusFilter)),
@@ -781,10 +789,12 @@ function installDevPreviewIpc(): void {
       emitSyncEvent("field_mappings_updated", { scope_type: "provider", scope_id: String(removed.provider_id ?? "*"), sub_id: id });
       return true;
     },
+    ...swarmState.handlers,
   };
 
   const w = window as unknown as Record<string, unknown>;
   w.__SOCLENS_DEV_PREVIEW__ = true;
+  w.__SOCLENS_DEV_SWARM_BRIDGE__ = { startWithChannel: swarmState.startWithChannel };
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (ev: string, id: number) => eventListeners.get(ev)?.delete(id) };
   w.__TAURI_INTERNALS__ = {
     callbacks,

@@ -10,6 +10,7 @@ import type {
   AlertTriageThread,
   AppPreferences,
   BootstrapState,
+  CallerRbacRoleInfo,
   ChatMessage,
   ChatSendOptions,
   ChatSkillDefinition,
@@ -25,12 +26,16 @@ import { FreeChatView } from "../views/FreeChatView";
 import { KnowledgeView } from "../views/KnowledgeView";
 import { QueueCloseoutView } from "../views/QueueCloseoutView";
 import { SettingsView } from "../views/SettingsView";
+import { SwarmView } from "../views/SwarmView";
 import { ToolsView } from "../views/ToolsView";
 
 interface AppMainViewsProps {
   activeView: ViewId;
   bootstrap: BootstrapState;
   isAdmin: boolean;
+  callerRbac?: CallerRbacRoleInfo;
+  swarmInitialObjective?: string;
+  onRbacUpdated?: (next: CallerRbacRoleInfo) => void;
   availableTools: ToolDefinition[];
   activeChannelId: string;
   freeMessages: ChatMessage[];
@@ -294,6 +299,28 @@ export function AppMainViews(p: AppMainViewsProps) {
           }}
           onPivotToOsint={(ind) => p.handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
           onUseInThreatHunt={p.channelActions.handleUseInThreatHunt}
+        />
+      )}
+
+      {p.activeView === "swarm" && (
+        <SwarmView
+          workspaceId={p.bootstrap.active_workspace?.id ?? "ws_default"}
+          tenantId={p.bootstrap.discovered_tenants?.[0]?.tenant_id ?? "acme-corp"}
+          analystId={p.bootstrap.identity?.analyst_id ?? "analyst"}
+          callerRbac={
+            p.callerRbac ?? {
+              role: p.isAdmin ? "admin" : "analyst",
+              analystId: p.bootstrap.identity?.analyst_id ?? "analyst",
+              canLaunchSwarm: p.isAdmin,
+              canManageStandingCron: p.isAdmin,
+              canManageAdminPolicy: p.isAdmin,
+            }
+          }
+          killSwitchEngaged={p.bootstrap.policy.kill_switch_engaged}
+          enabledIntegrations={p.bootstrap.enabled_integrations ?? []}
+          initialObjective={p.swarmInitialObjective}
+          onRbacUpdated={p.onRbacUpdated}
+          onStatus={p.setStatusBanner}
         />
       )}
     </main>

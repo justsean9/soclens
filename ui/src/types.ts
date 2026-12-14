@@ -497,11 +497,14 @@ export interface AiProviderModelsInfo {
   error?: string | null;
 }
 
+export * from "./types/swarm";
+
 export interface AiModelsCatalog {
   default_provider: string;
   default_model: string;
   provider_defaults: Record<string, string>;
   providers: AiProviderModelsInfo[];
+  embedding_models?: string[];
 }
 
 export interface ConnectorHealthCard {
@@ -695,7 +698,7 @@ export interface GrafanaConnectionTestReport {
   results: GrafanaInstanceTestResult[];
 }
 
-export type CallerRole = "admin" | "analyst";
+export type CallerRole = "admin" | "tier2_analyst" | "analyst";
 export type SettingScope = "personal" | "workspace" | "admin";
 
 export interface BootstrapState {
@@ -722,6 +725,7 @@ export interface BootstrapState {
 export type ViewId =
   | "free-chat"
   | "queue-chat"
+  | "swarm"
   | "tools"
   | "settings"
   | "logs"

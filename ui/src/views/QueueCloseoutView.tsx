@@ -885,6 +885,7 @@ export function QueueCloseoutView(
       ? (active) => { void soclensApi.updateTypingPresence("queue", copilotAlert.id, pinnedThreadId, active); }
       : onTyping,
     onSendMessage: (p, o) => sendToAlertChat(copilotAlert, o?.threadId || (isPinnedDifferent ? pinnedThreadId : activeThreadId), p, o),
+    onEscalateToSwarm: () => onOpenView("swarm"),
   };
 
   const handleResetFilters = () => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); };

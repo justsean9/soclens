@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppMainViews } from "./app/AppMainViews";
 import { AppBanners, BootstrapFallback } from "./app/BootstrapFallback";
 import { useAppChatHandlers } from "./app/useAppChatHandlers";
@@ -16,11 +16,13 @@ import { getInitialShellUiState, resolveInitialView, useE2eCaptureDataset, useSh
 import type { SettingsSectionId, ToolsTabId } from "./lib/navigation";
 import { computeKeyReadiness } from "./lib/settingsUtils";
 import { DEFAULT_UI_ZOOM, stepUiZoom } from "./lib/uiZoom";
+import { soclensApi } from "./ipc/client";
 import type {
   ActiveRunInfo,
   AlertQueueItem,
   AlertTriageThread,
   BootstrapState,
+  CallerRbacRoleInfo,
   Channel,
   ChatMessage,
   ChatSkillDefinition,
@@ -33,6 +35,8 @@ import type {
 
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
+  const [callerRbac, setCallerRbac] = useState<CallerRbacRoleInfo | undefined>(undefined);
+  const [swarmInitialObjective] = useState<string>("");
   const availableTools = useAvailableTools(
     false,
     bootstrap?.enabled_integrations,
@@ -264,6 +268,22 @@ export function App() {
   });
   handleNewThreadRef.current = channelActions.handleNewThread;
 
+  useEffect(() => {
+    if (!bootstrap) return;
+    let cancelled = false;
+    void soclensApi
+      .getCallerRbacRole()
+      .then((info) => {
+        if (!cancelled && info) setCallerRbac(info);
+      })
+      .catch(() => {
+        /* fallback to bootstrap-derived role */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bootstrap?.identity?.analyst_id, bootstrap?.is_admin]);
+
   if (!bootstrap) {
     return (
       <BootstrapFallback
@@ -293,6 +313,7 @@ export function App() {
         queueCount={bootstrap.queue_items.length}
         pendingKnowledgeCount={pendingKnowledgeCount}
         isAdmin={isAdmin}
+        callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
         killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
         activeRuns={activeRuns}
         focusedQueueContext={focusedQueueContext}
@@ -323,6 +344,9 @@ export function App() {
         activeView={activeView}
         bootstrap={bootstrap}
         isAdmin={isAdmin}
+        callerRbac={callerRbac}
+        swarmInitialObjective={swarmInitialObjective}
+        onRbacUpdated={setCallerRbac}
         availableTools={availableTools}
         activeChannelId={activeChannelId}
         freeMessages={freeMessages}

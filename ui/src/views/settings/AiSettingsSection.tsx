@@ -16,6 +16,7 @@ import { describeSettingSource } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
 import type { AiModelsCatalog, SanitizedSettingItem } from "../../types";
 import { AI_PROVIDERS, PROVIDER_ACCORDIONS } from "./aiProviderConfig";
+import { AiTaskRoutingPanel } from "./AiTaskRoutingPanel";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 
 interface AiSettingsSectionProps {
@@ -483,6 +484,14 @@ export function AiSettingsSection({
           </Card>
         );
       }))}
+
+      <AiTaskRoutingPanel
+        catalog={catalog}
+        draft={draft}
+        allowLocked={allowLocked}
+        onChange={onChange}
+        onStatus={onStatus}
+      />
     </form>
   );
 }

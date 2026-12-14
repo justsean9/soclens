@@ -321,6 +321,19 @@ export function HuntHeaderBar({
           </Button>
         )}
 
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="h-7 gap-1"
+          onClick={() => onOpenView("swarm")}
+          title="Escalate this Hunt Channel to 4x H100 Swarm"
+          data-testid="hunt-escalate-swarm"
+        >
+          <Sparkles className="h-3 w-3 text-cyan-bright" />
+          <span className="hidden lg:inline">Escalate to Swarm</span>
+        </Button>
+
         {onOpenCreateSalesforceCase && (
           <Button
             type="button"
