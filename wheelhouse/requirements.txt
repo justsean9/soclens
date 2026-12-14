@@ -5,7 +5,7 @@ certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
-cryptography==50.0.2
+cryptography==51.0.1
 diskcache-community==5.8.5
 google-re2==1.1.20251105
 h11==0.16.0
