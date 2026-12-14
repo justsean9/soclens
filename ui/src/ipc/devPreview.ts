@@ -794,7 +794,10 @@ function installDevPreviewIpc(): void {
 
   const w = window as unknown as Record<string, unknown>;
   w.__SOCLENS_DEV_PREVIEW__ = true;
-  w.__SOCLENS_DEV_SWARM_BRIDGE__ = { startWithChannel: swarmState.startWithChannel };
+  w.__SOCLENS_DEV_SWARM_BRIDGE__ = {
+    startWithChannel: swarmState.startWithChannel,
+    setRole: swarmState.setRole,
+  };
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (ev: string, id: number) => eventListeners.get(ev)?.delete(id) };
   w.__TAURI_INTERNALS__ = {
     callbacks,

@@ -337,7 +337,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         model: "muse-glimmer-30b",
         task: "Counter-hypothesis verification (tools=[] pure reasoning)",
         thinking: "Evaluating benign automation hypotheses against process command lines...",
-        summary: "Confirmed malicious staging; marked legacy scanner traffic as disputed.",
+        summary: "Confirmed malicious staging; marked routine scanner traffic as disputed.",
         latency: 890,
         evidence: {
           id: `${mission.id}_ev4`,
@@ -523,13 +523,6 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
     },
     handlers: {
       get_caller_rbac_role: () => buildCallerRbacInfo(activeRole, ctx.getAnalystId()),
-      set_dev_preview_rbac_role: (a: Record<string, unknown>) => {
-        const next = String(a.role ?? "analyst") as CallerRbacRoleName;
-        if (next === "analyst" || next === "tier2_analyst" || next === "admin") {
-          activeRole = next;
-        }
-        return buildCallerRbacInfo(activeRole, ctx.getAnalystId());
-      },
       list_swarm_missions: (a: Record<string, unknown>) => {
         const ws = String(a.workspaceId ?? "ws_default");
         const tenant = typeof a.tenantId === "string" && a.tenantId ? a.tenantId : null;
@@ -538,9 +531,17 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         );
       },
       get_swarm_mission_detail: (a: Record<string, unknown>) => {
+        const ws = String(a.workspaceId ?? "");
+        const tenant = String(a.tenantId ?? "");
         const id = String(a.missionId ?? "");
         const detail = detailsByMission.get(id);
-        if (!detail) throw new Error(`Mission not found: ${id}`);
+        if (
+          !detail ||
+          (ws && detail.mission.workspace_id !== ws) ||
+          (tenant && detail.mission.tenant_id !== tenant)
+        ) {
+          throw new Error(`Mission not found: ${id}`);
+        }
         return structuredClone(detail);
       },
       request_tier2_swarm_escalation: (a: Record<string, unknown>) => {
@@ -560,38 +561,56 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       },
       list_swarm_escalations: (a: Record<string, unknown>) => {
         const ws = String(a.workspaceId ?? "ws_default");
-        return structuredClone(escalations.filter((e) => e.workspace_id === ws));
+        const tenant = typeof a.tenantId === "string" && a.tenantId ? a.tenantId : null;
+        return structuredClone(
+          escalations.filter((e) => e.workspace_id === ws && (!tenant || e.tenant_id === tenant)),
+        );
       },
       steer_swarm_worker: (a: Record<string, unknown>) => {
         requireOperator("steer_swarm_worker");
+        const ws = String(a.workspaceId ?? "");
+        const tenant = String(a.tenantId ?? "");
         const missionId = String(a.missionId ?? "");
         const workerRole = String(a.workerRole ?? "coordinator");
         const instruction = String(a.instruction ?? "");
         const detail = detailsByMission.get(missionId);
-        if (detail) {
-          detail.events.push({
-            id: `be_steer_${Date.now()}`,
-            mission_id: missionId,
-            workspace_id: detail.mission.workspace_id,
-            tenant_id: detail.mission.tenant_id,
-            author: ctx.getAnalystId(),
-            role: workerRole as SwarmRole,
-            event_kind: "steer",
-            content: `Steered @${workerRole}: ${instruction}`,
-            evidence: [],
-            created_at: new Date().toISOString(),
-          });
+        if (
+          !detail ||
+          (ws && detail.mission.workspace_id !== ws) ||
+          (tenant && detail.mission.tenant_id !== tenant)
+        ) {
+          throw new Error(`Mission not found: ${missionId}`);
         }
+        detail.events.push({
+          id: `be_steer_${Date.now()}`,
+          mission_id: missionId,
+          workspace_id: detail.mission.workspace_id,
+          tenant_id: detail.mission.tenant_id,
+          author: ctx.getAnalystId(),
+          role: workerRole as SwarmRole,
+          event_kind: "steer",
+          content: `Steered @${workerRole}: ${instruction}`,
+          evidence: [],
+          created_at: new Date().toISOString(),
+        });
       },
       stop_swarm_mission: (a: Record<string, unknown>) => {
         requireOperator("stop_swarm_mission");
+        const ws = String(a.workspaceId ?? "");
+        const tenant = String(a.tenantId ?? "");
         const missionId = String(a.missionId ?? "");
-        for (const t of activeTimers.get(missionId) ?? []) clearTimeout(t);
-        const m = missions.find((x) => x.id === missionId);
-        if (m) {
-          m.status = "stopped";
-          m.completed_at = new Date().toISOString();
+        const m = missions.find(
+          (x) =>
+            x.id === missionId &&
+            (!ws || x.workspace_id === ws) &&
+            (!tenant || x.tenant_id === tenant),
+        );
+        if (!m) {
+          throw new Error(`Mission not found: ${missionId}`);
         }
+        for (const t of activeTimers.get(missionId) ?? []) clearTimeout(t);
+        m.status = "stopped";
+        m.completed_at = new Date().toISOString();
       },
       create_swarm_schedule: (a: Record<string, unknown>) => {
         const kind = String(a.kind ?? "watch");
@@ -625,11 +644,18 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       },
       list_swarm_schedules: (a: Record<string, unknown>) => {
         const ws = String(a.workspaceId ?? "ws_default");
-        return structuredClone(schedules.filter((s) => s.workspace_id === ws));
+        const tenant = typeof a.tenantId === "string" && a.tenantId ? a.tenantId : null;
+        return structuredClone(
+          schedules.filter((s) => s.workspace_id === ws && (!tenant || s.tenant_id === tenant)),
+        );
       },
       delete_swarm_schedule: (a: Record<string, unknown>) => {
+        const ws = String(a.workspaceId ?? "");
+        const tenant = String(a.tenantId ?? "");
         const id = String(a.scheduleId ?? "");
-        const idx = schedules.findIndex((s) => s.id === id);
+        const idx = schedules.findIndex(
+          (s) => s.id === id && (!ws || s.workspace_id === ws) && (!tenant || s.tenant_id === tenant),
+        );
         if (idx >= 0) {
           if (schedules[idx].kind === "cron" && activeRole !== "admin") {
             throw new Error("RBAC denied: Deleting standing Cron requires Admin privileges.");

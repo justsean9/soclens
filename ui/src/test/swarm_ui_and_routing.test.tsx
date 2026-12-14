@@ -273,7 +273,11 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "steer_swarm_worker",
-        expect.objectContaining({ workerRole: "siem_hunter" }),
+        expect.objectContaining({
+          workspaceId: "ws_default",
+          tenantId: "acme-corp",
+          workerRole: "siem_hunter",
+        }),
       );
     });
 

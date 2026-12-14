@@ -71,8 +71,8 @@ export function SwarmView({
     try {
       const [mList, eList, sList] = await Promise.all([
         soclensApi.listSwarmMissions(workspaceId, tenantId || undefined),
-        soclensApi.listSwarmEscalations(workspaceId),
-        soclensApi.listSwarmSchedules(workspaceId),
+        soclensApi.listSwarmEscalations(workspaceId, tenantId || undefined),
+        soclensApi.listSwarmSchedules(workspaceId, tenantId || undefined),
       ]);
       const safeMissions = Array.isArray(mList) ? mList : [];
       setMissions(safeMissions);
@@ -82,7 +82,11 @@ export function SwarmView({
       const targetId = activeMissionId || safeMissions[0]?.id;
       if (targetId) {
         setActiveMissionId(targetId);
-        const detail = await soclensApi.getSwarmMissionDetail(targetId);
+        const detail = await soclensApi.getSwarmMissionDetail(
+          workspaceId,
+          tenantId || "acme-corp",
+          targetId,
+        );
         if (detail) {
           setWorkers(detail.workers ?? []);
           setEvidence(detail.evidence ?? []);
@@ -184,7 +188,7 @@ export function SwarmView({
   async function handleStop(missionId = activeMissionId) {
     if (!missionId) return;
     try {
-      await soclensApi.stopSwarmMission(missionId);
+      await soclensApi.stopSwarmMission(workspaceId, tenantId || "acme-corp", missionId);
       setIsRunning(false);
       announce("Swarm mission stopped.");
       await refreshAll();
@@ -194,7 +198,13 @@ export function SwarmView({
   }
 
   async function handleSteer(missionId: string, workerRole: string, instruction: string) {
-    await soclensApi.steerSwarmWorker(missionId, workerRole, instruction);
+    await soclensApi.steerSwarmWorker(
+      workspaceId,
+      tenantId || "acme-corp",
+      missionId,
+      workerRole,
+      instruction,
+    );
     announce(`Steered @${workerRole}`);
   }
 
@@ -305,7 +315,7 @@ export function SwarmView({
               announce(`Created ${created.kind} schedule.`);
             }}
             onDeleteSchedule={async (id) => {
-              await soclensApi.deleteSwarmSchedule(id);
+              await soclensApi.deleteSwarmSchedule(workspaceId, tenantId || "acme-corp", id);
               setSchedules((prev) => prev.filter((s) => s.id !== id));
               announce("Deleted schedule.");
             }}
