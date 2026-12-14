@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act, waitFor } from "@testing-library/react";
 import App from "../App";
 import { createMinimalBootstrap, createMockTauriController } from "./helpers/mockTauri";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 
 const tauriCtrl = createMockTauriController();
 
@@ -28,6 +29,8 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     let calls = 0;
     const boot = createMinimalBootstrap();
     tauriCtrl.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
+      if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_bootstrap_state") {
         calls += 1;
         if (calls === 1) {
@@ -65,6 +68,8 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
 
     tauriCtrl.invoke.mockImplementation(async (cmd: string, rawArgs?: unknown) => {
       const args = rawArgs as Record<string, unknown> | undefined;
+      if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
+      if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_bootstrap_state") return boot;
       if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
       if (cmd === "list_custom_themes") return { personal: [], org_themes: [] };

@@ -1,6 +1,7 @@
 import type { Mock } from "vitest";
 import { FALLBACK_TOOL_CATALOG } from "../../lib/toolCatalog";
 import type { BootstrapState, SanitizedSettingItem, StructuredSettingsPayload } from "../../types";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./authTestFixtures";
 
 export function makeBootstrap(isAdmin?: boolean): BootstrapState {
   const ws = { id: "ws_default", name: "SOC Workspace", slug: "default", backend: "sqlite" as const, description: "" };
@@ -63,6 +64,26 @@ export function setupSettingsRbacMock(mockInvoke: Mock, isAdmin?: boolean) {
   const structured = makeStructuredSettings(Boolean(isAdmin));
   mockInvoke.mockReset();
   mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "get_auth_status") {
+      const role = isAdmin ? "admin" : "analyst";
+      return makeUnlockedAuthStatus({
+        os_identity: "analyst1",
+        role_elevation: {
+          base_role: role,
+          effective_role: role,
+          elevated_until_epoch_ms: null,
+          can_write_admin_settings: Boolean(isAdmin),
+        },
+      });
+    }
+    if (cmd === "get_role_elevation_status") {
+      const role = isAdmin ? "admin" : "analyst";
+      return makeRoleElevationStatus({
+        base_role: role,
+        effective_role: role,
+        can_write_admin_settings: Boolean(isAdmin),
+      });
+    }
     if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
     if (cmd === "get_bootstrap_state") return boot;
     if (cmd === "get_structured_settings") return structured;

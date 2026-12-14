@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { StatusBar } from "../components/shell/StatusBar";
 import { Topbar } from "../components/shell/Topbar";
 import type { ActiveRunInfo, AnalystIdentity, UiBranding, WorkspaceProfile } from "../types";
@@ -153,6 +154,10 @@ function makeAppMocks(opts?: {
 
   mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
+      case "get_auth_status":
+        return makeUnlockedAuthStatus();
+      case "get_role_elevation_status":
+        return makeRoleElevationStatus();
       case "get_bootstrap_state":
       case "rehydrate_settings":
         return makeBootstrap();

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { CommandPaletteModal } from "../components/shell/CommandPaletteModal";
 import { buildCommandPaletteGroups } from "../components/shell/commandPaletteItems";
 import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
@@ -80,6 +81,26 @@ function setupMockInvoke(isAdmin?: boolean) {
   const structured = makeStructuredSettings(Boolean(isAdmin));
   mockInvoke.mockReset();
   mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "get_auth_status") {
+      const role = isAdmin ? "admin" : "analyst";
+      return makeUnlockedAuthStatus({
+        os_identity: "analyst1",
+        role_elevation: {
+          base_role: role,
+          effective_role: role,
+          elevated_until_epoch_ms: null,
+          can_write_admin_settings: Boolean(isAdmin),
+        },
+      });
+    }
+    if (cmd === "get_role_elevation_status") {
+      const role = isAdmin ? "admin" : "analyst";
+      return makeRoleElevationStatus({
+        base_role: role,
+        effective_role: role,
+        can_write_admin_settings: Boolean(isAdmin),
+      });
+    }
     if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
     if (cmd === "get_bootstrap_state") return boot;
     if (cmd === "get_structured_settings") return structured;

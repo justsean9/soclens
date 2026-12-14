@@ -62,10 +62,10 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
     const calledSaveSettings = mockInvoke.mock.calls.some(([cmd]) => cmd === "save_settings");
     expect(calledSaveSettings).toBe(false);
 
-    // Database category: Test DB Connection & Save & Apply DSN
+    // Database category: Test DB Connection & Save & Apply
     await user.click(screen.getByTestId("settings-nav-database"));
     await waitFor(() => {
-      expect(screen.getByText(/Database Engine & PostgreSQL DSN/i)).toBeTruthy();
+      expect(screen.getByText(/Database Connection & Backend/i)).toBeTruthy();
     });
     await user.click(screen.getByRole("button", { name: /Test DB Connection/i }));
     await waitFor(() => {
@@ -74,7 +74,7 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
         expect.objectContaining({ dbBackend: "sqlite" }),
       );
     });
-    await user.click(screen.getByRole("button", { name: /Save & Apply DSN/i }));
+    await user.click(screen.getByRole("button", { name: /Save & Apply/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "configure_database_backend",

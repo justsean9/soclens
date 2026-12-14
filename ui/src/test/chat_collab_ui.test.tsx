@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import type { Channel, ChatGroup, ChatMessage, ChatToolConfig, WorkspaceSyncEvent } from "../types";
 
 const mockInvoke = vi.fn();
@@ -110,6 +111,12 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
 
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_auth_status") {
+        return makeUnlockedAuthStatus();
+      }
+      if (cmd === "get_role_elevation_status") {
+        return makeRoleElevationStatus();
+      }
       if (cmd === "get_ui_prefs") {
         return { analyst_theme: "default", nav_layout: "horizontal" };
       }

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { computeTileGridLayout, resolveTileSlotAssignments } from "../components/chat/tileLayout";
 import type { Channel, ChatTilePane, ChatToolConfig } from "../types";
 
@@ -57,6 +58,12 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
 
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_auth_status") {
+        return makeUnlockedAuthStatus();
+      }
+      if (cmd === "get_role_elevation_status") {
+        return makeRoleElevationStatus();
+      }
       if (cmd === "get_ui_prefs") {
         return { analyst_theme: "default", nav_layout: "horizontal" };
       }

@@ -89,7 +89,7 @@ describe("SOCLens App — Profile & Database Regressions", () => {
     });
   });
 
-  it("regression: DatabaseSettingsSection preserves masked db_dsn ('********') on Save & Apply DSN", async () => {
+  it("regression: DatabaseSettingsSection preserves masked db_dsn ('********') on Save & Apply", async () => {
     const user = userEvent.setup();
     const baseImpl = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
@@ -111,11 +111,11 @@ describe("SOCLens App — Profile & Database Regressions", () => {
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
-      expect(screen.getByText(/Database Engine & PostgreSQL DSN/i)).toBeTruthy();
+      expect(screen.getByText(/Database Connection & Backend/i)).toBeTruthy();
     });
 
     mockInvoke.mockClear();
-    await user.click(screen.getByRole("button", { name: /Save & Apply DSN/i }));
+    await user.click(screen.getByRole("button", { name: /Save & Apply/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_structured_settings",
@@ -152,7 +152,7 @@ describe("SOCLens App — Profile & Database Regressions", () => {
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
-      expect(screen.getByText("Dialect: postgres")).toBeTruthy();
+      expect(screen.getByText("Active: Team PostgreSQL")).toBeTruthy();
     });
 
     mockInvoke.mockClear();

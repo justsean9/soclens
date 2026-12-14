@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import {
   WORKSPACE_UI_STATE_STORAGE_KEY,
   getChatDraft,
@@ -85,6 +86,10 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
         case "save_queue_ui_prefs":
         case "mark_channel_read":
           return {};
+        case "get_auth_status":
+          return makeUnlockedAuthStatus();
+        case "get_role_elevation_status":
+          return makeRoleElevationStatus();
         case "get_bootstrap_state":
         case "rehydrate_settings":
           return {

@@ -1,6 +1,7 @@
 import { screen } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
 import type { Mock } from "vitest";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./authTestFixtures";
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../../lib/alertProviders";
 import type { AlertNote, AlertQueueItem, CustomProviderConfig, ProviderDescriptor } from "../../types";
 
@@ -152,6 +153,8 @@ export function setupQueueOverhaulMock(mockInvoke: Mock) {
 
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
+        case "get_auth_status": return makeUnlockedAuthStatus();
+        case "get_role_elevation_status": return makeRoleElevationStatus();
         case "get_bootstrap_state": return makeBootstrap(queueItems);
         case "get_ui_prefs": return { analyst_theme: "default", nav_layout: "horizontal" };
         case "save_queue_ui_prefs": return args?.prefs ?? {};
