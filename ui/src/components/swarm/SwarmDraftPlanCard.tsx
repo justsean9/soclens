@@ -26,7 +26,7 @@ export interface SwarmDraftPlanCardProps {
   onStop: () => void;
 }
 
-const CORE_INTEGRATIONS = ["splunk_es", "sentinel_one", "ti_osint", "recorded_future"];
+const CORE_INTEGRATIONS = ["splunk", "sentinelone", "osint", "recorded_future"];
 
 export function SwarmDraftPlanCard({
   draft,
@@ -77,23 +77,23 @@ export function SwarmDraftPlanCard({
 
   function toggleWorker(role: SwarmRole) {
     const nextWorkers = workers.map((w) => (w.role === role ? { ...w, enabled: !w.enabled } : w));
+    const { workers: _ignoredWorkers, ...rest } = draft;
     onUpdateDraft({
-      ...draft,
+      ...rest,
       recommended_workers: nextWorkers,
-      workers: nextWorkers,
     });
   }
 
   function changeWorkerModel(role: SwarmRole, combined: string) {
-    const [provider, ...rest] = combined.split("::");
-    const model_id = rest.join("::");
+    const [provider, ...restModel] = combined.split("::");
+    const model_id = restModel.join("::");
     const nextWorkers = workers.map((w) =>
       w.role === role ? { ...w, provider: provider || "", model_id: model_id || "" } : w,
     );
+    const { workers: _ignoredWorkers, ...rest } = draft;
     onUpdateDraft({
-      ...draft,
+      ...rest,
       recommended_workers: nextWorkers,
-      workers: nextWorkers,
     });
   }
 

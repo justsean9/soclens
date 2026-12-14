@@ -324,8 +324,8 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         kind TEXT NOT NULL,
         cron_expr TEXT NOT NULL DEFAULT '',
         timezone TEXT NOT NULL DEFAULT 'UTC',
-        ttl_secs INTEGER,
-        enabled INTEGER NOT NULL DEFAULT 1,
+        ttl_secs BIGINT,
+        enabled BIGINT NOT NULL DEFAULT 1,
         approved_by TEXT,
         workspace_id TEXT NOT NULL,
         tenant_id TEXT NOT NULL DEFAULT 'global',
@@ -544,6 +544,14 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
     for &stmt in SCHEMA_STATEMENTS {
         if stmt.contains("swarm_") {
             crate::exec_sql(pool, stmt).await?;
+        }
+    }
+    if let DbPool::Postgres(pg) = pool {
+        for stmt in [
+            "ALTER TABLE swarm_schedules ALTER COLUMN ttl_secs TYPE BIGINT",
+            "ALTER TABLE swarm_schedules ALTER COLUMN enabled TYPE BIGINT",
+        ] {
+            sqlx::query(stmt).execute(pg).await?;
         }
     }
     match pool {

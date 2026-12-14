@@ -158,6 +158,8 @@ async fn execute_swarm_worker(
     let has_llm = !prov.is_empty() && (!api_key.is_empty() || prov == "ollama");
 
     let mut raw_output = String::new();
+    let mut thinking_buf = String::new();
+    let mut worker_status = "completed".to_string();
     let mut evidence_items: Vec<SwarmEvidenceItem> = Vec::new();
 
     if has_llm {
@@ -244,6 +246,7 @@ async fn execute_swarm_worker(
             .await
         });
         let mut redactor = StreamingSecretRedactor::default();
+        let mut thinking_redactor = StreamingSecretRedactor::default();
         loop {
             tokio::select! {
                 _ = cancel_token.cancelled() => {
@@ -256,16 +259,24 @@ async fn execute_swarm_worker(
                         handle.abort();
                         return Err(AiError::KillSwitchEngaged);
                     }
-                    if let StreamDelta::Token(tok) = delta {
-                        raw_output.push_str(&redactor.push(&tok));
+                    match delta {
+                        StreamDelta::Token(tok) => {
+                            raw_output.push_str(&redactor.push(&tok));
+                        }
+                        StreamDelta::Thinking(thought) => {
+                            thinking_buf.push_str(&thinking_redactor.push(&thought));
+                        }
+                        _ => {}
                     }
                 }
             }
         }
         raw_output.push_str(&redactor.finish());
+        thinking_buf.push_str(&thinking_redactor.finish());
         if let Ok(Err(e)) = handle.await {
+            worker_status = "error".to_string();
             raw_output = format!(
-                "Worker `{}` fallback ({})",
+                "Worker `{}` error ({})",
                 spec.handle,
                 redact_secrets(&e.to_string())
             );
@@ -288,6 +299,8 @@ async fn execute_swarm_worker(
     evidence_items.push(ev_item);
 
     let elapsed_ms = u64::try_from(started_timer.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let thinking_text =
+        (!thinking_buf.trim().is_empty()).then(|| redact_secrets(thinking_buf.trim()));
     let worker = SwarmWorkerState {
         id: worker_id,
         mission_id: cfg.mission_id.clone(),
@@ -297,14 +310,14 @@ async fn execute_swarm_worker(
         name: spec.handle.to_string(),
         provider: (!prov.is_empty()).then_some(prov),
         model_id,
-        status: "completed".into(),
+        status: worker_status,
         task_summary: redact_secrets(&cfg.objective).chars().take(240).collect(),
         output_summary: compacted_summary.clone(),
         evidence: evidence_items,
         started_at: now,
         updated_at: Utc::now(),
         completed_at: Some(Utc::now()),
-        thinking_text: None,
+        thinking_text,
         latency_ms: Some(elapsed_ms),
         bisection_window: None,
     };
@@ -409,6 +422,7 @@ pub async fn run_swarm_mission(
                     summary: redact_secrets(&summary),
                     provider: worker.provider.clone(),
                     model_id: Some(worker.model_id.clone()),
+                    thinking_delta: worker.thinking_text.clone(),
                     latency_ms: worker.latency_ms,
                 },
             );
@@ -522,6 +536,7 @@ pub async fn run_swarm_mission(
                 summary: redact_secrets(&verifier_summary),
                 provider: verifier.provider.clone(),
                 model_id: Some(verifier.model_id.clone()),
+                thinking_delta: verifier.thinking_text.clone(),
                 latency_ms: verifier.latency_ms,
             },
         );

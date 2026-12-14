@@ -682,9 +682,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
               assistant_reply: "",
               coordinator_provider: "openai",
               coordinator_model: "gpt-4o",
-              enabled_integrations: ["splunk_es", "sentinel_one", "ti_osint"],
+              enabled_integrations: ["splunk", "sentinelone", "osint"],
               recommended_workers: defaultWorkers,
-              workers: defaultWorkers,
               ready_to_launch: false,
               notes: "You can customize any worker's accessible provider & model below before launching.",
             };

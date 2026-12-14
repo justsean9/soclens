@@ -90,15 +90,30 @@ export function createSwarmApi(
       scopeId: string,
       messages: SwarmPlanMessage[],
       currentDraft?: SwarmDraftPlan | null,
-    ) =>
-      ipcInvoke<SwarmDraftPlan | SwarmPlanResponse>("plan_swarm_mission", {
+    ) => {
+      let sanitizedDraft: SwarmDraftPlan | undefined;
+      if (currentDraft) {
+        const { workers, ...rest } = currentDraft;
+        sanitizedDraft = {
+          ...rest,
+          recommended_workers:
+            Array.isArray(currentDraft.recommended_workers) &&
+            currentDraft.recommended_workers.length > 0
+              ? currentDraft.recommended_workers
+              : Array.isArray(workers)
+                ? workers
+                : [],
+        };
+      }
+      return ipcInvoke<SwarmDraftPlan | SwarmPlanResponse>("plan_swarm_mission", {
         workspaceId,
         tenantId,
         scopeType,
         scopeId,
         messages,
-        ...(currentDraft ? { currentDraft } : {}),
-      }),
+        ...(sanitizedDraft ? { currentDraft: sanitizedDraft } : {}),
+      });
+    },
     startSwarmMission: async (
       params: {
         workspaceId: string;

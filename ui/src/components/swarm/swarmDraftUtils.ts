@@ -94,7 +94,6 @@ export function buildInitialSwarmDraft(
     coordinator_model: coord?.model_id ?? "",
     enabled_integrations: enabledIntegrations,
     recommended_workers: workers,
-    workers,
     ready_to_launch: Boolean(accessible && accessible.models.length > 0),
   };
 }
@@ -127,11 +126,11 @@ export function reconcileDraftWithAccessibleModels(
     };
   });
 
+  const { workers: _ignoredWorkers, ...rest } = draft;
   return {
-    ...draft,
+    ...rest,
     coordinator_provider: coordValid ? draft.coordinator_provider : fallbackCoord?.provider ?? "",
     coordinator_model: coordValid ? draft.coordinator_model : fallbackCoord?.model_id ?? "",
     recommended_workers: nextWorkers,
-    workers: nextWorkers,
   };
 }

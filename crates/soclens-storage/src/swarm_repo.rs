@@ -341,15 +341,24 @@ where
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> i64: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> i32: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> Option<i64>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> Option<i32>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
 {
+    let ttl_secs = r.try_get::<Option<i64>, _>("ttl_secs").or_else(|_| {
+        r.try_get::<Option<i32>, _>("ttl_secs")
+            .map(|opt| opt.map(i64::from))
+    })?;
+    let enabled_num = r
+        .try_get::<i64, _>("enabled")
+        .or_else(|_| r.try_get::<i32, _>("enabled").map(i64::from))?;
     Ok(SwarmSchedule {
         id: r.try_get("id")?,
         kind: r.try_get("kind")?,
         cron_expr: r.try_get("cron_expr")?,
         timezone: r.try_get("timezone")?,
-        ttl_secs: r.try_get("ttl_secs")?,
-        enabled: r.try_get::<i64, _>("enabled")? != 0,
+        ttl_secs,
+        enabled: enabled_num != 0,
         approved_by: r.try_get("approved_by")?,
         workspace_id: r.try_get("workspace_id")?,
         tenant_id: r.try_get("tenant_id")?,

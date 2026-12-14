@@ -1,7 +1,7 @@
 use crate::providers::routing::supports_native_tools;
 use crate::providers::{
-    discover_ai_models, is_embedding_model_id, resolve_dedicated_llm_api_key, resolve_llm_api_key,
-    resolve_provider_base_url,
+    discover_ai_models, is_embedding_model_id, is_non_chat_modality_model_id,
+    resolve_dedicated_llm_api_key, resolve_llm_api_key, resolve_provider_base_url,
 };
 use sha2::{Digest, Sha256};
 use soclens_connectors::http_client::is_loopback_host;
@@ -205,6 +205,11 @@ fn is_allowlisted_model(provider: &str, model_id: &str, allowlist: &[String]) ->
         .any(|entry| entry == &mid || entry == &qualified)
 }
 
+fn is_preview_or_experimental_model(model_id: &str) -> bool {
+    let low = model_id.trim().to_ascii_lowercase();
+    low.contains("preview") || low.contains("-exp") || low.contains("experimental")
+}
+
 fn append_model_unique(
     out: &mut Vec<AccessibleSwarmModel>,
     seen: &mut HashSet<(String, String)>,
@@ -215,7 +220,7 @@ fn append_model_unique(
 ) {
     let prov = provider.trim().to_ascii_lowercase();
     let mid = model_id.trim().to_string();
-    if prov.is_empty() || mid.is_empty() || is_embedding_model_id(&mid) {
+    if prov.is_empty() || mid.is_empty() || is_non_chat_modality_model_id(&mid) {
         return;
     }
     if !seen.insert((prov.clone(), mid.clone())) {
@@ -385,7 +390,15 @@ pub async fn discover_accessible_swarm_models(
     } else {
         models
             .iter()
-            .find(|m| m.provider == default_provider)
+            .find(|m| {
+                m.provider == default_provider && !is_preview_or_experimental_model(&m.model_id)
+            })
+            .or_else(|| models.iter().find(|m| m.provider == default_provider))
+            .or_else(|| {
+                models
+                    .iter()
+                    .find(|m| !is_preview_or_experimental_model(&m.model_id))
+            })
             .or_else(|| models.first())
             .map(|m| m.model_id.clone())
             .unwrap_or_default()
@@ -421,6 +434,11 @@ pub fn validate_swarm_assignments(
             if is_embedding_model_id(mid) {
                 return Err(format!(
                     "Model '{mid}' is an embedding model and cannot execute Swarm worker tasks."
+                ));
+            }
+            if is_non_chat_modality_model_id(mid) {
+                return Err(format!(
+                    "Model '{mid}' is a non-chat modality model and cannot execute Swarm worker tasks."
                 ));
             }
         }
@@ -539,7 +557,12 @@ pub fn pick_accessible_model_for_role(
     }
     let needs_tools = !matches!(role, SwarmRole::Coordinator | SwarmRole::SkepticVerifier);
     if needs_tools {
-        if let Some(m) = accessible.models.iter().find(|m| m.supports_tools) {
+        if let Some(m) = accessible
+            .models
+            .iter()
+            .find(|m| m.supports_tools && !is_preview_or_experimental_model(&m.model_id))
+            .or_else(|| accessible.models.iter().find(|m| m.supports_tools))
+        {
             return Some((m.provider.clone(), m.model_id.clone()));
         }
     }

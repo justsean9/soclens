@@ -254,3 +254,55 @@ async fn inherited_non_streaming_provider_rejected_even_without_probe() {
     }];
     assert!(validate_swarm_assignments(&inherited_worker, &report, &settings, &secrets).is_err());
 }
+
+#[tokio::test]
+async fn gemini_discovery_filters_non_chat_modalities_and_unsupported_generation_methods() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "models": [
+                {
+                    "name": "models/gemini-2.5-flash",
+                    "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                    "name": "models/gemini-2.5-flash-preview-tts",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-2.5-flash-image-generation",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/imagen-3.0-generate-002",
+                    "supportedGenerationMethods": ["predict"]
+                },
+                {
+                    "name": "models/veo-2.0-generate-001",
+                    "supportedGenerationMethods": ["predictLongRunning"]
+                },
+                {
+                    "name": "models/text-embedding-004",
+                    "supportedGenerationMethods": ["embedContent"]
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let mut settings = ConnectorSettings {
+        llm_provider: "gemini".into(),
+        llm_base_url: format!("{}/v1beta", server.uri()),
+        ..Default::default()
+    };
+    settings
+        .custom_fields
+        .insert("gemini_base_url".into(), format!("{}/v1beta", server.uri()));
+    let secrets = HashMap::from([("gemini_api_key".into(), "AIzaTestKey123".into())]);
+    let routing = AiTaskRoutingConfig::default();
+
+    let report = discover_accessible_swarm_models(&settings, &secrets, &routing, true).await;
+    let ids: Vec<&str> = report.models.iter().map(|m| m.model_id.as_str()).collect();
+    assert_eq!(ids, vec!["gemini-2.5-flash"]);
+}

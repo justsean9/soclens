@@ -69,7 +69,18 @@ fn detect_launch_intent(messages: &[SwarmPlanMessage]) -> bool {
 fn latest_non_launch_objective(
     messages: &[SwarmPlanMessage],
     current_draft: Option<&SwarmDraftPlan>,
+    launch_intent: bool,
 ) -> String {
+    if !launch_intent {
+        for msg in messages.iter().rev() {
+            if msg.role.trim().eq_ignore_ascii_case("user") {
+                let clean = redact_secrets(msg.content.trim());
+                if !clean.is_empty() {
+                    return clean;
+                }
+            }
+        }
+    }
     if let Some(draft) = current_draft {
         let obj = redact_secrets(draft.objective.trim());
         if !obj.is_empty() {
@@ -154,7 +165,7 @@ fn build_deterministic_draft(
             .into_iter()
             .map(str::to_string)
             .collect();
-    let objective = latest_non_launch_objective(messages, current_draft);
+    let objective = latest_non_launch_objective(messages, current_draft, launch_intent);
     let recommended_workers = current_draft
         .filter(|d| !d.recommended_workers.is_empty())
         .map(|d| {

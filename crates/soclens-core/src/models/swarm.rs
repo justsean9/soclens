@@ -332,6 +332,8 @@ pub enum SwarmStreamEvent {
         #[serde(default)]
         model_id: Option<String>,
         #[serde(default)]
+        thinking_delta: Option<String>,
+        #[serde(default)]
         latency_ms: Option<u64>,
     },
     BoardPosted {

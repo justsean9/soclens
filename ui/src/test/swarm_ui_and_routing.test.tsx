@@ -342,7 +342,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     expect(container.textContent).not.toMatch(/H100/);
     expect(await screen.findByTestId("swarm-draft-plan-card")).toBeInTheDocument();
 
-    // Free-form Coordinator chat updates Draft Plan
+    // Free-form Coordinator chat updates Draft Plan (and never sends duplicate workers + recommended_workers)
     await user.type(screen.getByTestId("swarm-coordinator-input"), "Hunt Cobalt Strike on WS-FIN-042");
     await user.click(screen.getByTestId("swarm-coordinator-send"));
     await waitFor(() => {
@@ -351,6 +351,11 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         expect.objectContaining({ workspaceId: "ws_default", scopeType: "channel" }),
       );
     });
+    const planCall = mockInvoke.mock.calls.find((c) => c[0] === "plan_swarm_mission");
+    const sentDraft = (planCall?.[1] as { currentDraft?: Record<string, unknown> } | undefined)?.currentDraft;
+    expect(sentDraft).toBeDefined();
+    expect("workers" in (sentDraft ?? {})).toBe(false);
+    expect(Array.isArray(sentDraft?.recommended_workers)).toBe(true);
     expect(screen.getByTestId("swarm-draft-objective")).toHaveTextContent(
       "Refined: Hunt Cobalt Strike on WS-FIN-042",
     );

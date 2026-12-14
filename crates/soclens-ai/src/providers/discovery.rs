@@ -25,7 +25,39 @@ pub fn is_embedding_model_id(model_id: &str) -> bool {
     low.contains("embed")
 }
 
-/// Partition discovered model IDs into `chat_models` (excluding embeddings) and `embedding_models`.
+/// Returns `true` for non-chat model modalities (embeddings, TTS, image/video/audio generation,
+/// moderation, robotics, AQA) that cannot execute text/tool-calling chat completions.
+pub fn is_non_chat_modality_model_id(model_id: &str) -> bool {
+    if is_embedding_model_id(model_id) {
+        return true;
+    }
+    let low = model_id.trim().to_ascii_lowercase();
+    const NON_CHAT_MARKERS: &[&str] = &[
+        "imagen",
+        "veo",
+        "lyria",
+        "aqa",
+        "robotics",
+        "-tts",
+        "tts-",
+        "whisper",
+        "dall-e",
+        "sora",
+        "moderation",
+        "-image",
+        "image-generation",
+        "-audio",
+        "native-audio",
+        "transcribe",
+        "realtime",
+        "babbage",
+        "davinci",
+    ];
+    NON_CHAT_MARKERS.iter().any(|marker| low.contains(marker))
+}
+
+/// Partition discovered model IDs into `chat_models` (excluding embeddings & non-chat modalities)
+/// and `embedding_models`.
 pub fn partition_chat_and_embedding_models(models: Vec<String>) -> AiModelsCatalog {
     let mut chat_models = Vec::new();
     let mut embedding_models = Vec::new();
@@ -38,7 +70,7 @@ pub fn partition_chat_and_embedding_models(models: Vec<String>) -> AiModelsCatal
             if !embedding_models.contains(&trimmed) {
                 embedding_models.push(trimmed);
             }
-        } else if !chat_models.contains(&trimmed) {
+        } else if !is_non_chat_modality_model_id(&trimmed) && !chat_models.contains(&trimmed) {
             chat_models.push(trimmed);
         }
     }
@@ -460,6 +492,25 @@ pub async fn discover_ai_models(
                                                 .and_then(|v| v.as_array())
                                                 .map(|arr| {
                                                     arr.iter()
+                                                        .filter(|m| {
+                                                            match m
+                                                                .get("supportedGenerationMethods")
+                                                                .and_then(|v| v.as_array())
+                                                            {
+                                                                Some(methods) => {
+                                                                    methods.iter().any(|x| {
+                                                                        matches!(
+                                                                            x.as_str(),
+                                                                            Some("generateContent")
+                                                                                | Some(
+                                                                                    "embedContent"
+                                                                                )
+                                                                        )
+                                                                    })
+                                                                }
+                                                                None => true,
+                                                            }
+                                                        })
                                                         .filter_map(|m| {
                                                             m.get("name").and_then(|n| n.as_str())
                                                         })

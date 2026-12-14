@@ -7,8 +7,8 @@ mod streams;
 
 pub use discovery::{
     can_attach_provider_key, curated_models_for_provider, discover_ai_models,
-    is_embedding_model_id, partition_chat_and_embedding_models, resolve_provider_base_url,
-    AiModelsCatalog,
+    is_embedding_model_id, is_non_chat_modality_model_id, partition_chat_and_embedding_models,
+    resolve_provider_base_url, AiModelsCatalog,
 };
 pub use local_dev::{
     LocalByoLlmDevConfig, HERMES_PROXY_ADVERTISED_MODELS, HERMES_PROXY_DEFAULT_BASE_URL,
