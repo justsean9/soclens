@@ -3,6 +3,7 @@ import {
   ArrowUpRight, GitMerge, GripHorizontal, LayoutGrid, Lock, Maximize2,
   Minimize2, Minus, PanelRight, Pencil, Pin, Sparkles, Trash2, Wrench, X,
 } from "lucide-react";
+import { toggleSuiteInToolConfig } from "../../components/chat/ChatComposerPlusMenu";
 import { ChatContextMenu, type ContextMenuSection } from "../../components/chat/ChatContextMenu";
 import {
   ChatToolPickerModal,
@@ -10,11 +11,17 @@ import {
   DEFAULT_CHAT_TOOL_CONFIG,
 } from "../../components/chat/ChatToolPickerModal";
 import { ChatComposer, ChatTimeline } from "../../components/chat/DualChat";
+import { SavedCommandVarsModal } from "../../components/chat/SavedCommandVarsModal";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { useAvailableTools } from "../../hooks/useAvailableTools";
 import { soclensApi } from "../../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../../lib/chatSkills";
+import {
+  DEFAULT_BUILTIN_SAVED_COMMANDS,
+  extractTemplateVariables,
+  type SavedCommandItem,
+} from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import type {
   ActiveRunInfo, AiModelsCatalog, AlertQueueItem, AlertTriageThread, ChatMessage,
@@ -103,6 +110,8 @@ export interface QueueCopilotShellProps {
   toolConfigRevision?: number;
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
   onEscalateToSwarm?: (alert: AlertQueueItem) => void;
+  savedCommands?: SavedCommandItem[];
+  onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
 }
 
 type ResizeEdge = "se" | "w" | "s" | "sw";
@@ -117,6 +126,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const [threadTitleOverrides, setThreadTitleOverrides] = useState<Record<string, string>>({});
   const [activePersona, setActivePersona] = useState<Persona | null>(null);
   const [composerDraft, setComposerDraft] = useState("");
+  const [varsModalCommand, setVarsModalCommand] = useState<SavedCommandItem | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<{ thread: AlertTriageThread; x: number; y: number } | null>(null);
   const [selectedProvider, setSelectedProvider] = useState(props.defaultProvider || "ollama");
   const [selectedModel, setSelectedModel] = useState(AUTO_SENTINEL);
@@ -256,6 +266,50 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         setToolConfig(prevCfg);
       }
     }
+  }
+
+  async function handleToggleSuite(
+    _suiteId: string,
+    suiteTools: ToolDefinition[],
+    enabled: boolean,
+  ) {
+    const prevCfg = toolConfig;
+    const nextCfg = toggleSuiteInToolConfig(prevCfg, suiteTools, enabled);
+    const ctxKey = `${alert?.id ?? ""}:${resolvedThreadId}`;
+    const opId = ++toolConfigOpRef.current;
+    setToolConfig(nextCfg);
+    if (!alert?.id) return;
+    try {
+      if (props.onSetThreadToolConfig) await props.onSetThreadToolConfig(resolvedThreadId, nextCfg);
+      else {
+        const saved = await soclensApi.setChatToolConfig("queue", alert.id, resolvedThreadId, nextCfg);
+        if (
+          toolConfigOpRef.current === opId &&
+          activeContextKeyRef.current === ctxKey &&
+          saved &&
+          typeof saved.tools_enabled === "boolean"
+        ) {
+          setToolConfig(saved);
+        }
+      }
+    } catch {
+      if (toolConfigOpRef.current === opId && activeContextKeyRef.current === ctxKey) {
+        setToolConfig(prevCfg);
+      }
+    }
+  }
+
+  function handleSelectSavedCommand(cmd: SavedCommandItem) {
+    if (cmd.default_persona_id) {
+      const found = personas.find((p) => p.id === cmd.default_persona_id);
+      if (found) setActivePersona(found);
+    }
+    if (extractTemplateVariables(cmd.prompt_template).length > 0) {
+      setVarsModalCommand(cmd);
+      return;
+    }
+    setComposerDraft(cmd.prompt_template);
+    void props.onRecordSavedCommandUse?.(cmd.id);
   }
 
   async function commitRenameThread() {
@@ -523,6 +577,27 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         draft={composerDraft} onDraftChange={setComposerDraft} onSend={(prompt) => void props.onSendMessage(prompt, buildSendOpts())}
         onTyping={props.onTyping} skills={props.chatSkills ?? DEFAULT_CHAT_SKILLS} personas={personas}
         activePersona={activePersona} onSelectPersona={setActivePersona}
+        scopeMode="queue"
+        alertContext={alert ? { externalId: alert.external_id, title: alert.title, tenantId: alert.tenant_id } : null}
+        toolConfig={toolConfig}
+        toolCatalog={effectiveCatalog}
+        onToggleSuite={alert ? handleToggleSuite : undefined}
+        onOpenAllTools={() => setToolPickerOpen(true)}
+        savedCommands={props.savedCommands ?? DEFAULT_BUILTIN_SAVED_COMMANDS}
+        onSelectSavedCommand={handleSelectSavedCommand}
+        showPlusMenu
+        showConnectorPill
+      />
+
+      <SavedCommandVarsModal
+        open={Boolean(varsModalCommand)}
+        command={varsModalCommand}
+        defaultTenant={alert?.tenant_id ?? ""}
+        onOpenChange={(o) => { if (!o) setVarsModalCommand(null); }}
+        onInsert={(filledPrompt, cmd) => {
+          setComposerDraft(filledPrompt);
+          void props.onRecordSavedCommandUse?.(cmd.id);
+        }}
       />
 
       <ChatContextMenu open={Boolean(tabContextMenu)} x={tabContextMenu?.x ?? 0} y={tabContextMenu?.y ?? 0} onClose={() => setTabContextMenu(null)} sections={contextMenuSections} />

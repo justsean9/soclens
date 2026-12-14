@@ -1,41 +1,28 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  ArrowDown,
-  AtSign,
-  Check,
-  ChevronRight,
-  Copy,
-  FileCheck2,
-  FilePlus2,
-  Send,
-  Shield,
-  Slash,
-  Square,
-  Wrench,
-  X,
+  AlertTriangle, ArrowDown, AtSign, Check, Copy, FileCheck2, FilePlus2,
+  PanelRightOpen, Send, Shield, Slash, Square,
 } from "lucide-react";
 import { DEFAULT_CHAT_SKILLS, detectActiveTrigger } from "../../lib/chatSkills";
 import { copyTextSafely } from "../../lib/clipboard";
 import { isImeComposing } from "../../lib/keyboard";
+import type { SavedCommandItem } from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useVirtualList } from "../ui/VirtualList";
 import type {
-  ActiveRunInfo,
-  ChatMessage,
-  ChatSkillDefinition,
-  LearningProposalCard,
-  LiveChatState,
-  Persona,
-  SigmaEmbedCard,
+  ActiveRunInfo, ChatMessage, ChatSkillDefinition, ChatToolConfig, DiscoveredTenant,
+  LearningProposalCard, LiveChatState, Persona, SigmaEmbedCard, ToolDefinition,
 } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
+import { ChatComposerPlusMenu } from "./ChatComposerPlusMenu";
+import { ChatComposerScopeBar, type ComposerAlertScope } from "./ChatComposerScopeBar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ComposerCommandMenu, useComposerMenuItems } from "./ComposerCommandMenu";
+import { InvestigationTraceCard } from "./InvestigationTraceCard";
 import { LearningProposalCardView } from "./LearningProposalCard";
 
 export const DEFAULT_STARTER_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
@@ -65,9 +52,17 @@ export interface TimelineProps {
   onFindingClick?: (finding: string) => void;
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
   onUseMessageAsCloseout?: (content: string, mode: "replace" | "append") => void;
+  onPopOutSigma?: (card: SigmaEmbedCard) => void;
+  onPopOutMessage?: (message: ChatMessage) => void;
 }
 
-function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
+function SigmaInlineCard({
+  card,
+  onPopOut,
+}: {
+  card: SigmaEmbedCard;
+  onPopOut?: (card: SigmaEmbedCard) => void;
+}) {
   const [tab, setTab] = useState<"spl" | "cim" | "stanza" | "s1ql">("spl");
   const [copied, setCopied] = useState(false);
   const scheduleTimeout = useSafeTimeout();
@@ -103,6 +98,19 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
             >
               {copied ? "Copied" : "Copy"}
             </Button>
+            {onPopOut && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label="Pop out Sigma card"
+                onClick={() => onPopOut(card)}
+                className="gap-1"
+              >
+                <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
+                <span>Pop out</span>
+              </Button>
+            )}
           </div>
         </div>
         {(["spl", "cim", "stanza", "s1ql"] as const).map((key) => (
@@ -114,75 +122,6 @@ function SigmaInlineCard({ card }: { card: SigmaEmbedCard }) {
         ))}
       </Tabs>
     </Card>
-  );
-}
-
-function UnifiedTraceAccordion({
-  thinking,
-  tools,
-  defaultOpen,
-  isStreaming = false,
-}: {
-  thinking: string[];
-  tools: { tool_name: string; summary: string; status: string; duration_ms: number }[];
-  defaultOpen: boolean;
-  isStreaming?: boolean;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  const userToggledRef = useRef(false);
-
-  useEffect(() => {
-    if (!userToggledRef.current) {
-      setOpen(defaultOpen);
-    }
-  }, [defaultOpen]);
-
-  if (thinking.length === 0 && tools.length === 0) return null;
-
-  const parts: string[] = [];
-  if (thinking.length > 0) parts.push(`${isStreaming ? "Live Reasoning" : "Reasoning"} (${thinking.length})`);
-  if (tools.length > 0) parts.push(`Tools (${tools.length})`);
-
-  return (
-    <details
-      open={open}
-      onToggle={(e) => {
-        const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
-        if (nextOpen !== open) {
-          userToggledRef.current = true;
-          setOpen(nextOpen);
-        }
-      }}
-      className="group/trace mb-2 rounded-lg border border-border/70 bg-deep/75 px-2.5 py-1.5 text-[0.6875rem]"
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground hover:text-bright">
-        <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/trace:rotate-90" aria-hidden="true" />
-        <Wrench className="h-3 w-3 shrink-0 text-cyan-bright" aria-hidden="true" />
-        <span>{parts.join(" · ")}</span>
-      </summary>
-      <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
-        {thinking.length > 0 && (
-          <ol className="list-decimal space-y-0.5 pl-4 text-dim">
-            {thinking.map((step, idx) => (
-              <li key={idx} className="break-words">{step}</li>
-            ))}
-          </ol>
-        )}
-        {tools.length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {tools.map((tc, i) => (
-              <Badge
-                key={i}
-                variant={tc.status === "error" || tc.status === "blocked" ? "destructive" : "secondary"}
-                className="max-w-full whitespace-normal break-all font-mono text-[0.625rem]"
-              >
-                {tc.tool_name}: {tc.summary} ({tc.duration_ms}ms)
-              </Badge>
-            ))}
-          </div>
-        )}
-      </div>
-    </details>
   );
 }
 
@@ -201,6 +140,8 @@ interface MessageRowProps {
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
   onUseMessageAsCloseout?: (text: string, mode: "replace" | "append") => void;
   onAppliedCloseout: (id: string, mode: "replace" | "append") => void;
+  onPopOutSigma?: (card: SigmaEmbedCard) => void;
+  onPopOutMessage?: (message: ChatMessage) => void;
 }
 
 const DualChatMessageRow = memo(function DualChatMessageRow({
@@ -218,6 +159,8 @@ const DualChatMessageRow = memo(function DualChatMessageRow({
   onLearningProposalResolved,
   onUseMessageAsCloseout,
   onAppliedCloseout,
+  onPopOutSigma,
+  onPopOutMessage,
 }: MessageRowProps) {
   const isUser = m.role === "user";
   const trimmed = m.content.trim();
@@ -279,22 +222,37 @@ const DualChatMessageRow = memo(function DualChatMessageRow({
             {new Date(m.created_at).toLocaleTimeString()}
           </span>
         </div>
-        <button
-          type="button"
-          aria-label="Copy message"
-          onClick={() => onCopy(m.id, displayContent)}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
-        >
-          {isCopied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
-          {isCopied ? "Copied" : "Copy"}
-        </button>
+        <div className="flex items-center gap-1">
+          {onPopOutMessage && !isErrorMsg && trimmed.length > 0 && (
+            <button
+              type="button"
+              aria-label="Pop out message"
+              onClick={() => onPopOutMessage(m)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
+            >
+              <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
+              Pop out
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Copy message"
+            onClick={() => onCopy(m.id, displayContent)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-dim opacity-0 transition-opacity hover:bg-accent hover:text-bright focus:opacity-100 group-hover:opacity-100"
+          >
+            {isCopied ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
+            {isCopied ? "Copied" : "Copy"}
+          </button>
+        </div>
       </div>
 
-      <UnifiedTraceAccordion
+      <InvestigationTraceCard
         key={`trace-${m.id}-${String(stepsExpanded)}`}
-        thinking={showThinking ? m.thinking_steps : []}
-        tools={showTools ? m.tool_calls : []}
-        defaultOpen={defaultOpen}
+        thinking={m.thinking_steps}
+        tools={m.tool_calls}
+        showThinking={showThinking}
+        showTools={showTools}
+        stepsExpanded={defaultOpen}
       />
 
       {showMatchedFindings && m.matched_findings.length > 0 && (
@@ -318,7 +276,7 @@ const DualChatMessageRow = memo(function DualChatMessageRow({
       <div className="min-w-0 break-words">
         <ChatMarkdown content={displayContent} />
       </div>
-      {m.sigma_card && <SigmaInlineCard card={m.sigma_card} />}
+      {m.sigma_card && <SigmaInlineCard card={m.sigma_card} onPopOut={onPopOutSigma} />}
       {m.learning_proposal && (
         <LearningProposalCardView
           messageId={m.id}
@@ -382,6 +340,8 @@ export function ChatTimeline({
   onFindingClick,
   onLearningProposalResolved,
   onUseMessageAsCloseout,
+  onPopOutSigma,
+  onPopOutMessage,
 }: TimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const scheduleTimeout = useSafeTimeout();
@@ -505,6 +465,8 @@ export function ChatTimeline({
                       1400,
                     );
                   }}
+                  onPopOutSigma={onPopOutSigma}
+                  onPopOutMessage={onPopOutMessage}
                 />
               </div>
             );
@@ -543,11 +505,14 @@ export function ChatTimeline({
                   )}
                 </div>
 
-                <UnifiedTraceAccordion
-                  thinking={showThinking ? st.thinking : []}
-                  tools={showTools ? st.tool_events : []}
-                  defaultOpen
+                <InvestigationTraceCard
+                  thinking={st.thinking}
+                  tools={st.tool_events}
+                  showThinking={showThinking}
+                  showTools={showTools}
+                  stepsExpanded
                   isStreaming
+                  startedAt={st.updated_at}
                 />
 
                 <div className="min-w-0 break-words">
@@ -617,28 +582,37 @@ export interface ComposerProps {
   onClientSlashAction?: (command: string) => void | Promise<void>;
   footerLeft?: React.ReactNode;
   footerRight?: React.ReactNode;
+  scopeMode?: "hunt" | "queue";
+  tenantId?: string;
+  tenants?: ReadonlyArray<Pick<DiscoveredTenant, "tenant_id">>;
+  onChangeTenant?: (tenantId: string) => void;
+  alertContext?: ComposerAlertScope | null;
+  lookback?: string;
+  onChangeLookback?: (lookback: string) => void;
+  toolConfig?: ChatToolConfig;
+  toolCatalog?: ToolDefinition[];
+  onToggleSuite?: (
+    suiteId: string,
+    suiteTools: ToolDefinition[],
+    enabled: boolean,
+  ) => void | Promise<void>;
+  onOpenAllTools?: () => void;
+  savedCommands?: SavedCommandItem[];
+  onSelectSavedCommand?: (command: SavedCommandItem) => void;
+  onOpenSavedCommandsModal?: () => void;
+  showPlusMenu?: boolean;
+  showConnectorPill?: boolean;
 }
 
-export function ChatComposer({
-  placeholder,
-  disabled,
-  onSend,
-  onTyping,
-  activeRunId,
-  onStopRun,
-  draft,
-  onDraftChange,
-  centered = false,
-  compact = false,
-  testId,
-  skills = DEFAULT_CHAT_SKILLS,
-  personas = [],
-  activePersona = null,
-  onSelectPersona,
-  onClientSlashAction,
-  footerLeft,
-  footerRight,
-}: ComposerProps) {
+export function ChatComposer(props: ComposerProps) {
+  const {
+    placeholder, disabled, onSend, onTyping, activeRunId, onStopRun, draft, onDraftChange,
+    centered = false, compact = false, testId, skills = DEFAULT_CHAT_SKILLS, personas = [],
+    activePersona = null, onSelectPersona, onClientSlashAction, footerLeft, footerRight,
+    scopeMode = "hunt", tenantId, tenants, onChangeTenant, alertContext = null, lookback,
+    onChangeLookback, toolConfig, toolCatalog, onToggleSuite, onOpenAllTools, savedCommands,
+    onSelectSavedCommand, onOpenSavedCommandsModal, showPlusMenu, showConnectorPill = true,
+  } = props;
   const [internalText, setInternalText] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
   const [menuIndex, setMenuIndex] = useState(0);
@@ -699,6 +673,15 @@ export function ChatComposer({
     emitTyping(val.trim().length > 0);
   };
 
+  const focusCursor = (expected: string, pos: number) => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      if (el.value === expected) el.setSelectionRange(pos, pos);
+    });
+  };
+
   const applySkill = (skill: ChatSkillDefinition) => {
     if (skill.kind === "client_action") {
       updateText("", 0);
@@ -713,12 +696,7 @@ export function ChatComposer({
     const nextCursor = start + inserted.length;
     updateText(next, nextCursor);
     setMenuDismissed(true);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      if (el.value === next) el.setSelectionRange(nextCursor, nextCursor);
-    });
+    focusCursor(next, nextCursor);
   };
 
   const applyPersona = (persona: Persona) => {
@@ -730,12 +708,7 @@ export function ChatComposer({
     updateText(next, nextCursor);
     onSelectPersona?.(persona);
     setMenuDismissed(true);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      if (el.value === next) el.setSelectionRange(nextCursor, nextCursor);
-    });
+    focusCursor(next, nextCursor);
   };
 
   const insertTriggerPrefix = (prefix: "/" | "@") => {
@@ -743,12 +716,7 @@ export function ChatComposer({
     const next = `${text}${sep}${prefix}`;
     const pos = next.length;
     updateText(next, pos);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      if (el.value === next) el.setSelectionRange(pos, pos);
-    });
+    focusCursor(next, pos);
   };
 
   const submit = () => {
@@ -787,22 +755,19 @@ export function ChatComposer({
         />
 
         <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80 focus-within:ring-2 focus-within:ring-ring/40">
-          {activePersona && (
-            <div className="flex items-center gap-1.5 border-b border-border/60 px-3 py-1.5 text-[0.6875rem]">
-              <span className="text-dim">Persona:</span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent-brand/40 bg-accent-active/50 px-2 py-0.5 font-mono text-[0.65625rem] text-accent-bright">
-                @{activePersona.handle}
-                <button
-                  type="button"
-                  aria-label="Clear active persona"
-                  onClick={() => onSelectPersona?.(null)}
-                  className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-accent hover:text-bright"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            </div>
-          )}
+          <ChatComposerScopeBar
+            mode={scopeMode}
+            tenantId={tenantId}
+            tenants={tenants}
+            onChangeTenant={onChangeTenant}
+            alertContext={alertContext}
+            lookback={lookback}
+            onChangeLookback={onChangeLookback}
+            activePersona={activePersona}
+            onSelectPersona={onSelectPersona}
+            disabled={disabled}
+            compact={compact}
+          />
 
           <textarea
             ref={textareaRef}
@@ -859,6 +824,27 @@ export function ChatComposer({
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1">
+              {(showPlusMenu ||
+                Boolean(
+                  onToggleSuite ||
+                    onOpenAllTools ||
+                    onSelectSavedCommand ||
+                    onOpenSavedCommandsModal,
+                )) && (
+                <ChatComposerPlusMenu
+                  disabled={disabled}
+                  toolConfig={toolConfig}
+                  toolCatalog={toolCatalog}
+                  onToggleSuite={onToggleSuite}
+                  onOpenAllTools={onOpenAllTools}
+                  savedCommands={savedCommands}
+                  onSelectSavedCommand={onSelectSavedCommand}
+                  onOpenSavedCommandsModal={onOpenSavedCommandsModal}
+                  onInsertSkill={() => insertTriggerPrefix("/")}
+                  onMentionPersona={() => insertTriggerPrefix("@")}
+                  showConnectorPill={showConnectorPill}
+                />
+              )}
               <button
                 type="button"
                 disabled={disabled}

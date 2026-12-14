@@ -297,7 +297,8 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     await user.click(modelBtn);
     expect(screen.queryByRole("dialog", { name: "Model Configuration" })).toBeNull();
 
-    // Open on-demand Knowledge Context popover -> shows tenant pills & counts, inserts tenant into composer
+    // Open on-demand Knowledge Context popover via Hunt Actions menu -> shows tenant pills & counts, inserts tenant into composer
+    await user.click(screen.getByRole("button", { name: "Hunt Actions" }));
     await user.click(screen.getByRole("button", { name: "Knowledge Context" }));
     const pop = await screen.findByRole("dialog", { name: "Knowledge & Tenant Context" });
     expect(within(pop).getByText("contoso-prod (1)")).toBeTruthy();

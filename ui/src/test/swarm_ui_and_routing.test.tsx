@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { useState } from "react";
@@ -729,6 +729,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         onEscalateToSwarm={onEscalateHunt}
       />,
     );
+    fireEvent.click(screen.getByRole("button", { name: "Hunt Actions" }));
     expect(screen.getByTestId("hunt-escalate-swarm")).toBeInTheDocument();
 
     render(
