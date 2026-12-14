@@ -9,6 +9,18 @@ import {
 import { ipcInvoke } from "../../ipc/client";
 
 export interface IntegrationUserOption {
+  value?: string;
+  label?: string;
+  id?: string;
+  username?: string;
+  display_name?: string;
+  email?: string | null;
+  role?: string;
+  active?: boolean;
+  source?: string;
+}
+
+interface NormalizedUserOption {
   value: string;
   label: string;
   email?: string;
@@ -16,10 +28,32 @@ export interface IntegrationUserOption {
   active?: boolean;
 }
 
+function normalizeUserOption(raw: IntegrationUserOption | null | undefined): NormalizedUserOption | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = (typeof raw.value === "string" ? raw.value : typeof raw.id === "string" ? raw.id : "").trim();
+  if (!value) return null;
+  const username = (raw.username ?? "").trim();
+  const displayName = (raw.display_name ?? "").trim();
+  const label =
+    (raw.label ?? "").trim() ||
+    (displayName && username && displayName.toLowerCase() !== username.toLowerCase()
+      ? `${displayName} (${username})`
+      : displayName || username || value);
+  return {
+    value,
+    label,
+    email: raw.email?.trim() || undefined,
+    role: raw.role?.trim() || undefined,
+    active: raw.active,
+  };
+}
+
 export interface IntegrationUsersResponse {
+  integration_id?: string;
   users: IntegrationUserOption[];
+  hydrated?: boolean;
   source?: string;
-  error?: string;
+  error?: string | null;
 }
 
 export interface HydratedUserPickerProps {
@@ -55,7 +89,7 @@ export function HydratedUserPicker({
   onStatus,
   fetcher = defaultFetcher,
 }: HydratedUserPickerProps) {
-  const [users, setUsers] = React.useState<IntegrationUserOption[]>([]);
+  const [users, setUsers] = React.useState<NormalizedUserOption[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState("");
 
@@ -75,7 +109,7 @@ export function HydratedUserPicker({
         if (reqId !== requestIdRef.current) return;
 
         const safeUsers = Array.isArray(res?.users)
-          ? res.users.filter((u) => u && typeof u.value === "string" && u.value.trim())
+          ? res.users.map(normalizeUserOption).filter((u): u is NormalizedUserOption => u !== null)
           : [];
         setUsers(safeUsers);
 
