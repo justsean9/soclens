@@ -221,10 +221,11 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
 
   const splQuery = resultsByDialect.spl?.query ?? null;
   const logqlQuery = resultsByDialect.logql?.query ?? null;
+  const yamlLineCount = yaml ? yaml.split(/\r?\n/).length : 0;
 
   return (
-    <div className="space-y-4" data-testid="sigma-studio-workbench">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-bar px-3 py-2.5">
+    <div className="flex min-h-full flex-1 flex-col gap-3.5" data-testid="sigma-studio-workbench">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-bar px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
@@ -239,7 +240,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             <SelectTrigger
               id="sigma-template-select"
               aria-label="Starter Sigma template"
-              className="h-7 w-64 text-xs"
+              className="h-7 w-64 text-xs xl:w-72"
             >
               <SelectValue placeholder="Select template" />
             </SelectTrigger>
@@ -262,7 +263,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             <SelectTrigger
               id="sigma-pipeline-select"
               aria-label="Transpiler pipeline"
-              className="h-7 w-48 text-xs"
+              className="h-7 w-48 text-xs xl:w-56"
             >
               <SelectValue />
             </SelectTrigger>
@@ -278,7 +279,11 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
 
         <div className="flex items-center gap-2">
           {transpileResponse?.rule_title && (
-            <Badge variant="outline" className="max-w-[220px] truncate">
+            <Badge
+              variant="outline"
+              title={transpileResponse.rule_title}
+              className="max-w-[220px] truncate xl:max-w-[380px] 2xl:max-w-[540px]"
+            >
               {transpileResponse.rule_title}
             </Badge>
           )}
@@ -298,25 +303,26 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
         <div
           id="sigma-yaml-error"
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright"
+          className="flex shrink-0 items-start gap-2 rounded-md border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright"
         >
           <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{parseError}</span>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-stretch">
-        <section aria-label="Sigma YAML Editor" className="flex h-full min-h-[380px] flex-col space-y-1.5">
-          <div className="flex items-center justify-between">
+      <div className="grid min-h-[380px] flex-1 grid-cols-1 gap-4 lg:grid-cols-2 lg:items-stretch">
+        <section aria-label="Sigma YAML Editor" className="flex min-h-[360px] flex-1 flex-col gap-1.5">
+          <div className="flex shrink-0 items-center justify-between gap-2">
             <label
               htmlFor="sigma-studio-yaml-input"
               className="text-xs font-semibold text-bright"
             >
               Sigma Rule YAML
             </label>
-            <span className="text-[0.6875rem] text-muted-foreground">
-              Ctrl/Cmd + Enter to transpile
-            </span>
+            <div className="flex items-center gap-3 text-[0.6875rem] text-muted-foreground">
+              <span className="font-mono">{yamlLineCount} lines</span>
+              <span>Ctrl/Cmd + Enter to transpile</span>
+            </div>
           </div>
           <Textarea
             id="sigma-studio-yaml-input"
@@ -324,7 +330,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             aria-describedby={parseError ? "sigma-yaml-error" : undefined}
             rows={18}
             spellCheck={false}
-            className="min-h-[340px] flex-1 resize-none font-mono text-[11.5px] leading-relaxed"
+            className="min-h-[320px] flex-1 resize-none font-mono text-xs leading-relaxed"
             placeholder="Paste or author a Sigma YAML rule..."
             value={yaml}
             onChange={(e) => {
@@ -340,8 +346,8 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
           />
         </section>
 
-        <section aria-label="Transpiled Query Output" className="flex h-full min-h-[380px] flex-col space-y-2">
-          <div className="flex items-center justify-between">
+        <section aria-label="Transpiled Query Output" className="flex min-h-[360px] flex-1 flex-col gap-2">
+          <div className="flex shrink-0 items-center justify-between">
             <div className="flex items-center gap-1.5">
               <Code2 className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
               <span className="text-xs font-semibold text-bright">Transpiled Dialects</span>
@@ -358,7 +364,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
             onValueChange={(val) => setActiveDialect(val as SigmaDialect)}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <TabsList aria-label="Query dialects" className="w-full justify-start">
+            <TabsList aria-label="Query dialects" className="w-full shrink-0 justify-start">
               {SIGMA_DIALECT_META.map((dialect) => {
                 const res = resultsByDialect[dialect.id];
                 const hasError = Boolean(res?.error);
@@ -396,10 +402,10 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                 <TabsContent
                   key={dialect.id}
                   value={dialect.id}
-                  className="mt-2 flex min-h-0 flex-1 flex-col space-y-2.5"
+                  className="mt-2 flex min-h-0 flex-1 flex-col gap-2.5 data-[state=inactive]:hidden"
                 >
-                  <Card className="flex min-h-0 flex-1 flex-col space-y-2.5 bg-bar p-3">
-                    <div className="flex items-center justify-between gap-2">
+                  <Card className="flex min-h-0 flex-1 flex-col gap-2.5 bg-bar p-3.5">
+                    <div className="flex shrink-0 items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <strong className="text-xs text-bright">{dialect.fullName}</strong>
                         {dialect.liveTarget && (
@@ -428,7 +434,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                     </div>
 
                     {!res ? (
-                      <div className="rounded border border-dashed border-border bg-deep p-4 text-xs text-muted-foreground">
+                      <div className="flex flex-1 items-center justify-center rounded border border-dashed border-border bg-deep p-4 text-xs text-muted-foreground">
                         Click &ldquo;Transpile Rule&rdquo; to compile this Sigma YAML into {dialect.fullName}.
                       </div>
                     ) : (
@@ -436,7 +442,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                         {res.error && (
                           <div
                             role="alert"
-                            className="flex items-start gap-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-2 text-xs text-destructive-bright"
+                            className="flex shrink-0 items-start gap-2 rounded border border-destructive/60 bg-destructive-bg px-2.5 py-2 text-xs text-destructive-bright"
                           >
                             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <span>{res.error}</span>
@@ -446,12 +452,12 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                         {query ? (
                           <pre
                             data-testid={`sigma-query-${dialect.id}`}
-                            className="min-h-[240px] flex-1 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-3 font-mono text-[11.5px] leading-relaxed text-foreground"
+                            className="min-h-[260px] flex-1 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-deep p-3.5 font-mono text-xs leading-relaxed text-foreground"
                           >
                             <code>{query}</code>
                           </pre>
                         ) : !res.error ? (
-                          <div className="rounded border border-border bg-deep p-3 text-xs text-muted-foreground">
+                          <div className="flex flex-1 items-center justify-center rounded border border-border bg-deep p-3 text-xs text-muted-foreground">
                             No query generated for {dialect.label}.
                           </div>
                         ) : null}
@@ -459,7 +465,7 @@ export function SigmaStudioWorkbench({ onStatus }: SigmaStudioWorkbenchProps) {
                         {res.warnings.length > 0 && (
                           <div
                             role="status"
-                            className="space-y-1 rounded border border-warn/60 bg-warn-bg px-2.5 py-2 text-[0.71875rem] text-warn-bright"
+                            className="shrink-0 space-y-1 rounded border border-warn/60 bg-warn-bg px-2.5 py-2 text-[0.71875rem] text-warn-bright"
                           >
                             <div className="flex items-center gap-1.5 font-semibold">
                               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

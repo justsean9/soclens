@@ -403,4 +403,91 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
     expect(screen.getByText("Execution")).toBeInTheDocument();
     expect(screen.queryByText("Reconnaissance")).not.toBeInTheDocument();
   });
+
+  it("renders ToolsView without a 1600px max-width cap and switches cleanly across all 4 tabs", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "sigma_validation_targets") return HEALTHY_TARGETS;
+      if (cmd === "list_sigma_library") return [];
+      if (cmd === "get_structured_settings") return { settings: [] };
+      if (cmd === "servicenow_search_records") return { records: [] };
+      if (cmd === "list_salesforce_instances") return [];
+      return {};
+    });
+
+    render(<ToolsView onStatus={vi.fn()} />);
+
+    const view = screen.getByTestId("tools-view");
+    expect(view.innerHTML).not.toContain("max-w-[1600px]");
+
+    await user.click(screen.getByTestId("tools-tab-osint"));
+    expect(screen.getByTestId("osint-lookup-panel")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("tools-tab-cases"));
+    expect(screen.getByTestId("cases-tickets-panel")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("tools-tab-attack"));
+    expect(screen.getByTestId("mitre-attack-heatmap-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("mitre-legend")).toBeInTheDocument();
+  });
+
+  it("supports OSINT multi-feed verdict filters and Clear reset", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_structured_settings") return { settings: [] };
+      if (cmd === "lookup_ioc_intel") {
+        return {
+          indicator: "198.51.100.42",
+          kind: "ip",
+          feeds: [
+            { feed: "ThreatFox", status: "ok", verdict: "malicious", summary: "C2 hit" },
+            { feed: "AbuseIPDB", status: "ok", verdict: "suspicious", summary: "Reported IP" },
+            { feed: "RDAP / DNS", status: "ok", verdict: "clean", summary: "ASN 64496" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    render(<OsintLookupPanel onStatus={vi.fn()} />);
+    await user.click(screen.getByTestId("osint-sample-198.51.100.42"));
+    await user.click(screen.getByRole("button", { name: /Run 16-Feed Lookup/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("ThreatFox")).toBeInTheDocument();
+    expect(screen.getByText("RDAP / DNS")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Findings \(2\)/i }));
+    expect(screen.getByText("ThreatFox")).toBeInTheDocument();
+    expect(screen.queryByText("RDAP / DNS")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Clean \(1\)/i }));
+    expect(screen.getByText("RDAP / DNS")).toBeInTheDocument();
+    expect(screen.queryByText("ThreatFox")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Clear$/i }));
+    expect(screen.getByTestId("osint-readiness-summary")).toBeInTheDocument();
+  });
+
+  it("renders MITRE legend, hides non-matching columns on search, and updates inspector on cell click", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockResolvedValue([]);
+    render(<MitreAttackHeatmapPanel queueItems={[]} />);
+
+    expect(screen.getByTestId("mitre-legend")).toBeInTheDocument();
+
+    const search = screen.getByLabelText("Filter MITRE techniques");
+    await user.type(search, "PowerShell");
+    expect(screen.getByTestId("mitre-cell-T1059.001")).toBeInTheDocument();
+    expect(screen.queryByText("Reconnaissance")).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Clear technique filter"));
+    expect(screen.getByText("Reconnaissance")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("mitre-cell-T1595"));
+    expect(screen.getByTestId("mitre-technique-inspector")).toHaveTextContent("Active Scanning");
+  });
 });

@@ -154,7 +154,7 @@ export function CaseDetailDrawer({
     const rec = snowDetail?.record;
     if (!rec) {
       return (
-        <Card className="flex h-64 items-center justify-center p-4 text-xs text-muted-foreground">
+        <Card className="flex min-h-[240px] flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
           Select a ServiceNow Case, RITM, Incident, or SIR to inspect &amp; update.
         </Card>
       );
@@ -210,8 +210,8 @@ export function CaseDetailDrawer({
     }
 
     return (
-      <Card className="space-y-3 p-4" data-testid="snow-record-detail">
-        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/50 pb-2.5">
+      <Card className="flex min-h-full flex-1 flex-col gap-3 p-4 xl:p-5" data-testid="snow-record-detail">
+        <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b border-border/50 pb-2.5">
           <div>
             <div className="flex items-center gap-2">
               <Badge variant="cyan" className="font-mono text-[0.625rem]">
@@ -247,30 +247,36 @@ export function CaseDetailDrawer({
           {rec.description || "No description."}
         </p>
 
-        <div className="space-y-1.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5">
           <div className="text-[0.6875rem] font-semibold text-bright">
             Journal History ({snowDetail?.journal_entries.length ?? 0})
           </div>
-          <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
-            {(snowDetail?.journal_entries ?? []).map((j) => {
-              const isCustomer = j.element === "comments";
-              return (
-                <div
-                  key={j.sys_id}
-                  className="rounded border border-border/50 bg-surface p-2 text-[0.6875rem]"
-                >
-                  <div className="mb-0.5 flex items-center justify-between gap-2">
-                    <Badge variant={isCustomer ? "warn" : "meta"} className="text-[0.59375rem]">
-                      {isCustomer ? "Customer-Visible Comment" : "Internal Work Note"}
-                    </Badge>
-                    <span className="font-mono text-[10px] text-dim">
-                      {j.created_by} · {formatJournalTimestamp(j.created_on)}
-                    </span>
+          <div className="min-h-[120px] max-h-[38vh] flex-1 space-y-1.5 overflow-y-auto pr-1">
+            {(snowDetail?.journal_entries ?? []).length === 0 ? (
+              <div className="rounded border border-dashed border-border/50 p-3 text-[0.6875rem] text-dim">
+                No journal entries recorded yet.
+              </div>
+            ) : (
+              (snowDetail?.journal_entries ?? []).map((j) => {
+                const isCustomer = j.element === "comments";
+                return (
+                  <div
+                    key={j.sys_id}
+                    className="rounded border border-border/50 bg-surface p-2 text-[0.6875rem]"
+                  >
+                    <div className="mb-0.5 flex items-center justify-between gap-2">
+                      <Badge variant={isCustomer ? "warn" : "meta"} className="text-[0.59375rem]">
+                        {isCustomer ? "Customer-Visible Comment" : "Internal Work Note"}
+                      </Badge>
+                      <span className="font-mono text-[0.625rem] text-dim">
+                        {j.created_by} · {formatJournalTimestamp(j.created_on)}
+                      </span>
+                    </div>
+                    <p className="whitespace-pre-wrap text-foreground">{j.value}</p>
                   </div>
-                  <p className="whitespace-pre-wrap text-foreground">{j.value}</p>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </div>
 
@@ -359,7 +365,7 @@ export function CaseDetailDrawer({
   const sfCase = sfDetail?.case;
   if (!sfCase) {
     return (
-      <Card className="flex h-64 items-center justify-center p-4 text-xs text-muted-foreground">
+      <Card className="flex min-h-[240px] flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
         Select a Salesforce Service Cloud Case to inspect, assign, or comment.
       </Card>
     );
@@ -439,8 +445,8 @@ export function CaseDetailDrawer({
   }
 
   return (
-    <Card className="space-y-3 p-4" data-testid="sf-case-detail">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/50 pb-2.5">
+    <Card className="flex min-h-full flex-1 flex-col gap-3 p-4 xl:p-5" data-testid="sf-case-detail">
+      <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b border-border/50 pb-2.5">
         <div>
           <div className="flex items-center gap-2">
             <Badge variant="cyan" className="font-mono text-[0.625rem]">
@@ -476,28 +482,34 @@ export function CaseDetailDrawer({
         {sfCase.description || "No description."}
       </p>
 
-      <div className="space-y-1.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5">
         <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-bright">
           <MessageSquare className="h-3.5 w-3.5" />
           <span>Case Comments ({sfDetail?.comments.length ?? 0})</span>
         </div>
-        <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
-          {(sfDetail?.comments ?? []).map((c) => (
-            <div
-              key={c.id}
-              className="rounded border border-border/50 bg-surface p-2 text-[0.6875rem]"
-            >
-              <div className="mb-0.5 flex items-center justify-between gap-2">
-                <Badge variant={c.is_published ? "warn" : "meta"} className="text-[0.59375rem]">
-                  {c.is_published ? "Published (External)" : "Internal Only"}
-                </Badge>
-                <span className="font-mono text-[10px] text-dim">
-                  {c.created_by_name} · {formatJournalTimestamp(c.created_date)}
-                </span>
-              </div>
-              <p className="whitespace-pre-wrap text-foreground">{c.comment_body}</p>
+        <div className="min-h-[120px] max-h-[38vh] flex-1 space-y-1.5 overflow-y-auto pr-1">
+          {(sfDetail?.comments ?? []).length === 0 ? (
+            <div className="rounded border border-dashed border-border/50 p-3 text-[0.6875rem] text-dim">
+              No case comments recorded yet.
             </div>
-          ))}
+          ) : (
+            (sfDetail?.comments ?? []).map((c) => (
+              <div
+                key={c.id}
+                className="rounded border border-border/50 bg-surface p-2 text-[0.6875rem]"
+              >
+                <div className="mb-0.5 flex items-center justify-between gap-2">
+                  <Badge variant={c.is_published ? "warn" : "meta"} className="text-[0.59375rem]">
+                    {c.is_published ? "Published (External)" : "Internal Only"}
+                  </Badge>
+                  <span className="font-mono text-[0.625rem] text-dim">
+                    {c.created_by_name} · {formatJournalTimestamp(c.created_date)}
+                  </span>
+                </div>
+                <p className="whitespace-pre-wrap text-foreground">{c.comment_body}</p>
+              </div>
+            ))
+          )}
         </div>
       </div>
 

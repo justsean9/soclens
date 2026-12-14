@@ -140,7 +140,7 @@ export function SigmaLiveValidationPanel({
   return (
     <section
       aria-label="Live Validation"
-      className="space-y-3 border-t border-border pt-4"
+      className="shrink-0 space-y-3 border-t border-border pt-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -215,7 +215,7 @@ export function SigmaLiveValidationPanel({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {targetCards.map((item) => {
           const badge = targetBadgeMeta(item.status);
           const isRunning = validatingTarget === item.kind;
@@ -347,7 +347,7 @@ export function SigmaLiveValidationPanel({
                         Sample Events ({result.sample_events.length})
                       </button>
                       {eventsOpen && (
-                        <pre className="mt-1.5 max-h-48 overflow-auto rounded border border-border bg-background p-2 font-mono text-[0.65625rem] text-foreground">
+                        <pre className="mt-1.5 max-h-56 overflow-auto rounded border border-border bg-background p-2 font-mono text-[0.65625rem] text-foreground">
                           {JSON.stringify(result.sample_events, null, 2)}
                         </pre>
                       )}
