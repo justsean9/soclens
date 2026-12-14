@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { Database, RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
 import {
   Select,
   SelectContent,
@@ -11,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { soclensApi } from "../../ipc/client";
+import { formatIpcError, soclensApi } from "../../ipc/client";
 import { describeSettingSource, isMaskedSecretPlaceholder } from "../../lib/settingsUtils";
 import type {
   BootstrapState,
@@ -19,6 +18,7 @@ import type {
   SanitizedSettingItem,
 } from "../../types";
 import type { SectionSaveActions } from "./PersonalIdentityVault";
+import { PostgresConnectionFields } from "./PostgresConnectionFields";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 
 interface DatabaseSettingsSectionProps {
@@ -57,7 +57,6 @@ export function DatabaseSettingsSection({
   const [dsnDraft, setDsnDraft] = useState(initDsn);
   const [clearDsn, setClearDsn] = useState(false);
 
-  const [showDsn, setShowDsn] = useState(false);
   const [testing, setTesting] = useState(false);
   const [applying, setApplying] = useState(false);
   const [testResult, setTestResult] = useState<DatabaseConnectionTestResult | null>(null);
@@ -100,7 +99,7 @@ export function DatabaseSettingsSection({
       setTestResult(res);
       onStatus(res.detail);
     } catch (err) {
-      const msg = String(err);
+      const msg = formatIpcError(err);
       setTestResult({ ok: false, dialect: backend, detail: msg });
       onStatus(msg);
     } finally {
@@ -113,7 +112,7 @@ export function DatabaseSettingsSection({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      let applyMsg = "Database configuration saved.";
+      let applyMsg = "Database configuration saved and hot-swapped.";
       const trimmedDsn = dsnDraft.trim();
       const hasNewDsn = Boolean(trimmedDsn && !isMaskedPlaceholder);
 
@@ -124,7 +123,7 @@ export function DatabaseSettingsSection({
       } else if (isMaskedPlaceholder || hasStoredDsn) {
         applyMsg = "PostgreSQL DSN preserved from encrypted store.";
       } else {
-        throw new Error("PostgreSQL DSN is required when db_backend is postgres.");
+        throw new Error("PostgreSQL connection details are required when db_backend is postgres.");
       }
 
       const updates: Record<string, string> = { db_backend: backend };
@@ -145,7 +144,7 @@ export function DatabaseSettingsSection({
       setClearDsn(false);
       return true;
     } catch (err) {
-      const msg = `Database save failed: ${String(err)}`;
+      const msg = `Database save failed: ${formatIpcError(err)}`;
       setErrorMsg(msg);
       onStatus(msg);
       return false;
@@ -168,12 +167,16 @@ export function DatabaseSettingsSection({
   }, [isDirty, onDirtyStateChange]);
 
   return (
-    <Card className="sl-card space-y-3 border-border/60 p-4">
+    <Card className="sl-card space-y-4 border-border/60 p-4" data-testid="settings-database-section">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <strong className="text-xs text-bright">Database Engine &amp; PostgreSQL DSN</strong>
-          <div className="text-[0.6875rem] text-muted-foreground">
-            Switch between local-first SQLite and shared Team PostgreSQL (LISTEN/NOTIFY real-time sync).
+        <div className="flex items-start gap-2.5">
+          <Database className="mt-0.5 h-4 w-4 shrink-0 text-cyan-bright" aria-hidden="true" />
+          <div>
+            <strong className="text-xs text-bright">Database Connection &amp; Backend</strong>
+            <div className="text-[0.6875rem] text-muted-foreground">
+              Connect to local SQLite or a shared Team PostgreSQL workspace. Changes apply live
+              without restarting.
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -182,9 +185,17 @@ export function DatabaseSettingsSection({
               Unsaved changes
             </Badge>
           )}
-          <Badge variant={backend === "postgres" ? "cyan" : "ok"}>
-            Dialect: {backend}
+          <Badge variant={initBackend === "postgres" ? "cyan" : "ok"} data-testid="db-active-status-badge">
+            Active: {initBackend === "postgres" ? "Team PostgreSQL" : "Local SQLite"}
           </Badge>
+          {clearDsn ? (
+            <Badge variant="destructive">WILL CLEAR DSN</Badge>
+          ) : (
+            dsnMeta &&
+            dsnSpec?.configured && (
+              <Badge variant={dsnMeta.variant}>{dsnMeta.label}</Badge>
+            )
+          )}
         </div>
       </div>
 
@@ -195,103 +206,72 @@ export function DatabaseSettingsSection({
         onDismissSuccess={() => setSuccessMsg(null)}
       />
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <div className="space-y-1">
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
           <label className="text-[0.71875rem] font-semibold text-bright">
             Database Backend{" "}
             {showTechnicalKeys && (
               <span className="font-mono text-[0.65625rem] text-dim">(db_backend)</span>
             )}
           </label>
-          <Select
-            value={backend === "postgres" ? "postgres" : "sqlite"}
-            disabled={backendLocked}
-            onValueChange={(val) => {
-              setBackendDraft(val);
-              setErrorMsg(null);
-              setSuccessMsg(null);
-            }}
-          >
-            <SelectTrigger>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="sqlite">sqlite (Local-First Desktop DB)</SelectItem>
-              <SelectItem value="postgres">postgres (Shared Team PostgreSQL)</SelectItem>
-            </SelectContent>
-          </Select>
-          <div className="text-[0.65625rem] text-dim">
-            Local SQLite runs zero-config; PostgreSQL enables real-time multi-analyst sync.
-          </div>
+          {backend === "postgres" && !dsnLocked && (dsnSpec?.configured || dsnDraft !== "") && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setDsnDraft("");
+                setClearDsn(true);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
+            >
+              Clear Stored DSN
+            </Button>
+          )}
         </div>
+        <Select
+          value={backend === "postgres" ? "postgres" : "sqlite"}
+          disabled={backendLocked}
+          onValueChange={(val) => {
+            setBackendDraft(val);
+            setErrorMsg(null);
+            setSuccessMsg(null);
+          }}
+        >
+          <SelectTrigger data-testid="db-backend-select">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="sqlite">sqlite (Local-First Desktop DB)</SelectItem>
+            <SelectItem value="postgres">postgres (Shared Team PostgreSQL)</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="text-[0.65625rem] text-dim">
+          Local SQLite runs zero-config; PostgreSQL enables real-time multi-analyst sync.
+        </div>
+      </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-[0.71875rem] font-semibold text-bright">
-              PostgreSQL DSN{" "}
-              {showTechnicalKeys && (
-                <span className="font-mono text-[0.65625rem] text-dim">(db_dsn)</span>
-              )}
-            </label>
-            <div className="flex items-center gap-1">
-              {clearDsn ? (
-                <Badge variant="destructive">WILL CLEAR</Badge>
-              ) : (
-                dsnMeta &&
-                dsnSpec?.configured && (
-                  <Badge variant={dsnMeta.variant}>{dsnMeta.label}</Badge>
-                )
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => setShowDsn((prev) => !prev)}
-              >
-                {showDsn ? "Mask" : "Show"}
-              </Button>
-              {!dsnLocked && (dsnSpec?.configured || dsnDraft !== "") && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setDsnDraft("");
-                    setClearDsn(true);
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                >
-                  Clear
-                </Button>
-              )}
-            </div>
-          </div>
-          <Input
-            type={showDsn ? "text" : "password"}
-            className="font-mono"
+      {backend === "postgres" && (
+        <div className="rounded-md border border-border/60 bg-surface/40 p-3">
+          <PostgresConnectionFields
             value={dsnDraft}
-            disabled={backend !== "postgres" || dsnLocked}
-            onChange={(e) => {
-              setDsnDraft(e.target.value);
+            disabled={dsnLocked}
+            hasStoredDsn={hasStoredDsn}
+            showTechnicalKeys={showTechnicalKeys}
+            onChange={(nextUri) => {
+              setDsnDraft(nextUri);
               setClearDsn(false);
               setErrorMsg(null);
               setSuccessMsg(null);
             }}
-            placeholder={
-              hasStoredDsn
-                ? "Configured (unchanged) — enter new postgres:// DSN to update"
-                : "postgres://soclens:secret@db.example.com:5432/soclens"
-            }
           />
-          <div className="text-[0.65625rem] text-dim">
-            Connection URI when db_backend=postgres (encrypted at rest). Remote hosts enforce TLS (verify-full default, or append ?sslmode=require / ?sslrootcert=...).
-          </div>
         </div>
-      </div>
+      )}
 
       {testResult && (
         <div
+          data-testid="db-test-result"
           className={
             testResult.ok
               ? "rounded border border-ok/60 bg-ok-bg px-3 py-2 text-xs text-ok-bright"
@@ -321,6 +301,7 @@ export function DatabaseSettingsSection({
           variant="outline"
           size="sm"
           disabled={testing}
+          data-testid="db-test-connection-btn"
           onClick={() => void handleTestDb()}
         >
           {testing ? "Testing..." : "Test DB Connection"}
@@ -330,9 +311,10 @@ export function DatabaseSettingsSection({
           variant="default"
           size="sm"
           disabled={applying || (backendLocked && dsnLocked)}
+          data-testid="db-save-apply-btn"
           onClick={() => void handleSaveAndApplyDsn()}
         >
-          {applying ? "Applying..." : "Save & Apply DSN"}
+          {applying ? "Applying..." : "Save & Apply"}
         </Button>
       </div>
     </Card>
