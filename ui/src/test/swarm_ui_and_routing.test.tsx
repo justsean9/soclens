@@ -115,7 +115,42 @@ const SAMPLE_DETAIL: SwarmMissionDetail = {
       bisection_window: "24h -> 6h",
     },
   ],
-  events: [],
+  events: [
+    {
+      id: "ev_b1",
+      mission_id: "m_1",
+      workspace_id: "ws_default",
+      tenant_id: "acme-corp",
+      author: "@coordinator",
+      role: "coordinator",
+      event_kind: "brief",
+      content: "Dispatched investigation for **Sweep encoded PowerShell** across @siem-hunter.",
+      evidence: [],
+      created_at: "2026-12-06T14:00:00Z",
+    },
+    {
+      id: "ev_b2",
+      mission_id: "m_1",
+      workspace_id: "ws_default",
+      tenant_id: "acme-corp",
+      author: "@siem-hunter",
+      role: "siem_hunter",
+      event_kind: "finding",
+      content: "Found 3 beacons to `203.0.113.42` on `WS-FIN-042.example.com`.",
+      evidence: [
+        {
+          id: "ev_1",
+          source: "splunk_es",
+          summary: "Encoded PowerShell beacon to 203.0.113.42",
+          entities: ["WS-FIN-042.example.com", "203.0.113.42"],
+          confidence: 0.94,
+          observed_at: "2026-12-06T14:03:00Z",
+          verdict: "confirmed",
+        },
+      ],
+      created_at: "2026-12-06T14:03:00Z",
+    },
+  ],
   evidence: [
     {
       id: "ev_1",
@@ -144,12 +179,18 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       }
     }
 
+    let launchSeq = 0;
+    const dynamicMissions: Array<typeof SAMPLE_DETAIL.mission> = [SAMPLE_DETAIL.mission];
+    const dynamicDetails = new Map<string, SwarmMissionDetail>([["m_1", SAMPLE_DETAIL]]);
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "list_ai_models") return MULTI_PROVIDER_CATALOG;
       if (cmd === "list_swarm_accessible_models") return ACCESSIBLE_MULTI_PROVIDER_REPORT;
-      if (cmd === "list_swarm_missions") return [SAMPLE_DETAIL.mission];
-      if (cmd === "get_swarm_mission_detail") return SAMPLE_DETAIL;
+      if (cmd === "list_swarm_missions") return [...dynamicMissions];
+      if (cmd === "get_swarm_mission_detail") {
+        const mid = String(args?.missionId ?? "m_1");
+        return dynamicDetails.get(mid) ?? SAMPLE_DETAIL;
+      }
       if (cmd === "list_swarm_escalations") return [];
       if (cmd === "list_swarm_schedules") return [] as SwarmSchedule[];
       if (cmd === "plan_swarm_mission") {
@@ -204,16 +245,57 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         };
       }
       if (cmd === "start_swarm_mission") {
+        launchSeq += 1;
+        const missionId = `m_live_${launchSeq}`;
+        const obj = String(args?.objective ?? "Live Sweep");
+        const launchedMission = { ...SAMPLE_DETAIL.mission, id: missionId, title: obj, objective: obj, status: "completed" };
+        const briefEvt = {
+          id: `brd_brief_${launchSeq}`,
+          mission_id: missionId,
+          workspace_id: "ws_default",
+          tenant_id: "acme-corp",
+          author: "@coordinator",
+          role: "coordinator" as const,
+          event_kind: "brief",
+          content: `Dispatched investigation for **${obj}**.`,
+          evidence: [],
+          created_at: "2026-12-06T14:00:00Z",
+        };
+        const findEvt = {
+          id: `brd_find_${launchSeq}`,
+          mission_id: missionId,
+          workspace_id: "ws_default",
+          tenant_id: "acme-corp",
+          author: "@siem-hunter",
+          role: "siem_hunter" as const,
+          event_kind: "finding",
+          content: "Bisected **24h -> 6h**; isolated Cobalt Strike beacon.",
+          evidence: [],
+          created_at: "2026-12-06T14:02:00Z",
+        };
+        dynamicMissions.unshift(launchedMission);
+        dynamicDetails.set(missionId, {
+          ...SAMPLE_DETAIL,
+          mission: launchedMission,
+          events: [briefEvt, findEvt],
+        });
         const ch = args?.onEvent as { onmessage?: (e: SwarmStreamEvent) => void } | undefined;
         ch?.onmessage?.({
           event: "missionStarted",
-          data: { missionId: "m_live", title: "Live Sweep", coordinatorModel: "gpt-4o" },
+          data: { missionId, title: obj, coordinatorModel: "gpt-4o" },
+        });
+        ch?.onmessage?.({
+          event: "boardPosted",
+          data: {
+            missionId,
+            event: briefEvt,
+          },
         });
         ch?.onmessage?.({
           event: "workerSpawned",
           data: {
-            missionId: "m_live",
-            workerId: "w_live_1",
+            missionId,
+            workerId: `w_live_${launchSeq}`,
             role: "siem_hunter",
             name: "@siem-hunter",
             modelId: "claude-sonnet-4",
@@ -222,8 +304,8 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         ch?.onmessage?.({
           event: "workerProgress",
           data: {
-            missionId: "m_live",
-            workerId: "w_live_1",
+            missionId,
+            workerId: `w_live_${launchSeq}`,
             status: "completed",
             summary: "Bisected 24h -> 6h",
             bisectionWindow: "24h -> 6h",
@@ -231,14 +313,21 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
           },
         });
         ch?.onmessage?.({
+          event: "boardPosted",
+          data: {
+            missionId,
+            event: findEvt,
+          },
+        });
+        ch?.onmessage?.({
           event: "missionCompleted",
           data: {
-            missionId: "m_live",
+            missionId,
             status: "completed",
             summary: "### Verification Verdict\n\n**203.0.113.42** confirmed benign after counter-hypothesis review.",
           },
         });
-        return { ...SAMPLE_DETAIL.mission, id: "m_live", status: "running" };
+        return launchedMission;
       }
       if (cmd === "create_swarm_schedule") {
         return {
@@ -401,7 +490,30 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       );
     });
     expect(await screen.findByTestId("swarm-draft-plan-collapsed")).toBeInTheDocument();
+    expect(await screen.findByTestId("swarm-live-board")).toBeInTheDocument();
+    expect(await screen.findByTestId("swarm-board-post-1")).toHaveTextContent("@coordinator");
+    expect(await screen.findByTestId("swarm-board-post-2")).toHaveTextContent("@siem-hunter");
     expect(await screen.findByTestId("adaptive-search-bisection-badge")).toHaveTextContent("24h -> 6h");
+
+    // Multi-swarm: clicking + New Swarm opens a fresh Swarm workspace without losing m_live_1 in the rail
+    expect(screen.getByTestId("swarm-mission-rail")).toBeInTheDocument();
+    expect(screen.getByTestId("swarm-mission-item-m_live_1")).toBeInTheDocument();
+    await user.click(screen.getByTestId("swarm-new-mission-btn"));
+    expect(screen.getByTestId("swarm-rail-new-active")).toBeInTheDocument();
+    expect(screen.queryByTestId("swarm-draft-plan-card")).not.toBeInTheDocument();
+
+    // Selecting m_1 in the rail restores its historical Board + chat
+    await user.click(screen.getByTestId("swarm-mission-item-m_1"));
+    expect(await screen.findByTestId("swarm-board-post-1")).toHaveTextContent("Sweep encoded PowerShell");
+
+    // Launch a second Swarm while keeping both m_live_1 and m_live_2 in the rail
+    await user.click(screen.getByTestId("swarm-new-mission-btn"));
+    await user.type(screen.getByTestId("swarm-coordinator-input"), "Second concurrent sweep");
+    await user.click(screen.getByTestId("swarm-coordinator-send"));
+    expect(await screen.findByTestId("swarm-launch-btn")).toBeInTheDocument();
+    await user.click(screen.getByTestId("swarm-launch-btn"));
+    expect(await screen.findByTestId("swarm-mission-item-m_live_2")).toBeInTheDocument();
+    expect(screen.getByTestId("swarm-mission-item-m_live_1")).toBeInTheDocument();
 
     // Final verdict from missionCompleted renders as safe Markdown inside Coordinator chat, NOT dumped into top bar
     const chatMessages = screen.getByTestId("swarm-coordinator-messages");
@@ -439,6 +551,12 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     });
     expect(screen.queryByTestId("swarm-draft-plan-card")).not.toBeInTheDocument();
 
+    // Board search filters posts and Steer works directly from Board; Members tab shows worker cards
+    await user.type(screen.getByTestId("swarm-board-search"), "Cobalt");
+    expect(screen.queryByTestId("swarm-board-post-1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("swarm-board-post-2")).toBeInTheDocument();
+    await user.clear(screen.getByTestId("swarm-board-search"));
+
     await user.click(screen.getByTestId("steer-worker-siem_hunter"));
     await user.type(screen.getByPlaceholderText(/Narrow Splunk lookback/i), "Focus on WS-FIN-042");
     await user.click(screen.getByRole("button", { name: /Send Steer/i }));
@@ -453,6 +571,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       );
     });
 
+    await user.click(screen.getByRole("tab", { name: /Members/i }));
+    expect(await screen.findByTestId("swarm-worker-grid")).toBeInTheDocument();
+
     await user.click(screen.getByRole("tab", { name: /Scheduler/i }));
     expect(screen.getByTestId("create-cron-btn")).toBeDisabled();
     await user.type(screen.getByTestId("watch-prompt-input"), "Monitor C2 IP");
@@ -463,6 +584,8 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         expect.objectContaining({ kind: "watch", ttlSecs: 3600 }),
       );
     });
+
+    await expectNoA11yViolations(container);
   });
 
   it("allows Admin standing Cron creation and respects Global AI Kill Switch", async () => {

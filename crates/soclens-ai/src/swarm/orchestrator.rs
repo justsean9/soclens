@@ -381,6 +381,39 @@ pub async fn run_swarm_mission(
 
     let max_workers = cfg.max_concurrent_workers.clamp(1, 8);
     let roles = select_effective_worker_roles(&cfg, &clean_obj, max_workers);
+    let verifier_disabled = cfg
+        .worker_overrides
+        .iter()
+        .any(|w| w.role == SwarmRole::SkepticVerifier && !w.enabled);
+    let mut assigned_handles: Vec<&str> = roles.iter().map(|r| spec_for_role(*r).handle).collect();
+    if !verifier_disabled {
+        assigned_handles.push("@skeptic-verifier");
+    }
+    let brief_evt = SwarmBoardEvent {
+        id: format!("brd_{}", Uuid::new_v4().simple()),
+        mission_id: mission.id.clone(),
+        workspace_id: cfg.workspace_id.clone(),
+        tenant_id: eff_tenant.clone(),
+        author: "@coordinator".to_string(),
+        role: Some(SwarmRole::Coordinator),
+        event_kind: "brief".to_string(),
+        content: redact_secrets(&format!(
+            "Dispatched investigation for **{}** across {}.",
+            clean_obj,
+            assigned_handles.join(", ")
+        )),
+        evidence: Vec::new(),
+        created_at: Utc::now(),
+    };
+    swarm_repo::append_board_event(&storage.pool, &brief_evt).await?;
+    emit_event(
+        event_tx.as_ref(),
+        SwarmStreamEvent::BoardPosted {
+            mission_id: mission.id.clone(),
+            event: brief_evt,
+        },
+    );
+
     let sem = Arc::new(Semaphore::new(max_workers));
     let ledger = Arc::new(Mutex::new(EvidenceLedger::default()));
 
@@ -488,10 +521,6 @@ pub async fn run_swarm_mission(
     }
 
     // Run @skeptic-verifier (tools = []) to verify worker findings unless explicitly disabled.
-    let verifier_disabled = cfg
-        .worker_overrides
-        .iter()
-        .any(|w| w.role == SwarmRole::SkepticVerifier && !w.enabled);
     let final_summary = if verifier_disabled {
         board_lines.join("\n")
     } else {
