@@ -269,6 +269,26 @@ async fn execute_native_tool_inner(
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
     }
+    if let Err(reason) = crate::orchestrator::is_tool_enabled_by_registry_and_integrations(
+        tool_name,
+        &params.settings,
+        Some(&params.secrets),
+    ) {
+        let clean = redact_secrets(&reason);
+        let out = ToolExecutionOutput {
+            summary: clean.clone(),
+            result_json: wrap_untrusted_tool_json(
+                tool_name,
+                json!({ "error": clean }),
+                MAX_TOOL_JSON_BYTES,
+            ),
+            status: "blocked".into(),
+            matched_findings: vec![],
+            sigma_card: None,
+        };
+        record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
+        return out;
+    }
     if let Err(reason) = check_tool_allowed(tool_name, params, effective_cfg) {
         let clean = redact_secrets(&reason);
         let out = ToolExecutionOutput {

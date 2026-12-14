@@ -331,6 +331,28 @@ pub async fn execute_dual_chat_turn_with_tools(
     result
 }
 
+pub fn is_tool_enabled_by_registry_and_integrations(
+    tool_name: &str,
+    settings: &ConnectorSettings,
+    secrets: Option<&HashMap<String, String>>,
+) -> Result<(), String> {
+    let registry = soclens_core::tools::ReadOnlyToolRegistry::new();
+    if registry.get(tool_name).is_none() {
+        return Err(format!(
+            "Tool `{tool_name}` is not in the canonical ReadOnlyToolRegistry."
+        ));
+    }
+    if let Some(integ_id) = soclens_core::tools::tool_integration(tool_name) {
+        let enabled = soclens_core::integrations::list_enabled_integration_ids(settings, secrets);
+        if !enabled.contains(&integ_id) {
+            return Err(format!(
+                "Integration `{integ_id}` for tool `{tool_name}` is disabled (not turned on in Settings)."
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn check_tool_allowed(
     tool_name: &str,
     params: &ChatTurnParams,
@@ -347,6 +369,11 @@ pub fn check_tool_allowed(
             "Tool `{tool_name}` is not in the read-only SOC tool allowlist."
         ));
     }
+    is_tool_enabled_by_registry_and_integrations(
+        tool_name,
+        &params.settings,
+        Some(&params.secrets),
+    )?;
     soclens_core::integrations::is_tool_integration_enabled(
         tool_name,
         &params.settings,
@@ -473,12 +500,17 @@ pub fn resolve_effective_llm_request_with_tools(
             (!params.settings.splunk_ca_bundle.trim().is_empty())
                 .then(|| params.settings.splunk_ca_bundle.clone())
         });
-    let https_proxy = params
-        .settings
-        .custom_fields
-        .get("https_proxy")
-        .cloned()
-        .filter(|s| !s.trim().is_empty());
+    let routing = crate::providers::routing::resolve_routing_config(&params.settings, None);
+    let https_proxy = if routing.llm_bypass_proxy {
+        None
+    } else {
+        params
+            .settings
+            .custom_fields
+            .get("https_proxy")
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+    };
 
     let tools = if matches!(
         eff_provider.to_ascii_lowercase().as_str(),

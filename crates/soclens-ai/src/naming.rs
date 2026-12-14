@@ -1,6 +1,16 @@
+use crate::providers::routing::{
+    resolve_routing_config, resolve_task_model_with_routing, AiTaskKind,
+};
+use crate::providers::{
+    build_openai_chat_request_body_with_max_tokens, normalize_openai_compat_base_url,
+    parse_openai_sse_line, resolve_llm_api_key, validate_openai_compat_base_url, OpenAiSseEvent,
+};
+use soclens_connectors::http_client::{build_http_client_with_bypass_proxy, HttpClientOptions};
 use soclens_core::ioc::{extract_iocs, IocKind};
 use soclens_core::redaction::redact_secrets;
+use soclens_core::{AiTaskRoutingConfig, ConnectorSettings};
 use soclens_storage::channels_repo;
+use std::collections::HashMap;
 
 const MAX_TITLE_CHARS: usize = 48;
 
@@ -294,6 +304,9 @@ pub fn generate_chat_title(prompt: &str) -> String {
         ("/report", "Incident Report", "Report"),
         ("/mitre", "MITRE ATT&CK Mapping", "MITRE"),
         ("/decode", "Decode Payload", "Decode"),
+        ("/swarm", "Swarm Investigation", "Swarm"),
+        ("/research", "Deep Research", "Research"),
+        ("/watch", "Scheduled Watch", "Watch"),
     ] {
         if cmd.eq_ignore_ascii_case(skill_cmd) {
             let compact = collapse_ws(full_rest);
@@ -341,4 +354,118 @@ pub fn generate_chat_title(prompt: &str) -> String {
     }
 
     truncate_clean(&words.join(" "), MAX_TITLE_CHARS)
+}
+
+/// Generate a concise chat title routed to `triage_fast_model` (`max_tokens: 32`),
+/// falling back deterministically to `generate_chat_title` when offline or unconfigured.
+pub async fn generate_chat_title_with_llm(
+    prompt: &str,
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    admin_routing: Option<&AiTaskRoutingConfig>,
+) -> String {
+    let fallback = generate_chat_title(prompt);
+    let prov = settings.llm_provider.trim().to_ascii_lowercase();
+    if prov != "openai" {
+        return fallback;
+    }
+    let key = resolve_llm_api_key(&prov, secrets);
+    if key.is_empty() {
+        return fallback;
+    }
+    let routing = resolve_routing_config(settings, admin_routing);
+    let model = resolve_task_model_with_routing(settings, &routing, AiTaskKind::TriageFast);
+    if model.is_empty() {
+        return fallback;
+    }
+    let base = normalize_openai_compat_base_url(&settings.llm_base_url);
+    let Ok(validated) = validate_openai_compat_base_url(&base) else {
+        return fallback;
+    };
+    let verify_ssl = settings
+        .custom_fields
+        .get("rf_llm_verify_ssl")
+        .or_else(|| settings.custom_fields.get("verify_ssl"))
+        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+        .unwrap_or(true);
+    let ca_bundle = settings
+        .custom_fields
+        .get("ca_bundle")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let https_proxy = if routing.llm_bypass_proxy {
+        None
+    } else {
+        settings
+            .custom_fields
+            .get("https_proxy")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let Ok(client) = build_http_client_with_bypass_proxy(
+        &HttpClientOptions {
+            verify_ssl,
+            ca_bundle_path: ca_bundle,
+            https_proxy,
+            timeout_secs: 6,
+            connect_timeout_secs: 4,
+        },
+        routing.llm_bypass_proxy,
+    ) else {
+        return fallback;
+    };
+    let clean_prompt: String = redact_secrets(prompt).chars().take(400).collect();
+    let messages = vec![
+        serde_json::json!({
+            "role": "system",
+            "content": "Generate a concise 3-6 word SOC investigation title with no quotes or secrets."
+        }),
+        serde_json::json!({
+            "role": "user",
+            "content": clean_prompt
+        }),
+    ];
+    let body = build_openai_chat_request_body_with_max_tokens(
+        &model,
+        &messages,
+        None,
+        &[],
+        None,
+        Some(32),
+    );
+    let endpoint = format!(
+        "{}/chat/completions",
+        validated.as_str().trim_end_matches('/')
+    );
+    let Ok(resp) = client
+        .post(&endpoint)
+        .bearer_auth(key.trim())
+        .json(&body)
+        .send()
+        .await
+    else {
+        return fallback;
+    };
+    if !resp.status().is_success() {
+        return fallback;
+    }
+    let Ok(text) = resp.text().await else {
+        return fallback;
+    };
+    let mut assembled = String::new();
+    for line in text.lines() {
+        if let OpenAiSseEvent::Delta(d) = parse_openai_sse_line(line) {
+            if let Some(tok) = d.content {
+                assembled.push_str(&tok);
+            }
+        }
+    }
+    let clean = redact_secrets(&collapse_ws(
+        assembled.trim().trim_matches('"').trim_matches('\''),
+    ));
+    if clean.is_empty() {
+        fallback
+    } else {
+        truncate_clean(&clean, MAX_TITLE_CHARS)
+    }
 }
