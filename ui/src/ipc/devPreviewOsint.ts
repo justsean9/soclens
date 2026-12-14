@@ -201,7 +201,7 @@ const BASE_CATALOG_FEEDS: Omit<OsintFeedStatus, "enabled" | "configured">[] = [
     supported_kinds: ["ipv4", "domain", "url", "cve", "sha256", "sha1", "md5", "email"],
     description: "Enterprise threat intelligence risk score, evidence rules, and criticality.",
     what_it_returns: "Composite risk score (0-100), criticality level, and evidence summary",
-    setting_key: "rf_api_key",
+    setting_key: "rf_api_token",
     setting_label: "Recorded Future API Token",
     cache_note: "Live",
   },
@@ -221,7 +221,9 @@ export function buildDevPreviewOsintCatalog(
       const configured =
         spec.tier === "zero_key"
           ? osintEnabled
-          : Boolean(spec.setting_key && configuredSecretKeys.has(spec.setting_key));
+          : isRf
+            ? configuredSecretKeys.has("rf_api_token") || configuredSecretKeys.has("rf_token")
+            : Boolean(spec.setting_key && configuredSecretKeys.has(spec.setting_key));
       return { ...spec, enabled, configured };
     }),
   };

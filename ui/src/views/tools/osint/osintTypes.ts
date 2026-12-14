@@ -94,27 +94,64 @@ export function isNonPublicIpv4(ip: string): boolean {
   if (o[0] === 169 && o[1] === 254) return true;
   if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;
   if (o[0] === 192 && o[1] === 168) return true;
-  if (o[0] === 192 && o[1] === 0 && o[2] === 2) return true;
+  if (o[0] === 192 && o[1] === 0 && (o[2] === 0 || o[2] === 2)) return true;
+  if (o[0] === 198 && (o[1] === 18 || o[1] === 19)) return true;
   if (o[0] === 198 && o[1] === 51 && o[2] === 100) return true;
   if (o[0] === 203 && o[1] === 0 && o[2] === 113) return true;
   if (o[0] >= 224) return true;
   return false;
 }
 
+function isObfuscatedIpv4(host: string): boolean {
+  if (/^0x[0-9a-f]+$/i.test(host) || /^\d+$/.test(host)) {
+    return true;
+  }
+  const parts = host.split(".");
+  if (parts.length >= 2 && parts.length <= 4) {
+    const allNumericLike = parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/i.test(p));
+    if (allNumericLike) {
+      if (parts.length < 4) return true;
+      if (parts.some((p) => /^0x/i.test(p) || (p.length > 1 && p.startsWith("0")))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function isPrivateOrInternalHost(host: string): string | null {
-  const low = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const low = host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!low) return null;
-  if (low === "localhost" || low.endsWith(".localhost") || low.endsWith(".local") || low.endsWith(".internal")) {
+  if (
+    low === "localhost" ||
+    low.endsWith(".localhost") ||
+    low.endsWith(".local") ||
+    low.endsWith(".internal") ||
+    low.endsWith(".home.arpa") ||
+    low === "metadata.goog" ||
+    low === "metadata.google.internal"
+  ) {
     return "Local/internal hostnames are blocked from outbound OSINT egress.";
+  }
+  if (isObfuscatedIpv4(low)) {
+    return "Obfuscated numeric, octal, shorthand, or hex IP addresses are blocked.";
   }
   if (IPV4_RE.test(low) && isNonPublicIpv4(low)) {
     return "Private, loopback, link-local, or reserved IPv4 addresses are blocked.";
   }
-  if (low === "::1" || low.startsWith("fe80:") || low.startsWith("fc") || low.startsWith("fd")) {
-    return "Loopback, link-local, or ULA IPv6 addresses are blocked.";
-  }
-  if (/^0x[0-9a-f]+$/i.test(low) || /^\d+$/.test(low)) {
-    return "Obfuscated numeric/hex IP addresses are blocked.";
+  if (low.includes(":")) {
+    if (
+      low === "::" ||
+      low === "::1" ||
+      /^0{0,4}(?::0{0,4})+$/.test(low) ||
+      /^::ffff:/i.test(low) ||
+      /^f[cd][0-9a-f]{2}:/i.test(low) ||
+      /^fe[89ab][0-9a-f]:/i.test(low) ||
+      /^ff[0-9a-f]{2}:/i.test(low) ||
+      /^2001:db8:/i.test(low)
+    ) {
+      return "Loopback, link-local, mapped, documentation, or ULA IPv6 addresses are blocked.";
+    }
   }
   return null;
 }
@@ -131,9 +168,13 @@ export function detectIndicatorKind(raw: string): DetectedIndicatorInfo {
     let blockReason: string | null = null;
     try {
       const parsed = new URL(normalized);
-      blockReason = isPrivateOrInternalHost(parsed.hostname);
+      if (parsed.username || parsed.password) {
+        blockReason = "URLs containing embedded credentials are blocked from outbound OSINT egress.";
+      } else {
+        blockReason = isPrivateOrInternalHost(parsed.hostname);
+      }
     } catch {
-      blockReason = null;
+      blockReason = "Malformed URL indicator cannot be sent to external OSINT feeds.";
     }
     return {
       kind: "url",
@@ -388,40 +429,73 @@ export function extractQueueIocs(queueItems: AlertQueueItem[]): QueueIocCandidat
     .slice(0, 16);
 }
 
+export const ALLOWED_OSINT_PORTAL_HOSTS = new Set<string>([
+  "www.shodan.io",
+  "stat.ripe.net",
+  "crt.sh",
+  "nvd.nist.gov",
+  "www.cisa.gov",
+  "osv.dev",
+  "www.virustotal.com",
+  "www.abuseipdb.com",
+  "viz.greynoise.io",
+  "urlscan.io",
+  "otx.alienvault.com",
+  "pulsedive.com",
+  "threatfox.abuse.ch",
+  "bazaar.abuse.ch",
+  "urlhaus.abuse.ch",
+  "feodotracker.abuse.ch",
+]);
+
+const MAX_EXTERNAL_URL_LEN = 2048;
+
 export function isSafeExternalHttpsUrl(raw?: string | null): raw is string {
   if (!raw || typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_EXTERNAL_URL_LEN) return false;
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return false;
   try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "https:";
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port) return false;
+    return ALLOWED_OSINT_PORTAL_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
   }
 }
 
+export function escapeMarkdownInline(raw: string): string {
+  return raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(/https?:\/\//gi, (m) => (m.toLowerCase().startsWith("https") ? "hxxps://" : "hxxp://"))
+    .replace(/([`|\\])/g, "\\$1")
+    .trim();
+}
+
 export function formatTriageMarkdown(bundle: OsintLookupBundle): string {
   const composite = computeCompositeVerdict(bundle);
   const lines: string[] = [
-    `### OSINT Enrichment: \`${defangIndicator(bundle.indicator)}\` (${bundle.kind})`,
-    `- **Composite Verdict:** ${composite.label}${composite.maxScore !== null ? ` (Max Score: ${composite.maxScore}/100)` : ""}`,
+    `### OSINT Enrichment: \`${escapeMarkdownInline(defangIndicator(bundle.indicator))}\` (${escapeMarkdownInline(bundle.kind)})`,
+    `- **Composite Verdict:** ${escapeMarkdownInline(composite.label)}${composite.maxScore !== null ? ` (Max Score: ${composite.maxScore}/100)` : ""}`,
     `- **Active Feed Coverage:** ${composite.activeHits.length} active (${composite.counts.malicious} malicious, ${composite.counts.suspicious} suspicious, ${composite.counts.info + composite.counts.clean} info/clean)`,
     "",
   ];
   for (const hit of composite.activeHits) {
-    const title = hit.display_name || hit.feed;
-    lines.push(`- **${title}** [${hit.verdict}]: ${hit.summary}`);
+    const title = escapeMarkdownInline(hit.display_name || hit.feed);
+    lines.push(`- **${title}** [${escapeMarkdownInline(hit.verdict)}]: ${escapeMarkdownInline(hit.summary)}`);
   }
   return lines.join("\n");
 }
 
 export function formatHuntPrompt(bundle: OsintLookupBundle): string {
   const composite = computeCompositeVerdict(bundle);
-  const findings = composite.activeHits
-    .filter((h) => {
-      const b = classifyHitBucket(h);
-      return b === "malicious" || b === "suspicious" || b === "info";
-    })
-    .slice(0, 6)
-    .map((h) => `${h.display_name || h.feed}: ${h.summary}`)
-    .join("; ");
-  return `Investigate indicator \`${defangIndicator(bundle.indicator)}\` (${bundle.kind}) across SIEM/EDR telemetry. OSINT verdict: ${composite.label}. Key enrichment: ${findings || "None"}. Check for matching connections, executions, or related alerts.`;
+  const safeFeedIds = composite.activeHits
+    .map((h) => h.feed)
+    .filter((id) => /^[a-z0-9_]+$/i.test(id))
+    .slice(0, 8);
+  const scorePart = composite.maxScore !== null ? `, max score ${composite.maxScore}/100` : "";
+  const feedPart = safeFeedIds.length > 0 ? ` Active feeds: ${safeFeedIds.join(", ")}.` : "";
+  return `Investigate indicator \`${escapeMarkdownInline(defangIndicator(bundle.indicator))}\` (${escapeMarkdownInline(bundle.kind)}) across SIEM/EDR telemetry and local alerts. OSINT workbench composite verdict: ${composite.label} (${composite.counts.malicious} malicious, ${composite.counts.suspicious} suspicious, ${composite.activeHits.length} active${scorePart}).${feedPart} Re-verify enrichment via your read-only osint_lookup_ioc / unified_research_target tools and check for matching connections, executions, or related alerts.`;
 }

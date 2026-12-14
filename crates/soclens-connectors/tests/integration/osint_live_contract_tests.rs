@@ -461,10 +461,16 @@ async fn catalog_reports_6_zero_key_and_10_keyed_without_secret_leak_and_bounds_
     assert!(shodan.metrics.iter().any(|m| m.label == "Open Ports"));
     let ext = shodan.external_url.as_deref().unwrap_or("");
     assert!(ext.starts_with("https://") && ext.ends_with("/host/1.1.1.1"));
-    if let Some(serde_json::Value::Object(map)) = &shodan.raw_data {
-        let ports_arr = map.get("ports").and_then(|v| v.as_array()).unwrap();
-        assert!(ports_arr.len() <= 25, "raw_data array must be bounded");
-    }
+    let shodan_raw = shodan
+        .raw_data
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .expect("shodan raw_data must be an object");
+    let ports_arr = shodan_raw
+        .get("ports")
+        .and_then(|v| v.as_array())
+        .expect("shodan raw_data.ports must be an array");
+    assert!(ports_arr.len() <= 25, "raw_data array must be bounded");
 
     let dom_res = lookup_ioc_across_16_feeds_with_transport("example.com", &keys, &mock).await;
     let crt = find_hit(&dom_res.feeds, "crt_sh");
@@ -472,7 +478,225 @@ async fn catalog_reports_6_zero_key_and_10_keyed_without_secret_leak_and_bounds_
         .metrics
         .iter()
         .any(|m| m.label == "CT Certificates" && m.value == "60"));
-    if let Some(serde_json::Value::Array(arr)) = &crt.raw_data {
-        assert!(arr.len() <= 25);
+    let crt_arr = crt
+        .raw_data
+        .as_ref()
+        .and_then(|v| v.as_array())
+        .expect("crt_sh raw_data must be an array");
+    assert!(crt_arr.len() <= 25, "crt_sh raw_data array must be bounded");
+}
+
+#[tokio::test]
+async fn osint_security_hardening_redaction_bounds_rf_key_and_url_allowlist() {
+    use soclens_connectors::osint::catalog::redact_json_value;
+    use soclens_connectors::osint::{
+        build_osint_feed_catalog, filter_osint_secrets, validate_osint_external_url,
+        ALLOWED_OSINT_PORTAL_HOSTS,
+    };
+
+    // 1. filter_osint_secrets drops non-OSINT secrets and preserves canonical RF + OSINT keys case-insensitively.
+    let all_secrets = HashMap::from([
+        (
+            "db_dsn".into(),
+            format!("postgres://{}:{}@db.example/soc", "adm", "tok"),
+        ),
+        ("splunk_token".into(), "splunk-must-not-pass".into()),
+        ("openai_api_key".into(), "sk-proj-must-not-pass".into()),
+        ("RF_API_TOKEN".into(), "rf-canary-token-777".into()),
+        (
+            "VIRUSTOTAL_API_KEY".into(),
+            "vt-canary+plus/slash=eq".into(),
+        ),
+    ]);
+    let projected = filter_osint_secrets(&all_secrets);
+    assert!(!projected.contains_key("db_dsn"));
+    assert!(!projected.contains_key("splunk_token"));
+    assert!(!projected.contains_key("openai_api_key"));
+    let catalog = build_osint_feed_catalog(true, true, &projected);
+    let rf_spec = catalog
+        .feeds
+        .iter()
+        .find(|f| f.id == "recorded_future")
+        .expect("recorded_future spec must exist");
+    assert!(
+        rf_spec.configured,
+        "rf_api_token must mark recorded_future configured"
+    );
+    assert_eq!(rf_spec.setting_key.as_deref(), Some("rf_api_token"));
+    let vt_spec = catalog
+        .feeds
+        .iter()
+        .find(|f| f.id == "virustotal")
+        .expect("virustotal spec must exist");
+    assert!(
+        vt_spec.configured,
+        "case-insensitive virustotal_api_key must configure feed"
+    );
+
+    // 2. redact_json_value redacts sensitive JSON key-value pairs, scrubs literal + percent/form-encoded
+    //    secrets, and enforces depth, key-count, key-length, string-length, and total-node bounds.
+    let canary = "pd+key/with=chars";
+    let encoded_canary = "pd%2Bkey%2Fwith%3Dchars";
+    let mut secret_map = serde_json::Map::new();
+    secret_map.insert(
+        "api_key".into(),
+        serde_json::json!("opaque-upstream-key-123"),
+    );
+    secret_map.insert("Authorization".into(), serde_json::json!("Bearer xyz987"));
+    secret_map.insert("password".into(), serde_json::json!("hunter2"));
+    secret_map.insert("x-api-key".into(), serde_json::json!("header-secret-999"));
+    secret_map.insert(
+        "echo_raw".into(),
+        serde_json::json!(format!("leaked {canary} and {encoded_canary}")),
+    );
+    secret_map.insert("long_val".into(), serde_json::json!("A".repeat(1200)));
+    secret_map.insert(format!("k_{}", "X".repeat(300)), serde_json::json!("ok"));
+    let redacted = redact_json_value(serde_json::Value::Object(secret_map), Some(canary), 0);
+    let obj = redacted.as_object().expect("redacted root must be object");
+    assert_eq!(
+        obj.get("api_key").and_then(|v| v.as_str()),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        obj.get("Authorization").and_then(|v| v.as_str()),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        obj.get("password").and_then(|v| v.as_str()),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        obj.get("x-api-key").and_then(|v| v.as_str()),
+        Some("[REDACTED]")
+    );
+    let mut wide_map = serde_json::Map::new();
+    for i in 0..80 {
+        wide_map.insert(format!("extra_field_{i:02}"), serde_json::json!(i));
+    }
+    let redacted_wide = redact_json_value(serde_json::Value::Object(wide_map), None, 0);
+    assert_eq!(
+        redacted_wide
+            .as_object()
+            .expect("wide root must be object")
+            .len(),
+        40,
+        "object key count must be capped at 40"
+    );
+    let echo = obj
+        .get("echo_raw")
+        .and_then(|v| v.as_str())
+        .expect("echo_raw present");
+    assert!(!echo.contains(canary), "raw canary leaked: {echo}");
+    assert!(
+        !echo.contains(encoded_canary),
+        "encoded canary leaked: {echo}"
+    );
+    let long_val = obj
+        .get("long_val")
+        .and_then(|v| v.as_str())
+        .expect("long_val present");
+    assert!(
+        long_val.chars().count() <= 503,
+        "long string must be truncated"
+    );
+    assert!(
+        obj.keys().all(|k| k.chars().count() <= 131),
+        "object key length must be bounded"
+    );
+
+    // Deep nesting truncation
+    let mut deep = serde_json::json!("leaf");
+    for _ in 0..10 {
+        deep = serde_json::json!({ "nested": deep });
+    }
+    let redacted_deep = redact_json_value(deep, None, 0);
+    let deep_str = serde_json::to_string(&redacted_deep).unwrap();
+    assert!(
+        deep_str.contains("[truncated]"),
+        "deep nesting must truncate"
+    );
+
+    // 3. Canary secret echoed by upstream keyed feed in summary, metrics, tags, and raw_data is scrubbed.
+    let mock = MockJsonTransport::new();
+    let vt_canary = "vt-opaque-canary-secret-42";
+    let huge_isp = format!("{vt_canary} {}", "Z".repeat(900));
+    mock.set_handler(move |req| {
+        if req.url.starts_with(endpoints::ABUSEIPDB_CHECK) {
+            return Ok(TransportResponse::new(
+                200,
+                serde_json::json!({
+                    "data": {
+                        "abuseConfidenceScore": 92,
+                        "totalReports": 15,
+                        "countryCode": "US",
+                        "isp": huge_isp,
+                        "domain": format!("{vt_canary}.example.com"),
+                        "usageType": format!("tag-{vt_canary}"),
+                        "api_key": "nested-secret-should-redact"
+                    }
+                })
+                .to_string(),
+            ));
+        }
+        Ok(TransportResponse::new(404, "{}"))
+    });
+    let abuse_keys = HashMap::from([("abuseipdb_api_key".into(), vt_canary.into())]);
+    let mut bundle = lookup_ioc_across_16_feeds_with_transport("1.1.1.1", &abuse_keys, &mock).await;
+    let abuse_hit = find_hit(&bundle.feeds, "abuseipdb");
+    assert_eq!(abuse_hit.status, "ok");
+    assert!(
+        !abuse_hit.summary.contains(vt_canary),
+        "canary leaked into hit.summary: {}",
+        abuse_hit.summary
+    );
+    assert!(abuse_hit.summary.chars().count() <= 503);
+    let serialized_hit = serde_json::to_string(abuse_hit).unwrap();
+    assert!(
+        !serialized_hit.contains(vt_canary),
+        "canary leaked into hit payload"
+    );
+    assert!(
+        !serialized_hit.contains("nested-secret-should-redact"),
+        "nested api_key leaked into raw_data"
+    );
+
+    // strip_raw_data clears raw_data for LLM tool contexts
+    assert!(abuse_hit.raw_data.is_some());
+    bundle.strip_raw_data();
+    assert!(bundle.feeds.iter().all(|f| f.raw_data.is_none()));
+
+    // 4. URL IOC with embedded credentials is blocked with zero egress.
+    let cred_mock = MockJsonTransport::new();
+    let cred_ioc = format!(
+        "https://{}:{}@malicious.example.com/payload",
+        "alice", "tok"
+    );
+    let cred_bundle =
+        lookup_ioc_across_16_feeds_with_transport(&cred_ioc, &abuse_keys, &cred_mock).await;
+    assert!(cred_bundle.feeds.iter().all(|f| f.status == "blocked"));
+    assert!(cred_mock.recorded_requests().is_empty());
+
+    // 5. validate_osint_external_url enforces strict HTTPS + 16-host allowlist + no credentials/ports/IPs.
+    let host_primary = ALLOWED_OSINT_PORTAL_HOSTS[0];
+    let host_vuln = ALLOWED_OSINT_PORTAL_HOSTS[3];
+    let valid_primary = format!("https://{host_primary}/host/1.1.1.1");
+    let valid_vuln = format!("https://{host_vuln}/vuln/detail/CVE-2024-3094");
+    assert!(validate_osint_external_url(&valid_primary).is_ok());
+    assert!(validate_osint_external_url(&valid_vuln).is_ok());
+    let bad_urls = [
+        "javascript:alert(1)".to_string(),
+        "data:text/html,<script>alert(1)</script>".to_string(),
+        format!("http://{host_primary}/host/1.1.1.1"),
+        "https://evil.example.com/phish".to_string(),
+        format!("https://{}:{}@{host_primary}/host/1.1.1.1", "u", "p"),
+        format!("https://{host_primary}:8443/host/1.1.1.1"),
+        "https://127.0.0.1/admin".to_string(),
+        format!("https://{host_primary}/host/1.1.1.1\nX-Injected: 1"),
+    ];
+    for bad in &bad_urls {
+        assert!(
+            validate_osint_external_url(bad).is_err(),
+            "expected validate_osint_external_url to reject `{bad}`"
+        );
     }
 }

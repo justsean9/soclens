@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { soclensApi } from "../../ipc/client";
 import { getEphemeralUiState, updateEphemeralUiState } from "../../lib/workspaceUiState";
 import type {
@@ -46,6 +46,7 @@ export function OsintLookupPanel({
   const [iocBusy, setIocBusy] = useState(false);
   const [inspectedHit, setInspectedHit] = useState<OsintFeedHit | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const lookupSeqRef = useRef(0);
 
   useEffect(() => {
     if (initialIndicator && initialIndicator.trim()) {
@@ -96,16 +97,21 @@ export function OsintLookupPanel({
     if (indicatorOverride) {
       setIocInput(clean);
     }
+    const seq = ++lookupSeqRef.current;
     setIocBusy(true);
     try {
       const bundle = await soclensApi.lookupIocIntel(clean);
+      if (seq !== lookupSeqRef.current) return;
       setIocBundle(bundle);
       pushToHistory(bundle);
       onStatus(`OSINT lookup completed for ${bundle.indicator} (${bundle.kind}).`);
     } catch (err) {
+      if (seq !== lookupSeqRef.current) return;
       onStatus(`OSINT lookup failed: ${String(err)}`);
     } finally {
-      setIocBusy(false);
+      if (seq === lookupSeqRef.current) {
+        setIocBusy(false);
+      }
     }
   }
 

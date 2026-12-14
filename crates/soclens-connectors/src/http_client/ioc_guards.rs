@@ -225,6 +225,11 @@ pub fn validate_external_ioc_target(
             let parsed = Url::parse(trimmed).map_err(|_| {
                 ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into())
             })?;
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked URL indicator containing embedded credentials.".into(),
+                ));
+            }
             match parsed.host() {
                 Some(Host::Ipv4(v4)) => {
                     validate_canonical_parsed_ipv4(trimmed, v4)?;

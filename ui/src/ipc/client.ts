@@ -497,6 +497,7 @@ export const soclensApi = {
   dryRunSplunkQuery: (spl: string) => ipcInvoke<Record<string, unknown>>("dry_run_splunk_query", { spl }),
   lookupIocIntel: (indicator: string) => ipcInvoke<OsintLookupBundle>("lookup_ioc_intel", { indicator }),
   getOsintFeedCatalog: () => ipcInvoke<OsintFeedCatalogResponse>("get_osint_feed_catalog"),
+  openOsintExternalUrl: (url: string) => ipcInvoke<string>("open_osint_external_url", { url }),
   syncConnectorsNow: () => ipcInvoke<number>("sync_connectors_now"),
   syncConnectorsDetailed: () => ipcInvoke<SyncConnectorsReport>("sync_connectors_detailed"),
   hydratePamSecrets: (

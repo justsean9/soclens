@@ -46,6 +46,7 @@ pub mod splunk_owner;
 pub mod studios;
 pub mod studios_entities;
 pub mod studios_knowledge;
+pub mod studios_osint;
 pub mod studios_static_context;
 pub mod swarm;
 pub(crate) mod swarm_ops;

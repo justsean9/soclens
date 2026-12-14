@@ -14,6 +14,7 @@ import {
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Card } from "../../../components/ui/card";
+import { soclensApi } from "../../../ipc/client";
 import { copyTextSafely, downloadBlobSafely } from "../../../lib/clipboard";
 import type { OsintFeedHit, OsintLookupBundle } from "../../../types";
 import {
@@ -335,8 +336,8 @@ export function OsintResultsView({
 
                     {metrics.length > 0 ? (
                       <dl className="space-y-1 rounded border border-border/40 bg-deep/70 px-2.5 py-2">
-                        {metrics.slice(0, 4).map((m) => (
-                          <div key={m.label} className="flex items-baseline justify-between gap-2 text-[0.6875rem]">
+                        {metrics.slice(0, 4).map((m, idx) => (
+                          <div key={`${m.label}-${idx}`} className="flex items-baseline justify-between gap-2 text-[0.6875rem]">
                             <dt className="shrink-0 text-dim">{m.label}</dt>
                             <dd className="truncate text-right font-mono text-foreground" title={m.value}>
                               {m.value}
@@ -352,11 +353,11 @@ export function OsintResultsView({
 
                     {tags.length > 0 && (
                       <div className="flex flex-wrap gap-1">
-                        {tags.slice(0, 5).map((tag) => {
+                        {tags.slice(0, 5).map((tag, idx) => {
                           const canPivot = /^CVE-\d{4}-\d+/i.test(tag) || /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(tag);
                           return canPivot ? (
                             <button
-                              key={tag}
+                              key={`${tag}-${idx}`}
                               type="button"
                               onClick={() => onPivotIndicator(tag)}
                               className="rounded border border-cyan/40 bg-deep px-1.5 py-0.5 font-mono text-[0.59375rem] text-cyan-bright hover:bg-accent"
@@ -365,7 +366,7 @@ export function OsintResultsView({
                             </button>
                           ) : (
                             <span
-                              key={tag}
+                              key={`${tag}-${idx}`}
                               className="rounded border border-border/50 bg-deep px-1.5 py-0.5 font-mono text-[0.59375rem] text-muted-foreground"
                             >
                               {tag}
@@ -396,15 +397,23 @@ export function OsintResultsView({
                         <Copy className="h-3 w-3" aria-hidden="true" />
                       </Button>
                       {isSafeExternalHttpsUrl(hit.external_url) && (
-                        <a
-                          href={hit.external_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
                           aria-label={`Open ${title} in browser`}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded text-dim transition-colors hover:bg-accent hover:text-bright"
+                          className="h-6 w-6 p-0 text-dim hover:text-bright"
+                          onClick={() => {
+                            const url = hit.external_url;
+                            if (!isSafeExternalHttpsUrl(url)) return;
+                            void soclensApi
+                              .openOsintExternalUrl(url)
+                              .then(() => onStatus(`Opened ${title} in browser.`))
+                              .catch((err) => onStatus(`Could not open provider portal: ${String(err)}`));
+                          }}
                         >
                           <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
+                        </Button>
                       )}
                     </div>
                   </div>

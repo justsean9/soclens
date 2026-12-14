@@ -1,14 +1,39 @@
 //! Authoritative OSINT feed catalog, external portal URL builder, and bounded JSON redaction.
 
-use super::{resolve_key, scrub_secret, NormalizedTarget, TargetKind};
+use super::{resolve_key, scrub_secret, truncate_chars, NormalizedTarget, TargetKind};
 use crate::http_client::{encode_path_segment, validate_and_encode_path_segment};
+use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use url::{Host, Url};
 
 const MAX_JSON_DEPTH: usize = 6;
 const MAX_JSON_ARRAY_LEN: usize = 25;
 const MAX_JSON_STR_LEN: usize = 500;
+const MAX_JSON_OBJECT_KEYS: usize = 40;
+const MAX_JSON_KEY_LEN: usize = 128;
+const MAX_JSON_TOTAL_NODES: usize = 400;
+pub const MAX_EXTERNAL_URL_LEN: usize = 2048;
+
+pub const ALLOWED_OSINT_PORTAL_HOSTS: &[&str] = &[
+    "www.shodan.io",
+    "stat.ripe.net",
+    "crt.sh",
+    "nvd.nist.gov",
+    "www.cisa.gov",
+    "osv.dev",
+    "www.virustotal.com",
+    "www.abuseipdb.com",
+    "viz.greynoise.io",
+    "urlscan.io",
+    "otx.alienvault.com",
+    "pulsedive.com",
+    "threatfox.abuse.ch",
+    "bazaar.abuse.ch",
+    "urlhaus.abuse.ch",
+    "feodotracker.abuse.ch",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OsintFeedDetailField {
@@ -270,8 +295,8 @@ const FEED_SPECS: &[FeedSpec] = &[
         supported_kinds: &["ipv4", "domain", "url", "cve", "sha256", "sha1", "md5", "email"],
         description: "Enterprise threat intelligence risk score, evidence rules, and criticality.",
         what_it_returns: "Composite risk score (0-100), criticality level, and evidence summary",
-        key_candidates: &["rf_api_key"],
-        setting_key: Some("rf_api_key"),
+        key_candidates: &["rf_token", "rf_api_token"],
+        setting_key: Some("rf_api_token"),
         setting_label: Some("Recorded Future API Token"),
         cache_note: "Live",
     },
@@ -326,12 +351,72 @@ pub(crate) fn feed_display_and_tier(feed: &str) -> (&'static str, &'static str) 
     ("OSINT Feed", "api_key")
 }
 
+pub fn filter_osint_secrets(api_keys: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for spec in FEED_SPECS {
+        for &candidate in spec.key_candidates {
+            if let Some((_, val)) = api_keys
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case(candidate) && !v.trim().is_empty())
+            {
+                out.insert(candidate.to_string(), val.clone());
+            }
+        }
+    }
+    out
+}
+
+pub fn validate_osint_external_url(raw_url: &str) -> Result<String, ConnectorError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_EXTERNAL_URL_LEN {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked empty or oversized OSINT portal URL.".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked OSINT portal URL containing control or whitespace characters.".into(),
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| ConnectorError::GuardBlocked("Blocked malformed OSINT portal URL.".into()))?;
+    if parsed.scheme() != "https" {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked non-HTTPS OSINT portal URL.".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked OSINT portal URL containing embedded credentials.".into(),
+        ));
+    }
+    if parsed.port().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked OSINT portal URL specifying a non-default port.".into(),
+        ));
+    }
+    let Some(Host::Domain(host)) = parsed.host() else {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked OSINT portal URL with non-domain or IP literal host.".into(),
+        ));
+    };
+    if !ALLOWED_OSINT_PORTAL_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Blocked non-allowlisted OSINT portal host '{host}'."
+        )));
+    }
+    Ok(parsed.into())
+}
+
 pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Option<String> {
     let val = target.value.trim();
     if val.is_empty() {
         return None;
     }
-    match feed {
+    let candidate = match feed {
         "shodan_internetdb" if target.kind == TargetKind::Ipv4 => {
             let enc = validate_and_encode_path_segment(val).ok()?;
             Some(format!("https://www.shodan.io/host/{enc}"))
@@ -433,34 +518,104 @@ pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Optio
             Some("https://feodotracker.abuse.ch/browse/".into())
         }
         _ => None,
-    }
+    }?;
+    validate_osint_external_url(&candidate).ok()
 }
 
-pub(crate) fn redact_json_value(val: Value, secret: Option<&str>, depth: usize) -> Value {
-    if depth >= MAX_JSON_DEPTH {
+fn is_sensitive_json_key(key: &str) -> bool {
+    let low = key.trim().to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "api_key"
+            | "apikey"
+            | "access_token"
+            | "refresh_token"
+            | "client_secret"
+            | "secret_key"
+            | "private_key"
+            | "password"
+            | "passwd"
+            | "auth_token"
+            | "auth_key"
+            | "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "x-apikey"
+            | "x-rftoken"
+            | "x-otx-api-key"
+            | "token"
+            | "secret"
+            | "session_id"
+            | "sessionid"
+            | "bearer"
+    ) {
+        return true;
+    }
+    [
+        "_api_key",
+        "-api-key",
+        "_secret",
+        "-secret",
+        "_token",
+        "-token",
+        "_password",
+        "-password",
+        "_passwd",
+        "-passwd",
+        "_auth_key",
+        "-auth-key",
+        "_private_key",
+        "-private-key",
+    ]
+    .iter()
+    .any(|suffix| low.ends_with(suffix))
+}
+
+pub fn redact_json_value(val: Value, secret: Option<&str>, depth: usize) -> Value {
+    let mut remaining = MAX_JSON_TOTAL_NODES;
+    redact_json_bounded(val, secret, depth, &mut remaining)
+}
+
+fn redact_json_bounded(
+    val: Value,
+    secret: Option<&str>,
+    depth: usize,
+    remaining_nodes: &mut usize,
+) -> Value {
+    if depth >= MAX_JSON_DEPTH || *remaining_nodes == 0 {
         return Value::String("[truncated]".into());
     }
+    *remaining_nodes = remaining_nodes.saturating_sub(1);
     match val {
         Value::String(s) => {
-            let scrubbed = scrub_secret(&s, secret);
-            if scrubbed.chars().count() > MAX_JSON_STR_LEN {
-                let truncated: String = scrubbed.chars().take(MAX_JSON_STR_LEN).collect();
-                Value::String(format!("{truncated}..."))
-            } else {
-                Value::String(scrubbed)
-            }
+            Value::String(truncate_chars(&scrub_secret(&s, secret), MAX_JSON_STR_LEN))
         }
         Value::Array(arr) => Value::Array(
             arr.into_iter()
                 .take(MAX_JSON_ARRAY_LEN)
-                .map(|item| redact_json_value(item, secret, depth + 1))
+                .map(|item| redact_json_bounded(item, secret, depth + 1, remaining_nodes))
                 .collect(),
         ),
         Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                let clean_key = scrub_secret(&k, secret);
-                out.insert(clean_key, redact_json_value(v, secret, depth + 1));
+            let cap = map.len().min(MAX_JSON_OBJECT_KEYS);
+            let mut out = Map::with_capacity(cap);
+            for (k, v) in map.into_iter().take(MAX_JSON_OBJECT_KEYS) {
+                if *remaining_nodes == 0 {
+                    break;
+                }
+                let sensitive = is_sensitive_json_key(&k);
+                let clean_key = truncate_chars(&scrub_secret(&k, secret), MAX_JSON_KEY_LEN);
+                if sensitive {
+                    *remaining_nodes = remaining_nodes.saturating_sub(1);
+                    out.insert(clean_key, Value::String("[REDACTED]".into()));
+                } else {
+                    out.insert(
+                        clean_key,
+                        redact_json_bounded(v, secret, depth + 1, remaining_nodes),
+                    );
+                }
             }
             Value::Object(out)
         }

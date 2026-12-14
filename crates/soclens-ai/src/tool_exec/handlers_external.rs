@@ -166,6 +166,8 @@ pub(crate) async fn execute_external_tool(
                     )
                 };
             }
+            let mut bundle = bundle;
+            bundle.strip_raw_data();
             if tool_name == "osint_lookup_ioc" {
                 let ok_count = bundle.feeds.iter().filter(|f| f.status == "ok").count();
                 return ToolExecutionOutput {

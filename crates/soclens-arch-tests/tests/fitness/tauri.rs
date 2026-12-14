@@ -493,6 +493,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ("lookup_ioc_intel", CommandPolicy::AnalystVerified),
         ("mark_channel_read", CommandPolicy::AnalystVerified),
         ("open_alert_event_url", CommandPolicy::AnalystVerified),
+        ("open_osint_external_url", CommandPolicy::AnalystVerified),
         ("page_on_call_xmatters", CommandPolicy::AnalystVerified),
         ("query_grafana_loki", CommandPolicy::AnalystVerified),
         ("query_grafana_promql", CommandPolicy::AnalystVerified),

@@ -25,6 +25,7 @@ import {
   computeCompositeVerdict,
   defangIndicator,
   detectIndicatorKind,
+  escapeMarkdownInline,
 } from "./osintTypes";
 
 interface OsintBulkDialogProps {
@@ -98,7 +99,7 @@ export function OsintBulkDialog({
     for (const b of results) {
       const c = computeCompositeVerdict(b);
       lines.push(
-        `| \`${defangIndicator(b.indicator)}\` | ${b.kind} | ${c.label} | ${c.activeHits.length} | ${c.maxScore ?? "—"} |`,
+        `| \`${escapeMarkdownInline(defangIndicator(b.indicator))}\` | ${escapeMarkdownInline(b.kind)} | ${escapeMarkdownInline(c.label)} | ${c.activeHits.length} | ${c.maxScore ?? "—"} |`,
       );
     }
     void copyTextSafely(lines.join("\n")).then((ok) =>

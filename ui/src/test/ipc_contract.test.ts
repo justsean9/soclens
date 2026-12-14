@@ -276,6 +276,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     await soclensApi.dryRunSplunkQuery("index=main | stats count");
     await soclensApi.lookupIocIntel("203.0.113.42");
     await soclensApi.getOsintFeedCatalog();
+    await soclensApi.openOsintExternalUrl("https://osint.example.com/host/1.1.1.1");
     await soclensApi.syncConnectorsNow();
     await soclensApi.hydratePamSecrets(
       "hashicorp_vault",
@@ -329,6 +330,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ["dry_run_splunk_query", { spl: "index=main | stats count" }, undefined],
       ["lookup_ioc_intel", { indicator: "203.0.113.42" }, undefined],
       ["get_osint_feed_catalog", {}, undefined],
+      ["open_osint_external_url", { url: "https://osint.example.com/host/1.1.1.1" }, undefined],
       ["sync_connectors_now", {}, undefined],
       [
         "hydrate_pam_secrets",

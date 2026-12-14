@@ -28,16 +28,15 @@ pub(crate) async fn execute_local_or_unified_tool(
             );
             let bundle_val = if osint_enabled {
                 let osint_keys = osint_api_keys(params);
-                serde_json::to_value(
-                    lookup_ioc_across_16_feeds_with_http_options(
-                        &ind,
-                        &osint_keys,
-                        ca_bundle,
-                        https_proxy,
-                    )
-                    .await,
+                let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
+                    &ind,
+                    &osint_keys,
+                    ca_bundle,
+                    https_proxy,
                 )
-                .unwrap_or(Value::Null)
+                .await;
+                bundle.strip_raw_data();
+                serde_json::to_value(bundle).unwrap_or(Value::Null)
             } else {
                 Value::Null
             };

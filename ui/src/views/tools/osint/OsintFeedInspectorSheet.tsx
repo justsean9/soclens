@@ -17,6 +17,7 @@ import {
   TableHeader,
   TableRow,
 } from "../../../components/ui/table";
+import { soclensApi } from "../../../ipc/client";
 import { copyTextSafely } from "../../../lib/clipboard";
 import type { OsintFeedHit } from "../../../types";
 import { classifyHitBucket, isSafeExternalHttpsUrl } from "./osintTypes";
@@ -89,15 +90,22 @@ export function OsintFeedInspectorSheet({
                 </Button>
               )}
               {isSafeExternalHttpsUrl(hit.external_url) && (
-                <a
-                  href={hit.external_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-7 items-center gap-1 rounded border border-border px-2.5 text-xs text-foreground transition-colors hover:bg-accent"
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    const url = hit.external_url;
+                    if (!isSafeExternalHttpsUrl(url)) return;
+                    void soclensApi
+                      .openOsintExternalUrl(url)
+                      .then(() => onStatus(`Opened ${hit.display_name || hit.feed} in browser.`))
+                      .catch((err) => onStatus(`Could not open provider portal: ${String(err)}`));
+                  }}
                 >
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  <ExternalLink className="mr-1 h-3 w-3" aria-hidden="true" />
                   Open Provider Portal
-                </a>
+                </Button>
               )}
             </div>
 
@@ -118,8 +126,8 @@ export function OsintFeedInspectorSheet({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {hit.metrics.map((m) => (
-                      <TableRow key={m.label}>
+                    {hit.metrics.map((m, idx) => (
+                      <TableRow key={`${m.label}-${idx}`}>
                         <TableCell className="align-top text-[0.6875rem] font-medium text-muted-foreground">
                           {m.label}
                         </TableCell>
@@ -139,11 +147,11 @@ export function OsintFeedInspectorSheet({
                   Extracted Tags &amp; Pivotable Indicators
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {hit.tags.map((tag) => {
+                  {hit.tags.map((tag, idx) => {
                     const isPivotable = /^CVE-\d{4}-\d+/i.test(tag) || /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(tag);
                     return isPivotable ? (
                       <button
-                        key={tag}
+                        key={`${tag}-${idx}`}
                         type="button"
                         onClick={() => {
                           onClose();
@@ -154,7 +162,7 @@ export function OsintFeedInspectorSheet({
                         {tag}
                       </button>
                     ) : (
-                      <Badge key={tag} variant="meta" className="font-mono text-[0.625rem]">
+                      <Badge key={`${tag}-${idx}`} variant="meta" className="font-mono text-[0.625rem]">
                         {tag}
                       </Badge>
                     );

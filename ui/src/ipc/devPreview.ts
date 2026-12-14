@@ -3,6 +3,7 @@ import { DEFAULT_BUILT_IN_PROVIDERS, resolveProviderDescriptor } from "../lib/al
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { FALLBACK_TOOL_CATALOG, filterToolsByEnabledIntegrations } from "../lib/toolCatalog";
 import { buildDevPreviewOsintCatalog, buildDevPreviewOsintLookup } from "./devPreviewOsint";
+import { isSafeExternalHttpsUrl } from "../views/tools/osint/osintTypes";
 import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
 import { createDevPreviewSwarmState } from "./devPreviewSwarm";
 import { buildSyntheticTriage, parseRawEml, seedQueueAlerts } from "./devPreviewSeed";
@@ -199,7 +200,7 @@ function installDevPreviewIpc(): void {
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
       pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: { splunk_enabled: "true", sentinelone_enabled: "true", recorded_future_enabled: "true", osint_enabled: isPostgresPreview ? "false" : "true" },
     },
-    active_runs: activeRuns, configured_secrets: ["splunk_token", "rf_api_key"], secret_sources: { splunk_token: "vault", rf_api_key: "vault" }, db_controlled_count: adminSettings.length, discovered_tenants: discoveredTenants, enabled_integrations: isPostgresPreview ? ["splunk", "sentinelone", "recorded_future"] : ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
+    active_runs: activeRuns, configured_secrets: ["splunk_token", "rf_api_token"], secret_sources: { splunk_token: "vault", rf_api_token: "vault" }, db_controlled_count: adminSettings.length, discovered_tenants: discoveredTenants, enabled_integrations: isPostgresPreview ? ["splunk", "sentinelone", "recorded_future"] : ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
   };
   const recomputeEnabledIntegrations = () => {
     const cf = bootstrap.settings.custom_fields ?? {};
@@ -730,6 +731,13 @@ function installDevPreviewIpc(): void {
       const osintEnabled = enabled.includes("osint");
       const rfEnabled = enabled.includes("recorded_future");
       return buildDevPreviewOsintCatalog(osintEnabled, rfEnabled, new Set(bootstrap.configured_secrets));
+    },
+    open_osint_external_url: (a) => {
+      const url = String(a?.url ?? "").trim();
+      if (!isSafeExternalHttpsUrl(url)) {
+        throw new Error("Blocked non-allowlisted OSINT portal URL.");
+      }
+      return url;
     },
     lookup_ioc_intel: (a) => {
       const enabled = bootstrap.enabled_integrations ?? [];

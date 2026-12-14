@@ -19,6 +19,7 @@ use crate::commands::studios::{
     add_knowledge_entry_inner, commit_learning_proposals_inner, get_osint_feed_catalog_inner,
     lookup_ioc_intel_inner, review_knowledge_item_inner, update_knowledge_entry_inner,
 };
+use crate::commands::studios_osint::open_osint_external_url_with_opener;
 use crate::commands::{
     create_alert_thread_inner, create_channel_inner, get_bootstrap_state_inner,
     send_chat_message_inner, set_kill_switch_inner,
@@ -417,20 +418,96 @@ async fn lookup_ioc_intel_blocks_private_obfuscated_ips_and_local_urls() {
         .unwrap();
     assert!(logs.iter().any(|l| l.action == "osint_lookup_blocked"));
 
-    // Verify get_osint_feed_catalog_inner returns catalog booleans and never leaks secrets.
+    // Verify get_osint_feed_catalog_inner returns catalog booleans, recognizes rf_api_token,
+    // never leaks secrets, and rejects unverified system identity.
     state
         .update_snapshot(|snap| {
             snap.secrets.insert(
                 "virustotal_api_key".into(),
                 zeroize::Zeroizing::new("vt-secret-must-never-leak".into()),
             );
+            snap.secrets.insert(
+                "rf_api_token".into(),
+                zeroize::Zeroizing::new("rf-secret-must-never-leak".into()),
+            );
         })
         .unwrap();
     let catalog = get_osint_feed_catalog_inner(&state).await.unwrap();
     assert_eq!(catalog.feeds.len(), 17);
+    assert!(
+        catalog
+            .feeds
+            .iter()
+            .find(|f| f.id == "recorded_future")
+            .unwrap()
+            .configured,
+        "rf_api_token must mark recorded_future as configured"
+    );
     let serialized = serde_json::to_string(&catalog).unwrap();
     assert!(!serialized.contains("vt-secret-must-never-leak"));
+    assert!(!serialized.contains("rf-secret-must-never-leak"));
     assert!(!serialized.contains("demo-rf-token-do-not-send"));
+
+    // Verify open_osint_external_url_with_opener blocks non-allowlisted / unsafe URLs,
+    // allows verified OSINT portal URLs, and writes forensic audit logs for both.
+    let allowed_host = soclens_connectors::osint::ALLOWED_OSINT_PORTAL_HOSTS[0];
+    let allowed_portal_url = format!("https://{allowed_host}/host/1.1.1.1");
+    let blocked_portal_urls = [
+        "javascript:alert(1)".to_string(),
+        format!("http://{allowed_host}/host/1.1.1.1"),
+        "https://evil.example.com/phish".to_string(),
+        format!("https://{}:{}@{allowed_host}/host/1.1.1.1", "u", "p"),
+        format!("https://{allowed_host}:8443/host/1.1.1.1"),
+        "https://127.0.0.1/internal".to_string(),
+    ];
+    for bad_url in &blocked_portal_urls {
+        let mut called = false;
+        let err = open_osint_external_url_with_opener(&state, bad_url.clone(), |_| {
+            called = true;
+            Ok(())
+        })
+        .await
+        .expect_err("unsafe OSINT portal URL must fail closed");
+        assert!(!called, "opener must never run for blocked URL `{bad_url}`");
+        assert!(err.to_lowercase().contains("blocked"));
+    }
+
+    let mut launched: Option<String> = None;
+    let ok_url = open_osint_external_url_with_opener(&state, allowed_portal_url.clone(), |u| {
+        launched = Some(u.to_string());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(ok_url, allowed_portal_url);
+    assert_eq!(launched.as_deref(), Some(allowed_portal_url.as_str()));
+
+    let url_logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        .await
+        .unwrap();
+    assert!(url_logs
+        .iter()
+        .any(|l| l.action == "osint_external_url_blocked"));
+    assert!(url_logs
+        .iter()
+        .any(|l| l.action == "osint_external_url_opened" && l.status == "ok"));
+
+    // Unverified 'system' identity must fail closed on both get_osint_feed_catalog & open_osint_external_url.
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("system".into());
+        })
+        .unwrap();
+    assert!(
+        get_osint_feed_catalog_inner(&state).await.is_err(),
+        "system identity must be rejected by get_osint_feed_catalog_inner"
+    );
+    assert!(
+        open_osint_external_url_with_opener(&state, allowed_portal_url, |_| Ok(()))
+            .await
+            .is_err(),
+        "system identity must be rejected by open_osint_external_url"
+    );
 }
 
 #[tokio::test]

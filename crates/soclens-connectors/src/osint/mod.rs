@@ -7,10 +7,11 @@ mod free_feeds;
 mod keyed_feeds;
 
 pub use catalog::{
-    build_osint_feed_catalog, OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedStatus,
+    build_osint_feed_catalog, filter_osint_secrets, validate_osint_external_url,
+    OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedStatus, ALLOWED_OSINT_PORTAL_HOSTS,
 };
 
-use crate::http_client::validate_external_ioc_target;
+use crate::http_client::{encode_path_segment, validate_external_ioc_target};
 use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportRequest, TransportResponse};
 use crate::ConnectorError;
 use futures::future::join_all;
@@ -193,6 +194,30 @@ pub(crate) fn make_hit(
     }
 }
 
+pub(crate) const MAX_SUMMARY_LEN: usize = 500;
+const MAX_METRIC_LABEL_LEN: usize = 64;
+const MAX_METRIC_VALUE_LEN: usize = 300;
+const MAX_TAG_LEN: usize = 80;
+
+impl OsintLookupBundle {
+    /// Strip full upstream `raw_data` payloads before returning bundles to LLM tool contexts
+    /// so bounded tool JSON budgets preserve all feeds, metrics, tags, and local context.
+    pub fn strip_raw_data(&mut self) {
+        for hit in &mut self.feeds {
+            hit.raw_data = None;
+        }
+    }
+}
+
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() > max_chars {
+        let truncated: String = text.chars().take(max_chars).collect();
+        format!("{truncated}...")
+    } else {
+        text.to_owned()
+    }
+}
+
 pub(crate) fn enrich_hit(
     mut hit: OsintFeedHit,
     score: Option<u8>,
@@ -201,19 +226,20 @@ pub(crate) fn enrich_hit(
     raw_data: Option<serde_json::Value>,
     secret: Option<&str>,
 ) -> OsintFeedHit {
+    hit.summary = truncate_chars(&scrub_secret(&hit.summary, secret), MAX_SUMMARY_LEN);
     hit.score = score.map(|s| s.min(100));
     hit.metrics = metrics
         .into_iter()
         .filter(|(_, v)| !v.trim().is_empty())
         .take(16)
         .map(|(label, value)| OsintFeedDetailField {
-            label: scrub_secret(label, secret),
-            value: scrub_secret(&value, secret),
+            label: truncate_chars(&scrub_secret(label, secret), MAX_METRIC_LABEL_LEN),
+            value: truncate_chars(&scrub_secret(&value, secret), MAX_METRIC_VALUE_LEN),
         })
         .collect();
     hit.tags = tags
         .into_iter()
-        .map(|t| scrub_secret(&t, secret))
+        .map(|t| truncate_chars(&scrub_secret(&t, secret), MAX_TAG_LEN))
         .filter(|t| !t.trim().is_empty())
         .take(20)
         .collect();
@@ -225,6 +251,14 @@ pub(crate) fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     let mut out = redact_secrets(text);
     if let Some(s) = secret.map(str::trim).filter(|s| !s.is_empty()) {
         out = out.replace(s, "[REDACTED]");
+        let pct = encode_path_segment(s);
+        if !pct.is_empty() && pct != s {
+            out = out.replace(&pct, "[REDACTED]");
+        }
+        let form: String = url::form_urlencoded::byte_serialize(s.as_bytes()).collect();
+        if !form.is_empty() && form != s && form != pct {
+            out = out.replace(&form, "[REDACTED]");
+        }
     }
     out
 }
@@ -253,7 +287,14 @@ pub(crate) fn resolve_key(
 ) -> Option<String> {
     candidates
         .iter()
-        .find_map(|&k| api_keys.get(k))
+        .find_map(|&k| {
+            api_keys.get(k).or_else(|| {
+                api_keys
+                    .iter()
+                    .find(|(ak, _)| ak.eq_ignore_ascii_case(k))
+                    .map(|(_, v)| v)
+            })
+        })
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
@@ -375,7 +416,7 @@ async fn lookup_inner(
             .map(|&feed| make_hit(feed, "blocked", "private_ip", &reason))
             .collect();
         return OsintLookupBundle {
-            indicator: target.value,
+            indicator: redact_secrets(&target.value),
             kind: target.kind_str,
             feeds,
             queried_at,
@@ -425,7 +466,7 @@ async fn lookup_inner(
 
     let feeds = join_all(futures).await;
     OsintLookupBundle {
-        indicator: target.value,
+        indicator: redact_secrets(&target.value),
         kind: target.kind_str,
         feeds,
         queried_at,

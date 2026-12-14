@@ -22,7 +22,7 @@ use soclens_connectors::http_client::{
     is_loopback_host, is_public_ip, validate_external_ioc_target,
 };
 use soclens_connectors::osint::{
-    build_osint_feed_catalog, lookup_ioc_across_16_feeds_with_http_options,
+    build_osint_feed_catalog, filter_osint_secrets, lookup_ioc_across_16_feeds_with_http_options,
     OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedHit, OsintLookupBundle,
 };
 use soclens_connectors::splunk::validate_readonly_spl;
@@ -391,9 +391,10 @@ pub async fn lookup_ioc_intel_inner(
         );
     }
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
+    let osint_secrets = filter_osint_secrets(&secrets);
     let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
         &indicator,
-        &secrets,
+        &osint_secrets,
         ca_bundle.as_deref(),
         https_proxy.as_deref(),
     )
@@ -401,7 +402,7 @@ pub async fn lookup_ioc_intel_inner(
 
     let rf_enabled =
         crate::commands::connectors::is_connector_enabled("recorded_future", &settings, &secrets);
-    let rf = build_rf_connector(&settings, &secrets);
+    let rf = build_rf_connector(&settings, &osint_secrets);
     if rf_enabled && !rf.api_token.trim().is_empty() {
         let extracted = extract_iocs(&indicator);
         if let Some(first) = extracted.first() {
@@ -502,10 +503,11 @@ pub async fn get_osint_feed_catalog_inner(
         crate::commands::connectors::is_connector_enabled("osint", &settings, &secrets);
     let rf_enabled =
         crate::commands::connectors::is_connector_enabled("recorded_future", &settings, &secrets);
+    let osint_secrets = filter_osint_secrets(&secrets);
     Ok(build_osint_feed_catalog(
         osint_enabled,
         rf_enabled,
-        &secrets,
+        &osint_secrets,
     ))
 }
 
