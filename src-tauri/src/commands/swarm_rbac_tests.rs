@@ -1,0 +1,317 @@
+use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
+use crate::commands::rbac::{resolve_caller_role, CallerRole, TIER2_ANALYSTS_SETTING_KEY};
+use crate::commands::swarm::{
+    create_swarm_schedule_inner, delete_swarm_schedule_inner, get_caller_rbac_role_inner,
+    list_swarm_escalations_inner, list_swarm_missions_inner, request_tier2_swarm_escalation_inner,
+    run_local_model_benchmark_inner, start_swarm_mission_inner, steer_swarm_worker_inner,
+    stop_swarm_mission_inner,
+};
+use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
+use soclens_core::SwarmMission;
+use soclens_storage::{admin_settings_repo, audit_repo, swarm_repo};
+
+#[tokio::test]
+async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
+    let ws = TestWorkspace::new("swarm_t1_deny");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Analyst);
+    set_analyst(&state, "tier1.alice");
+
+    let role_info = get_caller_rbac_role_inner(&state).await.unwrap();
+    assert_eq!(role_info.role, "analyst");
+    assert!(!role_info.can_launch_swarm);
+    assert!(!role_info.can_manage_standing_cron);
+    assert!(!role_info.can_manage_admin_policy);
+
+    assert!(start_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_1".into(),
+        "global".into(),
+        "hunt lateral movement".into(),
+        Some(2),
+        None,
+    )
+    .await
+    .is_err());
+
+    assert!(steer_swarm_worker_inner(
+        &state,
+        "swarm_missing".into(),
+        "siem_hunter".into(),
+        "focus on 4624".into(),
+    )
+    .await
+    .is_err());
+
+    assert!(create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "watch".into(),
+        "watch suspicious logins".into(),
+        None,
+        "UTC".into(),
+        Some(3600),
+    )
+    .await
+    .is_err());
+
+    assert!(create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "cron".into(),
+        "nightly hunt".into(),
+        Some("0 2 * * *".into()),
+        "UTC".into(),
+        None,
+    )
+    .await
+    .is_err());
+
+    assert!(run_local_model_benchmark_inner(&state, None).await.is_err());
+
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        .await
+        .unwrap();
+    let denied_actions: Vec<&str> = logs
+        .iter()
+        .filter(|l| l.status == "denied")
+        .map(|l| l.action.as_str())
+        .collect();
+    assert!(denied_actions.contains(&"start_swarm_mission"));
+    assert!(denied_actions.contains(&"steer_swarm_worker"));
+    assert!(denied_actions.contains(&"create_swarm_schedule"));
+    assert!(denied_actions.contains(&"run_local_model_benchmark"));
+
+    // Tier-1 CAN request escalation and read missions/escalations.
+    let esc = request_tier2_swarm_escalation_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_1".into(),
+        "Need Tier-2 swarm for suspected kerberoasting".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(esc.status, "pending");
+    let escalations = list_swarm_escalations_inner(&state, "ws_default".into())
+        .await
+        .unwrap();
+    assert_eq!(escalations.len(), 1);
+    let missions = list_swarm_missions_inner(&state, "ws_default".into(), None)
+        .await
+        .unwrap();
+    assert!(missions.is_empty());
+}
+
+#[tokio::test]
+async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_policy() {
+    let ws = TestWorkspace::new("swarm_t2_ops");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Tier2Analyst);
+    set_analyst(&state, "tier2.bob");
+
+    let role_info = get_caller_rbac_role_inner(&state).await.unwrap();
+    assert_eq!(role_info.role, "tier2_analyst");
+    assert!(role_info.can_launch_swarm);
+    assert!(!role_info.can_manage_standing_cron);
+    assert!(!role_info.can_manage_admin_policy);
+
+    let mission = start_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_2".into(),
+        "global".into(),
+        "investigate anomalous powershell".into(),
+        Some(2),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(mission.created_by, "tier2.bob");
+
+    steer_swarm_worker_inner(
+        &state,
+        mission.id.clone(),
+        "siem_hunter".into(),
+        "check parent process tree".into(),
+    )
+    .await
+    .unwrap();
+
+    // Tier-2 CAN create <= 8h watch, CANNOT create > 8h watch, CANNOT create standing cron.
+    let watch = create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "watch".into(),
+        "watch host-42".into(),
+        None,
+        "UTC".into(),
+        Some(28_800),
+    )
+    .await
+    .unwrap();
+    assert_eq!(watch.kind, "watch");
+
+    assert!(create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "watch".into(),
+        "watch too long".into(),
+        None,
+        "UTC".into(),
+        Some(28_801),
+    )
+    .await
+    .is_err());
+
+    assert!(create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "cron".into(),
+        "standing cron".into(),
+        Some("0 * * * *".into()),
+        "UTC".into(),
+        None,
+    )
+    .await
+    .is_err());
+
+    // Tier-2 CANNOT edit soclens_tier2_analysts.
+    assert!(upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        TIER2_ANALYSTS_SETTING_KEY.into(),
+        "tier1.alice".into(),
+        Some("security".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .is_err());
+
+    // Tier-2 CANNOT stop another operator's mission.
+    let other_mission = SwarmMission {
+        id: "swarm_other_1".into(),
+        workspace_id: "ws_default".into(),
+        tenant_id: "global".into(),
+        scope_type: "channel".into(),
+        scope_id: "ch_9".into(),
+        sub_id: "default".into(),
+        title: "Other Mission".into(),
+        objective: "Other".into(),
+        status: "running".into(),
+        coordinator_model: "gemma-4-31B-w4a16".into(),
+        created_by: "other.operator".into(),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        completed_at: None,
+    };
+    swarm_repo::upsert_mission(&state.storage.pool, &other_mission)
+        .await
+        .unwrap();
+    assert!(stop_swarm_mission_inner(&state, "swarm_other_1".into())
+        .await
+        .is_err());
+
+    // Tier-2 CAN delete own watch schedule and run local benchmark.
+    delete_swarm_schedule_inner(&state, watch.id).await.unwrap();
+    let report = run_local_model_benchmark_inner(&state, None).await.unwrap();
+    assert_eq!(report.metrics.total_scenarios, 0);
+}
+
+#[tokio::test]
+async fn admin_cron_requires_local_provider_and_tier2_setting_resolves_role() {
+    let ws = TestWorkspace::new("swarm_admin_cron");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Admin);
+    set_analyst(&state, "admin.root");
+
+    // Cloud provider must be rejected for standing cron.
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.llm_provider = "openai".into();
+        s.llm_base_url = "https://api.openai.com/v1".into();
+    }
+    assert!(create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "cron".into(),
+        "cloud cron".into(),
+        Some("0 3 * * *".into()),
+        "UTC".into(),
+        None,
+    )
+    .await
+    .is_err());
+
+    // Local provider (ollama) succeeds for Admin.
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.llm_provider = "ollama".into();
+        s.llm_base_url = "http://127.0.0.1:11434".into();
+    }
+    let cron = create_swarm_schedule_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "cron".into(),
+        "local nightly hunt".into(),
+        Some("0 3 * * *".into()),
+        "UTC".into(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cron.kind, "cron");
+    assert_eq!(cron.approved_by.as_deref(), Some("admin.root"));
+    delete_swarm_schedule_inner(&state, cron.id).await.unwrap();
+
+    // Verify locked DB `soclens_tier2_analysts` resolves Tier2Analyst in shared DB mode.
+    let admin_key = state.admin_key_clone();
+    admin_settings_repo::upsert_admin_controlled_setting_with_key(
+        &state.storage.pool,
+        Some("default"),
+        TIER2_ANALYSTS_SETTING_KEY,
+        "tier2.dbuser",
+        Some("security"),
+        Some(false),
+        Some(true),
+        "admin.root",
+        admin_key.as_ref(),
+    )
+    .await
+    .unwrap();
+    let rows = admin_settings_repo::load_effective_admin_rows_for_policy(
+        &state.storage.pool,
+        Some("default"),
+        admin_key.as_ref(),
+    )
+    .await
+    .unwrap();
+    *state.db_admin_rows.lock().unwrap() = rows;
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.role_override = None;
+        rbac.shared_db_mode = true;
+        rbac.db_role_is_admin = false;
+        rbac.db_role_is_tier2 = false;
+        rbac.db_session_user = Some("tier2.dbuser".into());
+    }
+    assert_eq!(
+        resolve_caller_role(&state).unwrap(),
+        CallerRole::Tier2Analyst
+    );
+
+    // Absent membership fails closed to Analyst.
+    state.rbac.lock().unwrap().db_session_user = Some("tier1.nobody".into());
+    assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Analyst);
+}

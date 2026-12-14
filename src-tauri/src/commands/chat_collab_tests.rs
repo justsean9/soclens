@@ -586,8 +586,8 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
         .unwrap()
         .is_none());
 
-    // list_chat_skills
-    assert_eq!(list_chat_skills_inner().len(), 10);
+    // list_chat_skills (10 core skills + 3 swarm/research/watch skills)
+    assert_eq!(list_chat_skills_inner().len(), 13);
 
     // UI prefs zoom & text_scale clamping + preservation
     let defaults = get_ui_prefs_inner(&state).await.unwrap();
