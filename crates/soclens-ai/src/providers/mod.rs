@@ -2,18 +2,24 @@ mod discovery;
 mod local_dev;
 mod openai;
 mod openai_sse;
+pub mod routing;
 mod streams;
 
-pub use discovery::{can_attach_provider_key, curated_models_for_provider, discover_ai_models};
+pub use discovery::{
+    can_attach_provider_key, curated_models_for_provider, discover_ai_models,
+    is_embedding_model_id, partition_chat_and_embedding_models, resolve_provider_base_url,
+    AiModelsCatalog,
+};
 pub use local_dev::{
     LocalByoLlmDevConfig, HERMES_PROXY_ADVERTISED_MODELS, HERMES_PROXY_DEFAULT_BASE_URL,
     HERMES_PROXY_DEFAULT_DEV_MODEL, HERMES_PROXY_DEFAULT_REASONING_EFFORT,
 };
 pub use openai::{
     build_openai_assistant_tool_call_message, build_openai_chat_request_body,
-    dispatch_openai_tool_calls, normalize_openai_compat_base_url, parse_openai_sse_line,
-    parse_tool_call_arguments, validate_openai_compat_base_url, OpenAiSseDelta, OpenAiSseEvent,
-    OpenAiToolCallAssembler, OpenAiToolCallDelta, DEFAULT_OPENAI_BASE_URL,
+    build_openai_chat_request_body_with_max_tokens, dispatch_openai_tool_calls,
+    normalize_openai_compat_base_url, parse_openai_sse_line, parse_tool_call_arguments,
+    stream_openai_compat_with_routing, validate_openai_compat_base_url, OpenAiSseDelta,
+    OpenAiSseEvent, OpenAiToolCallAssembler, OpenAiToolCallDelta, DEFAULT_OPENAI_BASE_URL,
 };
 pub use openai_sse::{
     redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder, MAX_SSE_STREAM_BYTES,
@@ -215,8 +221,37 @@ pub async fn stream_llm_completion_with_policy_bounded(
     .await
 }
 
+/// Stream an LLM completion with explicit `AiTaskRoutingConfig` (failover ring, `llm_bypass_proxy`,
+/// context window `max_tokens` clamping, and native tool capability gating).
+pub async fn stream_llm_completion_with_routing(
+    req: &LlmStreamRequest,
+    routing: &soclens_core::AiTaskRoutingConfig,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_routing_inner(
+        req,
+        Some(routing),
+        delta_tx,
+        tool_executor,
+        loop_policy,
+    )
+    .await
+}
+
 async fn stream_llm_completion_with_policy_tx(
     req: &LlmStreamRequest,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_routing_inner(req, None, delta_tx, tool_executor, loop_policy).await
+}
+
+async fn stream_llm_completion_with_routing_inner(
+    req: &LlmStreamRequest,
+    routing: Option<&soclens_core::AiTaskRoutingConfig>,
     delta_tx: StreamDeltaTx,
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
@@ -238,10 +273,17 @@ async fn stream_llm_completion_with_policy_tx(
         ));
     }
 
+    let bypass_proxy = routing.map(|r| r.llm_bypass_proxy).unwrap_or(false);
+    let eff_proxy = if bypass_proxy {
+        None
+    } else {
+        safe_req.https_proxy.as_deref()
+    };
+
     let client = build_streaming_http_client(
         safe_req.verify_ssl,
         safe_req.ca_bundle.as_deref(),
-        safe_req.https_proxy.as_deref(),
+        eff_proxy,
         90,
         15,
     )
@@ -261,9 +303,11 @@ async fn stream_llm_completion_with_policy_tx(
         }
         "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
         "openai" => {
-            openai::stream_openai_compat_with_tools(
+            let default_routing = soclens_core::AiTaskRoutingConfig::default();
+            openai::stream_openai_compat_with_routing(
                 &client,
                 &safe_req,
+                routing.unwrap_or(&default_routing),
                 delta_tx,
                 tool_executor,
                 loop_policy,

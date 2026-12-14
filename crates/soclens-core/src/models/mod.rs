@@ -1,8 +1,10 @@
 mod alert_source;
 mod policy_state;
+pub mod swarm;
 
 pub use alert_source::*;
 pub use policy_state::*;
+pub use swarm::*;
 
 use crate::alert_schema::{AiTriageAssessment, AlertNote, NormalizedAlertEvidence};
 use chrono::{DateTime, Utc};

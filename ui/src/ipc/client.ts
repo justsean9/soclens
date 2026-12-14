@@ -2,6 +2,7 @@ import * as tauriCore from "@tauri-apps/api/core";
 import type { Channel as TauriChannel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { WorkspaceUiState } from "../lib/workspaceUiState";
+import { createSwarmApi } from "./swarmApi";
 import type {
   ActiveRunInfo,
   AdminControlledSettingItem,
@@ -767,4 +768,5 @@ export const soclensApi = {
     ipcInvoke<ProviderFieldMapping>("upsert_provider_field_mapping", { input }),
   deleteProviderFieldMapping: (id: string) =>
     ipcInvoke<boolean>("delete_provider_field_mapping", { id }),
+  ...createSwarmApi(ipcInvoke, isLiveTauriRuntime),
 };

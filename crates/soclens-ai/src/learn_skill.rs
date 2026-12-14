@@ -1,7 +1,13 @@
 use crate::learning::strip_speculative_recommendations;
 use crate::orchestrator::{resolve_effective_llm_request_with_tools, ChatTurnParams};
 use crate::prompt_safety::{contains_prompt_injection, wrap_untrusted_data};
-use crate::providers::{stream_llm_completion, StreamDelta};
+use crate::providers::routing::{
+    extract_json_object, is_reasoning_model, load_admin_task_routing, resolve_routing_config,
+    resolve_task_model_with_routing, AiTaskKind,
+};
+use crate::providers::{
+    stream_llm_completion_with_routing, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
+};
 use crate::skills::FastPathOutcome;
 use crate::tool_exec::tenant_matches_scope;
 use crate::AiError;
@@ -106,8 +112,19 @@ pub async fn run_ai_learn_skill(
             .await
             .unwrap_or_default();
 
+    let admin_routing = load_admin_task_routing(&storage.pool).await;
+    let routing = resolve_routing_config(&params.settings, admin_routing.as_ref());
+
     let mut req = resolve_effective_llm_request_with_tools(params, effective_cfg);
     req.tools.clear();
+    let routed_model =
+        resolve_task_model_with_routing(&params.settings, &routing, AiTaskKind::Learn);
+    if !routed_model.is_empty() {
+        req.model = routed_model;
+    }
+    if routing.llm_bypass_proxy {
+        req.https_proxy = None;
+    }
     let has_external = !req.provider.is_empty()
         && (!req.api_key.is_empty() || req.provider.eq_ignore_ascii_case("ollama"));
 
@@ -118,11 +135,29 @@ pub async fn run_ai_learn_skill(
         req.system_prompt = build_curator_system_prompt(&effective_tenant);
         req.user_prompt =
             build_curator_user_prompt(&user_input, &transcript, alert_ctx.as_ref(), &existing);
-        req.response_format = Some(serde_json::json!({ "type": "json_object" }));
+        req.response_format = if is_reasoning_model(&req.model) {
+            None
+        } else {
+            Some(serde_json::json!({ "type": "json_object" }))
+        };
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let req_clone = req.clone();
-        let handle = tokio::spawn(async move { stream_llm_completion(&req_clone, tx).await });
+        let mut learn_routing = routing.clone();
+        learn_routing
+            .model_context_limits
+            .entry(req_clone.model.clone())
+            .or_insert(131_072);
+        let handle = tokio::spawn(async move {
+            stream_llm_completion_with_routing(
+                &req_clone,
+                &learn_routing,
+                StreamDeltaTx::Unbounded(tx),
+                None,
+                ToolLoopPolicy::default(),
+            )
+            .await
+        });
         let mut raw_buf = String::new();
         let mut overflowed = false;
         loop {
@@ -316,7 +351,8 @@ pub fn parse_llm_learning_proposals(
     default_tenant: &str,
     existing: &[SocLearningEntry],
 ) -> (String, Vec<ProposedLearningItem>) {
-    let json_slice = extract_json_object(raw).unwrap_or(raw.trim());
+    let extracted = extract_json_object(raw);
+    let json_slice = extracted.as_deref().unwrap_or(raw.trim());
     let Ok(payload) = serde_json::from_str::<LlmLearnPayload>(json_slice) else {
         return (String::new(), Vec::new());
     };
@@ -509,12 +545,6 @@ pub fn synthesize_offline_proposals(
         )
     };
     (summary, items)
-}
-
-fn extract_json_object(raw: &str) -> Option<&str> {
-    let start = raw.find('{')?;
-    let end = raw.rfind('}')?;
-    (end > start).then_some(&raw[start..=end])
 }
 
 fn norm_key(s: &str) -> String {

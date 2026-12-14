@@ -1,4 +1,4 @@
-use crate::orchestrator::{check_tool_allowed, ChatTurnParams};
+use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
 use crate::AiError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -29,11 +29,16 @@ async fn record_fast_path_audit(
         "skill={tool_name} tenant={} summary={} input={preview}",
         params.tenant_id, summary
     ));
+    let actor = if !params.caller_id.trim().is_empty() {
+        &params.caller_id
+    } else {
+        &params.analyst
+    };
     if let Err(err) = audit_repo::append_audit_log(
         &storage.pool,
         &ForensicAuditLog {
             id: format!("aud_{}", Uuid::new_v4().simple()),
-            actor: redact_secrets(&params.analyst),
+            actor: redact_secrets(actor),
             action: "ai_fast_path_skill".into(),
             target: redact_secrets(&format!(
                 "{}:{}:{}:{}",
@@ -183,6 +188,33 @@ pub fn list_chat_skills() -> Vec<ChatSkillDefinition> {
             "Concise inline reference of / skills & @ personas",
             "fast_path",
         ),
+        skill(
+            "/swarm",
+            &[],
+            "Multi-Agent Swarm",
+            "soc_skills",
+            "<objective>",
+            "Launch parallel specialist swarm (@siem-hunter, @edr-forensics, @ti-osint, @skeptic-verifier)",
+            "fast_path",
+        ),
+        skill(
+            "/research",
+            &[],
+            "Deep Research",
+            "soc_skills",
+            "<target|topic>",
+            "Multi-source correlation across local queue, knowledge, and enabled integrations",
+            "prompt_skill",
+        ),
+        skill(
+            "/watch",
+            &[],
+            "Bounded Watch",
+            "soc_skills",
+            "[ttl_secs<=28800] <prompt>",
+            "Schedule a time-bounded (<=8h) autonomous watch hunt",
+            "fast_path",
+        ),
     ]
 }
 
@@ -256,10 +288,14 @@ pub fn build_skill_system_augmentation(cmd: &str, body: &str) -> Option<String> 
              2. **Observed / Suspected Behaviors**\n\
              3. **Detection & Hunt Ideas** (Sigma logic, SPL / S1QL pivots)"
         )),
+        "/research" => Some(format!(
+            "[Skill /research] Perform deep multi-source SOC research ({context_note}) correlating local queue history, tenant knowledge, static reference context, 16 passive OSINT feeds, and enabled integrations. Cite only verified tool outputs."
+        )),
         _ => None,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_fast_path_skill(
     cmd: &str,
     body: &str,
@@ -268,7 +304,27 @@ pub async fn execute_fast_path_skill(
     effective_cfg: &ChatToolConfig,
     live: &mut LiveChatState,
     cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
 ) -> Result<Option<FastPathOutcome>, AiError> {
+    if matches!(cmd, "/swarm" | "/watch") && !params.caller_can_operate_swarm {
+        let audit_tool = if cmd == "/swarm" {
+            "swarm_mission"
+        } else {
+            "swarm_watch"
+        };
+        record_fast_path_audit(
+            storage,
+            params,
+            audit_tool,
+            body,
+            "denied",
+            "Tier-2 analyst or administrator role is required for /swarm and /watch",
+        )
+        .await;
+        return Err(AiError::PermissionDenied(format!(
+            "Tier-2 analyst or administrator role is required for `{cmd}`."
+        )));
+    }
     match cmd {
         "/sigma" => Ok(Some(
             run_sigma_skill(body, storage, params, effective_cfg, live).await,
@@ -290,8 +346,168 @@ pub async fn execute_fast_path_skill(
         .map(Some),
         "/decode" => Ok(Some(run_decode_skill(body))),
         "/help" => Ok(Some(run_help_skill(storage).await)),
+        "/swarm" => Ok(Some(
+            run_swarm_skill(
+                body,
+                storage,
+                params,
+                effective_cfg,
+                cancel_token,
+                kill_switch,
+            )
+            .await?,
+        )),
+        "/watch" => Ok(Some(run_watch_skill(body, storage, params).await)),
         _ => Ok(None),
     }
+}
+
+async fn run_swarm_skill(
+    objective: &str,
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
+) -> Result<FastPathOutcome, AiError> {
+    let t0 = Instant::now();
+    let clean_obj = redact_secrets(objective.trim());
+    if clean_obj.is_empty() {
+        return Ok(FastPathOutcome {
+            thinking: "Checked /swarm objective.".into(),
+            content: "Provide an investigation objective, e.g. `/swarm Investigate suspicious PowerShell on host-01`.".into(),
+            ..Default::default()
+        });
+    }
+    if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    let cfg = crate::swarm::SwarmRunConfig {
+        workspace_id: "ws_default".into(),
+        tenant_id: params.tenant_id.clone(),
+        scope_type: params.scope_type.clone(),
+        scope_id: params.scope_id.clone(),
+        sub_id: params.sub_id.clone(),
+        title: crate::naming::generate_chat_title(&format!("/swarm {clean_obj}")),
+        objective: clean_obj.clone(),
+        created_by: params.analyst.clone(),
+        settings: params.settings.clone(),
+        secrets: params.secrets.clone(),
+        policy: params.policy.clone(),
+        effective_cfg: effective_cfg.clone(),
+        ..Default::default()
+    };
+    let mission =
+        crate::swarm::run_swarm_mission(storage, kill_switch, cancel_token, cfg, None).await?;
+    let events = soclens_storage::swarm_repo::list_board_events(
+        &storage.pool,
+        &mission.id,
+        &mission.tenant_id,
+        50,
+    )
+    .await
+    .unwrap_or_default();
+    let mut lines = vec![format!(
+        "### Swarm Mission `{}` ({})\n- **Coordinator Model:** `{}`\n- **Tenant:** `{}`",
+        mission.id, mission.status, mission.coordinator_model, mission.tenant_id
+    )];
+    for ev in &events {
+        lines.push(format!(
+            "- **{}** ({}): {}",
+            ev.author,
+            ev.event_kind,
+            redact_secrets(&ev.content)
+        ));
+    }
+    record_fast_path_audit(
+        storage,
+        params,
+        "swarm_mission",
+        &clean_obj,
+        "ok",
+        &format!("Completed swarm mission {}", mission.id),
+    )
+    .await;
+    Ok(FastPathOutcome {
+        thinking: format!(
+            "Orchestrated swarm mission {} across {} board events.",
+            mission.id,
+            events.len()
+        ),
+        content: lines.join("\n"),
+        tool_calls: vec![ToolTrace {
+            tool_name: "swarm_orchestrator".into(),
+            summary: format!("Mission {} ({})", mission.id, mission.status),
+            status: "ok".into(),
+            duration_ms: t0.elapsed().as_millis() as u64,
+        }],
+        ..Default::default()
+    })
+}
+
+async fn run_watch_skill(
+    body: &str,
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+) -> FastPathOutcome {
+    let t0 = Instant::now();
+    let trimmed = body.trim();
+    let (ttl_secs, prompt) = if let Some((first, rest)) = trimmed.split_once(char::is_whitespace) {
+        if let Ok(parsed_ttl) = first.trim().parse::<i64>() {
+            (parsed_ttl, rest.trim())
+        } else {
+            (3600, trimmed)
+        }
+    } else {
+        (3600, trimmed)
+    };
+    let mut out = FastPathOutcome::default();
+    match crate::swarm::create_watch_schedule(
+        storage,
+        "ws_default",
+        &params.tenant_id,
+        prompt,
+        ttl_secs,
+        &params.analyst,
+    )
+    .await
+    {
+        Ok(sched) => {
+            record_fast_path_audit(
+                storage,
+                params,
+                "swarm_watch",
+                prompt,
+                "ok",
+                &format!("Scheduled watch {} (ttl={}s)", sched.id, ttl_secs),
+            )
+            .await;
+            out.thinking = format!("Created bounded /watch schedule {}.", sched.id);
+            out.content = format!(
+                "Scheduled watch `{}` for tenant `{}` (TTL: {}s): `{}`",
+                sched.id, sched.tenant_id, ttl_secs, sched.prompt
+            );
+            out.tool_calls.push(ToolTrace {
+                tool_name: "swarm_scheduler".into(),
+                summary: format!("Watch {} scheduled", sched.id),
+                status: "ok".into(),
+                duration_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+        Err(e) => {
+            let msg = redact_secrets(&e.to_string());
+            record_fast_path_audit(storage, params, "swarm_watch", prompt, "blocked", &msg).await;
+            out.thinking = "Rejected invalid /watch schedule.".into();
+            out.content = format!("Watch schedule rejected: {msg}");
+            out.tool_calls.push(ToolTrace {
+                tool_name: "swarm_scheduler".into(),
+                summary: msg,
+                status: "blocked".into(),
+                duration_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+    }
+    out
 }
 
 async fn run_sigma_skill(

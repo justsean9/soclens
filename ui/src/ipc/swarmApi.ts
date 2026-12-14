@@ -1,0 +1,179 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  BenchmarkReport,
+  CallerRbacRoleInfo,
+  CallerRbacRoleName,
+  SwarmDraftPlan,
+  SwarmEscalationRequest,
+  SwarmMission,
+  SwarmMissionDetail,
+  SwarmPlanMessage,
+  SwarmPlanResponse,
+  SwarmSchedule,
+  SwarmStreamEvent,
+  SwarmWorkerAssignment,
+} from "../types";
+
+export interface DevPreviewSwarmBridge {
+  startWithChannel: (
+    args: Record<string, unknown>,
+    onEvent?: (evt: SwarmStreamEvent) => void,
+  ) => SwarmMission;
+  setRole?: (role: CallerRbacRoleName) => CallerRbacRoleInfo;
+}
+
+declare global {
+  interface Window {
+    __SOCLENS_DEV_SWARM_BRIDGE__?: DevPreviewSwarmBridge;
+  }
+}
+
+export function createSwarmApi(
+  ipcInvoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+  isLiveTauriRuntime: () => boolean,
+) {
+  return {
+    getCallerRbacRole: () => ipcInvoke<CallerRbacRoleInfo>("get_caller_rbac_role"),
+    setDevPreviewRbacRole: async (role: CallerRbacRoleName): Promise<CallerRbacRoleInfo> => {
+      if (isLiveTauriRuntime()) {
+        throw new Error("Dev preview RBAC switcher is disabled in live Tauri runtime.");
+      }
+      if (typeof window !== "undefined" && window.__SOCLENS_DEV_SWARM_BRIDGE__?.setRole) {
+        return window.__SOCLENS_DEV_SWARM_BRIDGE__.setRole(role);
+      }
+      return {
+        role,
+        analystId: "dev.analyst",
+        canLaunchSwarm: role === "tier2_analyst" || role === "admin",
+        canManageStandingCron: role === "admin",
+        canManageAdminPolicy: role === "admin",
+      };
+    },
+    listSwarmMissions: (workspaceId: string, tenantId?: string) =>
+      ipcInvoke<SwarmMission[]>("list_swarm_missions", {
+        workspaceId,
+        ...(tenantId ? { tenantId } : {}),
+      }),
+    getSwarmMissionDetail: (workspaceId: string, tenantId: string, missionId: string) =>
+      ipcInvoke<SwarmMissionDetail>("get_swarm_mission_detail", {
+        workspaceId,
+        tenantId,
+        missionId,
+      }),
+    requestTier2SwarmEscalation: (
+      workspaceId: string,
+      scopeType: string,
+      scopeId: string,
+      reason: string,
+    ) =>
+      ipcInvoke<SwarmEscalationRequest>("request_tier2_swarm_escalation", {
+        workspaceId,
+        scopeType,
+        scopeId,
+        reason,
+      }),
+    listSwarmEscalations: (workspaceId: string, tenantId?: string) =>
+      ipcInvoke<SwarmEscalationRequest[]>("list_swarm_escalations", {
+        workspaceId,
+        ...(tenantId ? { tenantId } : {}),
+      }),
+    planSwarmMission: (
+      workspaceId: string,
+      tenantId: string,
+      scopeType: "channel" | "queue",
+      scopeId: string,
+      messages: SwarmPlanMessage[],
+      currentDraft?: SwarmDraftPlan | null,
+    ) =>
+      ipcInvoke<SwarmPlanResponse>("plan_swarm_mission", {
+        workspaceId,
+        tenantId,
+        scopeType,
+        scopeId,
+        messages,
+        ...(currentDraft ? { currentDraft } : {}),
+      }),
+    startSwarmMission: async (
+      params: {
+        workspaceId: string;
+        scopeType: string;
+        scopeId: string;
+        tenantId: string;
+        objective: string;
+        maxWorkers?: number;
+        workerOverrides?: SwarmWorkerAssignment[];
+      },
+      onEvent: (evt: SwarmStreamEvent) => void,
+    ): Promise<SwarmMission> => {
+      const channel = new Channel<SwarmStreamEvent>();
+      channel.onmessage = onEvent;
+      if (!isLiveTauriRuntime() && typeof window !== "undefined" && window.__SOCLENS_DEV_SWARM_BRIDGE__) {
+        return window.__SOCLENS_DEV_SWARM_BRIDGE__.startWithChannel(
+          {
+            workspaceId: params.workspaceId,
+            scopeType: params.scopeType,
+            scopeId: params.scopeId,
+            tenantId: params.tenantId,
+            objective: params.objective,
+            ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
+            ...(params.workerOverrides ? { workerOverrides: params.workerOverrides } : {}),
+          },
+          (evt) => channel.onmessage(evt),
+        );
+      }
+      return invoke<SwarmMission>("start_swarm_mission", {
+        workspaceId: params.workspaceId,
+        scopeType: params.scopeType,
+        scopeId: params.scopeId,
+        tenantId: params.tenantId,
+        objective: params.objective,
+        ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
+        ...(params.workerOverrides ? { workerOverrides: params.workerOverrides } : {}),
+        onEvent: channel,
+      });
+    },
+    steerSwarmWorker: (
+      workspaceId: string,
+      tenantId: string,
+      missionId: string,
+      workerRole: string,
+      instruction: string,
+    ) =>
+      ipcInvoke<void>("steer_swarm_worker", {
+        workspaceId,
+        tenantId,
+        missionId,
+        workerRole,
+        instruction,
+      }),
+    stopSwarmMission: (workspaceId: string, tenantId: string, missionId: string) =>
+      ipcInvoke<void>("stop_swarm_mission", { workspaceId, tenantId, missionId }),
+    createSwarmSchedule: (params: {
+      workspaceId: string;
+      tenantId: string;
+      kind: "watch" | "cron";
+      prompt: string;
+      cronExpr?: string;
+      timezone: string;
+      ttlSecs?: number;
+    }) =>
+      ipcInvoke<SwarmSchedule>("create_swarm_schedule", {
+        workspaceId: params.workspaceId,
+        tenantId: params.tenantId,
+        kind: params.kind,
+        prompt: params.prompt,
+        ...(params.cronExpr !== undefined ? { cronExpr: params.cronExpr } : {}),
+        timezone: params.timezone,
+        ...(params.ttlSecs !== undefined ? { ttlSecs: params.ttlSecs } : {}),
+      }),
+    listSwarmSchedules: (workspaceId: string, tenantId?: string) =>
+      ipcInvoke<SwarmSchedule[]>("list_swarm_schedules", {
+        workspaceId,
+        ...(tenantId ? { tenantId } : {}),
+      }),
+    deleteSwarmSchedule: (workspaceId: string, tenantId: string, scheduleId: string) =>
+      ipcInvoke<void>("delete_swarm_schedule", { workspaceId, tenantId, scheduleId }),
+    runLocalModelBenchmark: (modelId?: string) =>
+      ipcInvoke<BenchmarkReport>("run_local_model_benchmark", modelId ? { modelId } : {}),
+  };
+}

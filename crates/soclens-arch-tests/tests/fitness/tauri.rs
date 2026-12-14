@@ -221,6 +221,7 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "require_role",
         "check_rbac",
         "authorize_",
+        "require_swarm_operator",
         "is_caller_admin",
         "_rbac",
     ];
@@ -257,6 +258,12 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "sigma_validation_targets",
         "save_org_custom_theme",
         "delete_org_custom_theme",
+        "start_swarm_mission",
+        "steer_swarm_worker",
+        "stop_swarm_mission",
+        "create_swarm_schedule",
+        "delete_swarm_schedule",
+        "run_local_model_benchmark",
     ] {
         assert!(
             fn_map.contains_key(cmd),
@@ -334,6 +341,7 @@ fn tauri_release_embeds_frontend_custom_protocol_by_default() {
 enum CommandPolicy {
     PublicReadOnly,
     AnalystVerified,
+    SwarmOperator,
     AdminOnly,
 }
 
@@ -361,6 +369,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ("evaluate_notification_rules", CommandPolicy::PublicReadOnly),
         ("get_alert_event_url", CommandPolicy::PublicReadOnly),
         ("get_bootstrap_state", CommandPolicy::PublicReadOnly),
+        ("get_caller_rbac_role", CommandPolicy::PublicReadOnly),
         ("get_chat_messages", CommandPolicy::PublicReadOnly),
         ("get_entity_neighborhood", CommandPolicy::PublicReadOnly),
         ("get_live_chat_states", CommandPolicy::PublicReadOnly),
@@ -454,6 +463,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ("get_chat_tool_config", CommandPolicy::AnalystVerified),
         ("get_grafana_dashboard", CommandPolicy::AnalystVerified),
         ("get_salesforce_case", CommandPolicy::AnalystVerified),
+        ("get_swarm_mission_detail", CommandPolicy::AnalystVerified),
         (
             "get_servicenow_catalog_item",
             CommandPolicy::AnalystVerified,
@@ -472,6 +482,9 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ),
         ("list_slack_channels", CommandPolicy::AnalystVerified),
         ("list_splunk_es_users", CommandPolicy::AnalystVerified),
+        ("list_swarm_escalations", CommandPolicy::AnalystVerified),
+        ("list_swarm_missions", CommandPolicy::AnalystVerified),
+        ("list_swarm_schedules", CommandPolicy::AnalystVerified),
         ("lookup_ioc_intel", CommandPolicy::AnalystVerified),
         ("mark_channel_read", CommandPolicy::AnalystVerified),
         ("open_alert_event_url", CommandPolicy::AnalystVerified),
@@ -479,6 +492,10 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ("query_grafana_loki", CommandPolicy::AnalystVerified),
         ("query_grafana_promql", CommandPolicy::AnalystVerified),
         ("refine_closeout_note", CommandPolicy::AnalystVerified),
+        (
+            "request_tier2_swarm_escalation",
+            CommandPolicy::AnalystVerified,
+        ),
         ("rename_alert_thread", CommandPolicy::AnalystVerified),
         ("rename_channel", CommandPolicy::AnalystVerified),
         ("run_alert_ai_triage", CommandPolicy::AnalystVerified),
@@ -523,6 +540,14 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
             "upsert_provider_field_mapping",
             CommandPolicy::AnalystVerified,
         ),
+        // SwarmOperator (Tier-2 Analyst or Admin)
+        ("create_swarm_schedule", CommandPolicy::SwarmOperator),
+        ("delete_swarm_schedule", CommandPolicy::SwarmOperator),
+        ("plan_swarm_mission", CommandPolicy::SwarmOperator),
+        ("run_local_model_benchmark", CommandPolicy::SwarmOperator),
+        ("start_swarm_mission", CommandPolicy::SwarmOperator),
+        ("steer_swarm_worker", CommandPolicy::SwarmOperator),
+        ("stop_swarm_mission", CommandPolicy::SwarmOperator),
         // AdminOnly (org policy, settings, connectors, KB curation, Sigma live)
         ("clear_channel_messages", CommandPolicy::AdminOnly),
         ("configure_database_backend", CommandPolicy::AdminOnly),

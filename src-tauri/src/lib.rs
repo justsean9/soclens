@@ -208,6 +208,19 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::field_mappings::list_provider_field_mappings,
             $crate::commands::field_mappings::upsert_provider_field_mapping,
             $crate::commands::field_mappings::delete_provider_field_mapping,
+            $crate::commands::swarm::get_caller_rbac_role,
+            $crate::commands::swarm::list_swarm_missions,
+            $crate::commands::swarm::get_swarm_mission_detail,
+            $crate::commands::swarm::request_tier2_swarm_escalation,
+            $crate::commands::swarm::list_swarm_escalations,
+            $crate::commands::swarm::plan_swarm_mission,
+            $crate::commands::swarm::start_swarm_mission,
+            $crate::commands::swarm::steer_swarm_worker,
+            $crate::commands::swarm::stop_swarm_mission,
+            $crate::commands::swarm::create_swarm_schedule,
+            $crate::commands::swarm::list_swarm_schedules,
+            $crate::commands::swarm::delete_swarm_schedule,
+            $crate::commands::swarm::run_local_model_benchmark,
         ]
     };
 }

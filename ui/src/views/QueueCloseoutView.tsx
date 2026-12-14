@@ -48,7 +48,7 @@ export function QueueCloseoutView(
     onAddAlertNote, onSelectAlert, onCloseDrawer, onSelectThread, onCreateThread,
     onDeleteThread, onSendMessage, onStopRun, onTyping, onToggleVisibility,
     onCloseout, onAssignToSelf, onPivotToHunt, onTeachFromAlert, onSynced, onStatus,
-    onOpenInTileWorkspace, onOpenView, onPivotToOsint,
+    onOpenInTileWorkspace, onOpenView, onEscalateToSwarm, onPivotToOsint,
   } = props;
 
   const providers = useMemo(() => (propProviders?.length ? propProviders : DEFAULT_BUILT_IN_PROVIDERS), [propProviders]);
@@ -564,6 +564,18 @@ export function QueueCloseoutView(
     onStopRun, onTyping, showThinking, showTools, showMatchedFindings, onToggleVisibility, chatSkills,
     activeRuns, toolConfigRevision, inlineError, llmBaseUrl: settings.llm_base_url || undefined,
     onOpenInTileWorkspace: onOpenInTileWorkspace ? (aid, tid, title) => onOpenInTileWorkspace(aid, tid, title) : undefined,
+    onEscalateToSwarm: (alert) => {
+      if (onEscalateToSwarm) {
+        onEscalateToSwarm({
+          scopeType: "queue",
+          scopeId: alert.id,
+          scopeLabel: alert.title || alert.external_id,
+          tenantId: alert.tenant_id,
+        });
+      } else {
+        onOpenView("swarm");
+      }
+    },
     onTeachKnowledge: (a) => void onTeachFromAlert({ tenantId: a.tenant_id || "global", title: `Triage Pattern: ${a.title}`, lesson: `${a.ai_triage?.executive_summary || a.summary || a.title}` }),
   };
 

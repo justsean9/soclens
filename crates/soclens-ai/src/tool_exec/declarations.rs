@@ -280,15 +280,29 @@ pub fn build_native_tool_declarations(
     ];
     candidates.extend(integration_tool_declarations());
 
-    candidates
+    let mut out: Vec<Value> = candidates
         .into_iter()
         .filter(|decl| {
             decl.get("name")
                 .and_then(|v| v.as_str())
-                .map(|name| check_tool_allowed(name, params, effective_cfg).is_ok())
+                .map(|name| {
+                    crate::orchestrator::is_tool_enabled_by_registry_and_integrations(
+                        name,
+                        &params.settings,
+                        Some(&params.secrets),
+                    )
+                    .is_ok()
+                        && check_tool_allowed(name, params, effective_cfg).is_ok()
+                })
                 .unwrap_or(false)
         })
-        .collect()
+        .collect();
+    out.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        na.cmp(nb)
+    });
+    out
 }
 
 const MAX_SCHEMA_DEPTH: usize = 32;

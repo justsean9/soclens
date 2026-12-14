@@ -275,6 +275,77 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         updated_at TEXT NOT NULL
     )",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_field_mappings_key ON provider_field_mappings (provider_id, field_path_lc)",
+    "CREATE TABLE IF NOT EXISTS swarm_missions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        scope_type TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        sub_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        coordinator_model TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+    )",
+    "CREATE TABLE IF NOT EXISTS swarm_workers (
+        id TEXT PRIMARY KEY,
+        mission_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        role TEXT NOT NULL,
+        name TEXT NOT NULL,
+        model_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        task_summary TEXT NOT NULL DEFAULT '',
+        output_summary TEXT NOT NULL DEFAULT '',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+    )",
+    "CREATE TABLE IF NOT EXISTS swarm_board_events (
+        id TEXT PRIMARY KEY,
+        mission_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        author TEXT NOT NULL,
+        role TEXT,
+        event_kind TEXT NOT NULL,
+        content TEXT NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS swarm_schedules (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        cron_expr TEXT NOT NULL DEFAULT '',
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        ttl_secs INTEGER,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        approved_by TEXT,
+        workspace_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        prompt TEXT NOT NULL,
+        last_run_at TEXT,
+        next_run_at TEXT,
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS swarm_escalations (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'global',
+        scope_type TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        requested_by TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL
+    )",
 ];
 
 const SQLITE_ALTER_COLUMNS: &[&str] = &[
@@ -372,6 +443,12 @@ const POST_ALTER_INDEX_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_alert_triage_threads_alert ON alert_triage_threads (alert_id)",
     "CREATE INDEX IF NOT EXISTS idx_soc_learnings_tenant_status_fp ON soc_learnings (tenant_id, status, fingerprint)",
     "CREATE INDEX IF NOT EXISTS idx_forensic_audit_logs_created ON forensic_audit_logs (created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_swarm_missions_ws_tenant_status ON swarm_missions (workspace_id, tenant_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_swarm_workers_mission_tenant ON swarm_workers (mission_id, tenant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_swarm_board_events_mission_created ON swarm_board_events (mission_id, tenant_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_swarm_schedules_ws_tenant_enabled ON swarm_schedules (workspace_id, tenant_id, enabled)",
+    "CREATE INDEX IF NOT EXISTS idx_swarm_escalations_ws_tenant_status ON swarm_escalations (workspace_id, tenant_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_embedding_vectors_tenant_kind ON embedding_vectors (tenant_id, entity_kind, model_id)",
 ];
 
 const BACKFILL_STATEMENTS: &[&str] = &[
@@ -462,6 +539,47 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
             crate::exec_sql(pool, stmt).await?;
         }
         record_migration(pool, 1, "initial_schema_and_backfills").await?;
+    }
+
+    // Idempotent Swarm & local embedding tables (safe on both fresh and pre-v4.0 DBs).
+    for &stmt in SCHEMA_STATEMENTS {
+        if stmt.contains("swarm_") {
+            crate::exec_sql(pool, stmt).await?;
+        }
+    }
+    match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS embedding_vectors (
+                    entity_kind TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'global',
+                    model_id TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    vector_bytes BLOB NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (entity_kind, entity_id, tenant_id, model_id)
+                )",
+            )
+            .execute(sq)
+            .await?;
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS embedding_vectors (
+                    entity_kind TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT 'global',
+                    model_id TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    vector_bytes BYTEA NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (entity_kind, entity_id, tenant_id, model_id)
+                )",
+            )
+            .execute(pg)
+            .await?;
+        }
     }
 
     if !has_migration(pool, 2).await? {

@@ -1,6 +1,7 @@
 //! Outbound TLS 1.2+ SOC connectors (Splunk Core/ES, SentinelOne, Recorded Future,
 //! Check Point Harmony Email, KnowBe4 PhishER/KMSAT, generic ingest) and 16 passive OSINT feeds.
 
+pub mod adaptive_search;
 pub mod checkpoint_email;
 pub mod cloudflare;
 pub mod containment_guard;

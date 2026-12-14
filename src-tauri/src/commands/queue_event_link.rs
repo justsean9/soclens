@@ -229,6 +229,7 @@ mod tests {
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
+            swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
         };
         (dir, state)
     }

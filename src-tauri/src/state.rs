@@ -16,7 +16,7 @@ pub use crate::state_persistence::{
     DbBackendFile,
 };
 use crate::state_persistence::{
-    load_or_provision_admin_settings_key_async, probe_postgres_session_identity,
+    load_or_provision_admin_settings_key_async, probe_postgres_session_identity_with_tier2,
 };
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::servicenow::ServiceNowHydrationBundle;
@@ -110,6 +110,7 @@ pub struct AppState {
     pub runtime_commit_gate: tokio::sync::Mutex<()>,
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
     pub custom_themes_gate: tokio::sync::Mutex<()>,
+    pub swarm_cancel_tokens: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
 }
 
 impl AppState {
@@ -764,9 +765,14 @@ impl AppState {
         };
 
         let is_postgres = matches!(storage.pool, DbPool::Postgres(_));
-        let (db_session_user, db_role_is_admin) =
-            probe_postgres_session_identity(&storage.pool).await;
-        let rbac = RbacContext::from_runtime(is_postgres, db_session_user, db_role_is_admin);
+        let (db_session_user, db_role_is_admin, db_role_is_tier2) =
+            probe_postgres_session_identity_with_tier2(&storage.pool).await;
+        let rbac = RbacContext::from_runtime_with_tier2(
+            is_postgres,
+            db_session_user,
+            db_role_is_admin,
+            db_role_is_tier2,
+        );
 
         let mut policy: AIPolicyConfig = load_kv(&storage, "ai_policy").await.unwrap_or_default();
         let mut preferences: AppPreferences = if is_postgres {
@@ -893,6 +899,7 @@ impl AppState {
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
+            swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
         };
         Ok(app_state)
     }
@@ -941,6 +948,7 @@ impl AppState {
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
+            swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }

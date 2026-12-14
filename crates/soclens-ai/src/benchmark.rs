@@ -392,11 +392,21 @@ pub async fn evaluate_benchmark_suite(
     scenarios: &[ReplayScenario],
     mock_mode: bool,
 ) -> Result<BenchmarkReport, String> {
+    evaluate_benchmark_suite_with_config(scenarios, mock_mode, None).await
+}
+
+/// Evaluate all scenarios with an optional `TriageLlmConfig` for live local/remote LLM triage.
+pub async fn evaluate_benchmark_suite_with_config(
+    scenarios: &[ReplayScenario],
+    mock_mode: bool,
+    llm_cfg: Option<&TriageLlmConfig>,
+) -> Result<BenchmarkReport, String> {
     let engine = StorageEngine::connect_sqlite(Path::new(":memory:"))
         .await
         .map_err(|e| format!("Failed to init benchmark SQLite: {e}"))?;
     let policy = AIPolicyConfig::default();
-    let llm_cfg = TriageLlmConfig::default();
+    let default_cfg = TriageLlmConfig::default();
+    let effective_cfg = llm_cfg.unwrap_or(&default_cfg);
 
     let mut results = Vec::with_capacity(scenarios.len());
     for sc in scenarios {
@@ -406,7 +416,7 @@ pub async fn evaluate_benchmark_suite(
             .await
             .map_err(|e| e.to_string())?;
 
-        let triaged = run_alert_triage(&engine, &llm_cfg, &policy, &item.id, false)
+        let triaged = run_alert_triage(&engine, effective_cfg, &policy, &item.id, false)
             .await
             .map_err(|e| format!("Triage failed on '{}': {e}", sc.scenario_id))?;
 

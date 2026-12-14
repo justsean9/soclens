@@ -18,6 +18,10 @@ pub use users::{
     parse_splunk_users_payload, validate_splunk_owner,
 };
 
+use crate::adaptive_search::{
+    format_splunk_earliest_for_window, parse_splunk_relative_window_secs,
+    run_adaptive_windowed_search_with_fallback, AdaptiveSearchConfig, AdaptiveSearchOutcome,
+};
 use crate::http_client::{
     build_http_client_with_options, encode_path_segment, read_bounded_json, read_bounded_text,
     validate_outbound_url, HttpClientOptions, MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
@@ -306,6 +310,80 @@ impl SplunkConnector {
             results,
             executed_query: safe_spl,
         })
+    }
+
+    /// Execute a read-only Splunk oneshot search with bounded timeout and automatic
+    /// time-window bisection on timeout, preserving `validate_readonly_spl` on every retry.
+    pub async fn oneshot_search_adaptive(
+        &self,
+        query: &str,
+        earliest_time: &str,
+        latest_time: &str,
+        max_count: usize,
+        adaptive_cfg: &AdaptiveSearchConfig,
+    ) -> Result<AdaptiveSearchOutcome<SplunkSearchResult>, ConnectorError> {
+        self.oneshot_search_adaptive_with_http_options(
+            query,
+            earliest_time,
+            latest_time,
+            max_count,
+            self.app.as_deref(),
+            adaptive_cfg,
+            None,
+        )
+        .await
+    }
+
+    /// Execute a read-only Splunk oneshot search with adaptive time-window bisection
+    /// and explicit app/proxy options, preserving `validate_readonly_spl` on every retry.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn oneshot_search_adaptive_with_http_options(
+        &self,
+        query: &str,
+        earliest_time: &str,
+        latest_time: &str,
+        max_count: usize,
+        app: Option<&str>,
+        adaptive_cfg: &AdaptiveSearchConfig,
+        https_proxy: Option<&str>,
+    ) -> Result<AdaptiveSearchOutcome<SplunkSearchResult>, ConnectorError> {
+        let safe_spl = validate_readonly_spl(query)?;
+        let safe_earliest = validate_spl_time_bound(earliest_time, "earliest_time")?;
+        let safe_latest = validate_spl_time_bound(latest_time, "latest_time")?;
+        let initial_window_secs = parse_splunk_relative_window_secs(&safe_earliest);
+        let timeout_secs = adaptive_cfg.timeout_secs.max(1);
+
+        run_adaptive_windowed_search_with_fallback(
+            initial_window_secs,
+            max_count,
+            adaptive_cfg,
+            |window_secs, row_cap| {
+                let attempt_earliest = if window_secs == initial_window_secs {
+                    safe_earliest.clone()
+                } else {
+                    format_splunk_earliest_for_window(window_secs)
+                };
+                let latest_ref = safe_latest.clone();
+                async move {
+                    // Re-validate read-only SPL inside oneshot_search_with_http_options on every retry.
+                    self.oneshot_search_with_http_options(
+                        query,
+                        &attempt_earliest,
+                        &latest_ref,
+                        row_cap,
+                        app,
+                        timeout_secs,
+                        https_proxy,
+                    )
+                    .await
+                }
+            },
+            |_last_window| SplunkSearchResult {
+                results: Vec::new(),
+                executed_query: safe_spl.clone(),
+            },
+        )
+        .await
     }
 
     pub async fn fetch_es_notables(

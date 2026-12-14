@@ -21,6 +21,8 @@ pub(crate) use crate::commands::rbac_settings::is_dedicated_struct_or_pref_key;
 
 pub const ADMIN_ANALYSTS_ENV: &str = "SOCLENS_ADMIN_ANALYSTS";
 pub const ADMIN_ANALYSTS_SETTING_KEY: &str = "soclens_admin_analysts";
+pub const TIER2_ANALYSTS_ENV: &str = "SOCLENS_TIER2_ANALYSTS";
+pub const TIER2_ANALYSTS_SETTING_KEY: &str = "soclens_tier2_analysts";
 
 pub use soclens_core::settings_specs::is_privileged_setting_key;
 
@@ -34,9 +36,10 @@ pub(crate) fn is_secret_store_key(key: &str) -> bool {
             .any(|&(s, d)| s.eq_ignore_ascii_case(&lower) || d.eq_ignore_ascii_case(&lower))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CallerRole {
     Analyst,
+    Tier2Analyst,
     Admin,
 }
 
@@ -45,7 +48,9 @@ pub struct RbacContext {
     pub os_identity: AnalystIdentity,
     pub db_session_user: Option<String>,
     pub db_role_is_admin: bool,
+    pub db_role_is_tier2: bool,
     pub admin_analysts: HashSet<String>,
+    pub tier2_analysts: HashSet<String>,
     pub shared_db_mode: bool,
     /// Test-only role override (compiled only under `#[cfg(test)]`, never exposed via IPC).
     #[cfg(test)]
@@ -58,8 +63,20 @@ impl RbacContext {
         db_session_user: Option<String>,
         db_role_is_admin: bool,
     ) -> Self {
+        Self::from_runtime_with_tier2(shared_db_mode, db_session_user, db_role_is_admin, false)
+    }
+
+    pub fn from_runtime_with_tier2(
+        shared_db_mode: bool,
+        db_session_user: Option<String>,
+        db_role_is_admin: bool,
+        db_role_is_tier2: bool,
+    ) -> Self {
         let os_identity = resolve_analyst_identity(None);
         let admin_analysts = std::env::var(ADMIN_ANALYSTS_ENV)
+            .map(|raw| parse_admin_analysts_csv(&raw))
+            .unwrap_or_default();
+        let tier2_analysts = std::env::var(TIER2_ANALYSTS_ENV)
             .map(|raw| parse_admin_analysts_csv(&raw))
             .unwrap_or_default();
         Self {
@@ -68,7 +85,9 @@ impl RbacContext {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             db_role_is_admin,
+            db_role_is_tier2,
             admin_analysts,
+            tier2_analysts,
             shared_db_mode,
             #[cfg(test)]
             role_override: None,
@@ -138,8 +157,9 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
     Ok(rbac.os_identity)
 }
 
-/// Fail-closed check verifying whether the current caller holds administrator privilege.
-pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
+/// Resolve the caller's effective RBAC role (`Analyst < Tier2Analyst < Admin`) fail-closed.
+/// Returns `Ok(CallerRole::Analyst)` when membership is absent, and `Err` on corrupted/unavailable RBAC state.
+pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
     let rbac = state
         .rbac
         .lock()
@@ -148,7 +168,7 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
 
     #[cfg(test)]
     if let Some(override_role) = rbac.role_override {
-        return Ok(override_role == CallerRole::Admin);
+        return Ok(override_role);
     }
 
     let is_shared = matches!(state.storage.pool, DbPool::Postgres(_)) || rbac.shared_db_mode;
@@ -159,46 +179,74 @@ pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return Ok(false);
+            return Ok(CallerRole::Analyst);
         };
         db_user.to_ascii_lowercase()
     } else {
         rbac.os_identity.analyst_id.trim().to_ascii_lowercase()
     };
     if verified_id.is_empty() || verified_id == "system" {
-        return Ok(false);
+        return Ok(CallerRole::Analyst);
     }
 
-    let mut allowlist = rbac.admin_analysts;
+    let mut admin_allowlist = rbac.admin_analysts;
+    let mut tier2_allowlist = rbac.tier2_analysts;
     let snap = state
         .snapshot()
         .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
     for row in snap.db_admin_rows.iter() {
-        if row.locked_for_analysts
-            && row
-                .key
-                .trim()
-                .eq_ignore_ascii_case(ADMIN_ANALYSTS_SETTING_KEY)
-        {
-            allowlist.extend(parse_admin_analysts_csv(&row.value_text));
+        if !row.locked_for_analysts {
+            continue;
+        }
+        let key_trim = row.key.trim();
+        if key_trim.eq_ignore_ascii_case(ADMIN_ANALYSTS_SETTING_KEY) {
+            admin_allowlist.extend(parse_admin_analysts_csv(&row.value_text));
+        } else if key_trim.eq_ignore_ascii_case(TIER2_ANALYSTS_SETTING_KEY) {
+            tier2_allowlist.extend(parse_admin_analysts_csv(&row.value_text));
         }
     }
 
-    if !allowlist.is_empty() {
-        return Ok(allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin));
-    }
-
-    if is_shared {
-        return Ok(rbac.db_role_is_admin);
-    }
-
-    let manual = snap.preferences.manual_analyst_id.clone();
-    if let Some(m) = manual.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if !m.eq_ignore_ascii_case(&rbac.os_identity.analyst_id) {
-            return Ok(false);
+    if !admin_allowlist.is_empty() {
+        if admin_allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin) {
+            return Ok(CallerRole::Admin);
+        }
+    } else if is_shared {
+        if rbac.db_role_is_admin {
+            return Ok(CallerRole::Admin);
+        }
+    } else {
+        let manual = snap.preferences.manual_analyst_id.clone();
+        let impersonating = manual
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|m| !m.eq_ignore_ascii_case(&rbac.os_identity.analyst_id));
+        if !impersonating {
+            return Ok(CallerRole::Admin);
         }
     }
-    Ok(true)
+
+    if (!tier2_allowlist.is_empty()
+        && (tier2_allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_tier2)))
+        || (is_shared && rbac.db_role_is_tier2)
+    {
+        return Ok(CallerRole::Tier2Analyst);
+    }
+
+    Ok(CallerRole::Analyst)
+}
+
+/// Fail-closed check verifying whether the current caller holds administrator privilege.
+pub fn is_caller_admin(state: &AppState) -> Result<bool, String> {
+    Ok(resolve_caller_role(state)? == CallerRole::Admin)
+}
+
+pub fn caller_role_str(role: CallerRole) -> &'static str {
+    match role {
+        CallerRole::Analyst => "analyst",
+        CallerRole::Tier2Analyst => "tier2_analyst",
+        CallerRole::Admin => "admin",
+    }
 }
 
 pub fn caller_role_label(is_admin: bool) -> &'static str {
@@ -210,8 +258,8 @@ pub fn caller_role_label(is_admin: bool) -> &'static str {
 }
 
 pub fn resolve_caller_rbac_role(state: &AppState) -> Result<(bool, String), String> {
-    let is_admin = is_caller_admin(state)?;
-    Ok((is_admin, caller_role_label(is_admin).to_string()))
+    let role = resolve_caller_role(state)?;
+    Ok((role == CallerRole::Admin, caller_role_str(role).to_string()))
 }
 
 /// Reload active-profile admin policy rows fail-closed from storage and synchronize
@@ -294,6 +342,36 @@ pub async fn require_admin(state: &AppState, action: &str) -> Result<String, Str
         ));
     }
     Ok(identity.analyst_id)
+}
+
+/// Fail-closed Swarm operator authorization guard (`Tier2Analyst` or `Admin`).
+/// Denies `Analyst` (Tier-1) and writes a redacted `ForensicAuditLog` with `status = "denied"`.
+pub async fn require_swarm_operator(
+    state: &AppState,
+    action: &str,
+) -> Result<(String, CallerRole), String> {
+    let identity = resolve_verified_identity(state)?;
+    let _ = refresh_active_db_admin_rows(state).await?;
+    let role = resolve_caller_role(state)?;
+    if role < CallerRole::Tier2Analyst {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &identity.analyst_id,
+                action,
+                "rbac_guard",
+                "denied",
+                &format!(
+                    "Unauthorized Tier-1 analyst attempt on `{action}` (Tier-2 or Admin required)"
+                ),
+            ),
+        )
+        .await;
+        return Err(format!(
+            "Permission denied: Tier-2 analyst or administrator role is required for `{action}`."
+        ));
+    }
+    Ok((identity.analyst_id, role))
 }
 
 /// Fail-closed analyst-or-admin authorization guard for read-only analyst tool IPC commands

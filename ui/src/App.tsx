@@ -19,6 +19,8 @@ import {
   useE2eCaptureDataset,
   useShellUiSync,
 } from "./hooks/useShellUiSync";
+import { AppBootstrapGate } from "./hooks/AppBootstrapGate";
+import { parseSwarmSlashPrompt, useAppSwarmState } from "./hooks/useAppSwarmState";
 import { useWorkspaceSyncEvents } from "./hooks/useWorkspaceSyncEvents";
 import { formatIpcError, soclensApi } from "./ipc/client";
 import {
@@ -59,6 +61,9 @@ const ToolsView = lazy(() =>
 );
 const KnowledgeView = lazy(() =>
   import("./views/KnowledgeView").then((m) => ({ default: m.KnowledgeView })),
+);
+const SwarmView = lazy(() =>
+  import("./views/SwarmView").then((m) => ({ default: m.SwarmView })),
 );
 
 function isErrorBannerMessage(msg: string): boolean {
@@ -278,7 +283,7 @@ export function App() {
     chatErrors,
     refreshFreeChat,
     refreshQueueChat,
-    handleSendScopedMessage,
+    handleSendScopedMessage: rawSendScopedMessage,
     handleStopRun,
   } = useChatMessaging({
     mountedRef,
@@ -291,6 +296,39 @@ export function App() {
     loadBootstrap,
     refreshActiveRuns,
   });
+
+  const {
+    callerRbac,
+    setCallerRbac,
+    swarmKickoffContext,
+    handleEscalateToSwarm,
+  } = useAppSwarmState(bootstrap, setActiveView);
+
+  const handleSendScopedMessage = useCallback(
+    async (
+      scopeType: "channel" | "queue",
+      scopeId: string,
+      subId: string,
+      prompt: string,
+      opts?: ChatSendOptions,
+    ) => {
+      const swarmArg = parseSwarmSlashPrompt(prompt);
+      if (swarmArg !== null) {
+        const ch = (bootstrap?.channels ?? []).find((c) => c.id === scopeId);
+        const al = (bootstrap?.queue_items ?? []).find((q) => q.id === scopeId);
+        handleEscalateToSwarm({
+          scopeType,
+          scopeId,
+          scopeLabel: scopeType === "queue" ? al?.title || al?.external_id || scopeId : ch?.name || scopeId,
+          tenantId: scopeType === "queue" ? al?.tenant_id : bootstrap?.discovered_tenants?.[0]?.tenant_id,
+          initialMessage: swarmArg || undefined,
+        });
+        return;
+      }
+      await rawSendScopedMessage(scopeType, scopeId, subId, prompt, opts);
+    },
+    [bootstrap, handleEscalateToSwarm, rawSendScopedMessage],
+  );
 
   useEffect(() => {
     if (!bootstrap || startupSyncTriggeredRef.current) return;
@@ -703,50 +741,12 @@ export function App() {
   );
 
   if (!bootstrap || !shellContextValue) {
-    const isStandaloneBrowser = typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) && /Cannot read properties of undefined|__TAURI_INTERNALS__/i.test(bootstrapError);
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-xs text-muted-foreground">
-        {bootstrapError ? (
-          <div role="alert" className="max-w-lg space-y-3 rounded-lg border border-destructive/60 bg-card p-4 text-foreground shadow-lg">
-            <div className="font-semibold text-destructive-bright">
-              {isStandaloneBrowser
-                ? "SOCLens Native Desktop Runtime Required"
-                : "Failed to initialize SOCLens Desktop"}
-            </div>
-            <div className="break-words font-mono text-[0.6875rem] text-muted-foreground">
-              {isStandaloneBrowser
-                ? "Tauri desktop IPC is unavailable in a standalone browser. Launch the SOCLens desktop application to connect to the local vault and backend."
-                : bootstrapError}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {isStandaloneBrowser && import.meta.env.DEV && (
-                <Button size="sm" onClick={() => { window.location.search = "?preview=1"; }}>
-                  Open Browser Preview
-                </Button>
-              )}
-              <Button size="sm" variant={isStandaloneBrowser ? "outline" : "default"} onClick={() => void loadBootstrap()}>
-                Retry Bootstrap
-              </Button>
-              {!isStandaloneBrowser && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  void soclensApi
-                    .configureDatabaseBackend(undefined)
-                    .then(() => loadBootstrap())
-                    .catch((e) => setBootstrapError(formatIpcError(e)))
-                }
-              >
-                Fallback to Local SQLite
-              </Button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <span role="status" aria-live="polite">Loading SOCLens Native Desktop...</span>
-        )}
-      </div>
+      <AppBootstrapGate
+        bootstrapError={bootstrapError}
+        onRetry={loadBootstrap}
+        onError={setBootstrapError}
+      />
     );
   }
 
@@ -771,6 +771,7 @@ export function App() {
               queueCount={bootstrap.queue_items.length}
               pendingKnowledgeCount={pendingKnowledgeCount}
               isAdmin={isAdmin}
+              callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
               killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
               activeRuns={activeRuns}
               focusedQueueContext={focusedQueueContext}
@@ -837,7 +838,7 @@ export function App() {
                     chatSkills={chatSkills}
                     activeRuns={activeRuns}
                     availableTools={availableTools}
-                    enabledIntegrations={bootstrap.enabled_integrations}
+                    enabledIntegrations={bootstrap.enabled_integrations ?? []}
                     configuredSecrets={bootstrap.configured_secrets}
                     syncRevision={syncRevision}
                     toolConfigRevision={toolConfigRevision}
@@ -863,6 +864,7 @@ export function App() {
                     onToggleVisibility={(k, v) => void handleToggleChatVisibility(k, v)}
                     onBootstrapRefresh={loadBootstrap}
                     onOpenView={(v) => handleNavigate({ view: v })}
+                    onEscalateToSwarm={handleEscalateToSwarm}
                     onInspectRunInLogs={(runId?: string) => {
                       setLogsRunFilter(runId);
                       handleNavigate({ view: "settings", settingsSection: "forensic_logs" });
@@ -874,7 +876,7 @@ export function App() {
                   <QueueCloseoutView
                     items={bootstrap.queue_items}
                     availableTools={availableTools}
-                    enabledIntegrations={bootstrap.enabled_integrations}
+                    enabledIntegrations={bootstrap.enabled_integrations ?? []}
                     configuredSecrets={bootstrap.configured_secrets}
                     selectedAlert={selectedAlert}
                     threads={alertThreads}
@@ -922,6 +924,7 @@ export function App() {
                       setActiveView("free-chat");
                     }}
                     onOpenView={(v) => handleNavigate({ view: v })}
+                    onEscalateToSwarm={handleEscalateToSwarm}
                     onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
                     uiZoom={uiZoom}
                     currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
@@ -985,6 +988,26 @@ export function App() {
                     queueItems={bootstrap.queue_items}
                     onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
                     onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
+                    onStatus={setStatusBanner}
+                  />
+                )}
+
+                {activeView === "swarm" && (
+                  <SwarmView
+                    workspaceId={bootstrap.active_workspace?.id ?? "ws_default"}
+                    tenantId={swarmKickoffContext?.tenantId ?? bootstrap.discovered_tenants?.[0]?.tenant_id ?? "acme-corp"}
+                    analystId={bootstrap.identity?.analyst_id ?? "analyst"}
+                    callerRbac={callerRbac ?? {
+                      role: isAdmin ? "admin" : "analyst",
+                      analystId: bootstrap.identity?.analyst_id ?? "analyst",
+                      canLaunchSwarm: isAdmin,
+                      canManageStandingCron: isAdmin,
+                      canManageAdminPolicy: isAdmin,
+                    }}
+                    killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
+                    enabledIntegrations={bootstrap.enabled_integrations ?? []}
+                    kickoffContext={swarmKickoffContext}
+                    onRbacUpdated={setCallerRbac}
                     onStatus={setStatusBanner}
                   />
                 )}

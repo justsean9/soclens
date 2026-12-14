@@ -101,6 +101,7 @@ export interface ViewMetaItem {
 export const VIEW_META: readonly ViewMetaItem[] = [
   { id: "free-chat", label: "AI Threat Hunt", shortcut: "Alt+1", shortcutKey: "1" },
   { id: "queue-chat", label: "Queue & Closeout", shortcut: "Alt+2", shortcutKey: "2" },
+  { id: "swarm", label: "Swarm", shortcut: "Alt+6", shortcutKey: "6" },
   { id: "knowledge", label: "Knowledge", shortcut: "Alt+3", shortcutKey: "3" },
   { id: "tools", label: "Tools", shortcut: "Alt+4", shortcutKey: "4" },
   { id: "settings", label: "Settings", shortcut: "Alt+5", shortcutKey: "5" },
@@ -112,11 +113,13 @@ export const VIEW_SHORTCUT_KEYS: Record<string, ViewId> = {
   "3": "knowledge",
   "4": "tools",
   "5": "settings",
+  "6": "swarm",
 };
 
 export const VIEW_TITLES: Record<ViewId, string> = {
   "free-chat": "AI Threat Hunt",
   "queue-chat": "Queue & Closeout",
+  swarm: "Investigation Swarm",
   settings: "Settings",
   logs: "Expanded Logs",
   knowledge: "Knowledge",

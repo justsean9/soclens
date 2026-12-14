@@ -1,14 +1,52 @@
+use super::routing::resolve_routing_config;
 use super::{normalize_openai_compat_base_url, resolve_dedicated_llm_api_key, resolve_llm_api_key};
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use soclens_connectors::http_client::{
-    build_http_client_with_options, is_loopback_host, read_bounded_json, validate_outbound_url,
-    HttpClientOptions,
+    build_http_client_with_bypass_proxy, is_loopback_host, read_bounded_json,
+    validate_outbound_url, HttpClientOptions,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ConnectorSettings;
 use std::collections::HashMap;
 
 const MAX_DISCOVERY_RESPONSE_BYTES: usize = 512 * 1024;
+
+/// Partitioned model catalog separating chat/reasoning models from embedding models.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AiModelsCatalog {
+    pub chat_models: Vec<String>,
+    pub embedding_models: Vec<String>,
+}
+
+/// Returns `true` for embedding model IDs (`*embed*`, `nomic-embed*`, `text-embedding*`).
+pub fn is_embedding_model_id(model_id: &str) -> bool {
+    let low = model_id.trim().to_ascii_lowercase();
+    low.contains("embed")
+}
+
+/// Partition discovered model IDs into `chat_models` (excluding embeddings) and `embedding_models`.
+pub fn partition_chat_and_embedding_models(models: Vec<String>) -> AiModelsCatalog {
+    let mut chat_models = Vec::new();
+    let mut embedding_models = Vec::new();
+    for m in models {
+        let trimmed = m.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_embedding_model_id(&trimmed) {
+            if !embedding_models.contains(&trimmed) {
+                embedding_models.push(trimmed);
+            }
+        } else if !chat_models.contains(&trimmed) {
+            chat_models.push(trimmed);
+        }
+    }
+    AiModelsCatalog {
+        chat_models,
+        embedding_models,
+    }
+}
 
 pub fn curated_models_for_provider(provider: &str) -> Vec<&'static str> {
     match provider {
@@ -50,6 +88,32 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
         "copilot_directline" => "https://directline.botframework.com/v3/directline",
         _ => "",
     }
+}
+
+/// Resolve the effective base URL for `provider`, preferring `settings.llm_base_url`
+/// when `provider` matches `settings.llm_provider`, then any `{provider}_base_url`
+/// entry in `settings.custom_fields`, and finally the built-in default endpoint.
+pub fn resolve_provider_base_url(provider: &str, settings: &ConnectorSettings) -> String {
+    let prov = provider.trim().to_ascii_lowercase();
+    if !prov.is_empty()
+        && prov.eq_ignore_ascii_case(settings.llm_provider.trim())
+        && !settings.llm_base_url.trim().is_empty()
+    {
+        return settings.llm_base_url.trim().to_string();
+    }
+    if !prov.is_empty() {
+        let cf_key = format!("{prov}_base_url");
+        if let Some(custom) = settings
+            .custom_fields
+            .get(&cf_key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return custom.to_string();
+        }
+    }
+    default_base_url_for_provider(&prov).to_string()
 }
 
 fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
@@ -198,20 +262,28 @@ pub async fn discover_ai_models(
             (!settings.splunk_ca_bundle.trim().is_empty())
                 .then_some(settings.splunk_ca_bundle.as_str())
         });
-    let https_proxy = settings
-        .custom_fields
-        .get("https_proxy")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty());
+    let routing = resolve_routing_config(settings, None);
+    let https_proxy = if routing.llm_bypass_proxy {
+        None
+    } else {
+        settings
+            .custom_fields
+            .get("https_proxy")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
 
     let client = if probe && !targets.is_empty() {
-        build_http_client_with_options(&HttpClientOptions {
-            verify_ssl,
-            ca_bundle_path: ca_bundle,
-            https_proxy,
-            timeout_secs: 6,
-            connect_timeout_secs: 5,
-        })
+        build_http_client_with_bypass_proxy(
+            &HttpClientOptions {
+                verify_ssl,
+                ca_bundle_path: ca_bundle,
+                https_proxy,
+                timeout_secs: 6,
+                connect_timeout_secs: 5,
+            },
+            routing.llm_bypass_proxy,
+        )
         .ok()
     } else {
         None
@@ -258,6 +330,7 @@ pub async fn discover_ai_models(
         let mut ok = true;
         let mut error = serde_json::Value::Null;
         let mut models = curated.clone();
+        let mut embedding_models: Vec<String> = Vec::new();
 
         if probe {
             if let Some(http) = &client {
@@ -294,7 +367,10 @@ pub async fn discover_ai_models(
                                             })
                                             .unwrap_or_default();
                                         if !discovered.is_empty() {
-                                            models = discovered;
+                                            let catalog =
+                                                partition_chat_and_embedding_models(discovered);
+                                            models = catalog.chat_models;
+                                            embedding_models = catalog.embedding_models;
                                         }
                                     }
                                 }
@@ -365,7 +441,10 @@ pub async fn discover_ai_models(
                                                 .unwrap_or_default()
                                         };
                                         if !discovered.is_empty() {
-                                            models = discovered;
+                                            let catalog =
+                                                partition_chat_and_embedding_models(discovered);
+                                            models = catalog.chat_models;
+                                            embedding_models = catalog.embedding_models;
                                         }
                                     }
                                 }
@@ -394,6 +473,7 @@ pub async fn discover_ai_models(
             "configured": configured,
             "ok": ok,
             "models": models,
+            "embedding_models": embedding_models,
             "base_url": eff_base,
             "error": error,
         }));

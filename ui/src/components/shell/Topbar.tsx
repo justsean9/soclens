@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown, Keyboard,
+  ChevronDown, Keyboard, Lock,
   Search, Settings, Shield, ShieldAlert, User,
 } from "lucide-react";
 import { VIEW_META } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
-import type { ActiveRunInfo, AnalystIdentity, FocusedQueueContext, UiBranding, ViewId } from "../../types";
+import type { ActiveRunInfo, AnalystIdentity, CallerRbacRoleName, FocusedQueueContext, UiBranding, ViewId } from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { ActiveRunsPopover } from "./ActiveRunsPopover";
@@ -20,6 +20,7 @@ export interface TopbarProps {
   queueCount: number;
   pendingKnowledgeCount: number;
   isAdmin?: boolean;
+  callerRbacRole?: CallerRbacRoleName;
   killSwitchEngaged: boolean;
   canToggleKillSwitch?: boolean;
   activeRuns: ActiveRunInfo[];
@@ -40,6 +41,7 @@ export interface TopbarProps {
 const VIEW_LABELS: Record<ViewId, string> = {
   "free-chat": "AI Threat Hunt",
   "queue-chat": "Queue & Closeout",
+  swarm: "Swarm",
   knowledge: "Knowledge",
   tools: "Tools",
   settings: "Settings",
@@ -56,6 +58,7 @@ export function Topbar({
   queueCount,
   pendingKnowledgeCount,
   isAdmin = false,
+  callerRbacRole,
   killSwitchEngaged,
   canToggleKillSwitch = true,
   activeRuns,
@@ -182,6 +185,14 @@ export function Topbar({
         badgeVariant: "warn" as const,
       };
     }
+    if (meta.id === "swarm") {
+      const effRole = callerRbacRole ?? (isAdmin ? "admin" : "analyst");
+      return {
+        ...meta,
+        badge: effRole === "admin" ? "ADM" : effRole === "tier2_analyst" ? "T2" : "T1",
+        badgeVariant: (effRole === "analyst" ? "warn" : "cyan") as "warn" | "cyan",
+      };
+    }
     return meta;
   });
 
@@ -209,6 +220,9 @@ export function Topbar({
           )}
         >
           <span>{item.label}</span>
+          {item.id === "swarm" && (callerRbacRole ?? (isAdmin ? "admin" : "analyst")) === "analyst" && (
+            <Lock className="h-3 w-3 text-warn-bright" aria-hidden="true" />
+          )}
           {item.badge && (
             <Badge
               variant={item.badgeVariant ?? "secondary"}

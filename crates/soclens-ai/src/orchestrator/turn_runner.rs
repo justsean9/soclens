@@ -3,8 +3,13 @@ use super::{
     KillSwitchController, StreamDeltaCallback,
 };
 use crate::naming::{generate_chat_title, slugify_title};
+use crate::providers::routing::{
+    load_admin_task_routing, resolve_routing_config, resolve_task_model_with_routing,
+    supports_native_tools, AiTaskKind,
+};
 use crate::providers::{
-    stream_llm_completion_with_policy_bounded, NativeToolExecutor, StreamDelta, ToolLoopPolicy,
+    stream_llm_completion_with_routing, NativeToolExecutor, StreamDelta, StreamDeltaTx,
+    ToolLoopPolicy,
 };
 use crate::skills::{
     build_skill_system_augmentation, execute_fast_path_skill, parse_persona_mention,
@@ -211,6 +216,7 @@ pub(super) async fn run_inner_turn(
             effective_cfg,
             live,
             cancel_token,
+            kill_switch,
         )
         .await?
     } else {
@@ -381,17 +387,17 @@ pub(super) async fn run_inner_turn(
             };
         }
 
-        let req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
+        let admin_routing = load_admin_task_routing(&storage.pool).await;
+        let routing = resolve_routing_config(&effective_params.settings, admin_routing.as_ref());
+
+        let mut req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
+        if routing.llm_bypass_proxy {
+            req.https_proxy = None;
+        }
         let has_external = !req.provider.is_empty()
             && (!req.api_key.is_empty() || req.provider.eq_ignore_ascii_case("ollama"));
 
         if has_external {
-            let req_provider = req.provider.clone();
-            let req_model = if req.model.trim().is_empty() {
-                "default".to_string()
-            } else {
-                req.model.clone()
-            };
             let loop_policy = ToolLoopPolicy {
                 max_tool_steps: (effective_params.policy.max_tool_steps as usize).clamp(1, 8),
                 max_identical_tool_calls: (effective_params.policy.max_identical_tool_calls
@@ -400,7 +406,10 @@ pub(super) async fn run_inner_turn(
                 max_same_tool_failures: (effective_params.policy.max_same_tool_failures as usize)
                     .max(1),
             };
-            let tool_exec_opt: Option<NativeToolExecutor> = if !req.tools.is_empty() {
+            let make_tool_exec = |has_tools: bool| -> Option<NativeToolExecutor> {
+                if !has_tools {
+                    return None;
+                }
                 let st_clone = storage.clone();
                 let ks_clone = kill_switch.clone();
                 let p_clone = effective_params.clone();
@@ -414,14 +423,99 @@ pub(super) async fn run_inner_turn(
                         execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args).await
                     })
                 }))
-            } else {
-                None
             };
 
+            // Two-Stage Tool-Then-Reason Bridge for non-tool reasoning models.
+            if !supports_native_tools(&req.model, &routing) && !req.tools.is_empty() {
+                let stage1_model = resolve_task_model_with_routing(
+                    &effective_params.settings,
+                    &routing,
+                    AiTaskKind::ChatTool,
+                );
+                if !stage1_model.is_empty() && supports_native_tools(&stage1_model, &routing) {
+                    let mut stage1_req = req.clone();
+                    stage1_req.model = stage1_model.clone();
+                    stage1_req.system_prompt = format!(
+                        "{}\n\n[Stage 1 Evidence Gathering: Call ONLY the necessary read-only tools to gather live telemetry for the user's request, then summarize the raw tool evidence concisely.]",
+                        req.system_prompt
+                    );
+                    if let Some(stage1_exec) = make_tool_exec(!stage1_req.tools.is_empty()) {
+                        let (s1_tx, mut s1_rx) = mpsc::channel(128);
+                        let s1_routing = routing.clone();
+                        let s1_policy = loop_policy;
+                        let s1_handle = tokio::spawn(async move {
+                            stream_llm_completion_with_routing(
+                                &stage1_req,
+                                &s1_routing,
+                                StreamDeltaTx::Bounded(s1_tx),
+                                Some(stage1_exec),
+                                s1_policy,
+                            )
+                            .await
+                        });
+                        let mut s1_buf = String::new();
+                        let mut s1_redactor = StreamingSecretRedactor::default();
+                        while let Some(delta) = s1_rx.recv().await {
+                            match delta {
+                                StreamDelta::Token(tok) => {
+                                    let clean = s1_redactor.push(&tok);
+                                    if s1_buf.len().saturating_add(clean.len()) <= 32 * 1024 {
+                                        s1_buf.push_str(&clean);
+                                    }
+                                }
+                                StreamDelta::Thinking(t) => {
+                                    thinking_buf.push_str(&redact_secrets(&t));
+                                }
+                                other => {
+                                    let _ = apply_stream_delta_audit(
+                                        storage,
+                                        params,
+                                        &bound_params.tenant_id,
+                                        other,
+                                        live,
+                                        &mut tool_calls,
+                                        &mut matched_findings,
+                                        &mut sigma_card,
+                                        on_delta,
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                        s1_buf.push_str(&s1_redactor.finish());
+                        let _ = s1_handle.await;
+                        if !s1_buf.trim().is_empty() {
+                            let clean_ev =
+                                sanitize_untrusted_delimiters(&redact_secrets(s1_buf.trim()));
+                            req.user_prompt = format!(
+                                "{}\n\n<stage1_tool_evidence model=\"{}\">\n{}\n</stage1_tool_evidence>",
+                                req.user_prompt, stage1_model, clean_ev
+                            );
+                        }
+                    }
+                }
+                req.tools.clear();
+            }
+
+            let req_provider = req.provider.clone();
+            let req_model = if req.model.trim().is_empty() {
+                "default".to_string()
+            } else {
+                req.model.clone()
+            };
+            let tool_exec_opt = make_tool_exec(!req.tools.is_empty());
+
             let (tx, mut rx) = mpsc::channel(256);
+            let routing_clone = routing.clone();
             let mut handle_guard = AbortOnDrop(Some(tokio::spawn(async move {
-                stream_llm_completion_with_policy_bounded(&req, tx, tool_exec_opt, loop_policy)
-                    .await
+                stream_llm_completion_with_routing(
+                    &req,
+                    &routing_clone,
+                    StreamDeltaTx::Bounded(tx),
+                    tool_exec_opt,
+                    loop_policy,
+                )
+                .await
             })));
             let mut redactor = StreamingSecretRedactor::default();
             let mut thinking_redactor = StreamingSecretRedactor::default();
@@ -720,6 +814,7 @@ mod tests {
             model_override: None,
             reasoning_effort: None,
             enable_tools: true,
+            ..Default::default()
         };
         let req = resolve_effective_llm_request(&params);
         assert_eq!(req.provider, "gemini");
@@ -877,6 +972,7 @@ mod tests {
                 model_override: None,
                 reasoning_effort: None,
                 enable_tools: true,
+                ..Default::default()
             };
             let msg = crate::orchestrator::execute_dual_chat_turn_with_stream(
                 &engine,

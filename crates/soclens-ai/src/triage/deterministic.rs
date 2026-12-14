@@ -1,12 +1,12 @@
-use crate::triage_rules::{
-    build_draft_note, has_final_disposition, is_alert_closed, recommend_provider_closeout,
-};
+use crate::triage_rules::{build_draft_note, is_alert_closed, recommend_provider_closeout};
 use chrono::Utc;
 use regex::Regex;
 use soclens_connectors::provider::builtin_provider_descriptors;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{AiTriageAssessment, AlertQueueItem};
 use std::sync::LazyLock;
+
+pub use crate::triage_rules::analyze_alert_deterministic;
 
 const ALLOWED_LLM_VERDICTS: &[&str] = &[
     "true_positive",
@@ -25,7 +25,7 @@ const CUSTOM_NON_DESTRUCTIVE_ACTIONS: &[&str] = &[
 
 static UNTRUSTED_DELIMITER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)</?\s*(?:untrusted_[a-z0-9_]*|tenant_knowledge|static_soc_reference|approved_manual_lessons|system|similar_alerts_count)(?:\s[^>]*)?>",
+        r"(?i)</?\s*(?:untrusted_[a-z0-9_]*|tenant_knowledge|static_soc_reference|approved_manual_lessons|system|similar_alerts_count|triage_constraints)(?:\s[^>]*)?>",
     )
     .unwrap()
 });
@@ -45,7 +45,7 @@ pub fn sanitize_untrusted_delimiters(input: &str) -> String {
     cur
 }
 
-pub(super) fn non_destructive_action_allowlist(alert: &AlertQueueItem) -> Vec<String> {
+pub(crate) fn non_destructive_action_allowlist(alert: &AlertQueueItem) -> Vec<String> {
     let src_id = alert.source.as_str();
     if let Some(desc) = builtin_provider_descriptors()
         .into_iter()
@@ -66,7 +66,7 @@ pub(super) fn non_destructive_action_allowlist(alert: &AlertQueueItem) -> Vec<St
         .collect()
 }
 
-pub(super) fn provider_valid_statuses_and_disps(
+pub(crate) fn provider_valid_statuses_and_disps(
     alert: &AlertQueueItem,
 ) -> (Vec<String>, Vec<String>) {
     let src_id = alert.source.as_str();
@@ -251,7 +251,7 @@ pub fn sanitize_llm_triage_assessment(
         parsed
             .recommended_actions
             .retain(|a| a != "mark_in_progress");
-        if has_final_disposition(alert) {
+        if crate::triage_rules::has_final_disposition(alert) {
             parsed.recommended_status = closed_st;
             parsed.recommended_disposition = redact_secrets(alert.disposition.trim());
             parsed.recommended_action_id = None;

@@ -141,7 +141,7 @@ export interface EphemeralUiState {
   scrollPositions: Record<string, number>;
 }
 
-const VALID_VIEWS = new Set<ViewId>(["free-chat", "queue-chat", "settings", "logs", "knowledge", "tools"]);
+const VALID_VIEWS = new Set<ViewId>(["free-chat", "queue-chat", "swarm", "settings", "logs", "knowledge", "tools"]);
 const VALID_PRESETS = new Set<TileLayoutPreset>(["auto", "1", "2", "4", "6"]);
 const VALID_SCOPES = new Set<"all" | "mine" | "shared">(["all", "mine", "shared"]);
 const VALID_SORT_KEYS = new Set<QueueSortKey>(["time", "source", "severity", "tenant", "rule"]);

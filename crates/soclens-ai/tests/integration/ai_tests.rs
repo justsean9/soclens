@@ -37,6 +37,7 @@ async fn dual_chat_parity_and_kill_switch_work_across_both_scopes() {
             model_override: None,
             reasoning_effort: None,
             enable_tools: true,
+            ..Default::default()
         },
     )
     .await
@@ -66,6 +67,7 @@ async fn dual_chat_parity_and_kill_switch_work_across_both_scopes() {
             model_override: None,
             reasoning_effort: None,
             enable_tools: true,
+            ..Default::default()
         },
     )
     .await
@@ -104,6 +106,7 @@ async fn dual_chat_parity_and_kill_switch_work_across_both_scopes() {
             model_override: None,
             reasoning_effort: None,
             enable_tools: true,
+            ..Default::default()
         },
     )
     .await;
