@@ -5,6 +5,7 @@ export type ToolsTabId = "sigma" | "osint" | "cases" | "attack";
 export type PersonalSettingsSectionId =
   | "profile"
   | "personal_vault"
+  | "database"
   | "appearance"
   | "notifications"
   | "workflow"
@@ -15,9 +16,9 @@ export type PersonalSettingsSectionId =
 export type AdminSettingsSectionId =
   | "integrations"
   | "ai_policy"
-  | "database"
   | "network"
   | "secret_manager"
+  | "role_access"
   | "admin_locks"
   | "branding"
   | "personas"
@@ -36,6 +37,7 @@ export interface NavigationTarget {
 export const PERSONAL_SECTION_IDS = new Set<string>([
   "profile",
   "personal_vault",
+  "database",
   "appearance",
   "notifications",
   "workflow",
@@ -47,9 +49,9 @@ export const PERSONAL_SECTION_IDS = new Set<string>([
 export const ADMIN_SECTION_IDS = new Set<string>([
   "integrations",
   "ai_policy",
-  "database",
   "network",
   "secret_manager",
+  "role_access",
   "admin_locks",
   "branding",
   "personas",
