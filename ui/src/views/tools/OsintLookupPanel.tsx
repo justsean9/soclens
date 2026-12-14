@@ -36,7 +36,7 @@ const PASSIVE_NO_KEY_FEEDS: Array<{ name: string; scope: string }> = [
 const SUPPORTED_INDICATORS: Array<{ kind: string; example: string }> = [
   { kind: "IPv4 / IPv6", example: "198.51.100.42" },
   { kind: "Domain", example: "malicious.example.com" },
-  { kind: "URL", example: "https://example.invalid/drop" },
+  { kind: "URL", example: "hxxps://example.invalid/drop" },
   { kind: "SHA-256 / MD5", example: "64-hex or 32-hex digest" },
   { kind: "CVE ID", example: "CVE-2024-3094" },
 ];
