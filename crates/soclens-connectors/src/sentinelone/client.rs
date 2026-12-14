@@ -13,6 +13,7 @@ pub use super::retry::{
 };
 use crate::http_client::{validate_outbound_url, MAX_PAYLOAD_BYTES};
 use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportRequest};
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -462,5 +463,66 @@ impl SentinelOneConnector {
             .paginate_site_scoped("/web/api/v2.1/unified-exclusions", site_ids, limit, tx)
             .await?;
         Ok(rows.iter().map(parse_s1_unified_exclusion_row).collect())
+    }
+
+    pub async fn list_users(&self) -> Res<Vec<IntegrationUserOption>> {
+        self.list_users_with_transport(&self.transport_with_options(None, None, 30))
+            .await
+    }
+
+    pub async fn list_users_with_transport(
+        &self,
+        tx: &dyn HttpJsonTransport,
+    ) -> Res<Vec<IntegrationUserOption>> {
+        let (base, auth) = self.validated_base_and_token()?;
+        let mut req = TransportRequest::get(format!("{base}/web/api/v2.1/users"))
+            .header("Authorization", auth.as_str())
+            .header("Accept", "application/json");
+        req.query.push(("limit".into(), "200".into()));
+        let (json, _) = self
+            .send_json_with_retry_policy(req, tx, S1RetryPolicy::default())
+            .await?;
+        let users = json
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let s = scrub_s1_json_value(r, &self.api_token);
+                let g = |k: &str| {
+                    s.get(k)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                };
+                let uid = g("id");
+                let email = g("email");
+                let full_name = g("fullName");
+                let id = if !email.is_empty() {
+                    email.clone()
+                } else {
+                    uid
+                };
+                let username = if !email.is_empty() {
+                    email.clone()
+                } else {
+                    full_name.clone()
+                };
+                let display_name = if !full_name.is_empty() {
+                    full_name
+                } else {
+                    username.clone()
+                };
+                IntegrationUserOption {
+                    id,
+                    username,
+                    display_name,
+                    email: (!email.is_empty()).then_some(email),
+                    source: "sentinelone".into(),
+                }
+            })
+            .collect();
+        Ok(normalize_and_dedup_users(users, 500))
     }
 }

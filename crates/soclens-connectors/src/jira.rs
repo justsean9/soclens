@@ -7,6 +7,7 @@ use crate::transport::{
     HttpJsonTransport, HttpMethod as M, ReqwestTransport, TransportBody, TransportRequest,
     TransportResponse,
 };
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError::{self, GuardBlocked as Guard, NotConfigured};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
@@ -336,6 +337,38 @@ impl JiraCloudConnector {
             message: format!("Jira {} -> '{lbl}' (id={tid}).", key.trim()),
             upstream_action: format!("transition:{tid}"),
         })
+    }
+    pub async fn list_users(&self) -> Res<Vec<IntegrationUserOption>> {
+        self.list_users_with_transport(&self.transport()).await
+    }
+    pub async fn list_users_with_transport(&self, tx: Tx<'_>) -> Res<Vec<IntegrationUserOption>> {
+        let body = self
+            .send_json(M::Get, "/rest/api/3/users/search?maxResults=200", None, tx)
+            .await?;
+        let users = body
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r.get("active").and_then(Value::as_bool) == Some(true)
+                    && r.get("accountType").and_then(Value::as_str) == Some("atlassian")
+            })
+            .map(|r| {
+                let id = json_str_at(r, &["/accountId"]);
+                let email = json_str_at(r, &["/emailAddress"]);
+                let display = json_str_at(r, &["/displayName"]);
+                let username = pick(&[&email, &id], "").to_string();
+                let display_name = pick(&[&display, &username], "").to_string();
+                IntegrationUserOption {
+                    id,
+                    username,
+                    display_name,
+                    email: (!email.is_empty()).then_some(email),
+                    source: "jira_cloud".into(),
+                }
+            })
+            .collect();
+        Ok(normalize_and_dedup_users(users, 500))
     }
 }
 

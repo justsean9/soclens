@@ -11,6 +11,7 @@ use crate::tenable::scrub_secrets_err;
 use crate::transport::{
     HttpJsonTransport, SsrfPinnedReqwestTransport, TransportBody, TransportRequest,
 };
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError;
 use serde_json::{json, Value};
 use soclens_core::redaction::redact_secrets;
@@ -503,6 +504,50 @@ impl SlackConnector {
             briefing_ts: briefing.ts,
             invited_count: valid_users.len(),
         })
+    }
+
+    pub async fn list_users_with(
+        &self,
+        tx: &dyn HttpJsonTransport,
+    ) -> Result<Vec<IntegrationUserOption>, ConnectorError> {
+        let base = self.config.validated_api_base_url()?;
+        let rows = self
+            .cursor_collect(
+                tx,
+                &base,
+                "users.list",
+                "members",
+                vec![("limit".into(), "200".into())],
+                500,
+            )
+            .await?;
+        let users = rows
+            .iter()
+            .map(parse_user)
+            .filter(|u| !u.deleted && !u.is_bot && u.id != "USLACKBOT")
+            .map(|u| {
+                let username = if u.name.is_empty() {
+                    u.id.clone()
+                } else {
+                    u.name.clone()
+                };
+                let display_name = if !u.real_name.is_empty() {
+                    u.real_name
+                } else if !u.display_name.is_empty() {
+                    u.display_name
+                } else {
+                    username.clone()
+                };
+                IntegrationUserOption {
+                    id: u.id,
+                    username,
+                    display_name,
+                    email: (!u.email.is_empty()).then_some(u.email),
+                    source: "slack".into(),
+                }
+            })
+            .collect();
+        Ok(normalize_and_dedup_users(users, 500))
     }
 }
 

@@ -1,12 +1,13 @@
 //! Elastic Security / Kibana 8.17 Basic user, case-based notes, and signal assignee helpers.
 
 use crate::elastic_security::ElasticSecurityConnector;
-use crate::http_client::validate_and_encode_path_segment;
+use crate::http_client::{validate_and_encode_path_segment, validate_outbound_url};
 use crate::provider::CloseoutWritebackResult;
 use crate::splunk::normalize_and_dedupe_notes;
 use crate::splunk::notes::validate_alert_note_text;
 use crate::splunk::validate_splunk_owner;
 use crate::transport::{HttpJsonTransport, HttpMethod};
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -436,5 +437,83 @@ impl ElasticSecurityConnector {
             )),
             upstream_action: format!("elastic_assign({clean_owner})"),
         })
+    }
+
+    pub async fn list_users(&self) -> Res<Vec<IntegrationUserOption>> {
+        self.list_users_with_transport(&self.transport()).await
+    }
+
+    pub async fn list_users_with_transport(&self, tx: Tx<'_>) -> Res<Vec<IntegrationUserOption>> {
+        let es_raw = self.config.es_url.trim().trim_end_matches('/');
+        if !es_raw.is_empty() {
+            let parsed = validate_outbound_url(es_raw)?;
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(ConnectorError::GuardBlocked(
+                    "URL embeds credentials.".into(),
+                ));
+            }
+            match self
+                .send(
+                    tx,
+                    HttpMethod::Get,
+                    format!("{es_raw}/_security/user"),
+                    false,
+                    None,
+                )
+                .await
+            {
+                Ok(body) => {
+                    let users = body
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.iter())
+                        .filter(|(_, v)| v.get("enabled").and_then(Value::as_bool) != Some(false))
+                        .map(|(k, v)| {
+                            let uname = v
+                                .get("username")
+                                .and_then(Value::as_str)
+                                .unwrap_or(k)
+                                .trim();
+                            let full = v
+                                .get("full_name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            let email = v.get("email").and_then(Value::as_str).unwrap_or("").trim();
+                            IntegrationUserOption {
+                                id: uname.to_string(),
+                                username: uname.to_string(),
+                                display_name: if full.is_empty() { uname } else { full }
+                                    .to_string(),
+                                email: (!email.is_empty()).then(|| email.to_string()),
+                                source: "elastic_security".into(),
+                            }
+                        })
+                        .collect();
+                    return Ok(normalize_and_dedup_users(users, 500));
+                }
+                Err(ConnectorError::Upstream {
+                    status: 401 | 403, ..
+                }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let me = self.get_current_user_with_transport(tx).await?;
+        let uname = me.username;
+        let display_name = if me.full_name.is_empty() {
+            uname.clone()
+        } else {
+            me.full_name
+        };
+        Ok(normalize_and_dedup_users(
+            vec![IntegrationUserOption {
+                id: uname.clone(),
+                username: uname,
+                display_name,
+                email: (!me.email.is_empty()).then_some(me.email),
+                source: "elastic_security".into(),
+            }],
+            500,
+        ))
     }
 }

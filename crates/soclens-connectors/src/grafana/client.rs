@@ -17,6 +17,7 @@ use super::query_guard::validate_org_id;
 use crate::email_util::redact_json_value;
 use crate::http_client::validate_and_encode_path_segment;
 use crate::transport::{HttpJsonTransport, HttpMethod, ReqwestTransport, TransportRequest};
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
@@ -541,5 +542,54 @@ impl GrafanaClient {
             self.config.org_id_opt(),
             &scrub,
         ))
+    }
+
+    pub async fn list_org_users(&self) -> Res<Vec<IntegrationUserOption>> {
+        self.list_org_users_with_transport(&self.transport()).await
+    }
+
+    pub async fn list_org_users_with_transport(
+        &self,
+        tx: Tx<'_>,
+    ) -> Res<Vec<IntegrationUserOption>> {
+        let base = self.config.normalized_base_url()?;
+        let val = self
+            .get_json(tx, format!("{base}/api/org/users"), vec![], true)
+            .await?;
+        let users = val
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let g = |k: &str| {
+                    r.get(k)
+                        .and_then(Value::as_str)
+                        .map(|s| self.scrub(s.trim()))
+                        .unwrap_or_default()
+                };
+                let login = g("login");
+                let email = g("email");
+                let name = g("name");
+                let id = if !login.is_empty() {
+                    login.clone()
+                } else {
+                    email.clone()
+                };
+                let username = if !login.is_empty() { login } else { id.clone() };
+                let display_name = if !name.is_empty() {
+                    name
+                } else {
+                    username.clone()
+                };
+                IntegrationUserOption {
+                    id,
+                    username,
+                    display_name,
+                    email: (!email.is_empty()).then_some(email),
+                    source: "grafana".into(),
+                }
+            })
+            .collect();
+        Ok(normalize_and_dedup_users(users, 500))
     }
 }

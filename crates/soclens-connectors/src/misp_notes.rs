@@ -7,6 +7,7 @@ use crate::splunk::normalize_and_dedupe_notes;
 use crate::splunk::notes::validate_alert_note_text;
 use crate::splunk::validate_splunk_owner;
 use crate::transport::{HttpJsonTransport, TransportBody, TransportRequest};
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -276,5 +277,79 @@ impl MispConnector {
             )),
             upstream_action: format!("misp_assign({clean_owner})"),
         })
+    }
+
+    pub async fn list_users(&self) -> Result<Vec<IntegrationUserOption>, ConnectorError> {
+        self.list_users_with_transport(&self.transport()).await
+    }
+
+    pub async fn list_users_with_transport(
+        &self,
+        tx: &dyn HttpJsonTransport,
+    ) -> Result<Vec<IntegrationUserOption>, ConnectorError> {
+        let (base, key) = self.base_and_raw_key()?;
+        let req = TransportRequest::get(format!("{base}/admin/users/index"))
+            .header("Authorization", key)
+            .header("Accept", "application/json");
+        match self.exec_json(tx, req).await {
+            Ok(body) => {
+                let rows = body
+                    .as_array()
+                    .or_else(|| body.get("users").and_then(Value::as_array));
+                let users = rows
+                    .into_iter()
+                    .flatten()
+                    .map(|row| {
+                        let u = row.get("User").unwrap_or(row);
+                        let id_raw = s_at(u, "/id");
+                        let email = self.scrub(&s_at(u, "/email"));
+                        let id = if !email.is_empty() {
+                            email.clone()
+                        } else {
+                            id_raw
+                        };
+                        let username = if !email.is_empty() {
+                            email.clone()
+                        } else {
+                            id.clone()
+                        };
+                        IntegrationUserOption {
+                            id,
+                            username: username.clone(),
+                            display_name: username,
+                            email: (!email.is_empty()).then_some(email),
+                            source: "misp".into(),
+                        }
+                    })
+                    .collect();
+                Ok(normalize_and_dedup_users(users, 500))
+            }
+            Err(ConnectorError::Upstream {
+                status: 401 | 403, ..
+            }) => {
+                let me = self.get_current_user_with_transport(tx).await?;
+                let id = if !me.email.is_empty() {
+                    me.email.clone()
+                } else {
+                    me.id
+                };
+                let username = if !me.email.is_empty() {
+                    me.email.clone()
+                } else {
+                    id.clone()
+                };
+                Ok(normalize_and_dedup_users(
+                    vec![IntegrationUserOption {
+                        id,
+                        username: username.clone(),
+                        display_name: username,
+                        email: (!me.email.is_empty()).then_some(me.email),
+                        source: "misp".into(),
+                    }],
+                    500,
+                ))
+            }
+            Err(e) => Err(e),
+        }
     }
 }
