@@ -289,7 +289,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
         killSwitch = Boolean(args?.engaged);
         return killSwitch;
       }
-      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+      if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
       if (cmd === "save_ui_prefs") return null;
       if (cmd === "list_active_runs") return [];
       if (cmd === "list_personas") return [];

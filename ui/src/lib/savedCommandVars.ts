@@ -1,42 +1,18 @@
-export type SavedCommandScope = "personal" | "shared";
+import type {
+  SavedCommand,
+  SavedCommandCategory,
+  SavedCommandScope,
+  SaveSavedCommandInput,
+} from "../ipc/savedCommandsApi";
 
-export type SavedCommandCategory =
-  | "hunt"
-  | "triage"
-  | "detection"
-  | "osint"
-  | "reporting"
-  | "custom";
-
-export interface SavedCommandItem {
-  id: string;
-  workspace_id: string;
-  title: string;
-  description: string;
-  prompt_template: string;
-  category: SavedCommandCategory | string;
-  scope: SavedCommandScope;
-  owner: string;
-  default_persona_id?: string | null;
-  default_lookback?: string | null;
-  is_builtin: boolean;
-  use_count: number;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface SaveSavedCommandPayload {
-  id?: string | null;
-  title: string;
-  description: string;
-  prompt_template: string;
-  category: SavedCommandCategory | string;
-  scope: SavedCommandScope;
-  default_persona_id?: string | null;
-  default_lookback?: string | null;
-  sort_order?: number;
-}
+export type {
+  SavedCommand,
+  SavedCommandCategory,
+  SavedCommandScope,
+  SaveSavedCommandInput,
+};
+export type SavedCommandItem = SavedCommand;
+export type SaveSavedCommandPayload = SaveSavedCommandInput;
 
 export const SAVED_COMMAND_CATEGORIES: ReadonlyArray<{ id: SavedCommandCategory; label: string }> = [
   { id: "hunt", label: "Threat Hunt" },

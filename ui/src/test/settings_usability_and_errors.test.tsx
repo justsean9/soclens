@@ -199,7 +199,7 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
       if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
-      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+      if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
       if (cmd === "get_bootstrap_state") return makeBootstrap(true);
       if (cmd === "get_structured_settings") return makeStructured(true);
       if (cmd === "test_connector_health") return [];

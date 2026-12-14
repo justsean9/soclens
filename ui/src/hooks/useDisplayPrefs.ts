@@ -150,8 +150,7 @@ export function useDisplayPrefs() {
       lightId = lightPrefRef.current,
     ) => {
       try {
-        // Post-merge with backend: remove legacy 2nd placeholder once client.ts drops navLayout.
-        await soclensApi.saveUiPrefs(themeId, "", zoom, scale, followOs, darkId, lightId);
+        await soclensApi.saveUiPrefs(themeId, zoom, scale, followOs, darkId, lightId);
       } catch {
         /* non-fatal */
       }

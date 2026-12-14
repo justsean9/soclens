@@ -118,7 +118,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
         return makeRoleElevationStatus();
       }
       if (cmd === "get_ui_prefs") {
-        return { analyst_theme: "default", nav_layout: "horizontal" };
+        return { analyst_theme: "default" };
       }
       if (cmd === "get_bootstrap_state") {
         return {

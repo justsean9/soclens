@@ -221,7 +221,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
         return killSwitch;
       }
       if (cmd === "get_ui_prefs") {
-        return { analyst_theme: "default", nav_layout: "horizontal" };
+        return { analyst_theme: "default" };
       }
       if (cmd === "save_ui_prefs") {
         return null;

@@ -68,6 +68,8 @@ export type FreeChatViewExtendedProps = FreeChatViewProps & {
   onDeleteSavedCommand?: (commandId: string) => Promise<void> | void;
   onRecordSavedCommandUse?: (commandId: string) => Promise<void> | void;
   onOpenSavedCommandsModal?: () => void;
+  pendingOpenSavedCommands?: boolean;
+  onConsumeOpenSavedCommands?: () => void;
   isAdmin?: boolean;
   tenantId?: string;
   onTenantIdChange?: (tenantId: string) => void;
@@ -123,7 +125,9 @@ export function FreeChatView({
   onSaveSavedCommand,
   onDeleteSavedCommand,
   onRecordSavedCommandUse,
-  onOpenSavedCommandsModal,
+  onOpenSavedCommandsModal: _onOpenSavedCommandsModal,
+  pendingOpenSavedCommands = false,
+  onConsumeOpenSavedCommands,
   isAdmin = false,
   tenantId: tenantIdProp,
   onTenantIdChange,
@@ -317,6 +321,13 @@ export function FreeChatView({
     const found = personas.find((p) => p.id === externalPersonaId);
     if (found) setActivePersona(found);
   }, [externalPersonaId, personas]);
+  useEffect(() => {
+    if (!pendingOpenSavedCommands) return;
+    setSavedCommandsCreateMode(false);
+    setSavedCommandsEditTarget(null);
+    setSavedCommandsModalOpen(true);
+    onConsumeOpenSavedCommands?.();
+  }, [pendingOpenSavedCommands, onConsumeOpenSavedCommands]);
   useEffect(() => { setDraft(getChatDraft(activeChannelKey)); }, [activeChannelKey]);
   useEffect(() => { setArtifactDrawer(null); }, [activeChannelKey]);
 
@@ -409,7 +420,7 @@ export function FreeChatView({
             ? {
                 ...c,
                 title: payload.title,
-                description: payload.description,
+                description: payload.description ?? c.description,
                 prompt_template: payload.prompt_template,
                 category: payload.category,
                 scope: payload.scope,
@@ -424,7 +435,7 @@ export function FreeChatView({
         id: `cmd_${Date.now()}`,
         workspace_id: "default",
         title: payload.title,
-        description: payload.description,
+        description: payload.description ?? "",
         prompt_template: payload.prompt_template,
         category: payload.category,
         scope: payload.scope,
@@ -450,10 +461,6 @@ export function FreeChatView({
   }
 
   function openSavedCommandsManager(opts?: { create?: boolean; edit?: SavedCommandItem | null }) {
-    if (onOpenSavedCommandsModal && !opts?.create && !opts?.edit) {
-      onOpenSavedCommandsModal();
-      return;
-    }
     setSavedCommandsCreateMode(Boolean(opts?.create));
     setSavedCommandsEditTarget(opts?.edit ?? null);
     setSavedCommandsModalOpen(true);

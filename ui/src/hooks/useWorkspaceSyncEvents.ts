@@ -17,6 +17,7 @@ export interface UseWorkspaceSyncEventsOptions {
   setStatusBanner: (msg: string) => void;
   loadBootstrap: () => Promise<void>;
   loadPendingKnowledge: () => Promise<void>;
+  refreshSavedCommands?: () => Promise<void>;
   refreshActiveRuns: () => Promise<void>;
   refreshFreeChat: (channelId: string) => Promise<void>;
   refreshQueueChat: (alertId: string, threadId: string) => Promise<void>;
@@ -37,6 +38,7 @@ export function useWorkspaceSyncEvents({
   setStatusBanner,
   loadBootstrap,
   loadPendingKnowledge,
+  refreshSavedCommands,
   refreshActiveRuns,
   refreshFreeChat,
   refreshQueueChat,
@@ -82,6 +84,9 @@ export function useWorkspaceSyncEvents({
         void loadBootstrap();
       } else if (evt.scope_type === "knowledge" || evt.event_type === "knowledge_updated") {
         void loadPendingKnowledge();
+        setSyncRevision((v) => v + 1);
+      } else if (evt.event_type === "saved_commands_updated" || evt.scope_type === "saved_command") {
+        void refreshSavedCommands?.();
         setSyncRevision((v) => v + 1);
       } else if (
         evt.event_type === "queue_updated" ||
@@ -159,6 +164,7 @@ export function useWorkspaceSyncEvents({
     focusedQueueContextRef,
     loadBootstrap,
     loadPendingKnowledge,
+    refreshSavedCommands,
     mountedRef,
     refreshActiveRuns,
     refreshFreeChat,

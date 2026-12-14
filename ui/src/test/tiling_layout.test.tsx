@@ -65,7 +65,7 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
         return makeRoleElevationStatus();
       }
       if (cmd === "get_ui_prefs") {
-        return { analyst_theme: "default", nav_layout: "horizontal" };
+        return { analyst_theme: "default" };
       }
       if (cmd === "get_bootstrap_state") {
         return {
@@ -272,23 +272,22 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("hunt-sidebar")).toBeTruthy();
+      expect(screen.getByTestId("app-sidebar-hunt-tree")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Model and reasoning settings" })).toBeTruthy();
     });
 
-    // Static Knowledge & Tenants card must NOT be present in HuntSidebar
-    const sidebar = screen.getByTestId("hunt-sidebar");
+    // Static Knowledge & Tenants card must NOT be present in sidebar
+    const sidebar = screen.getByTestId("app-sidebar-hunt-tree");
     expect(screen.queryByTestId("static-knowledge-card")).toBeNull();
     expect(within(sidebar).queryByText(/Knowledge & Tenants/i)).toBeNull();
 
-    // Collapse sidebar -> HuntSidebar becomes hidden/collapsed (w-0, aria-hidden)
-    await user.click(screen.getByRole("button", { name: "Toggle Chat Sidebar" }));
-    expect(screen.getByTestId("hunt-sidebar")).toHaveAttribute("aria-hidden", "true");
-    expect(screen.getByTestId("hunt-sidebar").className).toContain("w-0");
+    // Collapse sidebar -> AppSidebar becomes collapsed (data-collapsed="true", 52px rail)
+    await user.click(screen.getByTestId("sidebar-toggle-btn"));
+    expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "true");
 
     // Re-expand sidebar
-    await user.click(screen.getByRole("button", { name: "Toggle Chat Sidebar" }));
-    expect(screen.getByTestId("hunt-sidebar")).not.toHaveAttribute("aria-hidden", "true");
+    await user.click(screen.getByTestId("sidebar-toggle-btn"));
+    expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "false");
 
     // Open & close Model Configuration popover from composer footer
     const modelBtn = screen.getByRole("button", { name: "Model and reasoning settings" });
@@ -586,7 +585,7 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
       });
 
       // Drag sidebar chat Hunt Thread 4 onto empty slot 0 -> fills all 4 slots and removes empty slot
-      const sidebar = screen.getByTestId("hunt-sidebar");
+      const sidebar = screen.getByTestId("app-sidebar-hunt-tree");
       const ch4Row = within(sidebar).getByText("Hunt Thread 4").closest("[role='button']") as HTMLElement;
       const emptySlot0 = screen.getByTestId("tile-empty-slot");
       document.elementsFromPoint = vi.fn(() => [emptySlot0]);

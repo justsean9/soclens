@@ -112,6 +112,7 @@ export interface QueueCopilotShellProps {
   onEscalateToSwarm?: (alert: AlertQueueItem) => void;
   savedCommands?: SavedCommandItem[];
   onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
+  onOpenSavedCommandsModal?: () => void;
 }
 
 type ResizeEdge = "se" | "w" | "s" | "sw";
@@ -585,6 +586,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         onOpenAllTools={() => setToolPickerOpen(true)}
         savedCommands={props.savedCommands ?? DEFAULT_BUILTIN_SAVED_COMMANDS}
         onSelectSavedCommand={handleSelectSavedCommand}
+        onOpenSavedCommandsModal={props.onOpenSavedCommandsModal}
         showPlusMenu
         showConnectorPill
       />

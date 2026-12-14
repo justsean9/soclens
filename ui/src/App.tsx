@@ -25,6 +25,14 @@ import { AppBootstrapGate } from "./hooks/AppBootstrapGate";
 import { parseSwarmSlashPrompt, useAppSwarmState } from "./hooks/useAppSwarmState";
 import { useWorkspaceSyncEvents } from "./hooks/useWorkspaceSyncEvents";
 import { formatIpcError, soclensApi } from "./ipc/client";
+import {
+  deleteSavedCommand,
+  listSavedCommands,
+  recordSavedCommandUse,
+  saveSavedCommand,
+  type SaveSavedCommandInput,
+  type SavedCommand,
+} from "./ipc/savedCommandsApi";
 import { LockScreen } from "./views/auth/LockScreen";
 import { RoleElevationModal } from "./views/auth/RoleElevationModal";
 import {
@@ -135,6 +143,8 @@ export function App() {
   const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
   const [pendingKnowledgeCount, setPendingKnowledgeCount] = useState(0);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [savedCommands, setSavedCommands] = useState<SavedCommand[]>([]);
+  const [pendingOpenSavedCommands, setPendingOpenSavedCommands] = useState(false);
   const [chatSkills, setChatSkills] = useState<ChatSkillDefinition[]>([]);
   const [activeRuns, setActiveRuns] = useState<ActiveRunInfo[]>([]);
   const [logsRunFilter, setLogsRunFilter] = useState<string | undefined>(undefined);
@@ -187,6 +197,13 @@ export function App() {
     try {
       const list = await soclensApi.listPersonas();
       if (Array.isArray(list)) setPersonas(list);
+    } catch { /* ignore */ }
+  }, []);
+
+  const refreshSavedCommands = useCallback(async () => {
+    try {
+      const list = await listSavedCommands();
+      if (mountedRef.current && Array.isArray(list)) setSavedCommands(list);
     } catch { /* ignore */ }
   }, []);
 
@@ -279,13 +296,13 @@ export function App() {
       }
       await runLiveConnectorSync(false);
       await loadBootstrap();
-      await Promise.all([refreshActiveRuns(), refreshPersonas(), loadPendingKnowledge()]);
+      await Promise.all([refreshActiveRuns(), refreshPersonas(), refreshSavedCommands(), loadPendingKnowledge()]);
     } catch (err) {
       setStatusBanner(`Workspace refresh failed: ${formatIpcError(err)}`);
     } finally {
       setRefreshingWorkspace(false);
     }
-  }, [applyBootstrap, loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshPersonas, runLiveConnectorSync]);
+  }, [applyBootstrap, loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshPersonas, refreshSavedCommands, runLiveConnectorSync]);
 
   const {
     freeMessages, setFreeMessages, freeLiveStates, setFreeLiveStates,
@@ -357,17 +374,19 @@ export function App() {
     setSelectedAlert(null);
     setAlertThreads([]);
     setPersonas([]);
+    setSavedCommands([]);
     setActiveRuns([]);
   }, [setFreeMessages, setQueueMessages]);
 
   const loadUnlockedWorkspace = useCallback(async () => {
     await loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
     void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${formatIpcError(err)}`));
+    void refreshSavedCommands().catch(() => { /* non-fatal */ });
     void refreshActiveRuns().catch(() => { /* non-fatal */ });
     void soclensApi.listChatSkills().then((skills) => {
       if (mountedRef.current && Array.isArray(skills)) setChatSkills(skills);
     }).catch(() => { /* ignore */ });
-  }, [loadBootstrap, refreshActiveRuns, refreshPersonas]);
+  }, [loadBootstrap, refreshActiveRuns, refreshPersonas, refreshSavedCommands]);
 
   const {
     authStatus, setAuthStatus, authLoading,
@@ -431,7 +450,7 @@ export function App() {
     selectedAlertIdRef, activeQueueThreadRef, alertThreadsSeqRef,
     setBootstrap, setAlertThreads, setSyncRevision, setToolConfigRevision,
     setStatusBanner, loadBootstrap, loadPendingKnowledge,
-    refreshActiveRuns, refreshFreeChat, refreshQueueChat,
+    refreshSavedCommands, refreshActiveRuns, refreshFreeChat, refreshQueueChat,
   });
 
   const handleNavigate = useCallback((target: NavigationTarget) => {
@@ -618,10 +637,24 @@ export function App() {
   const handleOpenSavedCommands = useCallback(() => {
     setPreviousNonSettingsView("free-chat");
     setActiveView("free-chat");
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("soclens:open-saved-commands"));
-    }
+    setPendingOpenSavedCommands(true);
   }, []);
+
+  const handleSaveSavedCommand = useCallback(async (input: SaveSavedCommandInput) => {
+    const saved = await saveSavedCommand(input);
+    await refreshSavedCommands();
+    return saved;
+  }, [refreshSavedCommands]);
+
+  const handleDeleteSavedCommand = useCallback(async (commandId: string) => {
+    await deleteSavedCommand(commandId);
+    await refreshSavedCommands();
+  }, [refreshSavedCommands]);
+
+  const handleRecordSavedCommandUse = useCallback(async (commandId: string) => {
+    await recordSavedCommandUse(commandId);
+    await refreshSavedCommands();
+  }, [refreshSavedCommands]);
 
   const registerSettingsSectionNavigate = useCallback((fn: ((sec: SettingsSectionId) => void) | null) => {
     settingsSectionNavRef.current = fn;
@@ -838,8 +871,15 @@ export function App() {
                     onEscalateToSwarm={handleEscalateToSwarm}
                     onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); handleNavigate({ view: "settings", settingsSection: "forensic_logs" }); }}
                     hideSidebar isAdmin={isAdmin} externalPersona={externalPersona}
+                    externalPersonaId={externalPersona?.id ?? null}
                     tenantId={huntTenantId} onTenantIdChange={handleTenantIdChange}
+                    savedCommands={savedCommands}
+                    onSaveSavedCommand={handleSaveSavedCommand}
+                    onDeleteSavedCommand={handleDeleteSavedCommand}
+                    onRecordSavedCommandUse={handleRecordSavedCommandUse}
                     onOpenSavedCommandsModal={handleOpenSavedCommands}
+                    pendingOpenSavedCommands={pendingOpenSavedCommands}
+                    onConsumeOpenSavedCommands={() => setPendingOpenSavedCommands(false)}
                   />
                 )}
 
@@ -885,6 +925,9 @@ export function App() {
                     onExecuteProviderAction={queueActions.executeProviderAction} onBulkCloseout={queueActions.bulkCloseoutAlerts}
                     onFindSimilarAlerts={queueActions.findSimilarAlerts} onRefreshProviders={queueActions.refreshProviders}
                     onFetchAlertNotes={queueActions.fetchAlertNotes} onAddAlertNote={queueActions.addAlertNote}
+                    savedCommands={savedCommands}
+                    onRecordSavedCommandUse={handleRecordSavedCommandUse}
+                    onOpenSavedCommandsModal={handleOpenSavedCommands}
                   />
                 )}
 

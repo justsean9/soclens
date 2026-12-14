@@ -9,6 +9,7 @@ import type {
   ProviderDescriptor,
   QueueUiPrefs,
 } from "./types/queue";
+import type { SavedCommand } from "./ipc/savedCommandsApi";
 
 export * from "./types/queue";
 export * from "./types/servicenow";
@@ -75,26 +76,12 @@ export interface Channel {
   updated_at?: string;
 }
 
-export type SavedCommandScope = "personal" | "shared";
-export type SavedCommandCategory = "hunt" | "triage" | "detection" | "osint" | "reporting" | "custom";
-
-export interface SavedCommand {
-  id: string;
-  workspace_id: string;
-  title: string;
-  description: string;
-  prompt_template: string;
-  category: SavedCommandCategory | string;
-  scope: SavedCommandScope;
-  owner: string;
-  default_persona_id?: string | null;
-  default_lookback?: string | null;
-  is_builtin: boolean;
-  use_count: number;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-}
+export type {
+  SavedCommand,
+  SavedCommandCategory,
+  SavedCommandScope,
+  SaveSavedCommandInput,
+} from "./ipc/savedCommandsApi";
 
 export interface ChatSkillDefinition {
   command: string;
@@ -912,9 +899,13 @@ export interface FreeChatViewProps {
   onInspectRunInLogs?: (runId?: string) => void;
   hideSidebar?: boolean;
   savedCommands?: SavedCommand[];
+  onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
   onOpenSavedCommandsModal?: () => void;
+  pendingOpenSavedCommands?: boolean;
+  onConsumeOpenSavedCommands?: () => void;
   isAdmin?: boolean;
   externalPersona?: Persona | null;
+  externalPersonaId?: string | null;
   tenantId?: string;
   onTenantIdChange?: (tenantId: string) => void;
   onSavedCommandsChanged?: () => void | Promise<void>;
@@ -959,6 +950,9 @@ export interface QueueCloseoutViewProps {
   onOpenView: (v: ViewId) => void;
   onEscalateToSwarm?: (ctx: import("./types/swarm").SwarmKickoffContext) => void;
   onPivotToOsint?: (indicator: string) => void;
+  savedCommands?: SavedCommand[];
+  onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
+  onOpenSavedCommandsModal?: () => void;
   currentAnalystId?: string;
   providers?: ProviderDescriptor[];
   queueUiPrefs?: QueueUiPrefs;

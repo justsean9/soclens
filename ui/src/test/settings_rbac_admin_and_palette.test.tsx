@@ -101,7 +101,7 @@ function setupMockInvoke(isAdmin?: boolean) {
         can_write_admin_settings: Boolean(isAdmin),
       });
     }
-    if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+    if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
     if (cmd === "get_bootstrap_state") return boot;
     if (cmd === "get_structured_settings") return structured;
     if (cmd === "test_connector_health") return [{ id: "splunk", label: "Splunk", ok: true, status: "connected", detail: "https://splunk.example.com:8089" }];

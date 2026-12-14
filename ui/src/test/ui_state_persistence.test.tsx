@@ -68,7 +68,6 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
   let isAdmin = true;
   let remoteUiPrefs: Record<string, unknown> = {
     analyst_theme: "default",
-    nav_layout: "horizontal",
   };
 
   function setupMocks() {
@@ -251,7 +250,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     channels = makeChannels(6);
     isAdmin = true;
-    remoteUiPrefs = { analyst_theme: "default", nav_layout: "horizontal" };
+    remoteUiPrefs = { analyst_theme: "default" };
     setupMocks();
   });
 
@@ -272,8 +271,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     const panes = screen.getAllByTestId("chat-tile-pane");
     const firstComposer = within(panes[0]).getByPlaceholderText(/Message Hunt Thread 1/i) as HTMLTextAreaElement;
     await user.type(firstComposer, "unsent tile 1 query");
-    await user.click(screen.getByRole("button", { name: "Toggle Chat Sidebar" }));
-    expect(screen.getByTestId("hunt-sidebar")).toHaveAttribute("aria-hidden", "true");
+    await user.click(screen.getByTestId("sidebar-toggle-btn"));
+    expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "true");
 
     // Swap through Queue, Knowledge, Tools, Settings and back to AI Threat Hunt
     for (const title of [
@@ -290,7 +289,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4);
     });
-    expect(screen.getByTestId("hunt-sidebar")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "true");
     const restoredPanes = screen.getAllByTestId("chat-tile-pane");
     const restoredFirstComposer = within(restoredPanes[0]).getByPlaceholderText(/Message Hunt Thread 1/i) as HTMLTextAreaElement;
     expect(restoredFirstComposer.value).toBe("unsent tile 1 query");
@@ -427,7 +426,6 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     resetWorkspaceUiStateStore();
     remoteUiPrefs = {
       analyst_theme: "default",
-      nav_layout: "horizontal",
       workspace_ui_state: {
         shell: { activeView: "tools", activeChannelId: "ch_1", selectedAlertId: null, activeQueueThreadId: "default" },
         tools: { activeTab: "osint" },

@@ -166,7 +166,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_bootstrap_state") return makeBootstrap();
       if (cmd === "rehydrate_settings") return makeBootstrap();
-      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+      if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
       if (cmd === "list_personas") return [];
       if (cmd === "list_active_runs") return [];
       if (cmd === "list_sigma_library") return [];

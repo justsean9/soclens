@@ -156,7 +156,7 @@ export function setupQueueOverhaulMock(mockInvoke: Mock) {
         case "get_auth_status": return makeUnlockedAuthStatus();
         case "get_role_elevation_status": return makeRoleElevationStatus();
         case "get_bootstrap_state": return makeBootstrap(queueItems);
-        case "get_ui_prefs": return { analyst_theme: "default", nav_layout: "horizontal" };
+        case "get_ui_prefs": return { analyst_theme: "default" };
         case "save_queue_ui_prefs": return args?.prefs ?? {};
         case "list_alert_providers": return structuredClone(providers);
         case "list_personas": case "list_active_runs": case "list_knowledge":
