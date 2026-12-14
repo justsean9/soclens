@@ -408,7 +408,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
-    expect(await screen.findByText("Ready to hunt")).toBeTruthy();
+    expect(await screen.findByText("Start a threat hunt")).toBeTruthy();
     expect(screen.queryByText(/TRY ASKING/i)).toBeNull();
     expect(screen.queryByText(/Template:/i)).toBeNull();
     expect(screen.queryByLabelText("Prompt Suggestions")).toBeNull();
@@ -766,13 +766,13 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(screen.getByText("WS-FIN-042.example.com")).toBeTruthy();
 
-    // Collapsible Reasoning · Tools accordion
-    const traceSummary = screen.getByText(/Reasoning \(2\) · Tools \(1\)/i);
-    const traceDetails = traceSummary.closest("details") as HTMLDetailsElement;
-    expect(traceDetails).toBeTruthy();
-    expect(traceDetails.open).toBe(false);
-    await user.click(traceSummary);
-    expect(traceDetails.open).toBe(true);
+    // Collapsible Rox InvestigationTraceCard
+    const traceSummary = screen.getByText(/Completed · 2 reasoning steps · 1 tool call/i);
+    const traceBtn = traceSummary.closest("button") as HTMLButtonElement;
+    expect(traceBtn).toBeTruthy();
+    expect(traceBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(traceBtn);
+    expect(traceBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Scoped search to acme-corp")).toBeTruthy();
     expect(screen.getByText(/splunk_search_oneshot/i)).toBeTruthy();
 

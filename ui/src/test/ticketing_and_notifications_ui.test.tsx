@@ -291,6 +291,7 @@ describe("Phase 1 Ticketing & Notifications UI Parity (#11-#14)", () => {
         onOpenCreateSalesforceCase={() => {}}
       />,
     );
+    fireEvent.click(screen.getByRole("button", { name: "Hunt Actions" }));
     expect(screen.getByTestId("hunt-send-notification")).toBeTruthy();
     expect(screen.getByTestId("hunt-create-salesforce-case")).toBeTruthy();
   });
