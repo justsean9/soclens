@@ -22,6 +22,7 @@ pub mod presence_repo;
 mod queue_notes_merge;
 pub mod queue_repo;
 pub mod role_passwords_repo;
+pub mod saved_commands_repo;
 pub mod static_context_repo;
 pub mod swarm_repo;
 

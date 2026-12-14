@@ -34,7 +34,6 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
         "save_ui_prefs",
         json!({
             "themeId": "nord-dark",
-            "navLayout": "rail",
             "uiZoom": 1.0,
             "textScale": 1.0,
             "followOsAppearance": true,
@@ -45,6 +44,7 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
     .expect("save_ui_prefs should succeed");
     let prefs = invoke_ipc(&webview, "get_ui_prefs", json!({})).expect("get_ui_prefs");
     assert_eq!(prefs["analyst_theme"], "nord-dark");
+    assert!(prefs.get("nav_layout").is_none());
     assert_eq!(prefs["follow_os_appearance"], true);
     assert_eq!(prefs["preferred_dark_theme"], "nord-dark");
     assert_eq!(prefs["preferred_light_theme"], "catppuccin-latte");
@@ -262,7 +262,6 @@ fn ipc_runtime_rejects_malformed_args_and_unknown_commands() {
         "save_ui_prefs",
         json!({
             "themeId": "nord-dark",
-            "navLayout": "rail",
             "uiZoom": "NaN",
             "textScale": 1.0
         }),

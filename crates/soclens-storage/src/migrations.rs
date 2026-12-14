@@ -2,7 +2,7 @@ use crate::{DbPool, StorageEngine, StorageError};
 use chrono::Utc;
 use soclens_core::{AlertQueueItem, AlertSource};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS workspaces (
@@ -348,6 +348,24 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         status TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS saved_commands (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        prompt_template TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'hunt',
+        scope TEXT NOT NULL DEFAULT 'personal',
+        owner TEXT NOT NULL,
+        default_persona_id TEXT,
+        default_lookback TEXT,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        use_count BIGINT NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_saved_commands_ws_scope_owner ON saved_commands (workspace_id, scope, owner)",
 ];
 
 const SQLITE_ALTER_COLUMNS: &[&str] = &[
@@ -730,6 +748,36 @@ async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
         record_migration(pool, 3, "role_elevation_policies").await?;
     }
 
+    if !has_migration(pool, 4).await? {
+        crate::exec_sql(
+            pool,
+            "CREATE TABLE IF NOT EXISTS saved_commands (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                prompt_template TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'hunt',
+                scope TEXT NOT NULL DEFAULT 'personal',
+                owner TEXT NOT NULL,
+                default_persona_id TEXT,
+                default_lookback TEXT,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                use_count BIGINT NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+        )
+        .await?;
+        crate::exec_sql(
+            pool,
+            "CREATE INDEX IF NOT EXISTS idx_saved_commands_ws_scope_owner ON saved_commands (workspace_id, scope, owner)",
+        )
+        .await?;
+        record_migration(pool, 4, "saved_commands").await?;
+    }
+
     Ok(())
 }
 
@@ -743,6 +791,8 @@ pub async fn seed_defaults_if_empty(
             .map_err(map_ddl_error)?;
     }
     crate::channels_repo::seed_default_personas_if_empty(&engine.pool).await?;
+    crate::saved_commands_repo::seed_default_saved_commands_if_empty(&engine.pool, "ws_default")
+        .await?;
     let existing = crate::channels_repo::list_workspaces(&engine.pool).await?;
     if !existing.is_empty() {
         return Ok(());

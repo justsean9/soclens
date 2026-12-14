@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ipcListen, soclensApi } from "../ipc/client";
+import {
+  deleteSavedCommand,
+  listSavedCommands,
+  recordSavedCommandUse,
+  saveSavedCommand,
+} from "../ipc/savedCommandsApi";
 import type {
   AIPolicyConfig,
   AppPreferences,
@@ -146,7 +152,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     );
     await soclensApi.switchOrCreateProfile("staging");
     await soclensApi.importSettingsFromPath("/tmp/settings.example.json");
-    await soclensApi.saveUiPrefs("retro-win98", "vertical");
+    await soclensApi.saveUiPrefs("retro-win98");
     await soclensApi.getUiPrefs();
 
     expect(invokeSpy.mock.calls).toEqual([
@@ -162,7 +168,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ],
       ["switch_or_create_profile", { profile: "staging" }, undefined],
       ["import_settings_from_path", { path: "/tmp/settings.example.json" }, undefined],
-      ["save_ui_prefs", { themeId: "retro-win98", navLayout: "vertical" }, undefined],
+      ["save_ui_prefs", { themeId: "retro-win98" }, undefined],
       ["get_ui_prefs", {}, undefined],
     ]);
   });
@@ -578,7 +584,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     await soclensApi.markChannelRead("ch_1");
     await soclensApi.deleteAlertThread("thr_2");
     await soclensApi.listChatSkills();
-    await soclensApi.saveUiPrefs("default", "horizontal", 1.15, 1.05);
+    await soclensApi.saveUiPrefs("default", 1.15, 1.05);
 
     expect(invokeSpy.mock.calls).toEqual([
       ["delete_channel", { channelId: "ch_1" }, undefined],
@@ -590,7 +596,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ["list_chat_skills", {}, undefined],
       [
         "save_ui_prefs",
-        { themeId: "default", navLayout: "horizontal", uiZoom: 1.15, textScale: 1.05 },
+        { themeId: "default", uiZoom: 1.15, textScale: 1.05 },
         undefined,
       ],
     ]);
@@ -1113,6 +1119,30 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ["search_grafana_dashboards", { instanceId: "prod-eu", query: "auth", tag: "soc", limit: 20 }, undefined],
       ["get_grafana_dashboard", { uid: "dash-uid-1", instanceId: "prod-eu" }, undefined],
       ["build_grafana_deep_link", { instanceId: "prod-eu", kind: "explore", targetUid: "loki-eu", expr: '{app="auth"}', fromMs: 1000, toMs: 2000, vars: { env: "prod" } }, undefined],
+    ]);
+  });
+
+  it("invokes all 4 Saved Commands IPC commands with exact camelCase keys", async () => {
+    const input = {
+      title: "Pivot on PowerShell",
+      description: "Check encoded PowerShell executions",
+      prompt_template: "Hunt encoded PowerShell on {{host}}",
+      category: "hunt" as const,
+      scope: "personal" as const,
+      default_persona_id: "deep_threat_hunter",
+      default_lookback: "-24h",
+    };
+
+    await listSavedCommands();
+    await saveSavedCommand(input);
+    await recordSavedCommandUse("cmd_123");
+    await deleteSavedCommand("cmd_123");
+
+    expect(invokeSpy.mock.calls).toEqual([
+      ["list_saved_commands", {}, undefined],
+      ["save_saved_command", { input }, undefined],
+      ["record_saved_command_use", { commandId: "cmd_123" }, undefined],
+      ["delete_saved_command", { commandId: "cmd_123" }, undefined],
     ]);
   });
 });

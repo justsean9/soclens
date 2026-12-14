@@ -36,6 +36,7 @@ pub mod salesforce;
 pub mod salesforce_escalate;
 pub(crate) mod salesforce_store;
 pub(crate) mod salesforce_types;
+pub mod saved_commands;
 pub mod servicenow;
 pub(crate) mod servicenow_read;
 pub(crate) mod servicenow_types;
@@ -122,6 +123,8 @@ mod salesforce_hardening_tests;
 mod salesforce_security_tests;
 #[cfg(test)]
 mod salesforce_tests;
+#[cfg(test)]
+mod saved_commands_tests;
 #[cfg(test)]
 mod security_hardening_tests;
 #[cfg(test)]

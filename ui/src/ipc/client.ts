@@ -654,14 +654,13 @@ export const soclensApi = {
     ipcInvoke<BootstrapState>("import_settings_from_path", { path }),
   saveUiPrefs: (
     themeId: string,
-    navLayout: string,
     uiZoom?: number,
     textScale?: number,
     followOsAppearance?: boolean,
     preferredDarkTheme?: string,
     preferredLightTheme?: string,
   ) => {
-    const payload: Record<string, unknown> = { themeId, navLayout };
+    const payload: Record<string, unknown> = { themeId };
     if (uiZoom !== undefined) payload.uiZoom = uiZoom;
     if (textScale !== undefined) payload.textScale = textScale;
     if (followOsAppearance !== undefined) payload.followOsAppearance = followOsAppearance;
@@ -672,7 +671,6 @@ export const soclensApi = {
   getUiPrefs: () =>
     ipcInvoke<{
       analyst_theme: string;
-      nav_layout: string;
       ui_zoom?: number;
       text_scale?: number;
       follow_os_appearance?: boolean;

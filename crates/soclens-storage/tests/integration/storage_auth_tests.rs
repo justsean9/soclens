@@ -7,8 +7,8 @@ use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
 
 #[tokio::test]
-async fn migration_v3_creates_role_elevation_policies_and_skips_ddl_when_current() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+async fn migration_v4_creates_role_elevation_and_saved_commands_and_skips_ddl_when_current() {
+    assert_eq!(CURRENT_SCHEMA_VERSION, 4);
 
     let sq = SqlitePoolOptions::new()
         .max_connections(1)
@@ -18,7 +18,7 @@ async fn migration_v3_creates_role_elevation_policies_and_skips_ddl_when_current
     let pool = DbPool::Sqlite(sq.clone());
     run_migrations(&pool).await.unwrap();
 
-    // T-08: When schema is already at CURRENT_SCHEMA_VERSION (3), run_migrations
+    // T-08: When schema is already at CURRENT_SCHEMA_VERSION (4), run_migrations
     // must execute ZERO DDL statements. Enabling PRAGMA query_only = ON causes
     // any DDL/write to fail, proving the fast-path skips all DDL.
     sqlx::query("PRAGMA query_only = ON")
@@ -27,7 +27,7 @@ async fn migration_v3_creates_role_elevation_policies_and_skips_ddl_when_current
         .unwrap();
     run_migrations(&pool)
         .await
-        .expect("run_migrations at v3 must execute zero DDL");
+        .expect("run_migrations at v4 must execute zero DDL");
     sqlx::query("PRAGMA query_only = OFF")
         .execute(&sq)
         .await
@@ -67,6 +67,20 @@ async fn migration_v3_creates_role_elevation_policies_and_skips_ddl_when_current
         .unwrap());
     let after_disable = get_role_policy(&pool, "admin").await.unwrap().unwrap();
     assert!(!after_disable.enabled);
+
+    // Verify saved_commands table & seeding exist at v4.
+    let seeded = soclens_storage::saved_commands_repo::seed_default_saved_commands_if_empty(
+        &pool,
+        "ws_default",
+    )
+    .await
+    .unwrap();
+    assert_eq!(seeded, 6);
+    let cmds =
+        soclens_storage::saved_commands_repo::list_saved_commands(&pool, "ws_default", "analyst.a")
+            .await
+            .unwrap();
+    assert_eq!(cmds.len(), 6);
 }
 
 #[tokio::test]
