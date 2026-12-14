@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
@@ -47,28 +48,42 @@ pub fn spawn_pg_listener(
     pool: PgPool,
     tx: broadcast::Sender<WorkspaceSyncEvent>,
     instance_id: String,
+    cancel: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut backoff = INITIAL_BACKOFF;
-        while !pool.is_closed() {
-            let mut listener = match PgListener::connect_with(&pool).await {
-                Ok(l) => l,
-                Err(err) => {
-                    if pool.is_closed() {
-                        break;
+        while !pool.is_closed() && !cancel.is_cancelled() {
+            let mut listener = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                res = PgListener::connect_with(&pool) => match res {
+                    Ok(l) => l,
+                    Err(err) => {
+                        if pool.is_closed() || cancel.is_cancelled() {
+                            break;
+                        }
+                        warn!(
+                            error = %err,
+                            backoff_ms = backoff.as_millis(),
+                            "Unable to establish PostgreSQL LISTEN connection; retrying"
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => break,
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        continue;
                     }
-                    warn!(
-                        error = %err,
-                        backoff_ms = backoff.as_millis(),
-                        "Unable to establish PostgreSQL LISTEN connection; retrying"
-                    );
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                    continue;
                 }
             };
-            if let Err(err) = listener.listen("soclens_events").await {
-                if pool.is_closed() {
+            let listen_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                res = listener.listen("soclens_events") => res,
+            };
+            if let Err(err) = listen_res {
+                if pool.is_closed() || cancel.is_cancelled() {
                     break;
                 }
                 warn!(
@@ -76,25 +91,33 @@ pub fn spawn_pg_listener(
                     backoff_ms = backoff.as_millis(),
                     "PostgreSQL LISTEN subscription failed; retrying"
                 );
-                tokio::time::sleep(backoff).await;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(backoff) => {}
+                }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
             }
             backoff = INITIAL_BACKOFF;
-            while !pool.is_closed() {
-                match listener.recv().await {
-                    Ok(notification) => {
-                        if let Some(evt) = decode_remote_event(notification.payload(), &instance_id)
-                        {
-                            let _ = tx.send(evt);
+            while !pool.is_closed() && !cancel.is_cancelled() {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    res = listener.recv() => match res {
+                        Ok(notification) => {
+                            if let Some(evt) = decode_remote_event(notification.payload(), &instance_id)
+                            {
+                                let _ = tx.send(evt);
+                            }
                         }
-                    }
-                    Err(err) => {
-                        if pool.is_closed() {
-                            return;
+                        Err(err) => {
+                            if pool.is_closed() || cancel.is_cancelled() {
+                                return;
+                            }
+                            warn!(error = %err, "PostgreSQL LISTEN recv failed; reconnecting");
+                            break;
                         }
-                        warn!(error = %err, "PostgreSQL LISTEN recv failed; reconnecting");
-                        break;
                     }
                 }
             }
@@ -124,5 +147,21 @@ mod tests {
         // Backwards-compatible fallback for bare WorkspaceSyncEvent payloads
         let bare = serde_json::to_string(&evt).unwrap();
         assert!(decode_remote_event(&bare, "inst-a").is_some());
+    }
+
+    #[tokio::test]
+    async fn cancellation_token_stops_pg_listener_immediately() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres@127.0.0.1:1/soclens")
+            .expect("lazy pool");
+        let (tx, _) = broadcast::channel(8);
+        let cancel = CancellationToken::new();
+        let handle = spawn_pg_listener(pool, tx, "inst-cancel".into(), cancel.clone());
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("pg_listener must exit immediately on cancel")
+            .expect("task join ok");
     }
 }

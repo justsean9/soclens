@@ -15,11 +15,13 @@ pub mod fs_perms;
 pub mod groups_repo;
 pub mod knowledge_repo;
 pub mod migrations;
+pub mod onboarding_probe;
 pub mod pg_pubsub;
 pub mod pg_tls;
 pub mod presence_repo;
 mod queue_notes_merge;
 pub mod queue_repo;
+pub mod role_passwords_repo;
 pub mod static_context_repo;
 pub mod swarm_repo;
 
@@ -35,8 +37,12 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 pub use admin_crypto::AdminSettingsKey;
+pub use onboarding_probe::{
+    probe_can_write_admin_settings, probe_postgres_onboarding, PostgresOnboardingProbe,
+};
 pub use pg_tls::build_hardened_pg_connect_options;
 
 #[derive(Debug, Error)]
@@ -90,6 +96,7 @@ pub struct StorageEngine {
     pub pool: DbPool,
     pub events_tx: broadcast::Sender<WorkspaceSyncEvent>,
     pub(crate) instance_id: String,
+    pub(crate) shutdown_token: CancellationToken,
 }
 
 /// Test PostgreSQL connectivity cleanly without spawning background LISTEN tasks.
@@ -111,6 +118,13 @@ pub async fn test_postgres_connection(postgres_url: &str) -> Result<(), StorageE
 
 impl StorageEngine {
     pub async fn connect_sqlite(db_path: &Path) -> Result<Self, StorageError> {
+        Self::connect_sqlite_with_options(db_path, true).await
+    }
+
+    pub async fn connect_sqlite_with_options(
+        db_path: &Path,
+        seed_demo_alerts: bool,
+    ) -> Result<Self, StorageError> {
         let is_memory = db_path == Path::new(":memory:");
         if !is_memory {
             if let Some(parent) = db_path.parent() {
@@ -151,9 +165,10 @@ impl StorageEngine {
             pool: DbPool::Sqlite(pool),
             events_tx,
             instance_id: uuid::Uuid::new_v4().to_string(),
+            shutdown_token: CancellationToken::new(),
         };
         migrations::run_migrations(&engine.pool).await?;
-        migrations::seed_defaults_if_empty(&engine).await?;
+        migrations::seed_defaults_if_empty(&engine, seed_demo_alerts).await?;
         if !is_memory {
             fs_perms::restrict_sqlite_sidecars(db_path)?;
         }
@@ -165,17 +180,38 @@ impl StorageEngine {
     }
 
     pub async fn connect_postgres(postgres_url: &str) -> Result<Self, StorageError> {
+        Self::connect_postgres_with_options(postgres_url, None, false).await
+    }
+
+    pub async fn connect_postgres_with_options(
+        postgres_url: &str,
+        events_tx: Option<broadcast::Sender<WorkspaceSyncEvent>>,
+        seed_demo_alerts: bool,
+    ) -> Result<Self, StorageError> {
         let bootstrap_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?;
         let bootstrap_pool = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(6))
             .connect_with(bootstrap_opts)
             .await?;
-        let schema_res = sqlx::query("CREATE SCHEMA IF NOT EXISTS soclens_v4")
-            .execute(&bootstrap_pool)
-            .await;
+
+        let schema_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = 'soclens_v4')",
+        )
+        .fetch_one(&bootstrap_pool)
+        .await
+        .unwrap_or(false);
+
+        if !schema_exists {
+            let schema_res = sqlx::query("CREATE SCHEMA IF NOT EXISTS soclens_v4")
+                .execute(&bootstrap_pool)
+                .await;
+            if let Err(err) = schema_res {
+                bootstrap_pool.close().await;
+                return Err(migrations::map_ddl_error(StorageError::Sqlx(err)));
+            }
+        }
         bootstrap_pool.close().await;
-        schema_res?;
 
         let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?.options([
             ("search_path", "soclens_v4"),
@@ -188,17 +224,36 @@ impl StorageEngine {
             .max_lifetime(Duration::from_secs(1800))
             .connect_with(connect_opts)
             .await?;
-        let (events_tx, _) = broadcast::channel(256);
+        let tx = events_tx.unwrap_or_else(|| broadcast::channel(256).0);
         let instance_id = uuid::Uuid::new_v4().to_string();
+        let shutdown_token = CancellationToken::new();
         let engine = Self {
             pool: DbPool::Postgres(pool.clone()),
-            events_tx: events_tx.clone(),
+            events_tx: tx.clone(),
             instance_id: instance_id.clone(),
+            shutdown_token: shutdown_token.clone(),
         };
         migrations::run_migrations(&engine.pool).await?;
-        migrations::seed_defaults_if_empty(&engine).await?;
-        drop(pg_pubsub::spawn_pg_listener(pool, events_tx, instance_id));
+        migrations::seed_defaults_if_empty(&engine, seed_demo_alerts).await?;
+        drop(pg_pubsub::spawn_pg_listener(
+            pool,
+            tx,
+            instance_id,
+            shutdown_token,
+        ));
         Ok(engine)
+    }
+
+    pub fn cancel_listener(&self) {
+        self.shutdown_token.cancel();
+    }
+
+    pub async fn shutdown(&self) {
+        self.shutdown_token.cancel();
+        match &self.pool {
+            DbPool::Sqlite(sq) => sq.close().await,
+            DbPool::Postgres(pg) => pg.close().await,
+        }
     }
 
     pub fn emit_sync(&self, event_type: &str, scope_type: &str, scope_id: &str, sub_id: &str) {
