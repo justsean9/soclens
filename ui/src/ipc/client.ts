@@ -33,10 +33,12 @@ import type {
   EntityNeighborhood,
   ForensicAuditLog,
   GrafanaConnectionTestReport,
+  GrafanaDatasourceOption,
   GrafanaInstanceInput,
   GrafanaInstanceSecretInput,
   GrafanaInstanceSummary,
   IpcError,
+  IntegrationUsersResponse,
   IpcErrorCode,
   KnowledgeConsolidationReport,
   LearningProposalCard,
@@ -304,6 +306,8 @@ export const soclensApi = {
     ipcInvoke<AlertQueueItem>("assign_alert_to_self", { alertId }),
   listSplunkEsUsers: (refresh?: boolean) =>
     ipcInvoke<SplunkEsUser[]>("list_splunk_es_users", { refresh }),
+  listIntegrationUsers: (integrationId: string, refresh = false) =>
+    ipcInvoke<IntegrationUsersResponse>("list_integration_users", { integrationId, refresh }),
   getAlertThreads: (alertId: string) =>
     ipcInvoke<AlertTriageThread[]>("get_alert_threads", { alertId }),
   createAlertThread: (alertId: string, title: string) =>
@@ -687,6 +691,11 @@ export const soclensApi = {
     ipcInvoke<Record<string, unknown>>("save_workspace_ui_state", { uiState }),
   listGrafanaInstances: () =>
     ipcInvoke<GrafanaInstanceSummary[]>("list_grafana_instances"),
+  listGrafanaDatasources: (instanceId?: string, refresh = false) => {
+    const payload: Record<string, unknown> = { refresh };
+    if (instanceId !== undefined) payload.instanceId = instanceId;
+    return ipcInvoke<GrafanaDatasourceOption[]>("list_grafana_datasources", payload);
+  },
   saveGrafanaInstances: (
     profile: string,
     instances: GrafanaInstanceInput[],

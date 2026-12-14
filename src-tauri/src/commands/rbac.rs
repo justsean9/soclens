@@ -492,6 +492,12 @@ pub(crate) fn policy_key_aliases(spec_key: &str) -> Vec<&'static str> {
         out.push("grafana_ca_bundle");
         out.push("salesforce_ca_bundle");
     }
+    if key.eq_ignore_ascii_case("ai_task_routing")
+        || key.eq_ignore_ascii_case("ai_task_routing_json")
+    {
+        out.push("ai_task_routing");
+        out.push("ai_task_routing_json");
+    }
     out
 }
 

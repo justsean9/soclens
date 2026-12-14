@@ -746,6 +746,29 @@ export interface GrafanaConnectionTestReport {
   results: GrafanaInstanceTestResult[];
 }
 
+export interface GrafanaDatasourceOption {
+  uid: string;
+  name: string;
+  ds_type: string;
+  is_default: boolean;
+}
+
+export interface IntegrationUserOption {
+  id: string;
+  username: string;
+  display_name: string;
+  email?: string | null;
+  source: string;
+}
+
+export interface IntegrationUsersResponse {
+  integration_id: string;
+  users: IntegrationUserOption[];
+  hydrated: boolean;
+  source: string;
+  error?: string | null;
+}
+
 export type CallerRole = "admin" | "tier2_analyst" | "analyst";
 export type SettingScope = "personal" | "workspace" | "admin";
 

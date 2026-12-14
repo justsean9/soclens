@@ -364,12 +364,42 @@ pub fn build_sanitized_settings(
     vault_secrets: &HashMap<String, String>,
     existing_secret_sources: &HashMap<String, String>,
 ) -> Vec<SanitizedSettingItem> {
-    let eff = build_effective_profile(
+    let mut eff = build_effective_profile(
         local_profile,
         db_admin_rows,
         vault_secrets,
         existing_secret_sources,
     );
+    let has_routing = eff
+        .values
+        .get("ai_task_routing")
+        .is_some_and(|v| !v.trim().is_empty());
+    if !has_routing {
+        if let Some(legacy_val) = eff
+            .values
+            .get("ai_task_routing_json")
+            .filter(|v| !v.trim().is_empty())
+            .cloned()
+        {
+            eff.values.insert("ai_task_routing".to_string(), legacy_val);
+            if let Some(src) = eff.sources.get("ai_task_routing_json").cloned() {
+                eff.sources
+                    .entry("ai_task_routing".to_string())
+                    .or_insert(src);
+            }
+            if eff.locked_keys.contains("ai_task_routing_json") {
+                eff.locked_keys.insert("ai_task_routing".to_string());
+            }
+            if eff.db_controlled_keys.contains("ai_task_routing_json") {
+                eff.db_controlled_keys.insert("ai_task_routing".to_string());
+            }
+            if let Some(upd) = eff.updated_by.get("ai_task_routing_json").cloned() {
+                eff.updated_by
+                    .entry("ai_task_routing".to_string())
+                    .or_insert(upd);
+            }
+        }
+    }
     sanitize_effective_settings_with_sensitive(
         &eff.values,
         &eff.sources,

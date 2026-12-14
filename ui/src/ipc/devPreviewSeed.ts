@@ -3,7 +3,9 @@ import type {
   AlertNote,
   AlertQueueItem,
   EmailEvidence,
+  IntegrationUserOption,
   NormalizedAlertEvidence,
+  SanitizedSettingItem,
 } from "../types";
 
 export function buildSyntheticTriage(alert: AlertQueueItem): AiTriageAssessment {
@@ -421,4 +423,157 @@ export function seedQueueAlerts(now: string): AlertQueueItem[] {
       },
     }),
   ];
+}
+
+export function ensureSlackPreviewSettings(items: SanitizedSettingItem[]): void {
+  const extras: SanitizedSettingItem[] = [
+    {
+      key: "slack_delivery_mode",
+      category: "slack",
+      label: "Slack Delivery Mode",
+      secret: false,
+      value_type: "choice",
+      value: "webhook",
+      configured: true,
+      source: "default",
+      description: "Send alerts via Incoming Webhook or Slack Bot API.",
+      choices: ["webhook", "bot_api"],
+      scope: "admin",
+    },
+    {
+      key: "slack_api_base_url",
+      category: "slack",
+      label: "Slack API Base URL",
+      secret: false,
+      value_type: "string",
+      value: "slack.example.com/api",
+      configured: true,
+      source: "default",
+      description: "Slack Web API base URL for Bot API mode.",
+      choices: [],
+      scope: "admin",
+    },
+    {
+      key: "slack_bot_token",
+      category: "slack",
+      label: "Slack Bot Token",
+      secret: true,
+      value_type: "secret",
+      value: "",
+      configured: false,
+      source: "unset",
+      description: "Bot User OAuth Token (xoxb-...) for Slack Bot API.",
+      choices: [],
+      scope: "admin",
+    },
+    {
+      key: "slack_alert_channel_id",
+      category: "slack",
+      label: "Slack Alert Channel ID",
+      secret: false,
+      value_type: "string",
+      value: "",
+      configured: false,
+      source: "unset",
+      description: "Default Slack channel ID for alert notifications.",
+      choices: [],
+      scope: "admin",
+    },
+    {
+      key: "slack_default_escalation_channel_id",
+      category: "slack",
+      label: "Slack Default Escalation Channel",
+      secret: false,
+      value_type: "string",
+      value: "",
+      configured: false,
+      source: "unset",
+      description: "Default Slack channel ID for incident escalations.",
+      choices: [],
+      scope: "admin",
+    },
+    {
+      key: "slack_war_room_prefix",
+      category: "slack",
+      label: "Slack War Room Prefix",
+      secret: false,
+      value_type: "string",
+      value: "inc-",
+      configured: true,
+      source: "default",
+      description: "Channel name prefix when creating incident war rooms.",
+      choices: [],
+      scope: "admin",
+    },
+    {
+      key: "slack_verify_ssl",
+      category: "slack",
+      label: "Slack Verify SSL",
+      secret: false,
+      value_type: "bool",
+      value: "true",
+      configured: true,
+      source: "default",
+      description: "Verify TLS certificates for Slack API requests.",
+      choices: ["true", "false"],
+      scope: "admin",
+    },
+  ];
+  for (const item of extras) {
+    if (!items.some((existing) => existing.key === item.key)) {
+      items.push(item);
+    }
+  }
+}
+
+export function previewIntegrationUsersFor(integrationId: string): IntegrationUserOption[] {
+  const catalog: Record<string, IntegrationUserOption[]> = {
+    splunk: [
+      { id: "daniel.brooks", username: "daniel.brooks", display_name: "Daniel Brooks (Tier 3)", email: "daniel.brooks@example.com", source: "splunk" },
+      { id: "analyst.demo", username: "analyst.demo", display_name: "Demo Analyst", email: "analyst.demo@example.com", source: "splunk" },
+      { id: "admin", username: "admin", display_name: "Administrator", email: "admin@example.com", source: "splunk" },
+    ],
+    servicenow: [
+      { id: "snow_u1", username: "alice.tier2", display_name: "Alice Mercer", email: "alice.tier2@example.com", source: "servicenow" },
+      { id: "snow_u2", username: "bob.lead", display_name: "Bob Vance", email: "bob.lead@example.com", source: "servicenow" },
+    ],
+    dfir_iris: [
+      { id: "iris_1", username: "carol.ir", display_name: "Carol Danvers (IR)", email: "carol.ir@example.com", source: "dfir_iris" },
+      { id: "iris_2", username: "analyst.demo", display_name: "Demo Analyst", email: "analyst.demo@example.com", source: "dfir_iris" },
+    ],
+    slack: [
+      { id: "U01ABC", username: "alice.tier2", display_name: "Alice Mercer", email: "alice.tier2@example.com", source: "slack" },
+      { id: "U02DEF", username: "bob.lead", display_name: "Bob Vance", email: "bob.lead@example.com", source: "slack" },
+    ],
+    jira_cloud: [
+      { id: "5b10ac8d82e05b22cc7d4ef5", username: "alice.tier2", display_name: "Alice Mercer", email: "alice.tier2@example.com", source: "jira_cloud" },
+      { id: "5b10a2844c20165700ede21g", username: "carol.ir", display_name: "Carol Danvers", email: "carol.ir@example.com", source: "jira_cloud" },
+    ],
+    okta: [
+      { id: "00u1a2b3c4", username: "analyst.demo@example.com", display_name: "Demo Analyst", email: "analyst.demo@example.com", source: "okta" },
+      { id: "00u2d3e4f5", username: "alice.tier2@example.com", display_name: "Alice Mercer", email: "alice.tier2@example.com", source: "okta" },
+    ],
+    salesforce: [
+      { id: "005xx000001Sw9a", username: "soc.caseowner@example.com", display_name: "SOC Case Owner", email: "soc.caseowner@example.com", source: "salesforce" },
+    ],
+    opencti: [
+      { id: "octi_u1", username: "cti.lead@example.com", display_name: "CTI Lead", email: "cti.lead@example.com", source: "opencti" },
+    ],
+    elastic_security: [
+      { id: "elastic_soc", username: "elastic.soc", display_name: "Elastic SOC Analyst", email: "elastic.soc@example.com", source: "elastic_security" },
+    ],
+    misp: [
+      { id: "misp_1", username: "misp.sync@example.com", display_name: "MISP Sync", email: "misp.sync@example.com", source: "misp" },
+    ],
+    sentinelone: [
+      { id: "s1_u1", username: "s1.responder@example.com", display_name: "S1 Responder", email: "s1.responder@example.com", source: "sentinelone" },
+    ],
+    recorded_future: [
+      { id: "rf_u1", username: "rf.intel@example.com", display_name: "RF Threat Intel", email: "rf.intel@example.com", source: "recorded_future" },
+    ],
+    grafana: [
+      { id: "graf_1", username: "graf.obs", display_name: "Grafana Observer", email: "graf.obs@example.com", source: "grafana" },
+    ],
+  };
+  return catalog[integrationId] ?? [];
 }

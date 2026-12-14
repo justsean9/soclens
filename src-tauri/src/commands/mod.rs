@@ -21,6 +21,7 @@ pub mod grafana;
 pub(crate) mod grafana_ops;
 pub(crate) mod grafana_store;
 pub(crate) mod grafana_sync;
+pub mod integration_users;
 pub mod notifications;
 pub mod onboarding;
 pub(crate) mod platform_notes;
