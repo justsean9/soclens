@@ -139,7 +139,7 @@ async fn sigma_studio_commands_allow_verified_analyst_and_fail_closed_on_invalid
     assert!(err3.contains("Permission denied"), "got: {err3}");
     assert!(mock.recorded_requests().is_empty());
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(
@@ -249,7 +249,7 @@ async fn sigma_transpile_admin_contract_pipelines_and_errors() {
             .is_err()
     );
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -375,7 +375,7 @@ async fn sigma_validate_live_and_targets_with_mock_transport() {
     .unwrap();
     assert!(loki_res.valid && loki_res.syntax_ok);
     assert_eq!(loki_res.match_count, Some(1));
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -545,7 +545,7 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
             && mock.recorded_requests().len() == before
     );
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 30)
         .await
         .unwrap();
     assert!(logs
@@ -834,12 +834,12 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
         assert!(!s_del.custom_fields.contains_key("loki_allow_loopback_http"));
         assert!(!resolve_loki_target_config(&s_del, &HashMap::new()).allow_loopback_http);
     }
-    let kv_after_del = audit_repo::get_kv_setting(&state.storage.pool, "connector_settings")
+    let kv_after_del = audit_repo::get_kv_setting(&state.pool(), "connector_settings")
         .await
         .unwrap()
         .unwrap_or_default();
     assert!(!kv_after_del.contains("loki_allow_loopback_http"));
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
     assert!(!state
@@ -1051,7 +1051,7 @@ async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_setting
         assert!(!s_del.custom_fields.contains_key("loki_allow_loopback_http"));
         assert!(!resolve_loki_target_config(&s_del, &HashMap::new()).allow_loopback_http);
     }
-    let kv_after_del = audit_repo::get_kv_setting(&state.storage.pool, "connector_settings")
+    let kv_after_del = audit_repo::get_kv_setting(&state.pool(), "connector_settings")
         .await
         .unwrap()
         .unwrap_or_default();
@@ -1065,7 +1065,7 @@ async fn db_admin_loki_loopback_does_not_leak_through_save_settings_into_setting
         .cloned()
         .unwrap_or_default()
         .contains_key("loki_allow_loopback_http"));
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
     assert!(

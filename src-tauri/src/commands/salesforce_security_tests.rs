@@ -355,7 +355,7 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
     .await
     .unwrap();
 
-    let learnings = knowledge_repo::list_all_learnings(&state.storage.pool)
+    let learnings = knowledge_repo::list_all_learnings(&state.pool())
         .await
         .unwrap();
     assert_eq!(learnings.len(), 0, "FP case closure must never auto-learn");
@@ -392,7 +392,7 @@ async fn salesforce_secret_rotation_outbound_redaction_and_fp_closure_learning()
     )
     .await
     .unwrap();
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs
@@ -474,7 +474,7 @@ async fn salesforce_cold_start_locked_vault_effective_diff_and_metadata_guards()
             .await
             .is_err()
     );
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -665,7 +665,7 @@ async fn salesforce_fp_closure_rejects_ambiguous_status_negations_and_tp_conflic
     .await
     .unwrap();
     assert_eq!(mock.recorded_requests().len(), 1);
-    let learnings = knowledge_repo::list_all_learnings(&state.storage.pool)
+    let learnings = knowledge_repo::list_all_learnings(&state.pool())
         .await
         .unwrap();
     assert!(

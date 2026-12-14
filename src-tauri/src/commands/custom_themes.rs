@@ -374,7 +374,7 @@ pub fn validate_custom_theme(
 }
 
 pub(crate) fn personal_themes_kv_key(state: &AppState) -> Result<String, String> {
-    match &state.storage.pool {
+    match &state.pool() {
         DbPool::Sqlite(_) => Ok("custom_themes".to_string()),
         DbPool::Postgres(_) => {
             let actor = resolve_verified_identity(state)?.analyst_id;
@@ -401,7 +401,7 @@ pub(crate) fn personal_themes_kv_key(state: &AppState) -> Result<String, String>
 }
 
 async fn load_themes_by_key(state: &AppState, key: &str) -> Result<Vec<CustomThemeRecord>, String> {
-    let raw = audit_repo::get_kv_setting(&state.storage.pool, key)
+    let raw = audit_repo::get_kv_setting(&state.pool(), key)
         .await
         .map_err(|e| e.to_string())?;
     let Some(json_str) = raw else {
@@ -429,7 +429,7 @@ async fn save_themes_by_key(
             max_bytes / 1024
         ));
     }
-    audit_repo::set_kv_setting(&state.storage.pool, key, &serialized)
+    audit_repo::set_kv_setting(&state.pool(), key, &serialized)
         .await
         .map_err(|e| e.to_string())
 }
@@ -469,7 +469,7 @@ pub async fn save_custom_theme_inner(
     )
     .await?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "save_personal_custom_theme",
@@ -504,7 +504,7 @@ pub async fn delete_custom_theme_inner(
     )
     .await?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "delete_personal_custom_theme",
@@ -542,7 +542,7 @@ pub async fn save_org_custom_theme_inner(
     )
     .await?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "save_org_custom_theme",
@@ -556,7 +556,7 @@ pub async fn save_org_custom_theme_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("custom_themes_updated", "theme", &clean.id, "default");
     list_custom_themes_inner(state).await
 }
@@ -579,7 +579,7 @@ pub async fn delete_org_custom_theme_inner(
     )
     .await?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "delete_org_custom_theme",
@@ -593,7 +593,7 @@ pub async fn delete_org_custom_theme_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("custom_themes_updated", "theme", &clean_id, "default");
     list_custom_themes_inner(state).await
 }
@@ -612,6 +612,7 @@ pub async fn save_custom_theme(
     state: State<'_, AppState>,
     theme: CustomThemeRecord,
 ) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     save_custom_theme_inner(&state, theme)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -622,6 +623,7 @@ pub async fn delete_custom_theme(
     state: State<'_, AppState>,
     theme_id: String,
 ) -> Result<CustomThemesListResponse, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     delete_custom_theme_inner(&state, theme_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)

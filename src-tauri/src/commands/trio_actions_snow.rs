@@ -89,7 +89,7 @@ pub async fn escalate_to_servicenow_and_close_source_with_transport(
         return Err(msg);
     }
 
-    let alert = queue_repo::get_queue_item(&state.storage.pool, &clean_alert_id)
+    let alert = queue_repo::get_queue_item(&state.pool(), &clean_alert_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{clean_alert_id}' not found."))?;
@@ -360,6 +360,7 @@ pub async fn hydrate_servicenow_options(
     account_sys_id: Option<String>,
     limit: Option<usize>,
 ) -> Result<ServiceNowHydrateOptionsResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     hydrate_servicenow_options_with_transport(&state, table, query, account_sys_id, limit, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -370,6 +371,7 @@ pub async fn get_servicenow_catalog_item(
     state: State<'_, AppState>,
     cat_item_sys_id: String,
 ) -> Result<ServiceNowCatalogItemDetailResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     get_servicenow_catalog_item_with_transport(&state, cat_item_sys_id, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -380,6 +382,7 @@ pub async fn escalate_to_servicenow_and_close_source(
     state: State<'_, AppState>,
     input: SnowEscalateAndCloseInput,
 ) -> Result<ServiceNowEscalateAndCloseResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     escalate_to_servicenow_and_close_source_with_transport(&state, input, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)

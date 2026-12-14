@@ -19,7 +19,7 @@ pub async fn list_knowledge_entities_inner(
     limit: Option<i64>,
 ) -> Result<Vec<SocEntity>, String> {
     entity_repo::list_entities(
-        &state.storage.pool,
+        &state.pool(),
         tenant_id.as_deref(),
         kind.as_deref(),
         query.as_deref(),
@@ -48,7 +48,7 @@ pub async fn list_knowledge_edges_inner(
     limit: Option<i64>,
 ) -> Result<Vec<SocEntityEdge>, String> {
     entity_repo::list_edges_for_tenant(
-        &state.storage.pool,
+        &state.pool(),
         tenant_id.as_deref(),
         limit.unwrap_or(250).clamp(1, 1000) as usize,
     )
@@ -76,7 +76,7 @@ pub async fn get_entity_neighborhood_inner(
     if clean_id.is_empty() {
         return Err("Validation error: entity_id cannot be empty.".into());
     }
-    entity_repo::get_entity_neighborhood(&state.storage.pool, clean_id, tenant_id.as_deref())
+    entity_repo::get_entity_neighborhood(&state.pool(), clean_id, tenant_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -96,11 +96,11 @@ pub async fn rebuild_knowledge_entity_map_inner(
     state: &AppState,
 ) -> Result<EntityMapRebuildReport, String> {
     let actor = require_admin(state, "rebuild_knowledge_entity_map").await?;
-    let report = entity_repo::rebuild_entity_map_from_storage(&state.storage.pool)
+    let report = entity_repo::rebuild_entity_map_from_storage(&state.pool())
         .await
         .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "knowledge_entity_map_rebuilt",
@@ -120,7 +120,7 @@ pub async fn rebuild_knowledge_entity_map_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", "entity_map", "default");
     Ok(report)
 }
@@ -140,7 +140,7 @@ pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Resul
     if clean_id.is_empty() {
         return Err("Validation error: knowledge entry id cannot be empty.".into());
     }
-    let deleted = knowledge_repo::delete_learning(&state.storage.pool, clean_id)
+    let deleted = knowledge_repo::delete_learning(&state.pool(), clean_id)
         .await
         .map_err(|e| e.to_string())?;
     if !deleted {
@@ -151,7 +151,7 @@ pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Resul
     }
     state.schedule_entity_map_rebuild();
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "knowledge_entry_deleted",
@@ -165,7 +165,7 @@ pub async fn delete_knowledge_entry_inner(state: &AppState, id: String) -> Resul
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", clean_id, "default");
     Ok(())
 }
@@ -185,13 +185,13 @@ pub async fn consolidate_knowledge_base_inner(
 ) -> Result<KnowledgeConsolidationReport, String> {
     let actor = require_admin(state, "consolidate_knowledge_base").await?;
     let report = knowledge_repo::consolidate_and_prune_noise(
-        &state.storage.pool,
+        &state.pool(),
         soclens_ai::learning::is_noisy_learning_entry,
     )
     .await
     .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "knowledge_base_consolidated",
@@ -206,7 +206,7 @@ pub async fn consolidate_knowledge_base_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", "consolidated", "default");
     Ok(report)
 }
@@ -263,7 +263,7 @@ mod tests {
             "unexpected err: {err_reb}"
         );
 
-        let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        let logs = audit_repo::list_audit_logs(&state.pool(), 50)
             .await
             .unwrap();
         assert!(logs.iter().any(|l| l.status == "denied"));
@@ -276,7 +276,7 @@ mod tests {
         state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
         // Seed noisy entry directly
         knowledge_repo::upsert_learning(
-            &state.storage.pool,
+            &state.pool(),
             &SocLearningEntry {
                 id: "lrn_noise_hello".into(),
                 tenant_id: "acme".into(),
@@ -345,7 +345,7 @@ mod tests {
 
         // Seed a real acme edge so list_knowledge_edges_inner("") isolation is non-tautological.
         entity_repo::upsert_edge(
-            &state.storage.pool,
+            &state.pool(),
             &SocEntityEdge {
                 edge_id: "edge_acme_test_1".into(),
                 tenant_id: "acme".into(),
@@ -418,7 +418,7 @@ mod tests {
         .unwrap();
         assert_eq!(pending_dup.status, "pending");
         assert_ne!(pending_dup.id, added.id);
-        let orig_approved = knowledge_repo::get_learning_by_id(&state.storage.pool, &added.id)
+        let orig_approved = knowledge_repo::get_learning_by_id(&state.pool(), &added.id)
             .await
             .unwrap()
             .expect("approved rule must remain intact");

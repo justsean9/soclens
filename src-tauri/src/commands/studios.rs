@@ -70,6 +70,7 @@ pub async fn scan_sigma_folder(
     state: State<'_, AppState>,
     folder_path: String,
 ) -> Result<Vec<SigmaLibraryEntry>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     scan_sigma_folder_inner(&state, folder_path)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -105,6 +106,7 @@ pub async fn export_sigma_bulk(
     output_dir: String,
     profile: SigmaConversionProfile,
 ) -> Result<BulkExportReport, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     export_sigma_bulk_inner(&state, input_dir, output_dir, profile)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -120,7 +122,7 @@ pub async fn dry_run_splunk_query_inner(
         Err(e) => {
             let err_msg = redact_secrets(&e.to_string());
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "splunk_dry_run",
@@ -143,7 +145,7 @@ pub async fn dry_run_splunk_query_inner(
     let conn = build_splunk_connector(&settings, &secrets);
     if conn.base_url.trim().is_empty() || !conn.has_auth() {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(&actor, "splunk_dry_run", "splunk", "validated", &validated),
         )
         .await
@@ -157,7 +159,7 @@ pub async fn dry_run_splunk_query_inner(
     }
     if !crate::commands::connectors::is_connector_enabled("splunk", &settings, &secrets) {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "splunk_dry_run",
@@ -188,7 +190,7 @@ pub async fn dry_run_splunk_query_inner(
         Ok(res) => {
             let count = res.results.len();
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "splunk_dry_run",
@@ -213,7 +215,7 @@ pub async fn dry_run_splunk_query_inner(
         Err(e) => {
             let err_msg = redact_secrets(&e.to_string());
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "splunk_dry_run",
@@ -236,6 +238,7 @@ pub async fn dry_run_splunk_query(
     state: State<'_, AppState>,
     spl: String,
 ) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     dry_run_splunk_query_inner(&state, spl)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -346,7 +349,7 @@ pub async fn lookup_ioc_intel_inner(
     let actor = resolve_verified_identity(state)?.analyst_id;
     if let Err(reason) = validate_indicator_for_external_lookup(&indicator) {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "osint_lookup_blocked",
@@ -440,6 +443,7 @@ pub async fn lookup_ioc_intel(
     state: State<'_, AppState>,
     indicator: String,
 ) -> Result<OsintLookupBundle, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     lookup_ioc_intel_inner(&state, indicator)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -656,7 +660,7 @@ pub async fn hydrate_pam_secrets_inner(
     if verify_ssl == Some(false) {
         let err = soclens_core::settings_specs::TLS_VERIFICATION_REQUIRED_MSG.to_string();
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "pam_secrets_hydrate_denied",
@@ -685,7 +689,7 @@ pub async fn hydrate_pam_secrets_inner(
         }
         if let Err(err) = validate_saved_pam_origin(state, &provider, &base_url) {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "pam_secrets_hydrate_denied",
@@ -705,7 +709,7 @@ pub async fn hydrate_pam_secrets_inner(
                 "Permission denied: administrator-controlled PAM token `{secret_key}` cannot be used directly."
             );
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "pam_secrets_hydrate_denied",
@@ -775,7 +779,7 @@ pub async fn hydrate_pam_secrets_inner(
                     .any(|a| locked_keys.contains(&a.to_ascii_lowercase()));
             if collides {
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "hydrate_pam_secrets",
@@ -795,7 +799,7 @@ pub async fn hydrate_pam_secrets_inner(
 
     let count = state.apply_pam_secrets_in_memory_scoped(fetched, is_admin)?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "pam_secrets_hydrated",
@@ -820,6 +824,7 @@ pub async fn hydrate_pam_secrets(
     secret_path: String,
     verify_ssl: Option<bool>,
 ) -> Result<usize, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     hydrate_pam_secrets_inner(
         &state,
         provider,
@@ -858,6 +863,7 @@ pub async fn start_copilot_oauth(
     tenant_id: String,
     client_id: String,
 ) -> Result<DeviceCodePrompt, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     start_copilot_oauth_inner(&state, tenant_id, client_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -960,6 +966,7 @@ pub async fn sync_connectors_now<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
+    crate::commands::auth::require_unlocked(&state)?;
     let report = sync_connectors_detailed(app, state).await?;
     Ok(report.total_synced)
 }
@@ -969,6 +976,7 @@ pub async fn test_connector_health(
     state: State<'_, AppState>,
     live: Option<bool>,
 ) -> Result<Vec<serde_json::Value>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     test_connector_health_mode_inner(&state, live.unwrap_or(true))
         .await
         .map_err(crate::ipc_error::IpcError::from)

@@ -156,6 +156,7 @@ pub async fn test_salesforce_connection(
     state: State<'_, AppState>,
     instance_id: Option<String>,
 ) -> Result<SalesforceConnectionTestReport, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     test_salesforce_connection_with_transport(&state, instance_id, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -250,6 +251,7 @@ pub async fn hydrate_salesforce_reference_data(
     instance_id: Option<String>,
     limit: Option<usize>,
 ) -> Result<SalesforceHydrationBundle, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     hydrate_salesforce_reference_data_with_transport(&state, instance_id, limit, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -360,6 +362,7 @@ pub async fn search_salesforce_cases(
     instance_id: Option<String>,
     filter: SalesforceCaseFilter,
 ) -> Result<Vec<SalesforceCase>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     search_salesforce_cases_with_transport(&state, instance_id, filter, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -434,6 +437,7 @@ pub async fn get_salesforce_case(
     instance_id: Option<String>,
     case_id: String,
 ) -> Result<SalesforceCaseDetail, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     get_salesforce_case_with_transport(&state, instance_id, case_id, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -529,6 +533,7 @@ pub async fn create_salesforce_case(
     request: SalesforceCreateCaseRequest,
     confirmed: bool,
 ) -> Result<SalesforceCreatedRecord, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     create_salesforce_case_with_transport(&state, instance_id, request, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -633,6 +638,7 @@ pub async fn update_salesforce_case(
     request: SalesforceUpdateCaseRequest,
     confirmed: bool,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     update_salesforce_case_with_transport(&state, instance_id, case_id, request, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -794,6 +800,7 @@ pub async fn assign_salesforce_case(
     assign_to_me: bool,
     confirmed: bool,
 ) -> Result<SalesforceAssignCaseResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     assign_salesforce_case_with_transport(
         &state,
         instance_id,
@@ -913,6 +920,7 @@ pub async fn add_salesforce_case_comment(
     confirmed: bool,
     published_confirmed: bool,
 ) -> Result<SalesforceCreatedRecord, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     add_salesforce_case_comment_with_transport(
         &state,
         instance_id,

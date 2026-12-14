@@ -25,7 +25,7 @@ pub async fn update_channel_sharing_inner(
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
     let updated = channels_repo::update_channel_sharing_as(
-        &state.storage.pool,
+        &state.pool(),
         &channel_id,
         &actor,
         is_admin,
@@ -35,7 +35,7 @@ pub async fn update_channel_sharing_inner(
     .await
     .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "channel_sharing_updated",
@@ -52,7 +52,7 @@ pub async fn update_channel_sharing_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("channels_updated", "channel", &channel_id, "default");
     Ok(updated)
 }
@@ -64,6 +64,7 @@ pub async fn update_channel_sharing(
     share_scope: ShareScope,
     shared_with: Vec<String>,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     update_channel_sharing_inner(&state, channel_id, share_scope, shared_with)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -71,7 +72,7 @@ pub async fn update_channel_sharing(
 
 pub async fn list_known_analysts_inner(state: &AppState) -> Result<Vec<String>, String> {
     let actor = resolve_actor(state)?;
-    channels_repo::list_known_analysts(&state.storage.pool, &actor)
+    channels_repo::list_known_analysts(&state.pool(), &actor)
         .await
         .map_err(|e| e.to_string())
 }
@@ -87,7 +88,7 @@ pub async fn list_known_analysts(
 
 pub async fn list_chat_groups_inner(state: &AppState) -> Result<Vec<ChatGroup>, String> {
     let actor = resolve_actor(state)?;
-    groups_repo::list_chat_groups(&state.storage.pool, "ws_default", &actor)
+    groups_repo::list_chat_groups(&state.pool(), "ws_default", &actor)
         .await
         .map_err(|e| e.to_string())
 }
@@ -121,11 +122,11 @@ pub async fn create_chat_group_inner(
         created_at: now,
         updated_at: now,
     };
-    let saved = groups_repo::create_or_update_chat_group(&state.storage.pool, &group)
+    let saved = groups_repo::create_or_update_chat_group(&state.pool(), &group)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("group_updated", "group", &saved.id, "default");
     Ok(saved)
 }
@@ -137,6 +138,7 @@ pub async fn create_chat_group(
     color: Option<String>,
     is_shared: Option<bool>,
 ) -> Result<ChatGroup, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     create_chat_group_inner(&state, name, color, is_shared)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -151,7 +153,7 @@ pub async fn update_chat_group_inner(
     sort_order: Option<i32>,
 ) -> Result<ChatGroup, String> {
     let actor = resolve_actor(state)?;
-    let mut group = groups_repo::get_chat_group(&state.storage.pool, &group_id)
+    let mut group = groups_repo::get_chat_group(&state.pool(), &group_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: Chat group `{group_id}` not found."))?;
@@ -171,11 +173,11 @@ pub async fn update_chat_group_inner(
         group.sort_order = ord;
     }
     group.updated_at = Utc::now();
-    let saved = groups_repo::create_or_update_chat_group(&state.storage.pool, &group)
+    let saved = groups_repo::create_or_update_chat_group(&state.pool(), &group)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("group_updated", "group", &saved.id, "default");
     Ok(saved)
 }
@@ -189,6 +191,7 @@ pub async fn update_chat_group(
     is_collapsed: Option<bool>,
     sort_order: Option<i32>,
 ) -> Result<ChatGroup, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     update_chat_group_inner(&state, group_id, name, color, is_collapsed, sort_order)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -197,11 +200,11 @@ pub async fn update_chat_group(
 pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Result<(), String> {
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
-    groups_repo::delete_chat_group_as(&state.storage.pool, &group_id, &actor, is_admin)
+    groups_repo::delete_chat_group_as(&state.pool(), &group_id, &actor, is_admin)
         .await
         .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "chat_group_deleted",
@@ -215,10 +218,10 @@ pub async fn delete_chat_group_inner(state: &AppState, group_id: String) -> Resu
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("group_updated", "group", &group_id, "default");
     state
-        .storage
+        .storage()
         .emit_sync("channels_updated", "channel", "", "default");
     Ok(())
 }
@@ -228,6 +231,7 @@ pub async fn delete_chat_group(
     state: State<'_, AppState>,
     group_id: String,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     delete_chat_group_inner(&state, group_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -239,12 +243,11 @@ pub async fn assign_channel_group_inner(
     group_id: Option<String>,
 ) -> Result<Channel, String> {
     let actor = resolve_actor(state)?;
-    let updated =
-        groups_repo::assign_channel_group(&state.storage.pool, &channel_id, group_id, &actor)
-            .await
-            .map_err(|e| e.to_string())?;
+    let updated = groups_repo::assign_channel_group(&state.pool(), &channel_id, group_id, &actor)
+        .await
+        .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("channels_updated", "channel", &channel_id, "default");
     Ok(updated)
 }
@@ -255,6 +258,7 @@ pub async fn assign_channel_group(
     channel_id: String,
     group_id: Option<String>,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     assign_channel_group_inner(&state, channel_id, group_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -268,11 +272,11 @@ pub async fn rename_channel_inner(
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
     let updated =
-        channels_repo::rename_channel_as(&state.storage.pool, &channel_id, &actor, is_admin, &name)
+        channels_repo::rename_channel_as(&state.pool(), &channel_id, &actor, is_admin, &name)
             .await
             .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "channel_renamed",
@@ -286,7 +290,7 @@ pub async fn rename_channel_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("channel_updated", "channel", &channel_id, "default");
     Ok(updated)
 }
@@ -297,6 +301,7 @@ pub async fn rename_channel(
     channel_id: String,
     name: String,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     rename_channel_inner(&state, channel_id, name)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -309,7 +314,7 @@ pub async fn rename_alert_thread_inner(
 ) -> Result<AlertTriageThread, String> {
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
-    let existing = queue_repo::get_triage_thread(&state.storage.pool, &thread_id)
+    let existing = queue_repo::get_triage_thread(&state.pool(), &thread_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: Triage thread `{thread_id}` not found."))?;
@@ -322,7 +327,7 @@ pub async fn rename_alert_thread_inner(
     };
     if !authorized {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "rename_alert_thread",
@@ -340,11 +345,11 @@ pub async fn rename_alert_thread_inner(
                 .into(),
         );
     }
-    let updated = queue_repo::rename_triage_thread(&state.storage.pool, &thread_id, &title)
+    let updated = queue_repo::rename_triage_thread(&state.pool(), &thread_id, &title)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("thread_updated", "queue", &updated.alert_id, &updated.id);
     Ok(updated)
 }
@@ -355,6 +360,7 @@ pub async fn rename_alert_thread(
     thread_id: String,
     title: String,
 ) -> Result<AlertTriageThread, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     rename_alert_thread_inner(&state, thread_id, title)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -372,7 +378,7 @@ pub async fn auto_name_chat_inner(
     let force_rename = force.unwrap_or(false);
 
     let messages =
-        channels_repo::list_chat_messages(&state.storage.pool, &scope_type, &scope_id, &sub_id)
+        channels_repo::list_chat_messages(&state.pool(), &scope_type, &scope_id, &sub_id)
             .await
             .map_err(|e| e.to_string())?;
     let first_prompt = messages
@@ -381,7 +387,7 @@ pub async fn auto_name_chat_inner(
         .map(|m| m.content.clone());
 
     if scope_type == "channel" {
-        let mut ch = channels_repo::get_channel(&state.storage.pool, &scope_id)
+        let mut ch = channels_repo::get_channel(&state.pool(), &scope_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Channel `{scope_id}` not found."))?;
@@ -409,20 +415,20 @@ pub async fn auto_name_chat_inner(
             ch.auto_named = true;
             ch.title_locked = false;
             ch.updated_at = Utc::now();
-            channels_repo::upsert_channel(&state.storage.pool, &ch)
+            channels_repo::upsert_channel(&state.pool(), &ch)
                 .await
                 .map_err(|e| e.to_string())?;
             state
-                .storage
+                .storage()
                 .emit_sync("channel_updated", "channel", &scope_id, "default");
             return Ok(title);
         }
-        if channels_repo::auto_update_channel_name(&state.storage.pool, &scope_id, &title, &slug)
+        if channels_repo::auto_update_channel_name(&state.pool(), &scope_id, &title, &slug)
             .await
             .map_err(|e| e.to_string())?
         {
             state
-                .storage
+                .storage()
                 .emit_sync("channel_updated", "channel", &scope_id, "default");
             return Ok(title);
         }
@@ -430,7 +436,7 @@ pub async fn auto_name_chat_inner(
     }
 
     if scope_type == "queue" {
-        let thr = queue_repo::get_triage_thread(&state.storage.pool, &sub_id)
+        let thr = queue_repo::get_triage_thread(&state.pool(), &sub_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Triage thread `{sub_id}` not found."))?;
@@ -450,20 +456,20 @@ pub async fn auto_name_chat_inner(
                         .into(),
                 );
             }
-            queue_repo::force_auto_update_triage_thread_name(&state.storage.pool, &sub_id, &title)
+            queue_repo::force_auto_update_triage_thread_name(&state.pool(), &sub_id, &title)
                 .await
                 .map_err(|e| e.to_string())?;
             state
-                .storage
+                .storage()
                 .emit_sync("thread_updated", "queue", &scope_id, &sub_id);
             return Ok(title);
         }
-        if queue_repo::auto_update_triage_thread_name(&state.storage.pool, &sub_id, &title)
+        if queue_repo::auto_update_triage_thread_name(&state.pool(), &sub_id, &title)
             .await
             .map_err(|e| e.to_string())?
         {
             state
-                .storage
+                .storage()
                 .emit_sync("thread_updated", "queue", &scope_id, &sub_id);
             return Ok(title);
         }
@@ -483,6 +489,7 @@ pub async fn auto_name_chat(
     sub_id: String,
     force: Option<bool>,
 ) -> Result<String, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     auto_name_chat_inner(&state, scope_type, scope_id, sub_id, force)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -546,7 +553,7 @@ pub async fn get_chat_tool_config_inner(
 ) -> Result<ChatToolConfig, String> {
     let actor = resolve_actor(state)?;
     ensure_scope_access(state, &scope_type, &scope_id, &actor).await?;
-    channels_repo::get_chat_tool_config(&state.storage.pool, &scope_type, &scope_id, &sub_id)
+    channels_repo::get_chat_tool_config(&state.pool(), &scope_type, &scope_id, &sub_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -558,6 +565,7 @@ pub async fn get_chat_tool_config(
     scope_id: String,
     sub_id: String,
 ) -> Result<ChatToolConfig, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     get_chat_tool_config_inner(&state, scope_type, scope_id, sub_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -573,7 +581,7 @@ pub async fn set_chat_tool_config_inner(
     let actor = resolve_actor(state)?;
     ensure_scope_access(state, &scope_type, &scope_id, &actor).await?;
     let saved = channels_repo::upsert_chat_tool_config(
-        &state.storage.pool,
+        &state.pool(),
         &scope_type,
         &scope_id,
         &sub_id,
@@ -583,10 +591,10 @@ pub async fn set_chat_tool_config_inner(
     .await
     .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("tool_config_updated", &scope_type, &scope_id, &sub_id);
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "chat_tool_config_updated",
@@ -614,6 +622,7 @@ pub async fn set_chat_tool_config(
     sub_id: String,
     config: ChatToolConfig,
 ) -> Result<ChatToolConfig, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     set_chat_tool_config_inner(&state, scope_type, scope_id, sub_id, config)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -622,7 +631,7 @@ pub async fn set_chat_tool_config(
 pub async fn delete_channel_inner(state: &AppState, channel_id: String) -> Result<(), String> {
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
-    channels_repo::delete_channel_as(&state.storage.pool, &channel_id, &actor, is_admin)
+    channels_repo::delete_channel_as(&state.pool(), &channel_id, &actor, is_admin)
         .await
         .map_err(|e| e.to_string())?;
     for run in state.kill_switch.list_active_runs() {
@@ -631,10 +640,10 @@ pub async fn delete_channel_inner(state: &AppState, channel_id: String) -> Resul
         }
     }
     state
-        .storage
+        .storage()
         .emit_sync("channels_updated", "channel", &channel_id, "default");
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "channel_deleted",
@@ -655,6 +664,7 @@ pub async fn delete_channel(
     state: State<'_, AppState>,
     channel_id: String,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     delete_channel_inner(&state, channel_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -666,11 +676,11 @@ pub async fn clear_channel_messages_inner(
 ) -> Result<(), String> {
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
-    channels_repo::clear_channel_messages_as(&state.storage.pool, &channel_id, &actor, is_admin)
+    channels_repo::clear_channel_messages_as(&state.pool(), &channel_id, &actor, is_admin)
         .await
         .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "channel_messages_cleared",
@@ -684,7 +694,7 @@ pub async fn clear_channel_messages_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("chat_message_created", "channel", &channel_id, "default");
     Ok(())
 }
@@ -694,6 +704,7 @@ pub async fn clear_channel_messages(
     state: State<'_, AppState>,
     channel_id: String,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     clear_channel_messages_inner(&state, channel_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -704,11 +715,11 @@ pub async fn duplicate_channel_inner(
     channel_id: String,
 ) -> Result<Channel, String> {
     let actor = resolve_actor(state)?;
-    let duplicated = channels_repo::duplicate_channel(&state.storage.pool, &channel_id, &actor)
+    let duplicated = channels_repo::duplicate_channel(&state.pool(), &channel_id, &actor)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("channels_updated", "channel", &duplicated.id, "default");
     Ok(duplicated)
 }
@@ -718,6 +729,7 @@ pub async fn duplicate_channel(
     state: State<'_, AppState>,
     channel_id: String,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     duplicate_channel_inner(&state, channel_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -729,12 +741,11 @@ pub async fn set_channel_pinned_inner(
     pinned: bool,
 ) -> Result<Channel, String> {
     let actor = resolve_actor(state)?;
-    let updated =
-        channels_repo::set_channel_pinned(&state.storage.pool, &channel_id, &actor, pinned)
-            .await
-            .map_err(|e| e.to_string())?;
+    let updated = channels_repo::set_channel_pinned(&state.pool(), &channel_id, &actor, pinned)
+        .await
+        .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("channel_updated", "channel", &channel_id, "default");
     Ok(updated)
 }
@@ -745,6 +756,7 @@ pub async fn set_channel_pinned(
     channel_id: String,
     pinned: bool,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     set_channel_pinned_inner(&state, channel_id, pinned)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -753,7 +765,7 @@ pub async fn set_channel_pinned(
 pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> Result<(), String> {
     let actor = resolve_actor(state)?;
     let is_admin = refresh_and_is_caller_admin(state).await?;
-    let existing = queue_repo::get_triage_thread(&state.storage.pool, &thread_id)
+    let existing = queue_repo::get_triage_thread(&state.pool(), &thread_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: Triage thread `{thread_id}` not found."))?;
@@ -766,7 +778,7 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
     };
     if !authorized {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "delete_alert_thread",
@@ -792,11 +804,11 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
             let _ = state.kill_switch.cancel_run(&run.run_id);
         }
     }
-    let deleted = queue_repo::delete_triage_thread(&state.storage.pool, &thread_id)
+    let deleted = queue_repo::delete_triage_thread(&state.pool(), &thread_id)
         .await
         .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "alert_thread_deleted",
@@ -813,7 +825,7 @@ pub async fn delete_alert_thread_inner(state: &AppState, thread_id: String) -> R
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("thread_updated", "queue", &deleted.alert_id, &deleted.id);
     Ok(())
 }
@@ -823,6 +835,7 @@ pub async fn delete_alert_thread(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     delete_alert_thread_inner(&state, thread_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -843,11 +856,11 @@ pub async fn mark_channel_read_inner(
 ) -> Result<Channel, String> {
     let actor = resolve_actor(state)?;
     ensure_scope_access(state, "channel", &channel_id, &actor).await?;
-    let updated = channels_repo::mark_channel_read(&state.storage.pool, &channel_id)
+    let updated = channels_repo::mark_channel_read(&state.pool(), &channel_id)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("channel_updated", "channel", &channel_id, "default");
     Ok(updated)
 }
@@ -857,6 +870,7 @@ pub async fn mark_channel_read(
     state: State<'_, AppState>,
     channel_id: String,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     mark_channel_read_inner(&state, channel_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)

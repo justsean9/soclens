@@ -13,8 +13,7 @@ use crate::state::{
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
 use soclens_secrets::local_vault::{load_encrypted_secrets, load_encrypted_secrets_async};
 use soclens_secrets::settings_store::{
-    default_local_keyfile_path, load_settings_from_path_async, save_settings_store_async,
-    SettingsStore,
+    default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
 };
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
@@ -122,17 +121,17 @@ pub(crate) async fn persist_kv_snapshot(
 
     match shared_admin {
         Some(true) => {
-            audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
+            audit_repo::set_kv_setting(&state.pool(), "connector_settings", &settings_json)
                 .await
                 .map_err(|e| e.to_string())?;
         }
         Some(false) => {}
         None => {
             let prefs_json = serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?;
-            audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
+            audit_repo::set_kv_setting(&state.pool(), "connector_settings", &settings_json)
                 .await
                 .map_err(|e| e.to_string())?;
-            audit_repo::set_kv_setting(&state.storage.pool, "app_preferences", &prefs_json)
+            audit_repo::set_kv_setting(&state.pool(), "app_preferences", &prefs_json)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -217,11 +216,7 @@ pub(crate) async fn commit_profile_runtime_state(
         persist_kv_snapshot(state, &next_set, &next_pref, inputs.db_rows).await?;
     }
     let saved_summary = if inputs.persist_settings_file {
-        Some(
-            save_settings_store_async(next_store.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-        )
+        Some(crate::commands::auth::save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };

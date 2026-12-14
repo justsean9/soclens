@@ -217,7 +217,7 @@ async fn sensitive_non_secret_db_settings_masked_in_bootstrap_structured_kv_and_
         .unwrap();
     }
 
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
@@ -254,14 +254,14 @@ async fn sensitive_non_secret_db_settings_masked_in_bootstrap_structured_kv_and_
     }
 
     // 2. Unencrypted `connector_settings` & `app_preferences` SQLite KV must never contain sensitive values.
-    let kv_conn = audit_repo::get_kv_setting(&state.storage.pool, "connector_settings")
+    let kv_conn = audit_repo::get_kv_setting(&state.pool(), "connector_settings")
         .await
         .unwrap()
         .unwrap_or_default();
     assert!(!kv_conn.contains("proxy.example"));
     assert!(!kv_conn.contains("corp-secret-ca.pem"));
     assert!(!kv_conn.contains("secret-header-xyz"));
-    let kv_prefs = audit_repo::get_kv_setting(&state.storage.pool, "app_preferences")
+    let kv_prefs = audit_repo::get_kv_setting(&state.pool(), "app_preferences")
         .await
         .unwrap()
         .unwrap_or_default();

@@ -67,12 +67,12 @@ pub async fn get_alert_event_url_inner(
     if clean_id.is_empty() {
         return Err("Validation error: alert_id cannot be empty.".into());
     }
-    let alert = queue_repo::get_queue_item(&state.storage.pool, clean_id)
+    let alert = queue_repo::get_queue_item(&state.pool(), clean_id)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?
         .ok_or_else(|| format!("Not found: alert '{clean_id}' not found."))?;
     let settings = state.snapshot()?.settings.clone();
-    let custom_providers = load_custom_providers(&state.storage.pool).await;
+    let custom_providers = load_custom_providers(&state.pool()).await;
 
     match build_alert_event_url(&alert, &settings, &custom_providers) {
         Ok(url) => Ok(Some(url)),
@@ -94,12 +94,12 @@ where
     if clean_id.is_empty() {
         return Err("Validation error: alert_id cannot be empty.".into());
     }
-    let alert = queue_repo::get_queue_item(&state.storage.pool, clean_id)
+    let alert = queue_repo::get_queue_item(&state.pool(), clean_id)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?
         .ok_or_else(|| format!("Not found: alert '{clean_id}' not found."))?;
     let settings = state.snapshot()?.settings.clone();
-    let custom_providers = load_custom_providers(&state.storage.pool).await;
+    let custom_providers = load_custom_providers(&state.pool()).await;
 
     let built = match build_alert_event_url(&alert, &settings, &custom_providers) {
         Ok(url) => url,
@@ -158,6 +158,7 @@ pub async fn open_alert_event_url(
     state: State<'_, AppState>,
     alert_id: String,
 ) -> Result<String, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     open_alert_event_url_inner(&state, alert_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -166,16 +167,11 @@ pub async fn open_alert_event_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::rbac::RbacContext;
     use chrono::Utc;
     use serde_json::json;
-    use soclens_ai::orchestrator::KillSwitchController;
     use soclens_core::{AlertQueueItem, AlertSource, ConnectorSettings};
-    use soclens_secrets::settings_store::SettingsStore;
-    use soclens_storage::{audit_repo, StorageEngine};
-    use std::collections::HashMap;
+    use soclens_storage::audit_repo;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
     use uuid::Uuid;
 
     struct TempDirGuard(PathBuf);
@@ -195,43 +191,12 @@ mod tests {
 
     async fn test_state(settings: ConnectorSettings) -> (TempDirGuard, AppState) {
         let dir = TempDirGuard::new("event_links");
-        let db = dir.0.join("event_links.db");
-        let storage = StorageEngine::connect_sqlite(&db).await.expect("sqlite");
-        let mut snap = crate::state::RuntimeSnapshot {
-            settings,
-            ..Default::default()
-        };
-        snap.recompute_effective();
-        let state = AppState {
-            workspace_dir: dir.0.clone(),
-            storage,
-            kill_switch: KillSwitchController::default(),
-            runtime_snapshot: Arc::new(std::sync::RwLock::new(Arc::new(snap))),
-            settings_store: Arc::new(Mutex::new(SettingsStore::default())),
-            settings_path: dir.0.join("settings.json").display().to_string(),
-            encryption_summary: Arc::new(Mutex::new("test".into())),
-            vault_master_key: Arc::new(Mutex::new(None)),
-            admin_settings_key: None,
-            rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
-            extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
-            es_schema_cache: Arc::new(Mutex::new(None)),
-            es_users_cache: Arc::new(Mutex::new(None)),
-            snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
-            notification_cooldowns: Arc::new(Mutex::new(
-                soclens_connectors::teams::NotificationCooldownTracker::new(),
-            )),
-            webhook_cooldowns: Arc::new(Mutex::new(
-                soclens_connectors::webhooks::NotificationCooldownTracker::new(),
-            )),
-            tray_icon: Arc::new(Mutex::new(None)),
-            entity_rebuild_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            settings_load_error: Arc::new(Mutex::new(None)),
-            runtime_commit_gate: tokio::sync::Mutex::new(()),
-            ui_prefs_gate: tokio::sync::Mutex::new(()),
-            custom_themes_gate: tokio::sync::Mutex::new(()),
-            swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
-            swarm_models_cache: Arc::new(Mutex::new(None)),
-        };
+        let state = AppState::new_for_test(dir.0.clone()).await;
+        state
+            .update_snapshot(|snap| {
+                snap.settings = settings;
+            })
+            .expect("update settings");
         (dir, state)
     }
 
@@ -253,7 +218,7 @@ mod tests {
             updated_at: Utc::now(),
             ..AlertQueueItem::default()
         };
-        queue_repo::upsert_queue_item(&state.storage.pool, &alert)
+        queue_repo::upsert_queue_item(&state.pool(), &alert)
             .await
             .expect("upsert");
 
@@ -277,7 +242,7 @@ mod tests {
         assert_eq!(ret, preview);
         assert_eq!(opened, preview);
 
-        let logs = audit_repo::list_audit_logs(&state.storage.pool, 10)
+        let logs = audit_repo::list_audit_logs(&state.pool(), 10)
             .await
             .expect("logs");
         assert!(logs
@@ -296,7 +261,7 @@ mod tests {
             title: "Unconfigured S1".into(),
             ..AlertQueueItem::default()
         };
-        queue_repo::upsert_queue_item(&state.storage.pool, &alert)
+        queue_repo::upsert_queue_item(&state.pool(), &alert)
             .await
             .expect("upsert");
 
@@ -328,7 +293,7 @@ mod tests {
             ("triage_b", "ES-102", "Credential Dumping B"),
         ] {
             queue_repo::upsert_queue_item(
-                &state.storage.pool,
+                &state.pool(),
                 &AlertQueueItem {
                     id: id.into(),
                     workspace_id: "ws_default".into(),

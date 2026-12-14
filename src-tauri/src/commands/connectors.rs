@@ -204,7 +204,7 @@ pub async fn sync_connectors_detailed_inner(
     let cp_on = cp.config.has_credentials()
         && is_connector_enabled("checkpoint_email", &settings, &secrets);
     let kb4_on = kb4.config.has_phisher() && is_connector_enabled("knowbe4", &settings, &secrets);
-    let site_map = admin_settings_repo::load_s1_site_tenant_map(&state.storage.pool).await;
+    let site_map = admin_settings_repo::load_s1_site_tenant_map(&state.pool()).await;
 
     let (mut splunk_res, mut s1_res, s1_sites_res, rf_res, rf_pb_res, cp_res, kb4_res, _es_schema) = tokio::join!(
         async {
@@ -355,7 +355,7 @@ pub async fn sync_connectors_detailed_inner(
     let mut total_synced = 0usize;
     let mut discovered_set: HashSet<(String, String, String)> = HashSet::new();
     let mut sources = Vec::new();
-    let pool = &state.storage.pool;
+    let pool = &state.pool();
 
     if let Some(Ok(sites)) = s1_sites_res {
         for site in sites {
@@ -496,7 +496,7 @@ pub async fn sync_connectors_detailed_inner(
     if total_synced > 0 {
         let _ = queue_repo::delete_demo_queue_items(pool, "ws_default").await;
         state
-            .storage
+            .storage()
             .emit_sync("queue_updated", "queue", "ws_default", "default");
     }
     Ok(ConnectorSyncReport {
@@ -511,6 +511,7 @@ pub async fn sync_connectors_detailed<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<ConnectorSyncReport, String> {
+    crate::commands::auth::require_unlocked(&state)?;
     let report = sync_connectors_detailed_inner(&state).await?;
     let prefs = state.snapshot()?.preferences.clone();
     if report.total_synced > 0 && prefs.desktop_notifications {
@@ -593,7 +594,7 @@ pub async fn test_connector_health_mode_inner(
     let rf_cfg = rf_en && !rf.api_token.trim().is_empty();
     let sp_cfg = sp_en && !splunk.base_url.trim().is_empty() && splunk.has_auth();
     let s1_cfg = s1_en && !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty();
-    let db_dialect = match &state.storage.pool {
+    let db_dialect = match &state.pool() {
         DbPool::Sqlite(_) => "sqlite",
         DbPool::Postgres(_) => "postgres",
     };
@@ -613,7 +614,7 @@ pub async fn test_connector_health_mode_inner(
         _ => src_of("rf_llm_api_key"),
     };
     let (db_ok, db_err) = if is_admin {
-        match state.storage.list_workspaces().await {
+        match state.storage().list_workspaces().await {
             Ok(_) => (true, String::new()),
             Err(e) => (false, redact_secrets(&e.to_string())),
         }
@@ -864,7 +865,7 @@ pub async fn test_connector_health_mode_inner(
         ),
     ];
     append_extended_health_cards(
-        &state.storage.pool,
+        &state.pool(),
         &settings,
         &secrets,
         &secret_sources,
@@ -879,7 +880,7 @@ pub async fn test_connector_health_mode_inner(
 pub async fn list_discovered_tenants(
     state: State<'_, AppState>,
 ) -> Result<Vec<DiscoveredTenant>, crate::ipc_error::IpcError> {
-    knowledge_repo::list_discovered_tenants(&state.storage.pool)
+    knowledge_repo::list_discovered_tenants(&state.pool())
         .await
         .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }

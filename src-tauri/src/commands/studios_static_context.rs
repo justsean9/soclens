@@ -65,7 +65,7 @@ pub async fn list_static_context_inner(
     };
     let clamped_limit = limit.unwrap_or(200).clamp(1, 500) as usize;
     static_context_repo::list_static_context(
-        &state.storage.pool,
+        &state.pool(),
         tenant_id.as_deref(),
         parsed_kind.as_ref().map(|k| k.as_str()),
         query.as_deref(),
@@ -86,7 +86,7 @@ pub async fn upsert_static_context_inner(
             let msg = redact_secrets(&e.to_string());
             if msg.to_ascii_lowercase().contains("prompt-injection") {
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "static_context_injection_blocked",
@@ -103,12 +103,12 @@ pub async fn upsert_static_context_inner(
             return Err(msg);
         }
     };
-    static_context_repo::upsert_static_context(&state.storage.pool, &clean)
+    static_context_repo::upsert_static_context(&state.pool(), &clean)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;
     state.schedule_entity_map_rebuild();
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "static_context_upserted",
@@ -127,7 +127,7 @@ pub async fn upsert_static_context_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("static_context_updated", "knowledge", &clean.id, "default");
     Ok(clean)
 }
@@ -148,12 +148,12 @@ pub async fn delete_static_context_inner(state: &AppState, id: String) -> Result
     if clean_id.is_empty() {
         return Err("Validation error: static context id cannot be empty.".into());
     }
-    static_context_repo::delete_static_context(&state.storage.pool, clean_id)
+    static_context_repo::delete_static_context(&state.pool(), clean_id)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;
     state.schedule_entity_map_rebuild();
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "static_context_deleted",
@@ -167,7 +167,7 @@ pub async fn delete_static_context_inner(state: &AppState, id: String) -> Result
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("static_context_updated", "knowledge", clean_id, "default");
     Ok(())
 }
@@ -224,7 +224,7 @@ pub async fn import_static_context_bulk_inner(
     };
     let mut persisted = 0usize;
     for entry in parsed.entries {
-        match static_context_repo::upsert_static_context(&state.storage.pool, &entry).await {
+        match static_context_repo::upsert_static_context(&state.pool(), &entry).await {
             Ok(_) => persisted += 1,
             Err(e) => {
                 report.skipped += 1;
@@ -241,7 +241,7 @@ pub async fn import_static_context_bulk_inner(
     report.imported = persisted;
     state.schedule_entity_map_rebuild();
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "static_context_imported",
@@ -255,7 +255,7 @@ pub async fn import_static_context_bulk_inner(
     ).await {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
-    state.storage.emit_sync(
+    state.storage().emit_sync(
         "static_context_updated",
         "knowledge",
         &clean_tenant,
@@ -293,7 +293,7 @@ pub async fn list_entity_suggestions_inner(
     }
     let clamped = limit.unwrap_or(200).clamp(1, 500) as usize;
     static_context_repo::list_entity_suggestions(
-        &state.storage.pool,
+        &state.pool(),
         tenant_id.as_deref(),
         status.as_deref(),
         clamped,
@@ -337,11 +337,10 @@ pub async fn resolve_entity_suggestion_inner(
         ));
     }
 
-    let mut suggestion =
-        static_context_repo::get_entity_suggestion_by_id(&state.storage.pool, clean_id)
-            .await
-            .map_err(|e| redact_secrets(&e.to_string()))?
-            .ok_or_else(|| format!("Not found: Entity suggestion `{clean_id}` not found."))?;
+    let mut suggestion = static_context_repo::get_entity_suggestion_by_id(&state.pool(), clean_id)
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))?
+        .ok_or_else(|| format!("Not found: Entity suggestion `{clean_id}` not found."))?;
 
     let new_status = match clean_action.as_str() {
         "dismiss" => "dismissed",
@@ -362,7 +361,7 @@ pub async fn resolve_entity_suggestion_inner(
                     entry.tenant_id = suggestion.tenant_id.clone();
                     entry
                 }
-                None => build_default_static_entry_for_suggestion(&state.storage.pool, &suggestion)
+                None => build_default_static_entry_for_suggestion(&state.pool(), &suggestion)
                     .await
                     .map_err(|e| redact_secrets(&e.to_string()))?,
             };
@@ -371,7 +370,7 @@ pub async fn resolve_entity_suggestion_inner(
             }
             let normalized =
                 normalize_static_entry(candidate).map_err(|e| redact_secrets(&e.to_string()))?;
-            static_context_repo::upsert_static_context(&state.storage.pool, &normalized)
+            static_context_repo::upsert_static_context(&state.pool(), &normalized)
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?;
             "accepted"
@@ -443,7 +442,7 @@ pub async fn resolve_entity_suggestion_inner(
                 created_at: now,
                 ..Default::default()
             };
-            knowledge_repo::upsert_learning(&state.storage.pool, &entry)
+            knowledge_repo::upsert_learning(&state.pool(), &entry)
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?;
             "accepted"
@@ -451,7 +450,7 @@ pub async fn resolve_entity_suggestion_inner(
         _ => unreachable!(),
     };
 
-    static_context_repo::set_entity_suggestion_status(&state.storage.pool, clean_id, new_status)
+    static_context_repo::set_entity_suggestion_status(&state.pool(), clean_id, new_status)
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;
     suggestion.status = new_status.to_string();
@@ -459,7 +458,7 @@ pub async fn resolve_entity_suggestion_inner(
 
     state.schedule_entity_map_rebuild();
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "entity_suggestion_resolved",
@@ -476,7 +475,7 @@ pub async fn resolve_entity_suggestion_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", clean_id, "default");
     Ok(suggestion)
 }
@@ -673,10 +672,10 @@ mod tests {
             entities: vec!["wkstn-99.corp.example".into()],
             ..Default::default()
         };
-        queue_repo::upsert_queue_item(&state.storage.pool, &alert)
+        queue_repo::upsert_queue_item(&state.pool(), &alert)
             .await
             .unwrap();
-        entity_repo::rebuild_entity_map_from_storage(&state.storage.pool)
+        entity_repo::rebuild_entity_map_from_storage(&state.pool())
             .await
             .unwrap();
 
@@ -727,7 +726,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 
         let entities: Vec<SocEntity> =
-            entity_repo::list_entities(&state.storage.pool, Some("acme"), None, None, 100)
+            entity_repo::list_entities(&state.pool(), Some("acme"), None, None, 100)
                 .await
                 .unwrap();
         let wkstn = entities
@@ -738,7 +737,7 @@ mod tests {
             .expect("wkstn entity present");
         assert_eq!(wkstn.mapping_status, "verified");
 
-        let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+        let logs = audit_repo::list_audit_logs(&state.pool(), 20)
             .await
             .unwrap();
         assert!(logs.iter().any(

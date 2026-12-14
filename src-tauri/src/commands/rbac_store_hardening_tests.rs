@@ -214,7 +214,7 @@ async fn store_and_grafana_commands_refresh_db_admin_rows_before_rbac_check() {
         .unwrap();
 
     upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "soclens_admin_analysts",
         "other_admin",
@@ -226,7 +226,7 @@ async fn store_and_grafana_commands_refresh_db_admin_rows_before_rbac_check() {
     .await
     .unwrap();
     upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "https_proxy",
         "",
@@ -255,7 +255,7 @@ async fn store_and_grafana_commands_refresh_db_admin_rows_before_rbac_check() {
     // Also verify `save_grafana_instances_inner` refreshes `db_admin_rows` and refuses stale admin bypass
     // against a locked `grafana_base_url`.
     upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "grafana_base_url",
         "https://locked-grafana.example.com",
@@ -390,7 +390,7 @@ async fn grafana_save_to_secondary_profile_rejects_privileged_diff_system_id_and
 #[tokio::test]
 async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scrub_vault_cache() {
     let dir = TempDirGuard::new("locked_vault_scrub");
-    let mut state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.0.clone()).await;
 
     // Admin locks `llm_api_key` with value, `rf_token` explicitly empty, and `s1_token` sensitive.
     upsert_admin_controlled_setting_inner(
@@ -468,7 +468,7 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
 
     // Phase 1: With admin key available, locked `llm_api_key` overrides stale vault `rf_llm_api_key`,
     // and locked empty `rf_token` scrubs both `rf_token` and `rf_api_token`.
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
 
@@ -524,8 +524,8 @@ async fn locked_secret_aliases_and_undecryptable_locked_secrets_override_and_scr
             src.insert("s1_api_token".into(), "vault".into());
         })
         .unwrap();
-    state.admin_settings_key = None;
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    state.set_admin_settings_key_in_memory(None);
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
 
@@ -667,7 +667,7 @@ async fn require_admin_refreshes_stale_db_admin_rows_on_non_settings_commands() 
         })
         .unwrap();
     upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "soclens_admin_analysts",
         "current.admin",

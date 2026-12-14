@@ -1,9 +1,12 @@
+use crate::auth_state::{detect_initial_auth_phase, detect_initial_unlock_mode, AuthRuntimeState};
+#[cfg(test)]
+use crate::auth_state::{AuthPhase, UnlockMode};
 use crate::commands::rbac::{is_caller_admin, RbacContext};
 use crate::hydration::{
-    apply_effective_to_runtime, is_dynamic_secret_key, redact_connector_settings_with_db_rows,
-    SECRET_KEY_PAIRS,
+    is_dynamic_secret_key, redact_connector_settings_with_db_rows, SECRET_KEY_PAIRS,
 };
 use crate::pam_auto::has_pam_ref_prefix;
+use crate::state_persistence::probe_postgres_session_identity_with_tier2;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_db_dsn_from_keyring_async,
     load_local_preferences, local_preferences_path, persist_vault_master_key_to_keyring,
@@ -15,26 +18,27 @@ pub use crate::state_persistence::{
     sync_db_backend_file, sync_db_backend_file_async, validate_postgres_dsn, write_db_backend_kind,
     DbBackendFile,
 };
-use crate::state_persistence::{
-    load_or_provision_admin_settings_key_async, probe_postgres_session_identity_with_tier2,
-};
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::servicenow::ServiceNowHydrationBundle;
 use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
-use soclens_secrets::local_vault::load_encrypted_secrets_zeroizing_async;
-use soclens_secrets::settings_store::{load_settings_store_async, SettingsStore};
-use soclens_storage::admin_settings_repo::{
-    load_effective_admin_rows_for_policy, AdminControlledSettingRow,
+use soclens_secrets::settings_store::SettingsStore;
+#[cfg(test)]
+use soclens_secrets::StaticOsAuthenticator;
+use soclens_secrets::{NativeOsAuthenticator, OsAuthenticator};
+use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
+use soclens_storage::{
+    audit_repo, probe_can_write_admin_settings, AdminSettingsKey, DbPool, StorageEngine,
+    WorkspaceSyncEvent,
 };
-use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 use zeroize::Zeroizing;
 
 pub const ES_SCHEMA_CACHE_TTL_SECS: u64 = 300;
@@ -89,7 +93,11 @@ impl RuntimeSnapshot {
 
 pub struct AppState {
     pub workspace_dir: PathBuf,
-    pub storage: StorageEngine,
+    pub storage_cell: Arc<RwLock<StorageEngine>>,
+    pub events_tx: broadcast::Sender<WorkspaceSyncEvent>,
+    pub os_authenticator: Arc<dyn OsAuthenticator>,
+    pub auth: Arc<Mutex<AuthRuntimeState>>,
+    pub app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
     pub kill_switch: KillSwitchController,
     pub runtime_snapshot: Arc<RwLock<Arc<RuntimeSnapshot>>>,
     pub settings_store: Arc<Mutex<SettingsStore>>,
@@ -97,7 +105,7 @@ pub struct AppState {
     pub encryption_summary: Arc<Mutex<String>>,
     pub settings_load_error: Arc<Mutex<Option<String>>>,
     pub vault_master_key: Arc<Mutex<Option<Zeroizing<String>>>>,
-    pub admin_settings_key: Option<AdminSettingsKey>,
+    pub admin_settings_key: Arc<Mutex<Option<AdminSettingsKey>>>,
     pub rbac: Arc<Mutex<RbacContext>>,
     pub extra_allowed_fs_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
@@ -123,15 +131,74 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn storage(&self) -> StorageEngine {
+        self.storage_cell
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn pool(&self) -> DbPool {
+        self.storage().pool
+    }
+
+    pub async fn swap_storage(&self, next: StorageEngine) {
+        let old = {
+            let mut guard = self.storage_cell.write().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, next.clone())
+        };
+        old.shutdown().await;
+
+        let is_postgres = matches!(next.pool, DbPool::Postgres(_));
+        let (db_session_user, db_role_is_admin, db_role_is_tier2, can_write) = if is_postgres {
+            let (user, is_adm, is_t2) =
+                probe_postgres_session_identity_with_tier2(&next.pool).await;
+            let cw = probe_can_write_admin_settings(&next.pool).await;
+            (user, is_adm, is_t2, cw)
+        } else {
+            (None, false, false, true)
+        };
+
+        if let Ok(mut rbac) = self.rbac.lock() {
+            rbac.shared_db_mode = is_postgres;
+            rbac.db_session_user = db_session_user;
+            rbac.db_role_is_admin = db_role_is_admin;
+            rbac.db_role_is_tier2 = db_role_is_tier2;
+            rbac.can_write_admin_settings = can_write;
+            rbac.elevated_role = None;
+            rbac.elevated_until = None;
+        }
+
+        if let Err(err) =
+            crate::hydration::rehydrate_state_from_storage(self, &next, None, true).await
+        {
+            eprintln!("[soclens] Snapshot rehydration after storage swap failed: {err}");
+        }
+    }
+
+    pub fn emit_auth_state_changed(&self) {
+        if let Ok(guard) = self.app_handle.lock() {
+            if let Some(handle) = guard.as_ref() {
+                let _ = tauri::Emitter::emit(handle, "auth:state_changed", serde_json::json!({}));
+            }
+        }
+    }
+
     pub fn is_shared_db_mode(&self) -> bool {
-        if matches!(self.storage.pool, DbPool::Postgres(_)) {
+        if matches!(self.pool(), DbPool::Postgres(_)) {
             return true;
         }
         self.rbac.lock().map(|r| r.shared_db_mode).unwrap_or(true)
     }
 
     pub fn admin_key_clone(&self) -> Option<AdminSettingsKey> {
-        self.admin_settings_key.clone()
+        self.admin_settings_key.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_admin_settings_key_in_memory(&self, key: Option<AdminSettingsKey>) {
+        if let Ok(mut guard) = self.admin_settings_key.lock() {
+            *guard = key;
+        }
     }
 
     pub fn vault_master_key_for_read(&self) -> Option<Zeroizing<String>> {
@@ -445,7 +512,7 @@ impl AppState {
         {
             return;
         }
-        let pool = self.storage.pool.clone();
+        let pool = self.pool();
         let pending = Arc::clone(&self.entity_rebuild_pending);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -678,9 +745,10 @@ pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String>
     let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
     save_local_preferences(&state.workspace_dir, &local_prefs)?;
 
+    let pool = state.pool();
     if state.is_shared_db_mode() {
         if is_caller_admin(state).unwrap_or(false) {
-            audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
+            audit_repo::set_kv_setting(&pool, "connector_settings", &settings_json)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -688,211 +756,53 @@ pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String>
     }
 
     let prefs_json = serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?;
-    audit_repo::set_kv_setting(&state.storage.pool, "connector_settings", &settings_json)
+    audit_repo::set_kv_setting(&pool, "connector_settings", &settings_json)
         .await
         .map_err(|e| e.to_string())?;
-    audit_repo::set_kv_setting(&state.storage.pool, "app_preferences", &prefs_json)
+    audit_repo::set_kv_setting(&pool, "app_preferences", &prefs_json)
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 impl AppState {
+    /// Deferred cold-boot initialization: opens only a lightweight local SQLite boot handle
+    /// with ZERO OS keyring reads, ZERO `settings.json`/`vault.enc.json` decryption,
+    /// ZERO Postgres connections, and ZERO PAM hydration.
     pub async fn init() -> Result<Self, String> {
         let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
         let workspace_dir = base.join("soclens").join("workspace");
         ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
 
-        let loaded_orig = load_settings_store_async(None)
-            .await
-            .map_err(|e| e.to_string())?;
-        if let Some(ref err) = loaded_orig.load_error {
-            eprintln!(
-                "[soclens] Settings store locked/corrupt (refusing silent overwrite): {}",
-                soclens_core::redaction::redact_secrets(err)
-            );
-        }
-        let active_prof_map = loaded_orig
-            .store
-            .profiles
-            .get(&loaded_orig.store.active_profile)
-            .cloned()
-            .unwrap_or_default();
+        let settings_path_buf = soclens_secrets::settings_store::default_settings_path();
+        let phase = detect_initial_auth_phase(&workspace_dir, &settings_path_buf);
+        let unlock_mode = detect_initial_unlock_mode(&workspace_dir, &settings_path_buf);
 
-        let prof_backend = crate::state_persistence::lookup_ci(&active_prof_map, "db_backend")
-            .map(str::to_lowercase);
-        let file_backend = read_db_backend_kind(&workspace_dir);
-        let wants_postgres = prof_backend.as_deref() == Some("postgres")
-            || (prof_backend.is_none() && file_backend.as_deref() == Some("postgres"));
-
-        // Read PostgreSQL DSN exclusively from encrypted settings store or OS keyring.
-        let pg_url = if wants_postgres {
-            match crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
-                .filter(|s| *s != "********")
-                .map(|s| Zeroizing::new(s.to_string()))
-            {
-                Some(dsn) => Some(dsn),
-                None => load_db_dsn_from_keyring_async().await,
-            }
-        } else {
-            None
-        };
-
-        let storage = match pg_url {
-            Some(url) => match tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                StorageEngine::connect_postgres(&url),
-            )
-            .await
-            {
-                Ok(Ok(pg)) => {
-                    store_db_dsn_in_keyring(&url);
-                    if file_backend.as_deref() != Some("postgres") {
-                        let _ = write_db_backend_kind(&workspace_dir, "postgres");
-                    }
-                    pg
-                }
-                Ok(Err(e)) => {
-                    eprintln!(
-                        "[soclens] PostgreSQL init failed, falling back to SQLite: {}",
-                        format_postgres_connection_error(&e.to_string())
-                    );
-                    StorageEngine::connect_sqlite(&workspace_dir.join("soclens.db"))
-                        .await
-                        .map_err(|e| e.to_string())?
-                }
-                Err(_) => {
-                    eprintln!("[soclens] PostgreSQL init timed out, falling back to SQLite");
-                    StorageEngine::connect_sqlite(&workspace_dir.join("soclens.db"))
-                        .await
-                        .map_err(|e| e.to_string())?
-                }
-            },
-            None => StorageEngine::connect_sqlite(&workspace_dir.join("soclens.db"))
+        let storage =
+            StorageEngine::connect_sqlite_with_options(&workspace_dir.join("soclens.db"), false)
                 .await
-                .map_err(|e| e.to_string())?,
-        };
+                .map_err(|e| e.to_string())?;
+        let events_tx = storage.events_tx.clone();
 
-        let is_postgres = matches!(storage.pool, DbPool::Postgres(_));
-        let (db_session_user, db_role_is_admin, db_role_is_tier2) =
-            probe_postgres_session_identity_with_tier2(&storage.pool).await;
-        let rbac = RbacContext::from_runtime_with_tier2(
-            is_postgres,
-            db_session_user,
-            db_role_is_admin,
-            db_role_is_tier2,
-        );
-
-        let mut policy: AIPolicyConfig = load_kv(&storage, "ai_policy").await.unwrap_or_default();
-        let mut preferences: AppPreferences = if is_postgres {
-            load_local_preferences(&workspace_dir).unwrap_or_default()
-        } else {
-            load_local_preferences(&workspace_dir)
-                .or(load_kv(&storage, "app_preferences").await)
-                .unwrap_or_default()
-        };
-        let branding: UiBranding = load_kv(&storage, "ui_branding").await.unwrap_or_default();
-        let mut settings: ConnectorSettings = load_kv(&storage, "connector_settings")
-            .await
-            .unwrap_or_default();
-        settings
-            .custom_fields
-            .retain(|k, _| !crate::commands::rbac::is_secret_store_key(k));
-
-        let ks = KillSwitchController::default();
-        ks.set_engaged(policy.kill_switch_engaged);
-
-        let vault_key = resolve_vault_master_key_for_read_async(None).await;
-        let mut secrets_plain: HashMap<String, String> = match vault_key.as_ref() {
-            Some(pass) => load_encrypted_secrets_zeroizing_async(
-                workspace_dir.join("vault.enc.json"),
-                pass.clone(),
-                "ws_default".to_string(),
-            )
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(k, v)| {
-                let key_lc = k.trim().to_ascii_lowercase();
-                let val = v.trim();
-                (!key_lc.is_empty() && !val.is_empty()).then(|| (key_lc, val.to_string()))
-            })
-            .collect(),
-            None => HashMap::new(),
-        };
-        let mut secret_sources: HashMap<String, String> = secrets_plain
-            .keys()
-            .map(|k| (k.clone(), "vault".to_string()))
-            .collect();
-
-        let admin_settings_key = load_or_provision_admin_settings_key_async().await;
-        let db_admin_rows = load_effective_admin_rows_for_policy(
-            &storage.pool,
-            Some(&loaded_orig.store.active_profile),
-            admin_settings_key.as_ref(),
-        )
-        .await
-        .map_err(|e| format!("Failed to load administrator policy settings: {e}"))?;
-
-        if !db_admin_rows.is_empty()
-            || !active_prof_map.is_empty()
-            || Path::new(&loaded_orig.settings_path).is_file()
-        {
-            apply_effective_to_runtime(
-                &active_prof_map,
-                &db_admin_rows,
-                &[],
-                &mut settings,
-                &mut secrets_plain,
-                &mut secret_sources,
-                &mut preferences,
-                &mut policy,
-            );
-        }
-
-        let secrets: HashMap<String, Zeroizing<String>> = secrets_plain
-            .into_iter()
-            .map(|(k, v)| (k, Zeroizing::new(v)))
-            .collect();
-
-        if !db_admin_rows.is_empty() && (!is_postgres || db_role_is_admin) {
-            let mut kv_settings = settings.clone();
-            redact_connector_settings_with_db_rows(&mut kv_settings, None, &db_admin_rows, true);
-            if let Ok(s_json) = serde_json::to_string(&kv_settings) {
-                let _ =
-                    audit_repo::set_kv_setting(&storage.pool, "connector_settings", &s_json).await;
-            }
-            if let Ok(p_json) = serde_json::to_string(&policy) {
-                let _ = audit_repo::set_kv_setting(&storage.pool, "ai_policy", &p_json).await;
-            }
-        }
-
-        let mut snapshot = RuntimeSnapshot {
-            policy,
-            preferences,
-            branding,
-            settings,
-            secrets,
-            pam_secrets: HashMap::new(),
-            secret_sources,
-            db_admin_rows,
-            effective_secrets: HashMap::new(),
-            effective_secret_sources: HashMap::new(),
-        };
+        let mut snapshot = RuntimeSnapshot::default();
         snapshot.recompute_effective();
 
-        let app_state = Self {
+        Ok(Self {
             workspace_dir,
-            storage,
-            kill_switch: ks,
+            storage_cell: Arc::new(RwLock::new(storage)),
+            events_tx,
+            os_authenticator: Arc::new(NativeOsAuthenticator::new()),
+            auth: Arc::new(Mutex::new(AuthRuntimeState::new(phase, unlock_mode))),
+            app_handle: Arc::new(Mutex::new(None)),
+            kill_switch: KillSwitchController::default(),
             runtime_snapshot: Arc::new(RwLock::new(Arc::new(snapshot))),
-            settings_store: Arc::new(Mutex::new(loaded_orig.store)),
-            settings_path: loaded_orig.settings_path,
-            encryption_summary: Arc::new(Mutex::new(loaded_orig.encryption_summary)),
-            settings_load_error: Arc::new(Mutex::new(loaded_orig.load_error)),
-            vault_master_key: Arc::new(Mutex::new(vault_key)),
-            admin_settings_key,
-            rbac: Arc::new(Mutex::new(rbac)),
+            settings_store: Arc::new(Mutex::new(SettingsStore::default())),
+            settings_path: settings_path_buf.to_string_lossy().to_string(),
+            encryption_summary: Arc::new(Mutex::new("Locked".to_string())),
+            settings_load_error: Arc::new(Mutex::new(None)),
+            vault_master_key: Arc::new(Mutex::new(None)),
+            admin_settings_key: Arc::new(Mutex::new(None)),
+            rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
             es_users_cache: Arc::new(Mutex::new(None)),
@@ -910,38 +820,49 @@ impl AppState {
             custom_themes_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
             swarm_models_cache: Arc::new(Mutex::new(None)),
-        };
-        Ok(app_state)
+        })
     }
-}
-
-async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
-    let raw = audit_repo::get_kv_setting(&storage.pool, key)
-        .await
-        .ok()??;
-    serde_json::from_str(&raw).ok()
 }
 
 #[cfg(test)]
 impl AppState {
-    pub async fn new_for_test(workspace_dir: PathBuf) -> Self {
+    async fn build_test_state(
+        workspace_dir: PathBuf,
+        phase: AuthPhase,
+        os_authenticator: Arc<dyn OsAuthenticator>,
+        with_ephemeral_keys: bool,
+    ) -> Self {
         std::fs::create_dir_all(&workspace_dir).unwrap();
         let storage = StorageEngine::connect_sqlite(&workspace_dir.join("test.db"))
             .await
             .unwrap();
-        let ephemeral_vault_key = AdminSettingsKey::generate().to_base64();
-        let ephemeral_admin_key = AdminSettingsKey::generate();
+        let events_tx = storage.events_tx.clone();
+        let (vault_key, admin_key) = if with_ephemeral_keys {
+            (
+                Some(AdminSettingsKey::generate().to_base64()),
+                Some(AdminSettingsKey::generate()),
+            )
+        } else {
+            (None, None)
+        };
         Self {
             workspace_dir: workspace_dir.clone(),
-            storage,
+            storage_cell: Arc::new(RwLock::new(storage)),
+            events_tx,
+            os_authenticator,
+            auth: Arc::new(Mutex::new(AuthRuntimeState::new(
+                phase,
+                UnlockMode::OsNative,
+            ))),
+            app_handle: Arc::new(Mutex::new(None)),
             kill_switch: KillSwitchController::default(),
             runtime_snapshot: Arc::new(RwLock::new(Arc::new(RuntimeSnapshot::default()))),
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: workspace_dir.join("settings.json").to_string_lossy().into(),
             encryption_summary: Arc::new(Mutex::new("test".into())),
             settings_load_error: Arc::new(Mutex::new(None)),
-            vault_master_key: Arc::new(Mutex::new(Some(ephemeral_vault_key))),
-            admin_settings_key: Some(ephemeral_admin_key),
+            vault_master_key: Arc::new(Mutex::new(vault_key)),
+            admin_settings_key: Arc::new(Mutex::new(admin_key)),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(None)),
@@ -961,5 +882,35 @@ impl AppState {
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
             swarm_models_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub async fn new_for_test(workspace_dir: PathBuf) -> Self {
+        Self::build_test_state(
+            workspace_dir,
+            AuthPhase::Unlocked,
+            Arc::new(StaticOsAuthenticator::always_ok()),
+            true,
+        )
+        .await
+    }
+
+    pub async fn new_locked_for_test(
+        workspace_dir: PathBuf,
+        os_authenticator: Arc<dyn OsAuthenticator>,
+    ) -> Self {
+        Self::build_test_state(workspace_dir, AuthPhase::Locked, os_authenticator, false).await
+    }
+
+    pub async fn new_onboarding_for_test(
+        workspace_dir: PathBuf,
+        os_authenticator: Arc<dyn OsAuthenticator>,
+    ) -> Self {
+        Self::build_test_state(
+            workspace_dir,
+            AuthPhase::OnboardingRequired,
+            os_authenticator,
+            false,
+        )
+        .await
     }
 }

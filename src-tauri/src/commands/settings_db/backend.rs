@@ -1,13 +1,14 @@
 //! Privileged kill-switch, workspace settings persistence, and database backend commands.
 
-use crate::commands::rbac::{redacted_audit_log, require_admin};
+use crate::commands::auth::{require_unlocked, save_settings_store_for_state};
+use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::settings_store_guard::canonicalize_profile_map;
+use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
     validate_postgres_dsn, write_db_backend_kind, AppState,
 };
-use soclens_secrets::settings_store::save_settings_store_async;
-use soclens_storage::audit_repo;
+use soclens_storage::{audit_repo, StorageEngine};
 use zeroize::Zeroizing;
 
 pub async fn test_database_connection_impl_zeroizing(
@@ -74,7 +75,8 @@ pub async fn test_database_connection_with_state(
     postgres_url: Option<String>,
     db_backend: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let actor = require_admin(state, "test_database_connection").await?;
+    require_unlocked(state)?;
+    let actor = authorize_analyst_or_admin(state, "test_database_connection").await?;
     let active_map = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         canonicalize_profile_map(
@@ -118,7 +120,7 @@ pub async fn test_database_connection_with_state(
         .unwrap_or("unknown");
     let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("");
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "database_connection_tested",
@@ -139,7 +141,8 @@ pub async fn configure_database_backend_inner(
     postgres_url: Option<String>,
     persist_settings_file: bool,
 ) -> Result<String, String> {
-    let actor = require_admin(state, "configure_database_backend").await?;
+    require_unlocked(state)?;
+    let actor = authorize_analyst_or_admin(state, "configure_database_backend").await?;
     if postgres_url.as_deref().map(str::trim) == Some("********") {
         return Err(
             "Enter a valid PostgreSQL connection string or clear the URL to switch to SQLite."
@@ -204,11 +207,7 @@ pub async fn configure_database_backend_inner(
     // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
     write_db_backend_kind(&state.workspace_dir, backend_val)?;
     let new_summary = if persist_settings_file {
-        Some(
-            save_settings_store_async(next_store.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-        )
+        Some(save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };
@@ -216,20 +215,39 @@ pub async fn configure_database_backend_inner(
         crate::state::store_db_dsn_in_keyring_async(url.clone()).await;
     }
 
-    {
+    let active_profile = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
         *store = next_store;
         if let Some(summary) = new_summary {
             *es = summary;
         }
-    }
+        store.active_profile.clone()
+    };
     state.update_snapshot(|snap| {
         snap.settings = next_settings;
     })?;
+
+    let new_engine = if let Some(ref url) = valid_url {
+        StorageEngine::connect_postgres_with_options(url, Some(state.events_tx.clone()), false)
+            .await
+            .map_err(|e| {
+                format_postgres_connection_error(&format!("PostgreSQL connection failed: {e}"))
+            })?
+    } else {
+        StorageEngine::connect_sqlite_with_options(&state.workspace_dir.join("soclens.db"), false)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    state.swap_storage(new_engine).await;
+    if let Ok(mut auth) = state.auth.lock() {
+        auth.db_connection_error = None;
+    }
+    let storage = state.storage();
+    let _ = rehydrate_state_from_storage(state, &storage, Some(&active_profile), false).await;
     let _ = persist_runtime_settings_kv(state).await;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "database_backend_configured",
@@ -242,10 +260,11 @@ pub async fn configure_database_backend_inner(
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
+    state.emit_auth_state_changed();
 
     Ok(if cleaned.is_some() {
-        "PostgreSQL verified & saved (restart SOCLens to switch active pool).".into()
+        "PostgreSQL verified & connected.".into()
     } else {
-        "Reverted to local-first SQLite backend.".into()
+        "Switched to local-first SQLite backend.".into()
     })
 }

@@ -230,7 +230,7 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
             .unwrap_or(0);
         if applied > 0 {
             state
-                .storage
+                .storage()
                 .emit_sync("pam_hydrated", "settings", "pam", "default");
         }
         applied

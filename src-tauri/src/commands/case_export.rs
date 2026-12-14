@@ -26,7 +26,7 @@ pub async fn export_investigation_bundle_inner(
 
     let input = match clean_scope.as_str() {
         "queue" => {
-            let alert = queue_repo::get_queue_item(&state.storage.pool, &clean_id)
+            let alert = queue_repo::get_queue_item(&state.pool(), &clean_id)
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Queue alert '{clean_id}' not found."))?;
@@ -39,7 +39,7 @@ pub async fn export_investigation_bundle_inner(
                     body: n.text.clone(),
                 })
                 .collect();
-            let threads = queue_repo::list_triage_threads(&state.storage.pool, &clean_id)
+            let threads = queue_repo::list_triage_threads(&state.pool(), &clean_id)
                 .await
                 .unwrap_or_default();
             let mut thread_ids: Vec<String> = vec!["default".to_string()];
@@ -86,7 +86,7 @@ pub async fn export_investigation_bundle_inner(
             }
         }
         "channel" => {
-            let ch = channels_repo::get_channel(&state.storage.pool, &clean_id)
+            let ch = channels_repo::get_channel(&state.pool(), &clean_id)
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Hunt channel '{clean_id}' not found."))?;
@@ -134,7 +134,7 @@ pub async fn export_investigation_bundle_inner(
 
     let output = build_redacted_case_export(&input, fmt);
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "case_export",
@@ -160,6 +160,7 @@ pub async fn export_investigation_bundle(
     scope_id: String,
     format: String,
 ) -> Result<CaseExportOutput, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     export_investigation_bundle_inner(&state, scope_type, scope_id, format)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -203,7 +204,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
-        channels_repo::upsert_channel(&state.storage.pool, &priv_ch)
+        channels_repo::upsert_channel(&state.pool(), &priv_ch)
             .await
             .unwrap();
 

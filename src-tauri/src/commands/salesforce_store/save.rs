@@ -24,7 +24,6 @@ use soclens_connectors::salesforce::{
 use soclens_core::redaction::redact_secrets;
 use soclens_core::BootstrapState;
 use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
-use soclens_secrets::settings_store::save_settings_store_async;
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroize;
@@ -731,11 +730,7 @@ pub async fn save_salesforce_instances_inner(
         next_store
     };
     let new_summary = if persist_settings_file {
-        Some(
-            save_settings_store_async(next_store.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-        )
+        Some(crate::commands::auth::save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };
@@ -763,7 +758,7 @@ pub async fn save_salesforce_instances_inner(
     .await?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "salesforce_instances_saved",

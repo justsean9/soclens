@@ -106,7 +106,7 @@ pub(crate) async fn log_trio_audit(
     detail: &str,
 ) {
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(actor, action, target, status, detail),
     )
     .await
@@ -280,6 +280,7 @@ pub async fn escalate_alert_to_servicenow(
     impact: Option<String>,
     confirmed: Option<bool>,
 ) -> Result<ServiceNowEscalationResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     escalate_alert_to_servicenow_with_transport(
         &state,
         alert_id,
@@ -300,6 +301,7 @@ pub async fn get_xmatters_on_call(
     state: State<'_, AppState>,
     group: Option<String>,
 ) -> Result<XMattersOnCallResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     get_xmatters_on_call_with_transport(&state, group, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -316,6 +318,7 @@ pub async fn page_on_call_xmatters(
     create_incident: bool,
     confirmed: Option<bool>,
 ) -> Result<XMattersPageResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     page_on_call_xmatters_with_transport(
         &state,
         alert_id,
@@ -334,6 +337,7 @@ pub async fn page_on_call_xmatters(
 pub async fn list_slack_channels(
     state: State<'_, AppState>,
 ) -> Result<SlackChannelListResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     list_slack_channels_with_transport(&state, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -352,6 +356,7 @@ pub async fn slack_escalate_or_war_room(
     summary: String,
     confirmed: Option<bool>,
 ) -> Result<SlackEscalateResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     slack_escalate_or_war_room_with_transport(
         &state,
         alert_id,

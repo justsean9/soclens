@@ -161,7 +161,7 @@ pub(crate) async fn apply_admin_db_updates(
     if pending.is_empty() {
         let admin_key = state.admin_key_clone();
         return load_effective_admin_rows_for_policy(
-            &state.storage.pool,
+            &state.pool(),
             Some(target_profile),
             admin_key.as_ref(),
         )
@@ -183,7 +183,7 @@ pub(crate) async fn apply_admin_db_updates(
         })
         .collect();
     upsert_admin_controlled_settings_batch_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some(target_profile),
         &batch,
         actor,
@@ -192,13 +192,9 @@ pub(crate) async fn apply_admin_db_updates(
     .await
     .map_err(|e| e.to_string())?;
 
-    load_effective_admin_rows_for_policy(
-        &state.storage.pool,
-        Some(target_profile),
-        admin_key.as_ref(),
-    )
-    .await
-    .map_err(|e| format!("Failed to reload admin policy settings: {e}"))
+    load_effective_admin_rows_for_policy(&state.pool(), Some(target_profile), admin_key.as_ref())
+        .await
+        .map_err(|e| format!("Failed to reload admin policy settings: {e}"))
 }
 
 pub(crate) fn is_postgres_pool(pool: &DbPool) -> bool {

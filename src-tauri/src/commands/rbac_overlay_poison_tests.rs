@@ -162,7 +162,7 @@ async fn cross_profile_isolation_and_save_settings_locked_overlay_enforced() {
     state
         .apply_pam_secrets_in_memory(HashMap::from([("s1_token".into(), "pam-stale-s1".into())]))
         .unwrap();
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
              VALUES ('default', 'https_proxy', 'network', '', 0, 1, 'admin', 2.0),
@@ -199,7 +199,7 @@ async fn cross_profile_isolation_and_save_settings_locked_overlay_enforced() {
         .effective_secrets_snapshot()
         .unwrap()
         .contains_key("s1_token"));
-    let kv_settings = audit_repo::get_kv_setting(&state.storage.pool, "connector_settings")
+    let kv_settings = audit_repo::get_kv_setting(&state.pool(), "connector_settings")
         .await
         .unwrap()
         .unwrap();
@@ -220,7 +220,7 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
     .join();
 
     assert!(
-        rehydrate_state_from_storage(&state1, &state1.storage, Some("default"), false)
+        rehydrate_state_from_storage(&state1, &state1.storage(), Some("default"), false)
             .await
             .is_err()
     );
@@ -269,7 +269,7 @@ async fn poisoned_mutex_fails_closed_and_dsn_stripped_case_insensitively() {
     })
     .join();
     assert!(
-        rehydrate_state_from_storage(&state2, &state2.storage, Some("default"), false)
+        rehydrate_state_from_storage(&state2, &state2.storage(), Some("default"), false)
             .await
             .is_err()
     );
@@ -370,7 +370,7 @@ async fn medium1_poisoned_mutex_fails_closed_without_partial_mutations() {
         .and_then(|m| m.get("soclens_timezone"))
         .is_none());
     assert!(
-        audit_repo::get_kv_setting(&state.storage.pool, "connector_settings")
+        audit_repo::get_kv_setting(&state.pool(), "connector_settings")
             .await
             .unwrap()
             .is_none()

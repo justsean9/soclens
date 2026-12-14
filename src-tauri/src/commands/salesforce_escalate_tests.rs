@@ -61,7 +61,7 @@ async fn seed_alert(state: &AppState, id: &str, source: AlertSource) {
         summary: "Detected encoded PowerShell C2 cradle".into(),
         ..AlertQueueItem::default()
     };
-    queue_repo::upsert_queue_item(&state.storage.pool, &item)
+    queue_repo::upsert_queue_item(&state.pool(), &item)
         .await
         .unwrap();
 }
@@ -196,7 +196,7 @@ async fn salesforce_escalate_and_close_creates_case_redacts_and_closes_source_al
     assert!(!body_str.contains(&leak));
 
     // Verify queue alert was closed locally with the closing note
-    let updated = queue_repo::get_queue_item(&st.storage.pool, "al_sf_2")
+    let updated = queue_repo::get_queue_item(&st.pool(), "al_sf_2")
         .await
         .unwrap()
         .unwrap();
@@ -205,9 +205,7 @@ async fn salesforce_escalate_and_close_creates_case_redacts_and_closes_source_al
     assert!(updated.closeout_note.contains("SF Case 500000000000777AAA"));
 
     // Verify forensic audit logs recorded
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 20)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 20).await.unwrap();
     assert!(logs
         .iter()
         .any(|l| l.action == "salesforce_escalate_and_close" && l.status == "ok"));

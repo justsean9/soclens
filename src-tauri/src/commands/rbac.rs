@@ -14,6 +14,7 @@ use soclens_storage::admin_settings_repo::{
 };
 use soclens_storage::{audit_repo, DbPool};
 use std::collections::HashSet;
+use std::time::Instant;
 use uuid::Uuid;
 
 pub use crate::commands::rbac_settings::enforce_save_settings_rbac;
@@ -52,6 +53,9 @@ pub struct RbacContext {
     pub admin_analysts: HashSet<String>,
     pub tier2_analysts: HashSet<String>,
     pub shared_db_mode: bool,
+    pub elevated_role: Option<CallerRole>,
+    pub elevated_until: Option<Instant>,
+    pub can_write_admin_settings: bool,
     /// Test-only role override (compiled only under `#[cfg(test)]`, never exposed via IPC).
     #[cfg(test)]
     pub role_override: Option<CallerRole>,
@@ -89,6 +93,9 @@ impl RbacContext {
             admin_analysts,
             tier2_analysts,
             shared_db_mode,
+            elevated_role: None,
+            elevated_until: None,
+            can_write_admin_settings: !shared_db_mode || db_role_is_admin,
             #[cfg(test)]
             role_override: None,
         }
@@ -113,7 +120,7 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
         .lock()
         .map_err(|_| "Permission denied: RBAC state unavailable.".to_string())?
         .clone();
-    let is_shared = matches!(state.storage.pool, DbPool::Postgres(_)) || rbac.shared_db_mode;
+    let is_shared = matches!(state.pool(), DbPool::Postgres(_)) || rbac.shared_db_mode;
 
     if is_shared {
         let id = if let Some(db_user) = rbac
@@ -171,7 +178,7 @@ pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
         return Ok(override_role);
     }
 
-    let is_shared = matches!(state.storage.pool, DbPool::Postgres(_)) || rbac.shared_db_mode;
+    let is_shared = matches!(state.pool(), DbPool::Postgres(_)) || rbac.shared_db_mode;
     let verified_id = if is_shared {
         let Some(db_user) = rbac
             .db_session_user
@@ -206,6 +213,18 @@ pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
         }
     }
 
+    let elevated_active = rbac.elevated_role.filter(|_| {
+        rbac.elevated_until
+            .is_some_and(|until| Instant::now() < until)
+    });
+
+    let apply_elevation = |base: CallerRole| -> CallerRole {
+        match elevated_active {
+            Some(elevated) => base.max(elevated),
+            None => base,
+        }
+    };
+
     if !admin_allowlist.is_empty() {
         if admin_allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin) {
             return Ok(CallerRole::Admin);
@@ -230,10 +249,10 @@ pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
         && (tier2_allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_tier2)))
         || (is_shared && rbac.db_role_is_tier2)
     {
-        return Ok(CallerRole::Tier2Analyst);
+        return Ok(apply_elevation(CallerRole::Tier2Analyst));
     }
 
-    Ok(CallerRole::Analyst)
+    Ok(apply_elevation(CallerRole::Analyst))
 }
 
 /// Fail-closed check verifying whether the current caller holds administrator privilege.
@@ -280,7 +299,7 @@ pub async fn refresh_active_db_admin_rows(
     };
     let admin_key = state.admin_key_clone();
     let db_rows = load_effective_admin_rows_for_policy(
-        &state.storage.pool,
+        &state.pool(),
         Some(&active_profile),
         admin_key.as_ref(),
     )
@@ -320,11 +339,12 @@ pub fn redacted_audit_log(
 
 /// Fail-closed administrator authorization guard for privileged IPC commands.
 pub async fn require_admin(state: &AppState, action: &str) -> Result<String, String> {
+    crate::commands::auth::require_unlocked(state)?;
     let identity = resolve_verified_identity(state)?;
     let _ = refresh_active_db_admin_rows(state).await?;
     if !is_caller_admin(state)? {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &identity.analyst_id,
                 action,
@@ -350,12 +370,13 @@ pub async fn require_swarm_operator(
     state: &AppState,
     action: &str,
 ) -> Result<(String, CallerRole), String> {
+    crate::commands::auth::require_unlocked(state)?;
     let identity = resolve_verified_identity(state)?;
     let _ = refresh_active_db_admin_rows(state).await?;
     let role = resolve_caller_role(state)?;
     if role < CallerRole::Tier2Analyst {
         let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &identity.analyst_id,
                 action,
@@ -378,11 +399,12 @@ pub async fn require_swarm_operator(
 /// (e.g., Sigma Studio transpilation and read-only live query validation). Rejects unverified
 /// identities, reserved `system` impersonation, or corrupted/unavailable RBAC policy state.
 pub async fn authorize_analyst_or_admin(state: &AppState, action: &str) -> Result<String, String> {
+    crate::commands::auth::require_unlocked(state)?;
     let identity = match resolve_verified_identity(state) {
         Ok(id) => id,
         Err(err) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log("unknown", action, "rbac_guard", "denied", &err),
             )
             .await
@@ -396,7 +418,7 @@ pub async fn authorize_analyst_or_admin(state: &AppState, action: &str) -> Resul
     if clean_actor.is_empty() || clean_actor.eq_ignore_ascii_case("system") {
         let detail = format!("Unverified or reserved identity rejected on `{action}`");
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log("unknown", action, "rbac_guard", "denied", &detail),
         )
         .await
@@ -409,7 +431,7 @@ pub async fn authorize_analyst_or_admin(state: &AppState, action: &str) -> Resul
     }
     if let Err(err) = refresh_active_db_admin_rows(state).await {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(clean_actor, action, "rbac_guard", "denied", &err),
         )
         .await
@@ -420,7 +442,7 @@ pub async fn authorize_analyst_or_admin(state: &AppState, action: &str) -> Resul
     }
     if let Err(err) = resolve_caller_rbac_role(state) {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(clean_actor, action, "rbac_guard", "denied", &err),
         )
         .await

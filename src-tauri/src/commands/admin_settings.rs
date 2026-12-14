@@ -41,7 +41,7 @@ pub async fn list_admin_controlled_settings_inner(
             .unwrap_or(&store.active_profile)
             .to_string()
     };
-    admin_settings_repo::list_admin_controlled_items(&state.storage.pool, Some(&active))
+    admin_settings_repo::list_admin_controlled_items(&state.pool(), Some(&active))
         .await
         .map_err(|e| e.to_string())
 }
@@ -87,7 +87,7 @@ pub async fn upsert_admin_controlled_setting_inner(
     let admin_key = state.admin_key_clone();
 
     let items = admin_settings_repo::upsert_admin_controlled_setting_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some(&target_profile),
         &clean_key,
         &value,
@@ -101,14 +101,14 @@ pub async fn upsert_admin_controlled_setting_inner(
     .map_err(|e| e.to_string())?;
 
     if target_profile == active_profile || target_profile == "default" {
-        rehydrate_state_from_storage(state, &state.storage, Some(&active_profile), false).await?;
+        rehydrate_state_from_storage(state, &state.storage(), Some(&active_profile), false).await?;
         let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
         let _ = persist_runtime_settings_kv(state).await;
     } else {
         state.try_remove_pam_secret_key(&clean_key)?;
     }
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "admin_setting_upserted",
@@ -126,7 +126,7 @@ pub async fn upsert_admin_controlled_setting_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("settings_updated", "settings", &target_profile, "default");
     Ok(items)
 }
@@ -178,7 +178,7 @@ pub async fn delete_admin_controlled_setting_inner(
     };
     let clean_key = key.trim().to_ascii_lowercase();
     admin_settings_repo::delete_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some(&target_profile),
         &clean_key,
     )
@@ -195,7 +195,7 @@ pub async fn delete_admin_controlled_setting_inner(
         }
         rehydrate_state_from_storage_with_cleared(
             state,
-            &state.storage,
+            &state.storage(),
             Some(&active_profile),
             false,
             &cleared_keys,
@@ -216,7 +216,7 @@ pub async fn delete_admin_controlled_setting_inner(
         state.try_remove_pam_secret_key(&clean_key)?;
     }
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "admin_setting_deleted",
@@ -230,10 +230,10 @@ pub async fn delete_admin_controlled_setting_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("settings_updated", "settings", &target_profile, "default");
 
-    admin_settings_repo::list_admin_controlled_items(&state.storage.pool, Some(&target_profile))
+    admin_settings_repo::list_admin_controlled_items(&state.pool(), Some(&target_profile))
         .await
         .map_err(|e| e.to_string())
 }
@@ -272,7 +272,7 @@ pub async fn rehydrate_settings_inner(
     if let Some(req) = requested {
         if req != prev_active_profile && !is_admin {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "rehydrate_settings",
@@ -368,13 +368,10 @@ pub async fn rehydrate_settings_inner(
             canonicalize_profile_map(&existing_profiles.get(&target).cloned().unwrap_or_default());
         ensure_not_system_identity(state, &actor, "rehydrate_settings", &target_map).await?;
         validate_profile_security_constraints(&target_map)?;
-        let db_rows = load_effective_admin_rows_for_policy(
-            &state.storage.pool,
-            Some(&target),
-            admin_key.as_ref(),
-        )
-        .await
-        .map_err(|e| format!("Failed to load admin policy settings: {e}"))?;
+        let db_rows =
+            load_effective_admin_rows_for_policy(&state.pool(), Some(&target), admin_key.as_ref())
+                .await
+                .map_err(|e| format!("Failed to load admin policy settings: {e}"))?;
         let before_baseline = merge_runtime_baseline(&prev_active_map, &runtime_settings);
         let before_effective = effective_values_for_diff(&before_baseline, &current_db_rows);
         let after_effective = effective_values_for_diff(&target_map, &db_rows);
@@ -444,7 +441,8 @@ pub async fn rehydrate_settings_inner(
         }
     };
 
-    let (kv_policy, kv_branding, kv_prefs) = load_runtime_kv_overrides(state, &state.storage).await;
+    let (kv_policy, kv_branding, kv_prefs) =
+        load_runtime_kv_overrides(state, &state.storage()).await;
     let db_changed = map_db_config_changed(&prev_active_map, &new_active_map);
     let switching_profile = target_profile != prev_active_profile;
     commit_profile_runtime_state(
@@ -468,7 +466,7 @@ pub async fn rehydrate_settings_inner(
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "settings_rehydrated",

@@ -54,7 +54,7 @@ pub async fn list_alert_providers_inner(
     let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let configured = configured_builtin_provider_ids(&settings, &secrets);
-    let custom = load_custom_providers(&state.storage.pool).await;
+    let custom = load_custom_providers(&state.pool()).await;
     let mut providers = list_all_provider_descriptors(&configured, &custom);
     if configured.contains("splunk_es") {
         if let Some(schema) = get_or_fetch_es_closing_schema(state, &settings, &secrets).await {
@@ -88,7 +88,7 @@ pub async fn save_custom_provider_inner(
     ensure_custom_providers_unlocked(state).await?;
     let clean = validate_custom_provider_config(&config)?;
 
-    let mut providers = load_custom_providers(&state.storage.pool).await;
+    let mut providers = load_custom_providers(&state.pool()).await;
     if let Some(existing) = providers.iter_mut().find(|p| p.id == clean.id) {
         *existing = clean.clone();
     } else {
@@ -99,9 +99,9 @@ pub async fn save_custom_provider_inner(
         }
         providers.push(clean.clone());
     }
-    save_custom_providers(&state.storage.pool, &providers).await?;
+    save_custom_providers(&state.pool(), &providers).await?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "custom_provider_saved",
@@ -119,7 +119,7 @@ pub async fn save_custom_provider_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("providers_updated", "providers", &clean.id, "default");
     Ok(descriptor_from_custom_config(&clean))
 }
@@ -144,7 +144,7 @@ pub async fn delete_custom_provider_inner(
     if clean_id.is_empty() {
         return Err("Validation error: provider_id cannot be empty.".into());
     }
-    let mut providers = load_custom_providers(&state.storage.pool).await;
+    let mut providers = load_custom_providers(&state.pool()).await;
     let before = providers.len();
     providers.retain(|p| p.id != clean_id);
     if providers.len() == before {
@@ -152,9 +152,9 @@ pub async fn delete_custom_provider_inner(
             "Not found: custom alert provider '{clean_id}' does not exist."
         ));
     }
-    save_custom_providers(&state.storage.pool, &providers).await?;
+    save_custom_providers(&state.pool(), &providers).await?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "custom_provider_deleted",
@@ -168,7 +168,7 @@ pub async fn delete_custom_provider_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("providers_updated", "providers", &clean_id, "default");
     Ok(())
 }
@@ -198,7 +198,7 @@ pub async fn import_alert_payload_inner(
     if payload.trim().is_empty() {
         return Err("Validation error: alert payload cannot be empty.".into());
     }
-    let custom = load_custom_providers(&state.storage.pool).await;
+    let custom = load_custom_providers(&state.pool()).await;
     let parsed = ingest_alert_payload(
         &payload,
         format_hint.as_deref(),
@@ -213,12 +213,12 @@ pub async fn import_alert_payload_inner(
 
     let mut saved = Vec::with_capacity(parsed.len());
     for item in parsed {
-        queue_repo::upsert_queue_item(&state.storage.pool, &item)
+        queue_repo::upsert_queue_item(&state.pool(), &item)
             .await
             .map_err(|e| e.to_string())?;
         if !item.tenant_id.trim().is_empty() && !item.tenant_id.eq_ignore_ascii_case("global") {
             let _ = knowledge_repo::upsert_discovered_tenant(
-                &state.storage.pool,
+                &state.pool(),
                 &item.tenant_id,
                 "tenant",
                 item.source.as_str(),
@@ -227,7 +227,7 @@ pub async fn import_alert_payload_inner(
         }
         let final_item = if let Some((cfg, pol)) = triage_ctx.as_ref() {
             ai_run_alert_triage_with_kill_switch(
-                &state.storage,
+                &state.storage(),
                 cfg,
                 pol,
                 &item.id,
@@ -256,7 +256,7 @@ pub async fn import_alert_payload_inner(
     )
     .await;
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", "ws_default", "default");
     Ok(saved)
 }
@@ -270,6 +270,7 @@ pub async fn import_alert_payload(
     tenant_id: Option<String>,
     auto_triage: Option<bool>,
 ) -> Result<Vec<AlertQueueItem>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     import_alert_payload_inner(
         &state,
         payload,
@@ -293,7 +294,7 @@ pub async fn run_alert_ai_triage_inner(
     }
     let (llm_cfg, policy) = triage_context(state)?;
     let updated = ai_run_alert_triage_with_kill_switch(
-        &state.storage,
+        &state.storage(),
         &llm_cfg,
         &policy,
         alert_id.trim(),
@@ -320,7 +321,7 @@ pub async fn run_alert_ai_triage_inner(
     )
     .await;
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", &updated.id, "default");
     Ok(updated)
 }
@@ -331,6 +332,7 @@ pub async fn run_alert_ai_triage(
     alert_id: String,
     force: Option<bool>,
 ) -> Result<AlertQueueItem, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     run_alert_ai_triage_inner(&state, alert_id, force)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -347,7 +349,7 @@ pub async fn refine_closeout_note_inner(
     if state.kill_switch.is_engaged() {
         return Err("AI Kill Switch is engaged; closeout note refinement is disabled.".into());
     }
-    let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
+    let alert = queue_repo::get_queue_item(&state.pool(), alert_id.trim())
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
@@ -372,6 +374,7 @@ pub async fn refine_closeout_note(
     style: String,
     disposition: String,
 ) -> Result<String, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     refine_closeout_note_inner(&state, alert_id, current_note, style, disposition)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -500,7 +503,7 @@ pub(crate) async fn execute_provider_action_core(
             action_id.trim()
         )));
     }
-    let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
+    let alert = queue_repo::get_queue_item(&state.pool(), alert_id.trim())
         .await
         .map_err(|e| ProviderActionFailure::pre_upstream(e.to_string()))?
         .ok_or_else(|| {
@@ -574,7 +577,7 @@ pub(crate) async fn execute_provider_action_core(
     };
 
     let mut updated = queue_repo::update_alert_closeout_with_labels(
-        &state.storage.pool,
+        &state.pool(),
         &alert.id,
         eff_status,
         &status_label,
@@ -608,7 +611,7 @@ pub(crate) async fn execute_provider_action_core(
         );
         let deduped = normalize_and_dedupe_notes(next_notes);
         if let Ok(Some(with_notes)) =
-            queue_repo::replace_alert_notes(&state.storage.pool, &updated.id, &deduped).await
+            queue_repo::replace_alert_notes(&state.pool(), &updated.id, &deduped).await
         {
             updated = with_notes;
         }
@@ -639,7 +642,7 @@ pub(crate) async fn execute_provider_action_core(
     )
     .await;
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", &updated.id, "default");
 
     Ok(CloseoutActionResult {
@@ -662,6 +665,7 @@ pub async fn execute_provider_action(
     teach_knowledge: Option<bool>,
     extra_params: Option<Value>,
 ) -> Result<CloseoutActionResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     execute_provider_action_inner(
         &state,
         alert_id,
@@ -701,7 +705,7 @@ pub async fn bulk_closeout_alerts_inner(
         if aid.is_empty() || !seen.insert(aid.clone()) {
             continue;
         }
-        let Some(alert) = queue_repo::get_queue_item(&state.storage.pool, &aid)
+        let Some(alert) = queue_repo::get_queue_item(&state.pool(), &aid)
             .await
             .map_err(|e| e.to_string())?
         else {
@@ -773,7 +777,7 @@ pub async fn bulk_closeout_alerts_inner(
     )
     .await;
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", "ws_default", "default");
     Ok(results)
 }
@@ -787,6 +791,7 @@ pub async fn bulk_closeout_alerts(
     comment: Option<String>,
     use_ai_drafts: Option<bool>,
 ) -> Result<Vec<CloseoutActionResult>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     bulk_closeout_alerts_inner(
         &state,
         alert_ids,
@@ -804,7 +809,7 @@ pub async fn find_similar_alerts_inner(
     alert_id: String,
 ) -> Result<Vec<AlertQueueItem>, String> {
     let _actor = resolve_actor(state)?;
-    queue_repo::find_similar_alerts_in_tenant(&state.storage.pool, alert_id.trim(), 6)
+    queue_repo::find_similar_alerts_in_tenant(&state.pool(), alert_id.trim(), 6)
         .await
         .map_err(|e| e.to_string())
 }
@@ -814,6 +819,7 @@ pub async fn find_similar_alerts(
     state: State<'_, AppState>,
     alert_id: String,
 ) -> Result<Vec<AlertQueueItem>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     find_similar_alerts_inner(&state, alert_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -824,7 +830,7 @@ pub async fn fetch_alert_notes_inner(
     alert_id: String,
 ) -> Result<AlertQueueItem, String> {
     let _ = resolve_actor(state)?;
-    let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
+    let alert = queue_repo::get_queue_item(&state.pool(), alert_id.trim())
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
@@ -832,11 +838,10 @@ pub async fn fetch_alert_notes_inner(
     let Some(live_notes) = dispatch_fetch_alert_notes(state, &alert).await else {
         return Ok(alert);
     };
-    let merged =
-        queue_repo::merge_and_save_alert_notes(&state.storage.pool, &alert.id, &live_notes)
-            .await
-            .map_err(|e| e.to_string())?;
-    let updated = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
+    let merged = queue_repo::merge_and_save_alert_notes(&state.pool(), &alert.id, &live_notes)
+        .await
+        .map_err(|e| e.to_string())?;
+    let updated = queue_repo::get_queue_item(&state.pool(), &alert.id)
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_else(|| {
@@ -845,7 +850,7 @@ pub async fn fetch_alert_notes_inner(
             next
         });
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", &updated.id, "default");
     Ok(updated)
 }
@@ -855,6 +860,7 @@ pub async fn fetch_alert_notes(
     state: State<'_, AppState>,
     alert_id: String,
 ) -> Result<AlertQueueItem, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     fetch_alert_notes_inner(&state, alert_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -867,7 +873,7 @@ pub async fn add_alert_note_inner(
 ) -> Result<CloseoutActionResult, String> {
     let actor = resolve_actor(state)?;
     let clean_note = validate_alert_note_text(&note)?;
-    let alert = queue_repo::get_queue_item(&state.storage.pool, alert_id.trim())
+    let alert = queue_repo::get_queue_item(&state.pool(), alert_id.trim())
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
@@ -876,11 +882,10 @@ pub async fn add_alert_note_inner(
         dispatch_add_alert_note(state, &alert, &actor, &clean_note).await;
 
     // Strictly append note to `notes_json` WITHOUT changing status, disposition, or closed_at!
-    let merged =
-        queue_repo::merge_and_save_alert_notes(&state.storage.pool, &alert.id, &[created_note])
-            .await
-            .map_err(|e| e.to_string())?;
-    let updated = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
+    let merged = queue_repo::merge_and_save_alert_notes(&state.pool(), &alert.id, &[created_note])
+        .await
+        .map_err(|e| e.to_string())?;
+    let updated = queue_repo::get_queue_item(&state.pool(), &alert.id)
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_else(|| {
@@ -899,7 +904,7 @@ pub async fn add_alert_note_inner(
     )
     .await;
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", &updated.id, "default");
 
     Ok(CloseoutActionResult {
@@ -916,6 +921,7 @@ pub async fn add_alert_note(
     alert_id: String,
     note: String,
 ) -> Result<CloseoutActionResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     add_alert_note_inner(&state, alert_id, note)
         .await
         .map_err(crate::ipc_error::IpcError::from)

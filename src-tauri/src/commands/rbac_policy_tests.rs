@@ -228,7 +228,7 @@ async fn external_db_revocation_immediately_enforced_across_require_admin_collab
     .unwrap();
     let now = Utc::now();
     channels_repo::upsert_channel(
-        &state.storage.pool,
+        &state.pool(),
         &Channel {
             id: "ch_sys_revoke".into(),
             workspace_id: "ws_default".into(),
@@ -264,7 +264,7 @@ async fn external_db_revocation_immediately_enforced_across_require_admin_collab
 
     // Revoke "shared_admin" directly in SQLite (simulating external admin on shared Postgres),
     // leaving stale state.db_admin_rows in memory. Invoke commands directly with ZERO bootstrap refresh!
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "UPDATE admin_controlled_settings SET value_text = 'other_admin' WHERE setting_key = 'soclens_admin_analysts'",
         )
@@ -316,7 +316,7 @@ async fn external_db_revocation_immediately_enforced_across_require_admin_collab
 #[tokio::test]
 async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_closed_on_errors() {
     let dir = TempDir::new("policy_failclosed");
-    let mut state = AppState::new_for_test(dir.path().to_path_buf()).await;
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
     clear_rbac_overrides(&state);
 
     // 1. Lock s1_api_token empty & gemini_api_key encrypted, with preexisting local vault secrets in memory.
@@ -367,8 +367,8 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
             );
         })
         .unwrap();
-    state.admin_settings_key = None;
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    state.set_admin_settings_key_in_memory(None);
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
     assert!(!state
@@ -405,7 +405,7 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     .await
     .unwrap_err()
     .contains("default"));
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at) VALUES ('alt_profile', 'soclens_admin_analysts', 'workspace', 'attacker', 0, 1, 'rogue', 0)",
         )
@@ -414,7 +414,7 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
         .unwrap();
     }
     let eff_no_default =
-        load_effective_admin_rows_for_policy(&state.storage.pool, Some("alt_profile"), None)
+        load_effective_admin_rows_for_policy(&state.pool(), Some("alt_profile"), None)
             .await
             .unwrap();
     assert!(
@@ -435,7 +435,7 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     )
     .await
     .unwrap();
-    let eff = load_effective_admin_rows_for_policy(&state.storage.pool, Some("alt_profile"), None)
+    let eff = load_effective_admin_rows_for_policy(&state.pool(), Some("alt_profile"), None)
         .await
         .unwrap();
     let rbac_row = eff
@@ -456,7 +456,7 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
         "https://s.example.test:8089",
     )
     .unwrap();
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "UPDATE admin_controlled_settings SET value_text = ?1 WHERE profile_name = 'default' AND setting_key = 'soclens_admin_analysts'",
         )
@@ -466,12 +466,12 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
         .unwrap();
     }
     assert!(
-        load_effective_admin_rows_for_policy(&state.storage.pool, Some("default"), None)
+        load_effective_admin_rows_for_policy(&state.pool(), Some("default"), None)
             .await
             .is_err()
     );
 
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "UPDATE admin_controlled_settings SET value_text = 'real_admin' WHERE profile_name = 'default' AND setting_key = 'soclens_admin_analysts'",
         )
@@ -487,7 +487,7 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
         .unwrap();
     }
     assert!(
-        load_effective_admin_rows_for_policy(&state.storage.pool, Some("default"), None)
+        load_effective_admin_rows_for_policy(&state.pool(), Some("default"), None)
             .await
             .is_err()
     );
@@ -495,7 +495,7 @@ async fn policy_loader_anchors_rbac_key_scrubs_locked_vault_secrets_and_fails_cl
     // 4. Underlying DB error MUST fail closed and preserve existing state.db_admin_rows (never wipe).
     let cached_before = state.snapshot().unwrap().db_admin_rows.len();
     assert!(cached_before > 0);
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sq.close().await;
     }
     assert!(refresh_active_db_admin_rows(&state).await.is_err());

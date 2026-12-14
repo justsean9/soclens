@@ -262,7 +262,7 @@ pub(crate) async fn audit_error(
 ) -> String {
     let msg = redact_secrets(raw_err);
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(actor, action, target, "error", &msg),
     )
     .await

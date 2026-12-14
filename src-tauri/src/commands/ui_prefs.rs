@@ -8,7 +8,7 @@ use tauri::State;
 const MAX_UI_PREFS_BYTES: usize = 64 * 1024;
 
 fn ui_prefs_kv_key(state: &AppState) -> String {
-    match &state.storage.pool {
+    match &state.pool() {
         DbPool::Sqlite(_) => "ui_prefs".to_string(),
         DbPool::Postgres(_) => {
             let actor = resolve_verified_identity(state)
@@ -127,7 +127,7 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
         return Err("Validation error: ui_prefs exceeds 64 KiB limit.".into());
     }
     let key = ui_prefs_kv_key(state);
-    audit_repo::set_kv_setting(&state.storage.pool, &key, &serialized)
+    audit_repo::set_kv_setting(&state.pool(), &key, &serialized)
         .await
         .map_err(|e| e.to_string())
 }
@@ -144,6 +144,7 @@ pub async fn save_ui_prefs(
     preferred_dark_theme: Option<String>,
     preferred_light_theme: Option<String>,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     save_ui_prefs_with_theme_sync_inner(
         &state,
         theme_id,
@@ -190,7 +191,7 @@ pub async fn save_queue_ui_prefs_inner(
         return Err("Validation error: merged ui_prefs exceeds 64 KiB limit.".into());
     }
     let key = ui_prefs_kv_key(state);
-    audit_repo::set_kv_setting(&state.storage.pool, &key, &merged_serialized)
+    audit_repo::set_kv_setting(&state.pool(), &key, &merged_serialized)
         .await
         .map_err(|e| e.to_string())?;
     Ok(updated)
@@ -201,6 +202,7 @@ pub async fn save_queue_ui_prefs(
     state: State<'_, AppState>,
     prefs: serde_json::Value,
 ) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     save_queue_ui_prefs_inner(&state, prefs)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -255,7 +257,7 @@ pub async fn save_workspace_ui_state_inner(
         return Err("Validation error: merged ui_prefs exceeds 64 KiB limit.".into());
     }
     let key = ui_prefs_kv_key(state);
-    audit_repo::set_kv_setting(&state.storage.pool, &key, &merged_serialized)
+    audit_repo::set_kv_setting(&state.pool(), &key, &merged_serialized)
         .await
         .map_err(|e| e.to_string())?;
     Ok(updated)
@@ -266,6 +268,7 @@ pub async fn save_workspace_ui_state(
     state: State<'_, AppState>,
     ui_state: serde_json::Value,
 ) -> Result<serde_json::Value, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     save_workspace_ui_state_inner(&state, ui_state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -273,11 +276,11 @@ pub async fn save_workspace_ui_state(
 
 pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, String> {
     let key = ui_prefs_kv_key(state);
-    let mut raw = audit_repo::get_kv_setting(&state.storage.pool, &key)
+    let mut raw = audit_repo::get_kv_setting(&state.pool(), &key)
         .await
         .map_err(|e| e.to_string())?;
     if raw.is_none() && key != "ui_prefs" {
-        raw = audit_repo::get_kv_setting(&state.storage.pool, "ui_prefs")
+        raw = audit_repo::get_kv_setting(&state.pool(), "ui_prefs")
             .await
             .map_err(|e| e.to_string())?;
     }

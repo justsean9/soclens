@@ -50,7 +50,7 @@ pub(crate) async fn ensure_custom_providers_unlocked(state: &AppState) -> Result
     };
     let mut locked_by_key = std::collections::HashMap::new();
     let default_items =
-        admin_settings_repo::list_admin_controlled_items(&state.storage.pool, Some("default"))
+        admin_settings_repo::list_admin_controlled_items(&state.pool(), Some("default"))
             .await
             .map_err(|e| {
                 format!(
@@ -65,17 +65,15 @@ pub(crate) async fn ensure_custom_providers_unlocked(state: &AppState) -> Result
         );
     }
     if active_profile != "default" {
-        let prof_items = admin_settings_repo::list_admin_controlled_items(
-            &state.storage.pool,
-            Some(&active_profile),
-        )
-        .await
-        .map_err(|e| {
-            format!(
-                "Permission denied: unable to verify administrator lock policy: {}",
-                redact_secrets(&e.to_string())
-            )
-        })?;
+        let prof_items =
+            admin_settings_repo::list_admin_controlled_items(&state.pool(), Some(&active_profile))
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Permission denied: unable to verify administrator lock policy: {}",
+                        redact_secrets(&e.to_string())
+                    )
+                })?;
         for item in prof_items {
             locked_by_key.insert(
                 item.key.trim().to_ascii_lowercase(),
@@ -104,7 +102,7 @@ pub(crate) async fn append_audit(
     detail: &str,
 ) {
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &ForensicAuditLog {
             id: format!("aud_{}", Uuid::new_v4().simple()),
             actor: redact_secrets(actor),
@@ -226,12 +224,11 @@ pub(crate) async fn maybe_record_closeout_learning(
     };
     entry.linked_entities =
         soclens_core::entity_map::extract_entities_from_knowledge(&entry).summary_names;
-    knowledge_repo::upsert_learning(&state.storage.pool, &entry)
+    knowledge_repo::upsert_learning(&state.pool(), &entry)
         .await
         .map_err(|e| e.to_string())?;
     if entry.status.eq_ignore_ascii_case("approved") {
-        let _ = soclens_storage::entity_repo::ingest_learning_entities(&state.storage.pool, &entry)
-            .await;
+        let _ = soclens_storage::entity_repo::ingest_learning_entities(&state.pool(), &entry).await;
     }
     append_audit(
         state,
@@ -246,7 +243,7 @@ pub(crate) async fn maybe_record_closeout_learning(
     )
     .await;
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", &entry.id, "default");
     Ok(true)
 }

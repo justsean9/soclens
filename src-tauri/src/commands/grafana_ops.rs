@@ -138,7 +138,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         Ok(_) => {
             let msg = "Permission denied: verified analyst identity is empty.";
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     "unknown",
                     "grafana_upstream_writeback",
@@ -155,7 +155,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         }
         Err(err) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     "unknown",
                     "grafana_upstream_writeback",
@@ -182,7 +182,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         Ok(c) => c,
         Err(reason) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "grafana_upstream_writeback",
@@ -206,7 +206,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         if !has_destructive_confirmation(extra) {
             let msg = "Grafana create_silence requires explicit confirmation.";
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "grafana_upstream_writeback",
@@ -244,7 +244,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         return match res {
             Ok(r) => {
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "grafana_upstream_writeback",
@@ -262,7 +262,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
             Err(e) => {
                 let err_msg = redact_secrets(&e.to_string());
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "grafana_upstream_writeback",
@@ -313,7 +313,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
     match res {
         Ok(r) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "grafana_upstream_writeback",
@@ -331,7 +331,7 @@ pub async fn dispatch_grafana_writeback_with_transport(
         Err(e) => {
             let err_msg = redact_secrets(&e.to_string());
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "grafana_upstream_writeback",

@@ -95,7 +95,7 @@ pub async fn get_structured_settings_inner(
         active_db_rows
     } else {
         let admin_key = state.admin_key_clone();
-        load_effective_admin_rows_for_policy(&state.storage.pool, Some(&target), admin_key.as_ref())
+        load_effective_admin_rows_for_policy(&state.pool(), Some(&target), admin_key.as_ref())
             .await
             .map_err(|e| format!("Failed to load admin policy settings: {e}"))?
     };
@@ -116,11 +116,11 @@ pub async fn get_structured_settings_inner(
     };
     let identity = resolve_verified_identity(state)?;
     let user_credentials =
-        list_user_credential_summaries(&state.storage.pool, &identity.analyst_id, Some(&target))
+        list_user_credential_summaries(&state.pool(), &identity.analyst_id, Some(&target))
             .await
             .unwrap_or_default();
 
-    let db_backend = match &state.storage.pool {
+    let db_backend = match &state.pool() {
         DbPool::Postgres(_) => "postgres".to_string(),
         DbPool::Sqlite(_) => "sqlite".to_string(),
     };
@@ -501,7 +501,7 @@ pub async fn save_structured_settings_inner(
 
     let pending_db_updates = collect_admin_db_updates(
         is_admin,
-        is_postgres_pool(&state.storage.pool),
+        is_postgres_pool(&state.pool()),
         &canon_updates,
         &canonical_json_updates,
         canonical_webhook_targets.as_deref(),
@@ -561,13 +561,13 @@ pub async fn save_structured_settings_inner(
     .await?;
     if !pending_db_updates.is_empty() {
         state
-            .storage
+            .storage()
             .emit_sync("settings_updated", "settings", &target_profile, "default");
     }
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "structured_settings_saved",
@@ -707,7 +707,7 @@ pub async fn switch_or_create_profile_inner(
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "profile_switched",
@@ -815,7 +815,7 @@ pub async fn import_settings_from_path_inner(
     let admin_key = state.admin_key_clone();
     for (prof_name, prof_map) in &imported.profiles {
         let prof_rows = load_effective_admin_rows_for_policy(
-            &state.storage.pool,
+            &state.pool(),
             Some(prof_name),
             admin_key.as_ref(),
         )
@@ -901,7 +901,7 @@ pub async fn import_settings_from_path_inner(
     .await?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "settings_imported",

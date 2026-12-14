@@ -168,9 +168,9 @@ fn ten_pam_refs_sharing_bundle_path_deduplicate_into_single_fetch_and_respect_ca
 #[tokio::test]
 async fn pam_ref_in_db_admin_never_leaks_literally_into_runtime_secrets_and_shows_pam_ref_source() {
     let dir = TempDir::new("no_literal_pam_ref");
-    let mut state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.0.clone()).await;
     // Also prove pam:// refs work even with zero AdminSettingsKey (no plaintext secret in DB).
-    state.admin_settings_key = None;
+    state.set_admin_settings_key_in_memory(None);
 
     // Seed pre-existing local secrets to prove a pam:// admin row removes them instead of storing literal pam://.
     state

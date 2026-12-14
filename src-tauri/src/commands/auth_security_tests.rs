@@ -1,0 +1,317 @@
+//! Negative security tests T-01..T-08 for Native OS Auth, Role Elevation,
+//! Onboarding, Idle Auto-Lock, and Lock-State Secret Scrubbing.
+
+use crate::auth_state::{AuthPhase, UnlockMode};
+use crate::commands::auth::{
+    export_admin_settings_key_inner, get_auth_status_inner, lock_workspace_inner, require_unlocked,
+    unlock_workspace_inner,
+};
+use crate::commands::onboarding::{
+    complete_onboarding_inner, probe_onboarding_database_inner, CompleteOnboardingPayload,
+};
+use crate::commands::rbac::{resolve_caller_role, CallerRole};
+use crate::commands::role_elevation::{configure_role_password_inner, elevate_session_role_inner};
+use crate::commands::settings_db::{
+    configure_database_backend_inner, set_kill_switch_inner, test_database_connection_with_state,
+};
+use crate::commands::test_support::TestWorkspace;
+use crate::state::AppState;
+use soclens_secrets::StaticOsAuthenticator;
+use soclens_storage::{audit_repo, AdminSettingsKey};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+#[tokio::test]
+async fn t01_locked_and_onboarding_states_reject_operational_ipc() {
+    let ws = TestWorkspace::new("t01_locked");
+    let state =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+
+    assert!(require_unlocked(&state)
+        .unwrap_err()
+        .contains("workspace is locked"));
+    assert!(set_kill_switch_inner(&state, true)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    assert!(test_database_connection_with_state(&state, None, None)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    assert!(configure_database_backend_inner(&state, None, false)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    assert!(configure_role_password_inner(
+        &state,
+        "tier2".into(),
+        "correct-horse-battery-123".into(),
+        Some(30)
+    )
+    .await
+    .unwrap_err()
+    .contains("locked"));
+    assert!(
+        elevate_session_role_inner(&state, "tier2".into(), "pw".into(), None, None)
+            .await
+            .unwrap_err()
+            .contains("locked")
+    );
+    assert!(export_admin_settings_key_inner(&state)
+        .await
+        .unwrap_err()
+        .contains("locked"));
+
+    let ob_ws = TestWorkspace::new("t01_ob");
+    let ob_state = AppState::new_onboarding_for_test(
+        ob_ws.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_ok()),
+    )
+    .await;
+    assert!(require_unlocked(&ob_state)
+        .unwrap_err()
+        .contains("workspace is locked"));
+}
+
+#[tokio::test]
+async fn t02_cold_boot_locked_and_onboarding_hold_zero_secrets() {
+    let ws = TestWorkspace::new("t02_zero");
+    let locked =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+
+    assert!(locked.vault_master_key.lock().unwrap().is_none());
+    assert!(locked.admin_key_clone().is_none());
+    assert!(locked.auth.lock().unwrap().settings_passphrase.is_none());
+    let snap = locked.snapshot().unwrap();
+    assert!(snap.secrets.is_empty());
+    assert!(snap.pam_secrets.is_empty());
+    assert!(snap.effective_secrets.is_empty());
+}
+
+#[tokio::test]
+async fn t03_role_elevation_rate_limits_after_five_failures_and_audits() {
+    let ws = TestWorkspace::new("t03_ratelimit");
+    let state = ws.state().await;
+    configure_role_password_inner(
+        &state,
+        "tier2".to_string(),
+        "valid-tier2-passphrase-99".to_string(),
+        Some(30),
+    )
+    .await
+    .unwrap();
+
+    for attempt in 1..=5 {
+        let err = elevate_session_role_inner(
+            &state,
+            "tier2".to_string(),
+            "wrong-password".to_string(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        if attempt == 5 {
+            assert!(
+                err.contains("Locked out"),
+                "5th failure should trigger 60s lockout, got: {err}"
+            );
+        } else {
+            assert!(err.contains("invalid role elevation password"));
+        }
+    }
+
+    let locked_err = elevate_session_role_inner(
+        &state,
+        "tier2".to_string(),
+        "valid-tier2-passphrase-99".to_string(),
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(locked_err.contains("Too many failed role elevation attempts"));
+
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
+        .await
+        .unwrap();
+    let denied_count = logs
+        .iter()
+        .filter(|l| l.action == "role_elevation_failed" && l.status == "denied")
+        .count();
+    assert_eq!(denied_count, 5);
+}
+
+#[tokio::test]
+async fn t04_os_auth_denied_or_cancelled_fails_closed() {
+    let ws_denied = TestWorkspace::new("t04_denied");
+    let denied_state = AppState::new_locked_for_test(
+        ws_denied.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_denied()),
+    )
+    .await;
+    let err_denied = unlock_workspace_inner(&denied_state, None)
+        .await
+        .unwrap_err();
+    assert!(err_denied.contains("denied"));
+    assert_eq!(denied_state.auth.lock().unwrap().phase, AuthPhase::Locked);
+    assert!(denied_state.admin_key_clone().is_none());
+
+    let ws_cancel = TestWorkspace::new("t04_cancel");
+    let cancel_state = AppState::new_onboarding_for_test(
+        ws_cancel.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_cancelled()),
+    )
+    .await;
+    let err_cancel = complete_onboarding_inner(
+        &cancel_state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::OsNative,
+            master_passphrase: None,
+            postgres_url: None,
+            seed_demo_alerts: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_cancel.contains("cancelled"));
+    assert_eq!(
+        cancel_state.auth.lock().unwrap().phase,
+        AuthPhase::OnboardingRequired
+    );
+}
+
+#[tokio::test]
+async fn t05_post_onboarding_rejects_complete_and_locked_rejects_probe() {
+    let ws = TestWorkspace::new("t05_post_ob");
+    let unlocked = ws.state().await;
+    let err = complete_onboarding_inner(
+        &unlocked,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::OsNative,
+            master_passphrase: None,
+            postgres_url: None,
+            seed_demo_alerts: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("already been completed"));
+
+    let locked =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+    let probe_err =
+        probe_onboarding_database_inner(&locked, "postgres://localhost:5432/soclens".into())
+            .await
+            .unwrap_err();
+    assert!(probe_err.contains("unlocked or in onboarding"));
+}
+
+#[tokio::test]
+async fn t06_lock_workspace_scrubs_all_secrets_and_elevated_role() {
+    let ws = TestWorkspace::new("t06_scrub");
+    let state = ws.state().await;
+    state.set_admin_settings_key_in_memory(Some(AdminSettingsKey::generate()));
+    {
+        let mut auth = state.auth.lock().unwrap();
+        auth.settings_passphrase = Some(Zeroizing::new("secret-passphrase-123".into()));
+    }
+    state
+        .update_snapshot(|snap| {
+            snap.secrets
+                .insert("splunk_token".into(), Zeroizing::new("tok-123".into()));
+            snap.pam_secrets
+                .insert("s1_api_token".into(), Zeroizing::new("pam-456".into()));
+        })
+        .unwrap();
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.elevated_role = Some(CallerRole::Admin);
+        rbac.elevated_until = Some(Instant::now() + Duration::from_secs(300));
+    }
+
+    lock_workspace_inner(&state).await.unwrap();
+
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
+    assert!(state.auth.lock().unwrap().settings_passphrase.is_none());
+    assert!(state.vault_master_key.lock().unwrap().is_none());
+    assert!(state.admin_key_clone().is_none());
+    let snap = state.snapshot().unwrap();
+    assert!(snap.secrets.is_empty());
+    assert!(snap.pam_secrets.is_empty());
+    assert!(snap.effective_secrets.is_empty());
+    let rbac = state.rbac.lock().unwrap();
+    assert!(rbac.elevated_role.is_none());
+    assert!(rbac.elevated_until.is_none());
+}
+
+#[tokio::test]
+async fn t07_solo_sqlite_resolves_admin_without_role_passwords() {
+    let ws = TestWorkspace::new("t07_solo");
+    let state = AppState::new_onboarding_for_test(
+        ws.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_ok()),
+    )
+    .await;
+    let _bs = complete_onboarding_inner(
+        &state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::MasterPassphrase,
+            master_passphrase: Some("strong-solo-passphrase-123".into()),
+            postgres_url: None,
+            seed_demo_alerts: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Admin);
+    let status = get_auth_status_inner(&state).await.unwrap();
+    assert_eq!(status.phase, AuthPhase::Unlocked);
+    assert_eq!(status.unlock_mode, UnlockMode::MasterPassphrase);
+    assert_eq!(status.backend_kind, "sqlite");
+}
+
+#[tokio::test]
+async fn t08_idle_auto_lock_enforced_and_zeroizes_workspace() {
+    let ws = TestWorkspace::new("t08_idle");
+    let state = ws.state().await;
+    state
+        .update_snapshot(|snap| {
+            snap.settings
+                .custom_fields
+                .insert("idle_auto_lock_minutes".into(), "1".into());
+            snap.secrets
+                .insert("splunk_token".into(), Zeroizing::new("secret-val".into()));
+        })
+        .unwrap();
+    {
+        let mut auth = state.auth.lock().unwrap();
+        auth.last_activity_at = Instant::now() - Duration::from_secs(65);
+    }
+
+    let err = require_unlocked(&state).unwrap_err();
+    assert!(err.contains("inactivity"));
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
+    assert!(state.snapshot().unwrap().secrets.is_empty());
+    assert!(state.vault_master_key.lock().unwrap().is_none());
+}

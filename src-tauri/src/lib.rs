@@ -3,6 +3,7 @@ compile_error!(
     "Refusing to compile a release SOCLens binary in Tauri dev mode (loads http://localhost:1420 instead of embedded ui/dist). Build with default features (`custom-protocol`) or via `tauri build`."
 );
 
+pub mod auth_state;
 pub mod commands;
 pub mod hydration;
 pub mod hydration_commit;
@@ -222,6 +223,19 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::swarm::list_swarm_schedules,
             $crate::commands::swarm::delete_swarm_schedule,
             $crate::commands::swarm::run_local_model_benchmark,
+            $crate::commands::auth::get_auth_status,
+            $crate::commands::auth::unlock_workspace,
+            $crate::commands::auth::lock_workspace,
+            $crate::commands::auth::update_auth_preferences,
+            $crate::commands::auth::set_admin_settings_key,
+            $crate::commands::auth::export_admin_settings_key,
+            $crate::commands::role_elevation::get_role_elevation_status,
+            $crate::commands::role_elevation::configure_role_password,
+            $crate::commands::role_elevation::disable_role_password,
+            $crate::commands::role_elevation::elevate_session_role,
+            $crate::commands::role_elevation::drop_elevated_role,
+            $crate::commands::onboarding::probe_onboarding_database,
+            $crate::commands::onboarding::complete_onboarding,
         ]
     };
 }
@@ -229,7 +243,7 @@ macro_rules! soclens_invoke_handler {
 pub fn run() {
     let app_state = tauri::async_runtime::block_on(AppState::init())
         .expect("Failed to initialize SOCLens storage");
-    let mut rx = app_state.storage.events_tx.subscribe();
+    let mut rx = app_state.events_tx.subscribe();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -241,6 +255,11 @@ pub fn run() {
         .invoke_handler(soclens_invoke_handler!())
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Some(st) = handle.try_state::<AppState>() {
+                if let Ok(mut guard) = st.app_handle.lock() {
+                    *guard = Some(handle.clone());
+                }
+            }
             #[cfg(target_os = "macos")]
             {
                 let menu = tauri::menu::Menu::default(&handle)?;
@@ -275,12 +294,7 @@ pub fn run() {
                 }
             });
 
-            let pam_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(state) = pam_handle.try_state::<AppState>() {
-                    let _ = crate::pam_auto::resolve_pam_references_in_memory(&state).await;
-                }
-            });
+            // PAM hydration is deferred until unlock_workspace / complete_onboarding succeeds.
 
             if let Some(win) = handle.get_webview_window("main") {
                 let close_app = handle.clone();

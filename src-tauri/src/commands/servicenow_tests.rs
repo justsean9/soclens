@@ -242,7 +242,7 @@ async fn search_get_attachments_and_create_respect_portal_and_gates() {
                 .is_err()
         );
     }
-    let create_logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let create_logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(create_logs
@@ -415,7 +415,7 @@ async fn update_record_enforces_effective_table_and_comments_gates() {
     .await
     .unwrap();
     assert!(allowed.ok);
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -516,7 +516,7 @@ async fn assign_to_me_fails_closed_on_substring_spoof_inactive_or_ambiguous_matc
     assert_eq!(patch_calls.load(Ordering::SeqCst), 1);
     assert_eq!(ok_res.record.unwrap().assigned_to, "Alice Analyst");
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -648,7 +648,7 @@ async fn hydration_cache_hits_locally_and_invalidates_on_refresh_and_state_clear
     )
     .await
     .is_err());
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -737,7 +737,7 @@ async fn all_six_servicenow_commands_fail_closed_on_invalid_or_reserved_identity
         .await
         .is_err());
 
-        let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        let logs = audit_repo::list_audit_logs(&state.pool(), 50)
             .await
             .unwrap();
         let new_logs: Vec<_> = logs

@@ -125,7 +125,7 @@ async fn analyst_can_manage_unlocked_mappings_but_cannot_lock_or_edit_locked() {
     assert!(del_err.contains("Permission denied"));
 
     // Verify forensic audit log recorded denied attempts
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs

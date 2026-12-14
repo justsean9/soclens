@@ -118,7 +118,7 @@ async fn deny_save_settings<T>(
     msg: String,
 ) -> Result<T, String> {
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(actor, "save_settings", target, "denied", detail),
     )
     .await

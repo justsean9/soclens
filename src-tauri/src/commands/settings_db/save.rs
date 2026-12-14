@@ -629,14 +629,14 @@ pub async fn save_settings_inner(
     let is_shared = state.is_shared_db_mode();
     if !is_shared {
         audit_repo::set_kv_setting(
-            &state.storage.pool,
+            &state.pool(),
             "connector_settings",
             &serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?,
         )
         .await
         .map_err(|e| e.to_string())?;
         audit_repo::set_kv_setting(
-            &state.storage.pool,
+            &state.pool(),
             "app_preferences",
             &serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?,
         )
@@ -644,7 +644,7 @@ pub async fn save_settings_inner(
         .map_err(|e| e.to_string())?;
     } else if is_admin {
         audit_repo::set_kv_setting(
-            &state.storage.pool,
+            &state.pool(),
             "connector_settings",
             &serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?,
         )
@@ -654,14 +654,14 @@ pub async fn save_settings_inner(
     if is_admin {
         payload.policy.normalize_manual_only();
         audit_repo::set_kv_setting(
-            &state.storage.pool,
+            &state.pool(),
             "ai_policy",
             &serde_json::to_string(&payload.policy).map_err(|e| e.to_string())?,
         )
         .await
         .map_err(|e| e.to_string())?;
         audit_repo::set_kv_setting(
-            &state.storage.pool,
+            &state.pool(),
             "ui_branding",
             &serde_json::to_string(&payload.branding).map_err(|e| e.to_string())?,
         )
@@ -670,7 +670,7 @@ pub async fn save_settings_inner(
     }
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "settings_saved",

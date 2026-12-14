@@ -101,7 +101,7 @@ async fn non_admin_cannot_mutate_org_custom_themes() {
     let del_res = delete_org_custom_theme_inner(&analyst_state, "corp-soc".into()).await;
     assert!(del_res.is_err());
 
-    let logs = audit_repo::list_audit_logs(&analyst_state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&analyst_state.pool(), 20)
         .await
         .expect("audit logs");
     assert!(logs.iter().any(|l| l.status == "denied"));

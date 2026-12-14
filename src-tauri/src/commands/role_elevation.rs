@@ -1,0 +1,338 @@
+//! Session role elevation (Tier-2 / Admin), role password policy management,
+//! and optional PostgreSQL session credential swap IPC commands.
+
+use crate::commands::auth::require_unlocked;
+use crate::commands::rbac::{
+    authorize_analyst_or_admin, caller_role_str, redacted_audit_log, require_admin,
+    resolve_caller_role, CallerRole,
+};
+use crate::state::{load_db_dsn_from_keyring_async, AppState};
+use serde::{Deserialize, Serialize};
+use soclens_core::redaction::redact_secrets;
+use soclens_secrets::{hash_role_password, verify_role_password};
+use soclens_storage::role_passwords_repo::{
+    disable_role_policy, get_role_policy, list_role_policies, upsert_role_policy,
+    RoleElevationPolicySummary,
+};
+use soclens_storage::{audit_repo, DbPool, StorageEngine};
+use std::time::{Duration, Instant};
+use tauri::State;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleElevationStatusPayload {
+    pub base_role: String,
+    pub effective_role: String,
+    pub elevated_until_epoch_ms: Option<i64>,
+    pub can_write_admin_settings: bool,
+    pub is_shared_db: bool,
+    pub policies: Vec<RoleElevationPolicySummary>,
+}
+
+fn normalize_policy_role_name(raw: &str) -> Result<(&'static str, CallerRole), String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tier2" | "tier2_analyst" => Ok(("tier2", CallerRole::Tier2Analyst)),
+        "admin" => Ok(("admin", CallerRole::Admin)),
+        _ => Err("Invalid target role; expected 'tier2' or 'admin'.".to_string()),
+    }
+}
+
+pub async fn get_role_elevation_status_inner(
+    state: &AppState,
+) -> Result<RoleElevationStatusPayload, String> {
+    let is_shared_db = matches!(state.pool(), DbPool::Postgres(_));
+    let (can_write_admin_settings, elevated_until_epoch_ms) = {
+        let rbac = state
+            .rbac
+            .lock()
+            .map_err(|_| "RBAC state unavailable.".to_string())?;
+        let until_ms = rbac.elevated_until.and_then(|u| {
+            let now = Instant::now();
+            (u > now).then(|| {
+                let rem = u.saturating_duration_since(now);
+                (chrono::Utc::now() + chrono::Duration::from_std(rem).unwrap_or_default())
+                    .timestamp_millis()
+            })
+        });
+        (rbac.can_write_admin_settings, until_ms)
+    };
+    let effective = resolve_caller_role(state).unwrap_or(CallerRole::Analyst);
+    let effective_str = caller_role_str(effective).to_string();
+    let policies = list_role_policies(&state.pool()).await.unwrap_or_default();
+
+    Ok(RoleElevationStatusPayload {
+        base_role: effective_str.clone(),
+        effective_role: effective_str,
+        elevated_until_epoch_ms,
+        can_write_admin_settings,
+        is_shared_db,
+        policies,
+    })
+}
+
+#[tauri::command]
+pub async fn get_role_elevation_status(
+    state: State<'_, AppState>,
+) -> Result<RoleElevationStatusPayload, crate::ipc_error::IpcError> {
+    get_role_elevation_status_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}
+
+pub async fn configure_role_password_inner(
+    state: &AppState,
+    role_name: String,
+    password: String,
+    session_ttl_minutes: Option<i32>,
+) -> Result<RoleElevationPolicySummary, String> {
+    require_unlocked(state)?;
+    let actor = require_admin(state, "configure_role_password").await?;
+    let (clean_role, _) = normalize_policy_role_name(&role_name)?;
+    let ttl = session_ttl_minutes.unwrap_or(60).clamp(1, 1440);
+    let pw = Zeroizing::new(password);
+
+    let hash = tokio::task::spawn_blocking(move || hash_role_password(pw.as_str()))
+        .await
+        .map_err(|e| format!("Role password hash task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    let summary = upsert_role_policy(&state.pool(), clean_role, &hash, true, ttl, &actor)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = audit_repo::append_audit_log(
+        &state.pool(),
+        &redacted_audit_log(
+            &actor,
+            "role_password_configured",
+            clean_role,
+            "ok",
+            &format!("Configured role elevation password for `{clean_role}` (ttl={ttl}m)"),
+        ),
+    )
+    .await;
+
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn configure_role_password(
+    state: State<'_, AppState>,
+    role_name: String,
+    password: String,
+    session_ttl_minutes: Option<i32>,
+) -> Result<RoleElevationPolicySummary, crate::ipc_error::IpcError> {
+    configure_role_password_inner(&state, role_name, password, session_ttl_minutes)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}
+
+pub async fn disable_role_password_inner(
+    state: &AppState,
+    role_name: String,
+) -> Result<bool, String> {
+    require_unlocked(state)?;
+    let actor = require_admin(state, "disable_role_password").await?;
+    let (clean_role, _) = normalize_policy_role_name(&role_name)?;
+
+    let updated = disable_role_policy(&state.pool(), clean_role, &actor)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = audit_repo::append_audit_log(
+        &state.pool(),
+        &redacted_audit_log(
+            &actor,
+            "role_password_disabled",
+            clean_role,
+            "ok",
+            &format!("Disabled role elevation password for `{clean_role}`"),
+        ),
+    )
+    .await;
+
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn disable_role_password(
+    state: State<'_, AppState>,
+    role_name: String,
+) -> Result<bool, crate::ipc_error::IpcError> {
+    disable_role_password_inner(&state, role_name)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}
+
+pub async fn elevate_session_role_inner(
+    state: &AppState,
+    target_role: String,
+    password: String,
+    optional_pg_username: Option<String>,
+    optional_pg_password: Option<String>,
+) -> Result<RoleElevationStatusPayload, String> {
+    require_unlocked(state)?;
+    let actor = authorize_analyst_or_admin(state, "elevate_session_role").await?;
+    let (clean_role, caller_role) = normalize_policy_role_name(&target_role)?;
+    let rate_scope = format!("role:{clean_role}");
+
+    {
+        let mut auth = state.auth.lock().map_err(|e| e.to_string())?;
+        if let Err(secs) = auth.role_rate_limiter.check(&rate_scope) {
+            return Err(format!(
+                "Too many failed role elevation attempts. Try again in {secs}s."
+            ));
+        }
+    }
+
+    let policy = get_role_policy(&state.pool(), clean_role)
+        .await
+        .map_err(|e| e.to_string())?
+        .filter(|p| p.enabled && !p.password_hash.trim().is_empty())
+        .ok_or_else(|| {
+            format!("Role elevation policy for `{clean_role}` is not configured or disabled.")
+        })?;
+
+    let pw = Zeroizing::new(password);
+    let phc = policy.password_hash.clone();
+    let verified = tokio::task::spawn_blocking(move || verify_role_password(pw.as_str(), &phc))
+        .await
+        .map_err(|e| format!("Role password verification task failed: {e}"))?
+        .map_err(|e| redact_secrets(&e.to_string()))?;
+
+    if !verified {
+        let mut lockout_secs = None;
+        if let Ok(mut auth) = state.auth.lock() {
+            lockout_secs = auth.role_rate_limiter.record_failure(&rate_scope);
+        }
+        let _ = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "role_elevation_failed",
+                clean_role,
+                "denied",
+                &format!("Invalid role elevation password for `{clean_role}`"),
+            ),
+        )
+        .await;
+        return Err(match lockout_secs {
+            Some(secs) => {
+                format!("Permission denied: invalid role password. Locked out for {secs}s.")
+            }
+            None => "Permission denied: invalid role elevation password.".to_string(),
+        });
+    }
+
+    if let Ok(mut auth) = state.auth.lock() {
+        auth.role_rate_limiter.reset(&rate_scope);
+    }
+
+    if let (Some(pg_user), Some(pg_pass)) = (
+        optional_pg_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        optional_pg_password.as_deref().filter(|s| !s.is_empty()),
+    ) {
+        if matches!(state.pool(), DbPool::Postgres(_)) {
+            let base_dsn = load_db_dsn_from_keyring_async()
+                .await
+                .ok_or_else(|| "Base PostgreSQL DSN unavailable in keyring.".to_string())?;
+            let mut parsed =
+                url::Url::parse(base_dsn.as_str()).map_err(|e| redact_secrets(&e.to_string()))?;
+            parsed
+                .set_username(pg_user)
+                .map_err(|_| "Invalid PostgreSQL session username.".to_string())?;
+            parsed
+                .set_password(Some(pg_pass))
+                .map_err(|_| "Invalid PostgreSQL session password.".to_string())?;
+            let session_dsn = Zeroizing::new(parsed.to_string());
+            let pg_engine = StorageEngine::connect_postgres_with_options(
+                &session_dsn,
+                Some(state.events_tx.clone()),
+                false,
+            )
+            .await
+            .map_err(|e| redact_secrets(&e.to_string()))?;
+            state.swap_storage(pg_engine).await;
+        }
+    }
+
+    let ttl_secs = (policy.session_ttl_minutes.max(1) as u64) * 60;
+    {
+        let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
+        rbac.elevated_role = Some(caller_role);
+        rbac.elevated_until = Some(Instant::now() + Duration::from_secs(ttl_secs));
+    }
+
+    let _ = audit_repo::append_audit_log(
+        &state.pool(),
+        &redacted_audit_log(
+            &actor,
+            "role_elevated",
+            clean_role,
+            "ok",
+            &format!(
+                "Elevated session role to `{clean_role}` for {}m",
+                policy.session_ttl_minutes
+            ),
+        ),
+    )
+    .await;
+    state.emit_auth_state_changed();
+    get_role_elevation_status_inner(state).await
+}
+
+#[tauri::command]
+pub async fn elevate_session_role(
+    state: State<'_, AppState>,
+    target_role: String,
+    password: String,
+    optional_pg_username: Option<String>,
+    optional_pg_password: Option<String>,
+) -> Result<RoleElevationStatusPayload, crate::ipc_error::IpcError> {
+    elevate_session_role_inner(
+        &state,
+        target_role,
+        password,
+        optional_pg_username,
+        optional_pg_password,
+    )
+    .await
+    .map_err(crate::ipc_error::IpcError::from)
+}
+
+pub async fn drop_elevated_role_inner(
+    state: &AppState,
+) -> Result<RoleElevationStatusPayload, String> {
+    require_unlocked(state)?;
+    let actor = authorize_analyst_or_admin(state, "drop_elevated_role").await?;
+    {
+        let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
+        rbac.elevated_role = None;
+        rbac.elevated_until = None;
+    }
+    let _ = audit_repo::append_audit_log(
+        &state.pool(),
+        &redacted_audit_log(
+            &actor,
+            "role_elevation_dropped",
+            "rbac",
+            "ok",
+            "Dropped elevated session role",
+        ),
+    )
+    .await;
+    state.emit_auth_state_changed();
+    get_role_elevation_status_inner(state).await
+}
+
+#[tauri::command]
+pub async fn drop_elevated_role(
+    state: State<'_, AppState>,
+) -> Result<RoleElevationStatusPayload, crate::ipc_error::IpcError> {
+    drop_elevated_role_inner(&state)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}

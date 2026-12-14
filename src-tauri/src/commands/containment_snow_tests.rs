@@ -183,7 +183,7 @@ async fn rbac_locks_containment_settings_and_denies_custom_fields_without_db_row
     .await
     .is_ok());
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -292,7 +292,7 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
         ..AlertQueueItem::default()
     };
     for alert in [&cf_alert, &wz_prot_alert, &wz_ok_alert, &mde_alert] {
-        queue_repo::upsert_queue_item(&st.storage.pool, alert)
+        queue_repo::upsert_queue_item(&st.pool(), alert)
             .await
             .unwrap();
     }
@@ -378,7 +378,7 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     .unwrap();
     assert!(cf_ok.upstream_synced);
     let cf_rows = containment_blocks_repo::list_containment_blocks(
-        &st.storage.pool,
+        &st.pool(),
         "ws_default",
         "global",
         Some("active"),
@@ -407,7 +407,7 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     .unwrap();
     assert!(cf_unblk.upstream_synced);
     let cf_after = containment_blocks_repo::get_containment_block(
-        &st.storage.pool,
+        &st.pool(),
         "ws_default",
         "global",
         &cf_rows[0].id,
@@ -448,7 +448,7 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     .unwrap();
     assert!(wz_ok.upstream_synced);
     let wz_rows = containment_blocks_repo::list_containment_blocks(
-        &st.storage.pool,
+        &st.pool(),
         "ws_default",
         "global",
         Some("active"),
@@ -506,7 +506,7 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     .unwrap();
     assert!(mde_unblk.upstream_synced);
     let mde_rows = containment_blocks_repo::list_containment_blocks(
-        &st.storage.pool,
+        &st.pool(),
         "ws_default",
         "global",
         Some("unblocked"),
@@ -518,9 +518,7 @@ async fn closeout_containment_via_execute_provider_action_enforces_guards_and_pe
     assert_eq!(mde_rows.len(), 1);
     assert_eq!(mde_rows[0].external_rule_id, "mde-sub-55");
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 30)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 30).await.unwrap();
     assert!(logs
         .iter()
         .all(|l| !l.detail.contains(&tok) && !l.target.contains(&tok)));
@@ -542,7 +540,7 @@ async fn servicenow_change_request_confirmation_ipc_and_escalate_change_dispatch
         summary: "Outbound beacon detected".into(),
         ..AlertQueueItem::default()
     };
-    queue_repo::upsert_queue_item(&st.storage.pool, &alert)
+    queue_repo::upsert_queue_item(&st.pool(), &alert)
         .await
         .unwrap();
 

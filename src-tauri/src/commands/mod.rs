@@ -1,4 +1,5 @@
 pub mod admin_settings;
+pub mod auth;
 pub mod case_export;
 pub mod chat_collab;
 pub mod chat_core;
@@ -20,6 +21,7 @@ pub(crate) mod grafana_ops;
 pub(crate) mod grafana_store;
 pub(crate) mod grafana_sync;
 pub mod notifications;
+pub mod onboarding;
 pub(crate) mod platform_notes;
 pub(crate) mod platform_owner;
 pub mod queue_event_link;
@@ -28,6 +30,7 @@ pub(crate) mod queue_v2_ops;
 pub(crate) mod queue_v2_validate;
 pub mod rbac;
 pub(crate) mod rbac_settings;
+pub mod role_elevation;
 pub mod salesforce;
 pub mod salesforce_escalate;
 pub(crate) mod salesforce_store;
@@ -59,6 +62,8 @@ pub mod ui_prefs;
 pub mod webhooks;
 pub(crate) mod webhooks_store;
 
+#[cfg(test)]
+mod auth_security_tests;
 #[cfg(test)]
 mod chat_collab_tests;
 #[cfg(test)]

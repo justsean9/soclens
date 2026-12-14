@@ -288,7 +288,7 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
     .await
     .unwrap();
     assert_eq!(tx.recorded_requests().len(), 1);
-    assert!(knowledge_repo::list_all_learnings(&state.storage.pool)
+    assert!(knowledge_repo::list_all_learnings(&state.pool())
         .await
         .unwrap()
         .is_empty());

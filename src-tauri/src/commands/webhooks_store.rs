@@ -239,7 +239,7 @@ pub async fn save_webhook_targets_inner(
         if (t.allow_private_network || t.allow_insecure_http) && !is_admin {
             let msg = "Permission denied: administrator role is required to enable allow_private_network or allow_insecure_http on webhook targets.".to_string();
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(&actor, "save_webhook_targets", &id_clean, "denied", &msg),
             )
             .await
@@ -313,7 +313,7 @@ pub async fn save_webhook_targets_inner(
         {
             let msg = "Permission denied: administrator role is required to modify or delete privileged or rule-referenced webhook targets.".to_string();
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "save_webhook_targets",
@@ -380,7 +380,7 @@ pub async fn save_webhook_targets_inner(
             {
                 let msg = "Permission denied: administrator role is required to modify secrets of privileged or rule-referenced webhook targets.".to_string();
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(&actor, "save_webhook_targets", &id, "denied", &msg),
                 )
                 .await
@@ -514,7 +514,7 @@ pub async fn save_webhook_targets_inner(
     .await?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "webhook_targets_saved",
@@ -603,7 +603,7 @@ pub async fn save_notification_rules_inner(
         if locked_val.trim() != canonical.trim() {
             let msg = "Permission denied: setting `webhook_rules_json` is locked by administrator policy.".to_string();
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "save_notification_rules",
@@ -647,7 +647,7 @@ pub async fn save_notification_rules_inner(
     .await?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "notification_rules_saved",

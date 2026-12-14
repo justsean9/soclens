@@ -269,7 +269,7 @@ pub(crate) async fn ensure_not_system_identity(
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("system"))
     {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 actor,
                 action,
@@ -299,7 +299,7 @@ pub(crate) async fn reject_locked_overrides(
         let clean = k.trim().to_ascii_lowercase();
         if locked_policy.values.contains_key(&clean) {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     actor,
                     action,
@@ -330,7 +330,7 @@ pub(crate) async fn reject_locked_overrides(
                 locked_policy.sensitive_keys.contains(&key) || trimmed != locked_val.as_str();
             if is_violation {
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         actor,
                         action,

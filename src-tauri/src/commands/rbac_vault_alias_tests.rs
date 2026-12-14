@@ -352,14 +352,14 @@ async fn low1_to_low6_defense_in_depth_regressions() {
     .await
     .unwrap();
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
-    assert!(test_database_connection_with_state(
+    let db_res = test_database_connection_with_state(
         &state,
         Some("postgres://u:p@db.example.com:5432/soclens".into()),
         Some("postgres".into()),
     )
     .await
-    .unwrap_err()
-    .contains("Permission denied"));
+    .unwrap();
+    assert_eq!(db_res["ok"], serde_json::json!(false));
     assert!(save_structured_settings_inner(
         &state,
         "default".into(),

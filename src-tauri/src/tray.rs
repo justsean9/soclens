@@ -30,6 +30,7 @@ pub fn update_tray_kill_switch(state: &AppState, engaged: bool) {
 
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItem::with_id(app, "show", "Open SOCLens", true, None::<&str>)?;
+    let lock_i = MenuItem::with_id(app, "lock_workspace", "Lock Workspace", true, None::<&str>)?;
     let ks_i = MenuItem::with_id(
         app,
         "kill_switch",
@@ -38,7 +39,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let quit_i = MenuItem::with_id(app, "quit", "Quit SOCLens", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_i, &ks_i, &quit_i])?;
+    let menu = Menu::with_items(app, &[&show_i, &lock_i, &ks_i, &quit_i])?;
     let initial_engaged = app
         .try_state::<AppState>()
         .map(|s| s.kill_switch.is_engaged())
@@ -54,6 +55,16 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip(initial_tooltip)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
+            "lock_workspace" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(st) = handle.try_state::<AppState>() {
+                        if let Err(err) = crate::commands::auth::lock_workspace_inner(&st).await {
+                            eprintln!("[soclens] Tray lock workspace failed: {err}");
+                        }
+                    }
+                });
+            }
             "kill_switch" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {

@@ -476,7 +476,7 @@ pub async fn save_grafana_instances_inner(
     .await?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_instances_saved",

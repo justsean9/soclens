@@ -80,7 +80,7 @@ pub async fn list_containment_blocks_inner(
     let eff_limit = limit.unwrap_or(100).clamp(1, 500);
 
     let rows = containment_blocks_repo::list_containment_blocks(
-        &state.storage.pool,
+        &state.pool(),
         &ws,
         &tid,
         status,
@@ -91,7 +91,7 @@ pub async fn list_containment_blocks_inner(
     .map_err(|e| redact_secrets(&e.to_string()))?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &identity.analyst_id,
             "containment_blocks_listed",
@@ -151,7 +151,7 @@ pub async fn expire_containment_blocks_with_transport(
     let now = now_override.unwrap_or_else(Utc::now);
 
     let due = containment_blocks_repo::list_due_expired_containment_blocks(
-        &state.storage.pool,
+        &state.pool(),
         &ws,
         &tid,
         now,
@@ -213,7 +213,7 @@ pub async fn expire_containment_blocks_with_transport(
         }
 
         match containment_blocks_repo::update_containment_block_status(
-            &state.storage.pool,
+            &state.pool(),
             &ws,
             &tid,
             &block.id,
@@ -249,7 +249,7 @@ pub async fn expire_containment_blocks_with_transport(
         "error"
     };
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "containment_blocks_expired",

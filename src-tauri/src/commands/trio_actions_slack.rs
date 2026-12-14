@@ -114,7 +114,7 @@ pub async fn slack_escalate_or_war_room_with_transport(
     let secrets = state.effective_secrets_snapshot()?;
     let conn = build_slack_connector(&settings, &secrets);
     let enabled = connector_not_disabled(&settings, "slack_enabled");
-    let alert_opt = queue_repo::get_queue_item(&state.storage.pool, &clean_id)
+    let alert_opt = queue_repo::get_queue_item(&state.pool(), &clean_id)
         .await
         .ok()
         .flatten();

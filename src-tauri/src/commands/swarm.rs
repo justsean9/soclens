@@ -82,7 +82,7 @@ pub async fn list_swarm_missions_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("global");
-    swarm_repo::list_missions(&state.storage.pool, workspace_id.trim(), eff_tenant, 100)
+    swarm_repo::list_missions(&state.pool(), workspace_id.trim(), eff_tenant, 100)
         .await
         .map_err(|e| e.to_string())
 }
@@ -109,17 +109,17 @@ pub async fn get_swarm_mission_detail_inner(
     if clean_ws.is_empty() || clean_tenant.is_empty() || clean_id.is_empty() {
         return Err("Workspace ID, tenant ID, and mission ID are required.".into());
     }
-    let mission = swarm_repo::get_mission(&state.storage.pool, clean_id, clean_ws, clean_tenant)
+    let mission = swarm_repo::get_mission(&state.pool(), clean_id, clean_ws, clean_tenant)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
     if mission.workspace_id != clean_ws || mission.tenant_id != clean_tenant {
         return Err(format!("Swarm mission `{clean_id}` not found."));
     }
-    let workers = swarm_repo::list_mission_workers(&state.storage.pool, &mission.id, clean_tenant)
+    let workers = swarm_repo::list_mission_workers(&state.pool(), &mission.id, clean_tenant)
         .await
         .map_err(|e| e.to_string())?;
-    let events = swarm_repo::list_board_events(&state.storage.pool, &mission.id, clean_tenant, 500)
+    let events = swarm_repo::list_board_events(&state.pool(), &mission.id, clean_tenant, 500)
         .await
         .map_err(|e| e.to_string())?;
     let evidence = collect_mission_evidence(&workers, &events);
@@ -163,7 +163,7 @@ pub async fn list_swarm_escalations_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("global");
-    swarm_repo::list_escalations(&state.storage.pool, workspace_id.trim(), eff_tenant)
+    swarm_repo::list_escalations(&state.pool(), workspace_id.trim(), eff_tenant)
         .await
         .map_err(|e| e.to_string())
 }
@@ -226,7 +226,7 @@ pub async fn plan_swarm_mission_inner(
     };
     let cancel_token = CancellationToken::new();
     match plan_swarm_conversation(
-        &state.storage,
+        &state.storage(),
         &state.kill_switch,
         &cancel_token,
         &cfg,
@@ -239,7 +239,7 @@ pub async fn plan_swarm_mission_inner(
     {
         Ok(plan) => {
             let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "plan_swarm_mission",
@@ -257,7 +257,7 @@ pub async fn plan_swarm_mission_inner(
         Err(err) => {
             let err_msg = err.to_string();
             let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "plan_swarm_mission",
@@ -325,7 +325,7 @@ pub async fn start_swarm_mission_inner(
             if let Err(reason) = validate_swarm_assignments(ovs, &accessible, &settings, &secrets) {
                 let safe_reason = redact_secrets(&reason);
                 let _ = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "start_swarm_mission",
@@ -382,7 +382,7 @@ pub async fn start_swarm_mission_inner(
 
     let eff_tenant = cfg.tenant_id.clone();
     let res = run_swarm_mission(
-        &state.storage,
+        &state.storage(),
         &state.kill_switch,
         &cancel_token,
         cfg,
@@ -402,7 +402,7 @@ pub async fn start_swarm_mission_inner(
                 _ => "ok",
             };
             let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "start_swarm_mission",
@@ -429,7 +429,7 @@ pub async fn start_swarm_mission_inner(
             };
             let err_msg = err.to_string();
             let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "start_swarm_mission",
@@ -548,7 +548,7 @@ pub async fn list_swarm_schedules_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("global");
-    swarm_repo::list_schedules(&state.storage.pool, workspace_id.trim(), eff_tenant)
+    swarm_repo::list_schedules(&state.pool(), workspace_id.trim(), eff_tenant)
         .await
         .map_err(|e| e.to_string())
 }

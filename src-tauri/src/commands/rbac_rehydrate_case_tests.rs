@@ -369,7 +369,7 @@ async fn case_canonicalization_across_db_hydration_structured_save_and_delete() 
             ("SPLUNK_TOKEN".into(), "pam-splunk-stale".into()),
         ]))
         .unwrap();
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
              VALUES ('default', 'SOCLENS_ANALYST_ID', 'workspace', 'junior_analyst', 0, 1, 'admin', 1.0),
@@ -379,7 +379,7 @@ async fn case_canonicalization_across_db_hydration_structured_save_and_delete() 
         .await
         .unwrap();
     }
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
     assert!(!is_caller_admin(&state).unwrap());

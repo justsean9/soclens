@@ -240,6 +240,13 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "import_settings_from_path",
         "configure_database_backend",
         "test_database_connection",
+        "export_admin_settings_key",
+        "configure_role_password",
+        "disable_role_password",
+        "elevate_session_role",
+        "drop_elevated_role",
+        "update_auth_preferences",
+        "set_admin_settings_key",
         "save_custom_provider",
         "delete_custom_provider",
         "clear_channel_messages",
@@ -345,6 +352,246 @@ enum CommandPolicy {
     AdminOnly,
 }
 
+const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
+    // PublicReadOnly (no mutation / pre-unlock / local read-only state & catalogs)
+    ("complete_onboarding", CommandPolicy::PublicReadOnly),
+    ("convert_sigma", CommandPolicy::PublicReadOnly),
+    (
+        "evaluate_notification_routing",
+        CommandPolicy::PublicReadOnly,
+    ),
+    ("evaluate_notification_rules", CommandPolicy::PublicReadOnly),
+    ("get_alert_event_url", CommandPolicy::PublicReadOnly),
+    ("get_auth_status", CommandPolicy::PublicReadOnly),
+    ("get_bootstrap_state", CommandPolicy::PublicReadOnly),
+    ("get_caller_rbac_role", CommandPolicy::PublicReadOnly),
+    ("get_chat_messages", CommandPolicy::PublicReadOnly),
+    ("get_entity_neighborhood", CommandPolicy::PublicReadOnly),
+    ("get_live_chat_states", CommandPolicy::PublicReadOnly),
+    ("get_role_elevation_status", CommandPolicy::PublicReadOnly),
+    (
+        "get_salesforce_hydrated_reference_data",
+        CommandPolicy::PublicReadOnly,
+    ),
+    ("get_structured_settings", CommandPolicy::PublicReadOnly),
+    ("get_ui_prefs", CommandPolicy::PublicReadOnly),
+    ("list_active_runs", CommandPolicy::PublicReadOnly),
+    (
+        "list_admin_controlled_settings",
+        CommandPolicy::PublicReadOnly,
+    ),
+    ("list_ai_models", CommandPolicy::PublicReadOnly),
+    ("list_alert_providers", CommandPolicy::PublicReadOnly),
+    ("list_audit_logs", CommandPolicy::PublicReadOnly),
+    ("list_available_tools", CommandPolicy::PublicReadOnly),
+    ("list_chat_groups", CommandPolicy::PublicReadOnly),
+    ("list_chat_skills", CommandPolicy::PublicReadOnly),
+    ("list_containment_blocks", CommandPolicy::PublicReadOnly),
+    ("list_custom_themes", CommandPolicy::PublicReadOnly),
+    ("list_discovered_tenants", CommandPolicy::PublicReadOnly),
+    ("list_entity_suggestions", CommandPolicy::PublicReadOnly),
+    ("list_grafana_instances", CommandPolicy::PublicReadOnly),
+    ("list_knowledge", CommandPolicy::PublicReadOnly),
+    ("list_knowledge_edges", CommandPolicy::PublicReadOnly),
+    ("list_knowledge_entities", CommandPolicy::PublicReadOnly),
+    ("list_known_analysts", CommandPolicy::PublicReadOnly),
+    ("list_notification_rules", CommandPolicy::PublicReadOnly),
+    ("list_notification_targets", CommandPolicy::PublicReadOnly),
+    ("list_personas", CommandPolicy::PublicReadOnly),
+    ("list_queue_items", CommandPolicy::PublicReadOnly),
+    ("list_salesforce_instances", CommandPolicy::PublicReadOnly),
+    ("list_sigma_library", CommandPolicy::PublicReadOnly),
+    ("list_static_context", CommandPolicy::PublicReadOnly),
+    ("list_webhook_targets", CommandPolicy::PublicReadOnly),
+    ("list_xmatters_recipients", CommandPolicy::PublicReadOnly),
+    ("probe_onboarding_database", CommandPolicy::PublicReadOnly),
+    ("sigma_validation_targets", CommandPolicy::PublicReadOnly),
+    ("unlock_workspace", CommandPolicy::PublicReadOnly),
+    // AnalystVerified (authenticated analyst actions / external queries / triage)
+    ("add_alert_note", CommandPolicy::AnalystVerified),
+    ("add_knowledge_entry", CommandPolicy::AnalystVerified),
+    (
+        "add_salesforce_case_comment",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("assign_alert_to_self", CommandPolicy::AnalystVerified),
+    ("assign_channel_group", CommandPolicy::AnalystVerified),
+    ("assign_salesforce_case", CommandPolicy::AnalystVerified),
+    ("auto_name_chat", CommandPolicy::AnalystVerified),
+    ("build_grafana_deep_link", CommandPolicy::AnalystVerified),
+    ("bulk_closeout_alerts", CommandPolicy::AnalystVerified),
+    ("closeout_alert", CommandPolicy::AnalystVerified),
+    ("commit_learning_proposals", CommandPolicy::AnalystVerified),
+    ("configure_database_backend", CommandPolicy::AnalystVerified),
+    ("create_alert_thread", CommandPolicy::AnalystVerified),
+    ("create_channel", CommandPolicy::AnalystVerified),
+    ("create_chat_group", CommandPolicy::AnalystVerified),
+    ("create_salesforce_case", CommandPolicy::AnalystVerified),
+    ("delete_channel", CommandPolicy::AnalystVerified),
+    ("delete_chat_group", CommandPolicy::AnalystVerified),
+    ("delete_custom_theme", CommandPolicy::AnalystVerified),
+    (
+        "delete_provider_field_mapping",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("dismiss_learning_proposal", CommandPolicy::AnalystVerified),
+    ("drop_elevated_role", CommandPolicy::AnalystVerified),
+    ("dry_run_splunk_query", CommandPolicy::AnalystVerified),
+    ("duplicate_channel", CommandPolicy::AnalystVerified),
+    ("elevate_session_role", CommandPolicy::AnalystVerified),
+    (
+        "escalate_alert_to_servicenow",
+        CommandPolicy::AnalystVerified,
+    ),
+    (
+        "escalate_to_salesforce_and_close_source",
+        CommandPolicy::AnalystVerified,
+    ),
+    (
+        "escalate_to_servicenow_and_close_source",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("execute_provider_action", CommandPolicy::AnalystVerified),
+    ("expire_containment_blocks", CommandPolicy::AnalystVerified),
+    (
+        "export_investigation_bundle",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("export_sigma_bulk", CommandPolicy::AnalystVerified),
+    ("fetch_alert_notes", CommandPolicy::AnalystVerified),
+    ("find_similar_alerts", CommandPolicy::AnalystVerified),
+    ("get_alert_threads", CommandPolicy::AnalystVerified),
+    ("get_chat_tool_config", CommandPolicy::AnalystVerified),
+    ("get_grafana_dashboard", CommandPolicy::AnalystVerified),
+    ("get_salesforce_case", CommandPolicy::AnalystVerified),
+    ("get_swarm_mission_detail", CommandPolicy::AnalystVerified),
+    (
+        "get_servicenow_catalog_item",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("get_xmatters_on_call", CommandPolicy::AnalystVerified),
+    ("hydrate_pam_secrets", CommandPolicy::AnalystVerified),
+    (
+        "hydrate_salesforce_reference_data",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("hydrate_servicenow_options", CommandPolicy::AnalystVerified),
+    ("import_alert_payload", CommandPolicy::AnalystVerified),
+    (
+        "list_provider_field_mappings",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("list_slack_channels", CommandPolicy::AnalystVerified),
+    ("list_splunk_es_users", CommandPolicy::AnalystVerified),
+    (
+        "list_swarm_accessible_models",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("list_swarm_escalations", CommandPolicy::AnalystVerified),
+    ("list_swarm_missions", CommandPolicy::AnalystVerified),
+    ("list_swarm_schedules", CommandPolicy::AnalystVerified),
+    ("lock_workspace", CommandPolicy::AnalystVerified),
+    ("lookup_ioc_intel", CommandPolicy::AnalystVerified),
+    ("mark_channel_read", CommandPolicy::AnalystVerified),
+    ("open_alert_event_url", CommandPolicy::AnalystVerified),
+    ("page_on_call_xmatters", CommandPolicy::AnalystVerified),
+    ("query_grafana_loki", CommandPolicy::AnalystVerified),
+    ("query_grafana_promql", CommandPolicy::AnalystVerified),
+    ("refine_closeout_note", CommandPolicy::AnalystVerified),
+    (
+        "request_tier2_swarm_escalation",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("rename_alert_thread", CommandPolicy::AnalystVerified),
+    ("rename_channel", CommandPolicy::AnalystVerified),
+    ("run_alert_ai_triage", CommandPolicy::AnalystVerified),
+    ("save_custom_theme", CommandPolicy::AnalystVerified),
+    ("save_queue_ui_prefs", CommandPolicy::AnalystVerified),
+    ("save_ui_prefs", CommandPolicy::AnalystVerified),
+    ("save_workspace_ui_state", CommandPolicy::AnalystVerified),
+    ("scan_sigma_folder", CommandPolicy::AnalystVerified),
+    ("search_grafana_dashboards", CommandPolicy::AnalystVerified),
+    ("search_salesforce_cases", CommandPolicy::AnalystVerified),
+    ("send_chat_message", CommandPolicy::AnalystVerified),
+    ("send_slack_notification", CommandPolicy::AnalystVerified),
+    ("send_teams_notification", CommandPolicy::AnalystVerified),
+    ("send_test_notification", CommandPolicy::AnalystVerified),
+    ("send_webhook_notification", CommandPolicy::AnalystVerified),
+    ("servicenow_assign_to_me", CommandPolicy::AnalystVerified),
+    ("servicenow_create_record", CommandPolicy::AnalystVerified),
+    ("servicenow_get_record", CommandPolicy::AnalystVerified),
+    (
+        "servicenow_refresh_hydration_cache",
+        CommandPolicy::AnalystVerified,
+    ),
+    ("servicenow_search_records", CommandPolicy::AnalystVerified),
+    ("servicenow_update_record", CommandPolicy::AnalystVerified),
+    ("set_admin_settings_key", CommandPolicy::AnalystVerified),
+    ("set_channel_pinned", CommandPolicy::AnalystVerified),
+    ("set_chat_tool_config", CommandPolicy::AnalystVerified),
+    ("slack_escalate_or_war_room", CommandPolicy::AnalystVerified),
+    ("start_copilot_oauth", CommandPolicy::AnalystVerified),
+    ("stop_ai_run", CommandPolicy::AnalystVerified),
+    ("sync_connectors_detailed", CommandPolicy::AnalystVerified),
+    ("sync_connectors_now", CommandPolicy::AnalystVerified),
+    ("test_connector_health", CommandPolicy::AnalystVerified),
+    ("test_database_connection", CommandPolicy::AnalystVerified),
+    ("test_grafana_connection", CommandPolicy::AnalystVerified),
+    ("test_salesforce_connection", CommandPolicy::AnalystVerified),
+    ("test_webhook_target", CommandPolicy::AnalystVerified),
+    ("update_auth_preferences", CommandPolicy::AnalystVerified),
+    ("update_channel_sharing", CommandPolicy::AnalystVerified),
+    ("update_chat_group", CommandPolicy::AnalystVerified),
+    ("update_knowledge_entry", CommandPolicy::AnalystVerified),
+    ("update_salesforce_case", CommandPolicy::AnalystVerified),
+    ("update_typing_presence", CommandPolicy::AnalystVerified),
+    (
+        "upsert_provider_field_mapping",
+        CommandPolicy::AnalystVerified,
+    ),
+    // SwarmOperator (Tier-2 Analyst or Admin)
+    ("create_swarm_schedule", CommandPolicy::SwarmOperator),
+    ("delete_swarm_schedule", CommandPolicy::SwarmOperator),
+    ("plan_swarm_mission", CommandPolicy::SwarmOperator),
+    ("run_local_model_benchmark", CommandPolicy::SwarmOperator),
+    ("start_swarm_mission", CommandPolicy::SwarmOperator),
+    ("steer_swarm_worker", CommandPolicy::SwarmOperator),
+    ("stop_swarm_mission", CommandPolicy::SwarmOperator),
+    // AdminOnly (org policy, settings, connectors, KB curation, Sigma live)
+    ("clear_channel_messages", CommandPolicy::AdminOnly),
+    ("configure_role_password", CommandPolicy::AdminOnly),
+    ("consolidate_knowledge_base", CommandPolicy::AdminOnly),
+    ("delete_admin_controlled_setting", CommandPolicy::AdminOnly),
+    ("delete_alert_thread", CommandPolicy::AdminOnly),
+    ("delete_custom_provider", CommandPolicy::AdminOnly),
+    ("delete_knowledge_entry", CommandPolicy::AdminOnly),
+    ("delete_org_custom_theme", CommandPolicy::AdminOnly),
+    ("delete_static_context", CommandPolicy::AdminOnly),
+    ("disable_role_password", CommandPolicy::AdminOnly),
+    ("export_admin_settings_key", CommandPolicy::AdminOnly),
+    ("import_settings_from_path", CommandPolicy::AdminOnly),
+    ("import_static_context_bulk", CommandPolicy::AdminOnly),
+    ("rebuild_knowledge_entity_map", CommandPolicy::AdminOnly),
+    ("rehydrate_settings", CommandPolicy::AdminOnly),
+    ("resolve_entity_suggestion", CommandPolicy::AdminOnly),
+    ("review_knowledge_item", CommandPolicy::AdminOnly),
+    ("save_custom_provider", CommandPolicy::AdminOnly),
+    ("save_grafana_instances", CommandPolicy::AdminOnly),
+    ("save_notification_rules", CommandPolicy::AdminOnly),
+    ("save_org_custom_theme", CommandPolicy::AdminOnly),
+    ("save_salesforce_instances", CommandPolicy::AdminOnly),
+    ("save_settings", CommandPolicy::AdminOnly),
+    ("save_structured_settings", CommandPolicy::AdminOnly),
+    ("save_webhook_targets", CommandPolicy::AdminOnly),
+    ("set_kill_switch", CommandPolicy::AdminOnly),
+    ("sigma_transpile", CommandPolicy::AdminOnly),
+    ("sigma_validate_live", CommandPolicy::AdminOnly),
+    ("switch_or_create_profile", CommandPolicy::AdminOnly),
+    ("upsert_admin_controlled_setting", CommandPolicy::AdminOnly),
+    ("upsert_persona", CommandPolicy::AdminOnly),
+    ("upsert_static_context", CommandPolicy::AdminOnly),
+];
+
 #[test]
 fn all_tauri_commands_exhaustively_classified_by_policy() {
     let root = repo_root();
@@ -359,237 +606,10 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         }
     }
 
-    let policy_entries: &[(&str, CommandPolicy)] = &[
-        // PublicReadOnly (no mutation / local read-only state & catalogs)
-        ("convert_sigma", CommandPolicy::PublicReadOnly),
-        (
-            "evaluate_notification_routing",
-            CommandPolicy::PublicReadOnly,
-        ),
-        ("evaluate_notification_rules", CommandPolicy::PublicReadOnly),
-        ("get_alert_event_url", CommandPolicy::PublicReadOnly),
-        ("get_bootstrap_state", CommandPolicy::PublicReadOnly),
-        ("get_caller_rbac_role", CommandPolicy::PublicReadOnly),
-        ("get_chat_messages", CommandPolicy::PublicReadOnly),
-        ("get_entity_neighborhood", CommandPolicy::PublicReadOnly),
-        ("get_live_chat_states", CommandPolicy::PublicReadOnly),
-        (
-            "get_salesforce_hydrated_reference_data",
-            CommandPolicy::PublicReadOnly,
-        ),
-        ("get_structured_settings", CommandPolicy::PublicReadOnly),
-        ("get_ui_prefs", CommandPolicy::PublicReadOnly),
-        ("list_active_runs", CommandPolicy::PublicReadOnly),
-        (
-            "list_admin_controlled_settings",
-            CommandPolicy::PublicReadOnly,
-        ),
-        ("list_ai_models", CommandPolicy::PublicReadOnly),
-        ("list_alert_providers", CommandPolicy::PublicReadOnly),
-        ("list_audit_logs", CommandPolicy::PublicReadOnly),
-        ("list_available_tools", CommandPolicy::PublicReadOnly),
-        ("list_chat_groups", CommandPolicy::PublicReadOnly),
-        ("list_chat_skills", CommandPolicy::PublicReadOnly),
-        ("list_containment_blocks", CommandPolicy::PublicReadOnly),
-        ("list_custom_themes", CommandPolicy::PublicReadOnly),
-        ("list_discovered_tenants", CommandPolicy::PublicReadOnly),
-        ("list_entity_suggestions", CommandPolicy::PublicReadOnly),
-        ("list_grafana_instances", CommandPolicy::PublicReadOnly),
-        ("list_knowledge", CommandPolicy::PublicReadOnly),
-        ("list_knowledge_edges", CommandPolicy::PublicReadOnly),
-        ("list_knowledge_entities", CommandPolicy::PublicReadOnly),
-        ("list_known_analysts", CommandPolicy::PublicReadOnly),
-        ("list_notification_rules", CommandPolicy::PublicReadOnly),
-        ("list_notification_targets", CommandPolicy::PublicReadOnly),
-        ("list_personas", CommandPolicy::PublicReadOnly),
-        ("list_queue_items", CommandPolicy::PublicReadOnly),
-        ("list_salesforce_instances", CommandPolicy::PublicReadOnly),
-        ("list_sigma_library", CommandPolicy::PublicReadOnly),
-        ("list_static_context", CommandPolicy::PublicReadOnly),
-        ("list_webhook_targets", CommandPolicy::PublicReadOnly),
-        ("list_xmatters_recipients", CommandPolicy::PublicReadOnly),
-        ("sigma_validation_targets", CommandPolicy::PublicReadOnly),
-        // AnalystVerified (authenticated analyst actions / external queries / triage)
-        ("add_alert_note", CommandPolicy::AnalystVerified),
-        ("add_knowledge_entry", CommandPolicy::AnalystVerified),
-        (
-            "add_salesforce_case_comment",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("assign_alert_to_self", CommandPolicy::AnalystVerified),
-        ("assign_channel_group", CommandPolicy::AnalystVerified),
-        ("assign_salesforce_case", CommandPolicy::AnalystVerified),
-        ("auto_name_chat", CommandPolicy::AnalystVerified),
-        ("build_grafana_deep_link", CommandPolicy::AnalystVerified),
-        ("bulk_closeout_alerts", CommandPolicy::AnalystVerified),
-        ("closeout_alert", CommandPolicy::AnalystVerified),
-        ("commit_learning_proposals", CommandPolicy::AnalystVerified),
-        ("create_alert_thread", CommandPolicy::AnalystVerified),
-        ("create_channel", CommandPolicy::AnalystVerified),
-        ("create_chat_group", CommandPolicy::AnalystVerified),
-        ("create_salesforce_case", CommandPolicy::AnalystVerified),
-        ("delete_channel", CommandPolicy::AnalystVerified),
-        ("delete_chat_group", CommandPolicy::AnalystVerified),
-        ("delete_custom_theme", CommandPolicy::AnalystVerified),
-        (
-            "delete_provider_field_mapping",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("dismiss_learning_proposal", CommandPolicy::AnalystVerified),
-        ("dry_run_splunk_query", CommandPolicy::AnalystVerified),
-        ("duplicate_channel", CommandPolicy::AnalystVerified),
-        (
-            "escalate_alert_to_servicenow",
-            CommandPolicy::AnalystVerified,
-        ),
-        (
-            "escalate_to_salesforce_and_close_source",
-            CommandPolicy::AnalystVerified,
-        ),
-        (
-            "escalate_to_servicenow_and_close_source",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("execute_provider_action", CommandPolicy::AnalystVerified),
-        ("expire_containment_blocks", CommandPolicy::AnalystVerified),
-        (
-            "export_investigation_bundle",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("export_sigma_bulk", CommandPolicy::AnalystVerified),
-        ("fetch_alert_notes", CommandPolicy::AnalystVerified),
-        ("find_similar_alerts", CommandPolicy::AnalystVerified),
-        ("get_alert_threads", CommandPolicy::AnalystVerified),
-        ("get_chat_tool_config", CommandPolicy::AnalystVerified),
-        ("get_grafana_dashboard", CommandPolicy::AnalystVerified),
-        ("get_salesforce_case", CommandPolicy::AnalystVerified),
-        ("get_swarm_mission_detail", CommandPolicy::AnalystVerified),
-        (
-            "get_servicenow_catalog_item",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("get_xmatters_on_call", CommandPolicy::AnalystVerified),
-        ("hydrate_pam_secrets", CommandPolicy::AnalystVerified),
-        (
-            "hydrate_salesforce_reference_data",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("hydrate_servicenow_options", CommandPolicy::AnalystVerified),
-        ("import_alert_payload", CommandPolicy::AnalystVerified),
-        (
-            "list_provider_field_mappings",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("list_slack_channels", CommandPolicy::AnalystVerified),
-        ("list_splunk_es_users", CommandPolicy::AnalystVerified),
-        (
-            "list_swarm_accessible_models",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("list_swarm_escalations", CommandPolicy::AnalystVerified),
-        ("list_swarm_missions", CommandPolicy::AnalystVerified),
-        ("list_swarm_schedules", CommandPolicy::AnalystVerified),
-        ("lookup_ioc_intel", CommandPolicy::AnalystVerified),
-        ("mark_channel_read", CommandPolicy::AnalystVerified),
-        ("open_alert_event_url", CommandPolicy::AnalystVerified),
-        ("page_on_call_xmatters", CommandPolicy::AnalystVerified),
-        ("query_grafana_loki", CommandPolicy::AnalystVerified),
-        ("query_grafana_promql", CommandPolicy::AnalystVerified),
-        ("refine_closeout_note", CommandPolicy::AnalystVerified),
-        (
-            "request_tier2_swarm_escalation",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("rename_alert_thread", CommandPolicy::AnalystVerified),
-        ("rename_channel", CommandPolicy::AnalystVerified),
-        ("run_alert_ai_triage", CommandPolicy::AnalystVerified),
-        ("save_custom_theme", CommandPolicy::AnalystVerified),
-        ("save_queue_ui_prefs", CommandPolicy::AnalystVerified),
-        ("save_ui_prefs", CommandPolicy::AnalystVerified),
-        ("save_workspace_ui_state", CommandPolicy::AnalystVerified),
-        ("scan_sigma_folder", CommandPolicy::AnalystVerified),
-        ("search_grafana_dashboards", CommandPolicy::AnalystVerified),
-        ("search_salesforce_cases", CommandPolicy::AnalystVerified),
-        ("send_chat_message", CommandPolicy::AnalystVerified),
-        ("send_slack_notification", CommandPolicy::AnalystVerified),
-        ("send_teams_notification", CommandPolicy::AnalystVerified),
-        ("send_test_notification", CommandPolicy::AnalystVerified),
-        ("send_webhook_notification", CommandPolicy::AnalystVerified),
-        ("servicenow_assign_to_me", CommandPolicy::AnalystVerified),
-        ("servicenow_create_record", CommandPolicy::AnalystVerified),
-        ("servicenow_get_record", CommandPolicy::AnalystVerified),
-        (
-            "servicenow_refresh_hydration_cache",
-            CommandPolicy::AnalystVerified,
-        ),
-        ("servicenow_search_records", CommandPolicy::AnalystVerified),
-        ("servicenow_update_record", CommandPolicy::AnalystVerified),
-        ("set_channel_pinned", CommandPolicy::AnalystVerified),
-        ("set_chat_tool_config", CommandPolicy::AnalystVerified),
-        ("slack_escalate_or_war_room", CommandPolicy::AnalystVerified),
-        ("start_copilot_oauth", CommandPolicy::AnalystVerified),
-        ("stop_ai_run", CommandPolicy::AnalystVerified),
-        ("sync_connectors_detailed", CommandPolicy::AnalystVerified),
-        ("sync_connectors_now", CommandPolicy::AnalystVerified),
-        ("test_connector_health", CommandPolicy::AnalystVerified),
-        ("test_grafana_connection", CommandPolicy::AnalystVerified),
-        ("test_salesforce_connection", CommandPolicy::AnalystVerified),
-        ("test_webhook_target", CommandPolicy::AnalystVerified),
-        ("update_channel_sharing", CommandPolicy::AnalystVerified),
-        ("update_chat_group", CommandPolicy::AnalystVerified),
-        ("update_knowledge_entry", CommandPolicy::AnalystVerified),
-        ("update_salesforce_case", CommandPolicy::AnalystVerified),
-        ("update_typing_presence", CommandPolicy::AnalystVerified),
-        (
-            "upsert_provider_field_mapping",
-            CommandPolicy::AnalystVerified,
-        ),
-        // SwarmOperator (Tier-2 Analyst or Admin)
-        ("create_swarm_schedule", CommandPolicy::SwarmOperator),
-        ("delete_swarm_schedule", CommandPolicy::SwarmOperator),
-        ("plan_swarm_mission", CommandPolicy::SwarmOperator),
-        ("run_local_model_benchmark", CommandPolicy::SwarmOperator),
-        ("start_swarm_mission", CommandPolicy::SwarmOperator),
-        ("steer_swarm_worker", CommandPolicy::SwarmOperator),
-        ("stop_swarm_mission", CommandPolicy::SwarmOperator),
-        // AdminOnly (org policy, settings, connectors, KB curation, Sigma live)
-        ("clear_channel_messages", CommandPolicy::AdminOnly),
-        ("configure_database_backend", CommandPolicy::AdminOnly),
-        ("consolidate_knowledge_base", CommandPolicy::AdminOnly),
-        ("delete_admin_controlled_setting", CommandPolicy::AdminOnly),
-        ("delete_alert_thread", CommandPolicy::AdminOnly),
-        ("delete_custom_provider", CommandPolicy::AdminOnly),
-        ("delete_knowledge_entry", CommandPolicy::AdminOnly),
-        ("delete_org_custom_theme", CommandPolicy::AdminOnly),
-        ("delete_static_context", CommandPolicy::AdminOnly),
-        ("import_settings_from_path", CommandPolicy::AdminOnly),
-        ("import_static_context_bulk", CommandPolicy::AdminOnly),
-        ("rebuild_knowledge_entity_map", CommandPolicy::AdminOnly),
-        ("rehydrate_settings", CommandPolicy::AdminOnly),
-        ("resolve_entity_suggestion", CommandPolicy::AdminOnly),
-        ("review_knowledge_item", CommandPolicy::AdminOnly),
-        ("save_custom_provider", CommandPolicy::AdminOnly),
-        ("save_grafana_instances", CommandPolicy::AdminOnly),
-        ("save_notification_rules", CommandPolicy::AdminOnly),
-        ("save_org_custom_theme", CommandPolicy::AdminOnly),
-        ("save_salesforce_instances", CommandPolicy::AdminOnly),
-        ("save_settings", CommandPolicy::AdminOnly),
-        ("save_structured_settings", CommandPolicy::AdminOnly),
-        ("save_webhook_targets", CommandPolicy::AdminOnly),
-        ("set_kill_switch", CommandPolicy::AdminOnly),
-        ("sigma_transpile", CommandPolicy::AdminOnly),
-        ("sigma_validate_live", CommandPolicy::AdminOnly),
-        ("switch_or_create_profile", CommandPolicy::AdminOnly),
-        ("test_database_connection", CommandPolicy::AdminOnly),
-        ("upsert_admin_controlled_setting", CommandPolicy::AdminOnly),
-        ("upsert_persona", CommandPolicy::AdminOnly),
-        ("upsert_static_context", CommandPolicy::AdminOnly),
-    ];
-
-    let policy_map: HashMap<&str, CommandPolicy> = policy_entries.iter().copied().collect();
+    let policy_map: HashMap<&str, CommandPolicy> = COMMAND_POLICY_ENTRIES.iter().copied().collect();
     assert_eq!(
         policy_map.len(),
-        policy_entries.len(),
+        COMMAND_POLICY_ENTRIES.len(),
         "Duplicate entries in CommandPolicy table"
     );
 
@@ -613,6 +633,64 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
     assert!(
         stale.is_empty(),
         "Stale CommandPolicy entries no longer in src-tauri/src/: {stale:?}"
+    );
+}
+
+#[test]
+fn all_non_public_commands_require_unlocked_workspace() {
+    let root = repo_root();
+    let mut fn_map: HashMap<String, String> = HashMap::new();
+    for path in production_rs_files(&root) {
+        if !rel_unix(&root, &path).starts_with("src-tauri/src/") {
+            continue;
+        }
+        let prod = strip_production_code(&std::fs::read_to_string(&path).unwrap());
+        for (name, body) in extract_functions(&prod) {
+            fn_map
+                .entry(name)
+                .and_modify(|existing| {
+                    existing.push('\n');
+                    existing.push_str(&body);
+                })
+                .or_insert(body);
+        }
+    }
+
+    let call_re = Regex::new(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(").unwrap();
+    let mut missing_unlock: Vec<String> = Vec::new();
+
+    for &(cmd, policy) in COMMAND_POLICY_ENTRIES {
+        if policy == CommandPolicy::PublicReadOnly || cmd == "lock_workspace" {
+            continue;
+        }
+        let mut combined = String::new();
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut stack = vec![(cmd.to_string(), 0usize)];
+        while let Some((name, depth)) = stack.pop() {
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            if let Some(body) = fn_map.get(&name) {
+                combined.push_str(body);
+                combined.push('\n');
+                if depth < 4 {
+                    for cap in call_re.captures_iter(body) {
+                        let callee = &cap[1];
+                        if fn_map.contains_key(callee) {
+                            stack.push((callee.to_string(), depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+        if !combined.contains("require_unlocked") {
+            missing_unlock.push(cmd.to_string());
+        }
+    }
+    missing_unlock.sort();
+    assert!(
+        missing_unlock.is_empty(),
+        "Non-public IPC commands missing `require_unlocked` in call tree: {missing_unlock:?}"
     );
 }
 
