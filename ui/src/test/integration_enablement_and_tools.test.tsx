@@ -5,6 +5,7 @@ import { ChatToolPickerModal, DEFAULT_CHAT_TOOL_CONFIG } from "../components/cha
 import { ChatToolsSummaryButton } from "../components/chat/ChatToolsSummaryButton";
 import { FALLBACK_TOOL_CATALOG, filterToolsByEnabledIntegrations } from "../lib/toolCatalog";
 import type { BootstrapState, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
+import { resolveEnabledIntegrations } from "../views/settings/integrationCatalog";
 import { AiPolicyPanel } from "../views/admin/AiPolicyPanel";
 import { SettingsView } from "../views/SettingsView";
 
@@ -259,5 +260,149 @@ describe("Integration Enablement, Hidden Settings & Tool Access Control", () => 
     expect(within(dialog).getByText("18 / 18 Active")).toBeInTheDocument();
     expect(within(dialog).getByText("splunk_search")).toBeInTheDocument();
     expect(within(dialog).queryByText("grafana_loki_query")).not.toBeInTheDocument();
+  });
+
+  it("enables locked Postgres DB-controlled OSINT feeds via UI and persists across reload", async () => {
+    const user = userEvent.setup();
+    let pgOsintEnabled = false;
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_structured_settings") {
+        const base = makeStructured(pgOsintEnabled ? ["osint"] : [], true);
+        return {
+          ...base,
+          db_backend: "postgres",
+          categories: [...base.categories, { id: "osint", label: "OSINT Enrichment APIs" }],
+          settings: [
+            ...base.settings,
+            {
+              key: "osint_enabled",
+              category: "osint",
+              label: "Enable Passive OSINT Feeds",
+              secret: false,
+              value_type: "bool",
+              value: pgOsintEnabled ? "true" : "false",
+              configured: true,
+              source: "db_admin",
+              locked: true,
+              db_controlled: true,
+              description: "Enable OSINT",
+              choices: ["true", "false"],
+              scope: "admin",
+              privileged: true,
+            },
+            {
+              key: "virustotal_api_key",
+              category: "osint",
+              label: "VirusTotal API Key",
+              secret: true,
+              value_type: "secret",
+              value: "",
+              configured: false,
+              source: "unset",
+              description: "VirusTotal v3 API key.",
+              choices: [],
+              scope: "admin",
+            },
+          ],
+        } satisfies StructuredSettingsPayload;
+      }
+      if (cmd === "test_connector_health") return [];
+      if (cmd === "save_structured_settings") {
+        const updates = (args?.updates as Record<string, string>) ?? {};
+        if (updates.osint_enabled === "true") pgOsintEnabled = true;
+        if (updates.osint_enabled === "false") pgOsintEnabled = false;
+        return makeBootstrap(pgOsintEnabled ? ["osint"] : [], true);
+      }
+      return null;
+    });
+
+    const boot = makeBootstrap([], true);
+    render(
+      <SettingsView
+        bootstrap={boot}
+        activeThemeId="default"
+        preferences={boot.preferences}
+        policy={boot.policy}
+        branding={boot.branding}
+        settings={boot.settings}
+        isAdmin={true}
+        initialSection="integrations"
+        onSelectTheme={vi.fn()}
+        onSaveDesktopPrefs={vi.fn()}
+        onSettingsUpdated={vi.fn()}
+        onStatus={vi.fn()}
+      />,
+    );
+
+    const hub = await screen.findByTestId("integrations-hub");
+    const osintCard = within(hub).getByTestId("integration-card-osint");
+    expect(within(osintCard).getByText("Disabled")).toBeInTheDocument();
+
+    // Toggle OSINT ON in Integrations Hub
+    await user.click(within(osintCard).getByRole("switch", { name: /Enable Passive OSINT Enrichment/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_structured_settings",
+        expect.objectContaining({ updates: { osint_enabled: "true" } }),
+      );
+    });
+
+    // Stays enabled after reload and shows Active · Passive
+    expect(await within(osintCard).findByText("Active · Passive")).toBeInTheDocument();
+    expect(within(osintCard).getByRole("switch", { name: /Enable Passive OSINT Enrichment/i })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    // Open OSINT detail view -> API key input & osint_lookup_ioc tool render
+    await user.click(within(osintCard).getByRole("button", { name: "Configure" }));
+    expect(await screen.findByText("VirusTotal API Key")).toBeInTheDocument();
+    expect(screen.getByText("osint_lookup_ioc")).toBeInTheDocument();
+  });
+
+  it("preserves backend auto-enabled integrations when draft holds default false and surfaces toggle failure", async () => {
+    const user = userEvent.setup();
+    const structured = makeStructured(["splunk"], true);
+    const splunkFlag = structured.settings.find((s) => s.key === "splunk_enabled")!;
+    splunkFlag.value = "false";
+    splunkFlag.configured = false;
+    splunkFlag.source = "default";
+
+    // Default draft ("false" matching initial value) must NOT wipe backend-enabled splunk
+    const resolved = resolveEnabledIntegrations(structured, { splunk_enabled: "false" });
+    expect(resolved.has("splunk")).toBe(true);
+
+    // If backend fails to persist toggle (returns unchanged enabled_integrations), surface error banner
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_structured_settings") return makeStructured([], true);
+      if (cmd === "test_connector_health") return [];
+      if (cmd === "save_structured_settings") return makeBootstrap([], true);
+      return null;
+    });
+
+    const boot = makeBootstrap([], true);
+    render(
+      <SettingsView
+        bootstrap={boot}
+        activeThemeId="default"
+        preferences={boot.preferences}
+        policy={boot.policy}
+        branding={boot.branding}
+        settings={boot.settings}
+        isAdmin={true}
+        initialSection="integrations"
+        onSelectTheme={vi.fn()}
+        onSaveDesktopPrefs={vi.fn()}
+        onSettingsUpdated={vi.fn()}
+        onStatus={vi.fn()}
+      />,
+    );
+
+    const hub = await screen.findByTestId("integrations-hub");
+    const osintCard = within(hub).getByTestId("integration-card-osint");
+    await user.click(within(osintCard).getByRole("switch", { name: /Enable Passive OSINT Enrichment/i }));
+
+    const alertBanner = await screen.findByRole("alert");
+    expect(alertBanner).toHaveTextContent(/Failed to enable Passive OSINT Enrichment/i);
   });
 });

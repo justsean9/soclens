@@ -274,20 +274,30 @@ pub async fn list_admin_controlled_items(
         .collect())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn upsert_admin_controlled_setting_with_key(
+#[derive(Debug, Clone)]
+pub struct AdminSettingUpsertInput<'a> {
+    pub key: &'a str,
+    pub value: &'a str,
+    pub category: Option<&'a str>,
+    pub is_sensitive: Option<bool>,
+    pub locked_for_analysts: Option<bool>,
+}
+
+struct PreparedAdminUpsert {
+    clean_key: String,
+    eff_cat: String,
+    stored_val: String,
+    eff_sens: bool,
+    eff_locked: bool,
+}
+
+async fn prepare_admin_upsert(
     pool: &DbPool,
-    profile_name: Option<&str>,
-    key: &str,
-    value: &str,
-    category: Option<&str>,
-    is_sensitive: Option<bool>,
-    locked_for_analysts: Option<bool>,
-    updated_by: &str,
+    prof: &str,
+    input: &AdminSettingUpsertInput<'_>,
     encryption_key: Option<&AdminSettingsKey>,
-) -> Result<Vec<AdminControlledSettingItem>, StorageError> {
-    ensure_admin_settings_table(pool).await?;
-    let clean_key = key.trim().to_ascii_lowercase();
+) -> Result<PreparedAdminUpsert, StorageError> {
+    let clean_key = input.key.trim().to_ascii_lowercase();
     if clean_key.is_empty() {
         return Err(StorageError::Validation(
             "Setting key cannot be empty.".into(),
@@ -298,26 +308,24 @@ pub async fn upsert_admin_controlled_setting_with_key(
             "Setting '{clean_key}' is forbidden in the database controlled store."
         )));
     }
-    let prof = normalize_profile(profile_name);
     if clean_key == "soclens_admin_analysts" && prof != "default" {
         return Err(StorageError::Validation(
             "Setting 'soclens_admin_analysts' may only be configured in the 'default' profile."
                 .into(),
         ));
     }
-    let eff_cat = category
+    let eff_cat = input
+        .category
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| setting_category_for_key(&clean_key))
         .to_string();
-    let eff_sens = is_sensitive.unwrap_or(false) || is_secret_setting_key(&clean_key);
-    let eff_locked = locked_for_analysts.unwrap_or(true);
-    let actor = updated_by.trim().chars().take(128).collect::<String>();
-    let now = Utc::now().timestamp_millis() as f64 / 1000.0;
+    let eff_sens = input.is_sensitive.unwrap_or(false) || is_secret_setting_key(&clean_key);
+    let eff_locked = input.locked_for_analysts.unwrap_or(true);
 
     // Preserve existing stored value when masked placeholder "********" is submitted.
-    let stored_val = if value.trim() == "********" {
-        let existing_rows = fetch_raw_admin_rows(pool, &prof).await?;
+    let stored_val = if input.value.trim() == "********" {
+        let existing_rows = fetch_raw_admin_rows(pool, prof).await?;
         let existing_row = existing_rows
             .iter()
             .find(|r| r.key == clean_key && !r.value_text.trim().is_empty())
@@ -344,87 +352,151 @@ pub async fn upsert_admin_controlled_setting_with_key(
                 ))
             })?;
             let raw_row_key = existing_row.map(|r| r.key.as_str()).unwrap_or(&clean_key);
-            let plain = decrypt_admin_value(k, &prof, raw_row_key, existing_raw)?;
-            encrypt_admin_value(k, &prof, &clean_key, &plain)?
+            let plain = decrypt_admin_value(k, prof, raw_row_key, existing_raw)?;
+            encrypt_admin_value(k, prof, &clean_key, &plain)?
         } else {
-            seal_admin_setting_value(&prof, &clean_key, existing_raw, eff_sens, encryption_key)?
+            seal_admin_setting_value(prof, &clean_key, existing_raw, eff_sens, encryption_key)?
         }
     } else {
-        seal_admin_setting_value(&prof, &clean_key, value, eff_sens, encryption_key)?
+        seal_admin_setting_value(prof, &clean_key, input.value, eff_sens, encryption_key)?
     };
+
+    Ok(PreparedAdminUpsert {
+        clean_key,
+        eff_cat,
+        stored_val,
+        eff_sens,
+        eff_locked,
+    })
+}
+
+/// Atomically validate, seal, and upsert multiple `admin_controlled_settings` rows inside a
+/// single database transaction so a validation or crypto failure never leaves partial writes.
+pub async fn upsert_admin_controlled_settings_batch_with_key(
+    pool: &DbPool,
+    profile_name: Option<&str>,
+    inputs: &[AdminSettingUpsertInput<'_>],
+    updated_by: &str,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<Vec<AdminControlledSettingItem>, StorageError> {
+    ensure_admin_settings_table(pool).await?;
+    let prof = normalize_profile(profile_name);
+    if inputs.is_empty() {
+        return list_admin_controlled_items(pool, Some(&prof)).await;
+    }
+
+    let mut prepared = Vec::with_capacity(inputs.len());
+    for inp in inputs {
+        prepared.push(prepare_admin_upsert(pool, &prof, inp, encryption_key).await?);
+    }
+
+    let actor = updated_by.trim().chars().take(128).collect::<String>();
+    let now = Utc::now().timestamp_millis() as f64 / 1000.0;
 
     match pool {
         DbPool::Sqlite(sq) => {
             let mut tx = sq.begin().await?;
-            sqlx::query(
-                "INSERT INTO admin_controlled_settings
-                    (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(profile_name, setting_key) DO UPDATE SET
-                    category = excluded.category,
-                    value_text = excluded.value_text,
-                    is_sensitive = excluded.is_sensitive,
-                    locked_for_analysts = excluded.locked_for_analysts,
-                    updated_by = excluded.updated_by,
-                    updated_at = excluded.updated_at",
-            )
-            .bind(&prof)
-            .bind(&clean_key)
-            .bind(&eff_cat)
-            .bind(&stored_val)
-            .bind(i32::from(eff_sens))
-            .bind(i32::from(eff_locked))
-            .bind(&actor)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "DELETE FROM admin_controlled_settings
-                 WHERE profile_name = ?1 AND LOWER(TRIM(setting_key)) = ?2 AND setting_key <> ?2",
-            )
-            .bind(&prof)
-            .bind(&clean_key)
-            .execute(&mut *tx)
-            .await?;
+            for item in &prepared {
+                sqlx::query(
+                    "INSERT INTO admin_controlled_settings
+                        (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(profile_name, setting_key) DO UPDATE SET
+                        category = excluded.category,
+                        value_text = excluded.value_text,
+                        is_sensitive = excluded.is_sensitive,
+                        locked_for_analysts = excluded.locked_for_analysts,
+                        updated_by = excluded.updated_by,
+                        updated_at = excluded.updated_at",
+                )
+                .bind(&prof)
+                .bind(&item.clean_key)
+                .bind(&item.eff_cat)
+                .bind(&item.stored_val)
+                .bind(i32::from(item.eff_sens))
+                .bind(i32::from(item.eff_locked))
+                .bind(&actor)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM admin_controlled_settings
+                     WHERE profile_name = ?1 AND LOWER(TRIM(setting_key)) = ?2 AND setting_key <> ?2",
+                )
+                .bind(&prof)
+                .bind(&item.clean_key)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
         }
         DbPool::Postgres(pg) => {
             let mut tx = pg.begin().await?;
-            sqlx::query(
-                "INSERT INTO public.admin_controlled_settings
-                    (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                 ON CONFLICT (profile_name, setting_key) DO UPDATE SET
-                    category = EXCLUDED.category,
-                    value_text = EXCLUDED.value_text,
-                    is_sensitive = EXCLUDED.is_sensitive,
-                    locked_for_analysts = EXCLUDED.locked_for_analysts,
-                    updated_by = EXCLUDED.updated_by,
-                    updated_at = EXCLUDED.updated_at",
-            )
-            .bind(&prof)
-            .bind(&clean_key)
-            .bind(&eff_cat)
-            .bind(&stored_val)
-            .bind(eff_sens)
-            .bind(eff_locked)
-            .bind(&actor)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "DELETE FROM public.admin_controlled_settings
-                 WHERE profile_name = $1 AND LOWER(TRIM(setting_key)) = $2 AND setting_key <> $2",
-            )
-            .bind(&prof)
-            .bind(&clean_key)
-            .execute(&mut *tx)
-            .await?;
+            for item in &prepared {
+                sqlx::query(
+                    "INSERT INTO public.admin_controlled_settings
+                        (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (profile_name, setting_key) DO UPDATE SET
+                        category = EXCLUDED.category,
+                        value_text = EXCLUDED.value_text,
+                        is_sensitive = EXCLUDED.is_sensitive,
+                        locked_for_analysts = EXCLUDED.locked_for_analysts,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = EXCLUDED.updated_at",
+                )
+                .bind(&prof)
+                .bind(&item.clean_key)
+                .bind(&item.eff_cat)
+                .bind(&item.stored_val)
+                .bind(item.eff_sens)
+                .bind(item.eff_locked)
+                .bind(&actor)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM public.admin_controlled_settings
+                     WHERE profile_name = $1 AND LOWER(TRIM(setting_key)) = $2 AND setting_key <> $2",
+                )
+                .bind(&prof)
+                .bind(&item.clean_key)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
         }
     }
 
     list_admin_controlled_items(pool, Some(&prof)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_admin_controlled_setting_with_key(
+    pool: &DbPool,
+    profile_name: Option<&str>,
+    key: &str,
+    value: &str,
+    category: Option<&str>,
+    is_sensitive: Option<bool>,
+    locked_for_analysts: Option<bool>,
+    updated_by: &str,
+    encryption_key: Option<&AdminSettingsKey>,
+) -> Result<Vec<AdminControlledSettingItem>, StorageError> {
+    upsert_admin_controlled_settings_batch_with_key(
+        pool,
+        profile_name,
+        &[AdminSettingUpsertInput {
+            key,
+            value,
+            category,
+            is_sensitive,
+            locked_for_analysts,
+        }],
+        updated_by,
+        encryption_key,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]

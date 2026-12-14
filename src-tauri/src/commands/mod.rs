@@ -76,6 +76,8 @@ mod grafana_tests;
 #[cfg(test)]
 mod hydration_tests;
 #[cfg(test)]
+mod integration_toggle_tests;
+#[cfg(test)]
 mod ipc_runtime_tests;
 #[cfg(test)]
 mod notifications_tests;

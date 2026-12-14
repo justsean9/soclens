@@ -12,9 +12,10 @@ use crate::commands::rbac::{
     resolve_verified_identity,
 };
 pub(crate) use crate::commands::settings_store_guard::{
-    build_locked_value_map, canonicalize_clear_keys, canonicalize_incoming_updates,
-    canonicalize_profile_map, canonicalize_structured_json_setting, effective_values_for_diff,
-    ensure_not_system_identity, load_profile_pair_db_rows, map_db_config_changed,
+    apply_admin_db_updates, build_locked_value_map, build_validation_overlay_map,
+    canonicalize_clear_keys, canonicalize_incoming_updates, canonicalize_profile_map,
+    canonicalize_structured_json_setting, collect_admin_db_updates, effective_values_for_diff,
+    ensure_not_system_identity, is_postgres_pool, load_profile_pair_db_rows, map_db_config_changed,
     map_privileged_differs, merge_runtime_baseline, reject_locked_overrides,
     salesforce_has_sensitive_locked_input, salesforce_mutates_db_locked_instances,
     validate_notification_setting_value, validate_profile_security_constraints,
@@ -297,6 +298,14 @@ pub async fn save_structured_settings_inner(
         }
         validate_verify_ssl_setting_value(key, trimmed)?;
         validate_notification_setting_value(key, trimmed)?;
+        if soclens_core::integrations::is_integration_enabled_key(key)
+            && !trimmed.is_empty()
+            && soclens_core::integrations::parse_bool_flag(trimmed).is_none()
+        {
+            return Err(format!(
+                "Validation error: invalid boolean value for integration toggle `{key}`."
+            ));
+        }
         if let Some(canonical) = canonicalize_structured_json_setting(key, trimmed)? {
             canonical_json_updates.insert(key.clone(), canonical);
         }
@@ -490,10 +499,29 @@ pub async fn save_structured_settings_inner(
         || map_db_config_changed(&existing_profile, &candidate)
         || map_db_config_changed(&active_profile_map, &candidate);
 
-    if mutates_privileged {
+    let pending_db_updates = collect_admin_db_updates(
+        is_admin,
+        is_postgres_pool(&state.storage.pool),
+        &canon_updates,
+        &canonical_json_updates,
+        canonical_webhook_targets.as_deref(),
+        canonical_webhook_rules.as_deref(),
+        &db_rows,
+        &locked_db_keys,
+    )?;
+
+    if mutates_privileged || !pending_db_updates.is_empty() {
         let _ = require_admin(state, "save_structured_settings").await?;
     }
-    validate_profile_security_constraints(&candidate)?;
+    let validation_overlay = build_validation_overlay_map(&candidate, &pending_db_updates);
+    ensure_not_system_identity(
+        state,
+        &actor,
+        "save_structured_settings",
+        &validation_overlay,
+    )
+    .await?;
+    validate_profile_security_constraints(&validation_overlay)?;
 
     let vault_baseline = resolve_vault_baseline(state)?;
     reject_privileged_vault_keys_for_non_admin(
@@ -503,6 +531,11 @@ pub async fn save_structured_settings_inner(
         vault_baseline.as_ref(),
     )
     .await?;
+    let db_rows = if pending_db_updates.is_empty() {
+        db_rows
+    } else {
+        apply_admin_db_updates(state, &target_profile, &actor, &pending_db_updates).await?
+    };
     next_store
         .profiles
         .insert(target_profile.clone(), candidate.clone());
@@ -526,6 +559,11 @@ pub async fn save_structured_settings_inner(
         },
     )
     .await?;
+    if !pending_db_updates.is_empty() {
+        state
+            .storage
+            .emit_sync("settings_updated", "settings", &target_profile, "default");
+    }
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
 
     if let Err(err) = audit_repo::append_audit_log(

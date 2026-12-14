@@ -149,9 +149,35 @@ function installDevPreviewIpc(): void {
   const { staticEntries, suggestions } = buildDefaultStaticContextAndSuggestions(new Date().toISOString());
   const activeRuns: ActiveRunInfo[] = [];
 
+  const isPostgresPreview =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("db") === "postgres";
   const isAnalystRolePreview =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("role") === "analyst";
+
+  if (isPostgresPreview) {
+    for (const item of structuredItems) {
+      if (item.key.endsWith("_enabled")) {
+        const initVal = item.key === "osint_enabled" ? "false" : item.value || "false";
+        item.value = initVal;
+        item.configured = true;
+        item.source = "db_admin";
+        item.locked = true;
+        item.db_controlled = true;
+        adminSettings.push({
+          key: item.key,
+          category: item.category,
+          value_display: initVal,
+          configured: true,
+          is_sensitive: false,
+          locked_for_analysts: true,
+          updated_by: "postgres-admin",
+          updated_at: now,
+        });
+      }
+    }
+  }
 
   const bootstrap: BootstrapState = {
     workspaces: [{ id: "ws_default", name: "Default SOC", slug: "default", backend: "sqlite", description: "Local-first SOC workspace" }],
@@ -169,9 +195,9 @@ function installDevPreviewIpc(): void {
       s1_base_url: "s1.example.com", s1_verify_ssl: true, rf_base_url: "api.recordedfuture.example.com",
       llm_provider: "openai", llm_base_url: "openai.example.com/v1", llm_model: "gpt-4o",
       copilot_transport: "graph", copilot_tenant_id: "", copilot_client_id: "",
-      pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: { splunk_enabled: "true", sentinelone_enabled: "true", recorded_future_enabled: "true", osint_enabled: "true" },
+      pam_provider: "none", pam_url: "", pam_mount: "", custom_fields: { splunk_enabled: "true", sentinelone_enabled: "true", recorded_future_enabled: "true", osint_enabled: isPostgresPreview ? "false" : "true" },
     },
-    active_runs: activeRuns, configured_secrets: ["splunk_token", "rf_api_key"], secret_sources: { splunk_token: "vault", rf_api_key: "vault" }, db_controlled_count: 0, discovered_tenants: discoveredTenants, enabled_integrations: ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
+    active_runs: activeRuns, configured_secrets: ["splunk_token", "rf_api_key"], secret_sources: { splunk_token: "vault", rf_api_key: "vault" }, db_controlled_count: adminSettings.length, discovered_tenants: discoveredTenants, enabled_integrations: isPostgresPreview ? ["splunk", "sentinelone", "recorded_future"] : ["splunk", "sentinelone", "recorded_future", "osint"], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
   };
   const recomputeEnabledIntegrations = () => {
     const cf = bootstrap.settings.custom_fields ?? {};
@@ -689,12 +715,66 @@ function installDevPreviewIpc(): void {
     list_discovered_tenants: () => discoveredTenants,
     test_connector_health: (): ConnectorHealthCard[] => DEV_PREVIEW_HEALTH_CARDS,
     list_admin_controlled_settings: () => adminSettings,
-    upsert_admin_controlled_setting: () => adminSettings,
-    delete_admin_controlled_setting: () => adminSettings,
+    upsert_admin_controlled_setting: (a) => {
+      if (isAnalystRolePreview) throw new Error("Permission denied: administrator role required.");
+      const key = String(a?.key ?? "").trim().toLowerCase();
+      const val = String(a?.value ?? "").trim();
+      const category = String(a?.category ?? "general");
+      const isSensitive = Boolean(a?.isSensitive);
+      const locked = a?.lockedForAnalysts !== false;
+      const existing = adminSettings.find((r) => r.key === key);
+      if (existing) {
+        existing.value_display = isSensitive ? "********" : val;
+        existing.locked_for_analysts = locked;
+        existing.is_sensitive = isSensitive;
+        existing.updated_at = new Date().toISOString();
+      } else {
+        adminSettings.push({
+          key,
+          category,
+          value_display: isSensitive ? "********" : val,
+          configured: Boolean(val),
+          is_sensitive: isSensitive,
+          locked_for_analysts: locked,
+          updated_by: bootstrap.identity.analyst_id,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      const item = structuredItems.find((s) => s.key === key);
+      if (item) {
+        item.value = isSensitive ? "********" : val;
+        item.configured = Boolean(val);
+        item.source = "db_admin";
+        item.locked = locked;
+        item.db_controlled = true;
+      }
+      if (key.endsWith("_enabled")) {
+        bootstrap.settings.custom_fields = { ...(bootstrap.settings.custom_fields ?? {}), [key]: val };
+        recomputeEnabledIntegrations();
+      }
+      bootstrap.db_controlled_count = adminSettings.length;
+      return structuredClone(adminSettings);
+    },
+    delete_admin_controlled_setting: (a) => {
+      if (isAnalystRolePreview) throw new Error("Permission denied: administrator role required.");
+      const key = String(a?.key ?? "").trim().toLowerCase();
+      const idx = adminSettings.findIndex((r) => r.key === key);
+      if (idx >= 0) adminSettings.splice(idx, 1);
+      const item = structuredItems.find((s) => s.key === key);
+      if (item) {
+        item.locked = false;
+        item.db_controlled = false;
+        item.source = "unset";
+        item.configured = false;
+        item.value = "";
+      }
+      bootstrap.db_controlled_count = adminSettings.length;
+      return structuredClone(adminSettings);
+    },
     get_structured_settings: (): StructuredSettingsPayload => ({
       categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
       settings: structuredClone(structuredItems), active_profile: "default", target_profile: "default", profiles: ["default"],
-      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", db_backend: "sqlite", enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
+      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", db_backend: isPostgresPreview ? "postgres" : "sqlite", db_controlled_count: adminSettings.length, enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
     }),
     ...buildEntityPreviewHandlers({ knowledge, queueItems, entities: previewEntities, edges: previewEdges, staticEntries, suggestions, emitSyncEvent }),
     ...buildStaticContextPreviewHandlers({ staticEntries, suggestions, entities: previewEntities, knowledge, emitSyncEvent }),
@@ -712,10 +792,19 @@ function installDevPreviewIpc(): void {
     save_structured_settings: (a) => {
       const updates = (a?.updates as Record<string, string>) ?? {};
       const clearKeys = (a?.clearKeys as string[]) ?? [];
+      if (isAnalystRolePreview) {
+        for (const k of [...clearKeys, ...Object.keys(updates)]) {
+          const item = structuredItems.find((s) => s.key === k);
+          if (item?.locked || item?.privileged || k.endsWith("_enabled")) {
+            throw new Error(`Permission denied: setting '${k}' requires administrator role.`);
+          }
+        }
+      }
       const nextCf = { ...(bootstrap.settings.custom_fields ?? {}) };
       for (const k of clearKeys) {
-        delete nextCf[k];
         const item = structuredItems.find((s) => s.key === k);
+        if (item?.locked) continue;
+        delete nextCf[k];
         if (item) {
           item.value = "";
           item.configured = false;
@@ -723,12 +812,21 @@ function installDevPreviewIpc(): void {
         }
       }
       for (const [k, v] of Object.entries(updates)) {
-        nextCf[k] = v;
-        const item = structuredItems.find((s) => s.key === k);
+        const key = k.trim().toLowerCase();
+        const trimmed = v.trim();
+        if (trimmed === "********" || !trimmed) continue;
+        nextCf[key] = trimmed;
+        const dbRow = adminSettings.find((r) => r.key === key);
+        const item = structuredItems.find((s) => s.key === key);
+        if (dbRow) {
+          dbRow.value_display = dbRow.is_sensitive ? "********" : trimmed;
+          dbRow.configured = true;
+          dbRow.updated_at = new Date().toISOString();
+        }
         if (item) {
-          item.value = item.secret ? "********" : v;
-          item.configured = Boolean(v);
-          item.source = v ? "local" : "unset";
+          item.value = item.secret ? "********" : trimmed;
+          item.configured = true;
+          item.source = dbRow ? "db_admin" : "local";
         }
       }
       bootstrap.settings.custom_fields = nextCf;

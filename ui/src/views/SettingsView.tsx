@@ -18,6 +18,7 @@ import {
 import type { BootstrapState, ConnectorHealthCard, SettingsViewProps, StructuredSettingsPayload } from "../types";
 import {
   INTEGRATION_CATALOG_BY_ID,
+  INTEGRATION_ENABLED_KEYS,
   resolveEnabledIntegrations,
   resolveIntegrationDescriptors,
   summarizeIntegration,
@@ -347,6 +348,16 @@ export function SettingsView({
         { [enabledKey]: enabled ? "true" : "false" },
         [],
       );
+      if (Array.isArray(next?.enabled_integrations)) {
+        const isNowEnabled = next.enabled_integrations.some(
+          (id) => id.toLowerCase() === integrationId.toLowerCase(),
+        );
+        if (isNowEnabled !== enabled) {
+          throw new Error(
+            `Failed to ${enabled ? "enable" : "disable"} ${label}: backend state remained ${isNowEnabled ? "enabled" : "disabled"}.`,
+          );
+        }
+      }
       setDraft((prev) => ({ ...prev, [enabledKey]: enabled ? "true" : "false" }));
       setInitialValues((prev) => ({ ...prev, [enabledKey]: enabled ? "true" : "false" }));
       const msg = enabled
@@ -387,7 +398,12 @@ export function SettingsView({
   async function handleResetCategory(categoryId: string) {
     if (!data) return;
     const catKeys = data.settings
-      .filter((s) => s.category === categoryId && (isAdmin || !isSettingLocked(s)))
+      .filter(
+        (s) =>
+          s.category === categoryId &&
+          !isSettingLocked(s) &&
+          !INTEGRATION_ENABLED_KEYS.has(s.key),
+      )
       .map((s) => s.key);
     if (catKeys.length === 0) {
       reportStatus(`No unlocked local keys to reset in ${categoryId}.`);

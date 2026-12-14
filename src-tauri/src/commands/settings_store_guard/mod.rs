@@ -1,9 +1,14 @@
 //! Canonical key normalization, locked-setting enforcement, and privileged-diff
 //! guards shared by `settings_store` and `settings_db`.
 
+mod db_admin_sync;
 mod runtime_sync;
 mod validation;
 
+pub(crate) use db_admin_sync::{
+    apply_admin_db_updates, build_validation_overlay_map, collect_admin_db_updates,
+    is_postgres_pool,
+};
 pub(crate) use runtime_sync::{
     apply_profile_runtime_and_sync, commit_profile_candidate, load_profile_pair_db_rows,
     sync_runtime_settings_into_profile_map,

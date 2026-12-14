@@ -550,7 +550,7 @@ describe("Top-25 Integrations & Company Trio UI Suite", () => {
       return null;
     });
 
-    expect(DEV_PREVIEW_SETTINGS_CATEGORIES).toHaveLength(32);
+    expect(DEV_PREVIEW_SETTINGS_CATEGORIES).toHaveLength(35);
 
     render(
       <SettingsView

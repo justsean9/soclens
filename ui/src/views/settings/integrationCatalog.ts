@@ -341,7 +341,13 @@ export function resolveEnabledIntegrations(
 
   if (draft) {
     for (const desc of INTEGRATION_CATALOG) {
-      const explicit = parseBoolFlag(draft[desc.enabledKey]);
+      const flagItem = data.settings.find((s) => s.key === desc.enabledKey);
+      const draftVal = draft[desc.enabledKey];
+      const baseVal = flagItem?.value ?? "";
+      // Only treat draft as an override when it was actually edited from its initial value
+      // (prevents default "false" values in draft from wiping out backend auto-enabled integrations).
+      if (draftVal === undefined || draftVal === baseVal) continue;
+      const explicit = parseBoolFlag(draftVal);
       if (explicit === true) enabled.add(desc.id);
       else if (explicit === false) enabled.delete(desc.id);
     }
@@ -468,6 +474,10 @@ export function summarizeIntegration(
       statusLabel = "Configured";
       healthDetail = `${configuredCount} setting${configuredCount === 1 ? "" : "s"} active`;
     }
+  } else if (descriptor.id === "osint") {
+    status = "connected";
+    statusLabel = "Active · Passive";
+    healthDetail = "8 passive no-key feeds active (add optional API keys below)";
   } else {
     status = "attention";
     statusLabel = "Needs setup";
