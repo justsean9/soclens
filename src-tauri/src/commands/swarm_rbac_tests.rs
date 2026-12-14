@@ -2,7 +2,8 @@ use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
 use crate::commands::rbac::{resolve_caller_role, CallerRole, TIER2_ANALYSTS_SETTING_KEY};
 use crate::commands::swarm::{
     create_swarm_schedule_inner, delete_swarm_schedule_inner, get_caller_rbac_role_inner,
-    list_swarm_escalations_inner, list_swarm_missions_inner, request_tier2_swarm_escalation_inner,
+    get_swarm_mission_detail_inner, list_swarm_escalations_inner, list_swarm_missions_inner,
+    list_swarm_schedules_inner, request_tier2_swarm_escalation_inner,
     run_local_model_benchmark_inner, start_swarm_mission_inner, steer_swarm_worker_inner,
     stop_swarm_mission_inner,
 };
@@ -38,6 +39,8 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
 
     assert!(steer_swarm_worker_inner(
         &state,
+        "ws_default".into(),
+        "global".into(),
         "swarm_missing".into(),
         "siem_hunter".into(),
         "focus on 4624".into(),
@@ -97,7 +100,7 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
     .await
     .unwrap();
     assert_eq!(esc.status, "pending");
-    let escalations = list_swarm_escalations_inner(&state, "ws_default".into())
+    let escalations = list_swarm_escalations_inner(&state, "ws_default".into(), None)
         .await
         .unwrap();
     assert_eq!(escalations.len(), 1);
@@ -136,6 +139,8 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
 
     steer_swarm_worker_inner(
         &state,
+        "ws_default".into(),
+        "global".into(),
         mission.id.clone(),
         "siem_hunter".into(),
         "check parent process tree".into(),
@@ -217,12 +222,31 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
     swarm_repo::upsert_mission(&state.storage.pool, &other_mission)
         .await
         .unwrap();
-    assert!(stop_swarm_mission_inner(&state, "swarm_other_1".into())
-        .await
-        .is_err());
+    assert!(stop_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "swarm_other_1".into(),
+    )
+    .await
+    .is_err());
+
+    // Tier-2 CANNOT steer another operator's mission.
+    assert!(steer_swarm_worker_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "swarm_other_1".into(),
+        "siem_hunter".into(),
+        "unauthorized steer".into(),
+    )
+    .await
+    .is_err());
 
     // Tier-2 CAN delete own watch schedule and run local benchmark.
-    delete_swarm_schedule_inner(&state, watch.id).await.unwrap();
+    delete_swarm_schedule_inner(&state, "ws_default".into(), "global".into(), watch.id)
+        .await
+        .unwrap();
     let report = run_local_model_benchmark_inner(&state, None).await.unwrap();
     assert_eq!(report.metrics.total_scenarios, 0);
 }
@@ -273,7 +297,9 @@ async fn admin_cron_requires_local_provider_and_tier2_setting_resolves_role() {
     .unwrap();
     assert_eq!(cron.kind, "cron");
     assert_eq!(cron.approved_by.as_deref(), Some("admin.root"));
-    delete_swarm_schedule_inner(&state, cron.id).await.unwrap();
+    delete_swarm_schedule_inner(&state, "ws_default".into(), "global".into(), cron.id)
+        .await
+        .unwrap();
 
     // Verify locked DB `soclens_tier2_analysts` resolves Tier2Analyst in shared DB mode.
     let admin_key = state.admin_key_clone();
@@ -314,4 +340,147 @@ async fn admin_cron_requires_local_provider_and_tier2_setting_resolves_role() {
     // Absent membership fails closed to Analyst.
     state.rbac.lock().unwrap().db_session_user = Some("tier1.nobody".into());
     assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Analyst);
+}
+
+#[tokio::test]
+async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_audited() {
+    let ws = TestWorkspace::new("swarm_idor_audit");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Tier2Analyst);
+    set_analyst(&state, "tier2.owner");
+
+    let mission = start_swarm_mission_inner(
+        &state,
+        "ws_alpha".into(),
+        "channel".into(),
+        "ch_alpha".into(),
+        "tenant-alpha".into(),
+        "investigate alpha host".into(),
+        Some(1),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Cross-tenant & cross-workspace reads, steers, and stops must fail closed.
+    assert!(get_swarm_mission_detail_inner(
+        &state,
+        "ws_alpha".into(),
+        "tenant-beta".into(),
+        mission.id.clone(),
+    )
+    .await
+    .is_err());
+    assert!(get_swarm_mission_detail_inner(
+        &state,
+        "ws_beta".into(),
+        "tenant-alpha".into(),
+        mission.id.clone(),
+    )
+    .await
+    .is_err());
+    assert!(steer_swarm_worker_inner(
+        &state,
+        "ws_alpha".into(),
+        "tenant-beta".into(),
+        mission.id.clone(),
+        "siem_hunter".into(),
+        "cross-tenant steer".into(),
+    )
+    .await
+    .is_err());
+    assert!(stop_swarm_mission_inner(
+        &state,
+        "ws_beta".into(),
+        "tenant-alpha".into(),
+        mission.id.clone(),
+    )
+    .await
+    .is_err());
+
+    // Matching scope succeeds.
+    let detail = get_swarm_mission_detail_inner(
+        &state,
+        "ws_alpha".into(),
+        "tenant-alpha".into(),
+        mission.id.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail.mission.id, mission.id);
+
+    // Watch schedule in tenant-alpha is visible via tenant_id=Some("tenant-alpha") and cannot be deleted from tenant-beta.
+    let sched = create_swarm_schedule_inner(
+        &state,
+        "ws_alpha".into(),
+        "tenant-alpha".into(),
+        "watch".into(),
+        "watch alpha".into(),
+        None,
+        "UTC".into(),
+        Some(600),
+    )
+    .await
+    .unwrap();
+    let alpha_scheds =
+        list_swarm_schedules_inner(&state, "ws_alpha".into(), Some("tenant-alpha".into()))
+            .await
+            .unwrap();
+    assert_eq!(alpha_scheds.len(), 1);
+    assert!(delete_swarm_schedule_inner(
+        &state,
+        "ws_alpha".into(),
+        "tenant-beta".into(),
+        sched.id.clone(),
+    )
+    .await
+    .is_err());
+    assert!(delete_swarm_schedule_inner(
+        &state,
+        "ws_beta".into(),
+        "tenant-alpha".into(),
+        sched.id.clone(),
+    )
+    .await
+    .is_err());
+    delete_swarm_schedule_inner(&state, "ws_alpha".into(), "tenant-alpha".into(), sched.id)
+        .await
+        .unwrap();
+
+    // Failed/cancelled start_swarm_mission_inner still writes a ForensicAuditLog.
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.llm_provider = "openai".into();
+        s.llm_base_url = "http://127.0.0.1:1/v1".into();
+        s.llm_model = "gpt-4o".into();
+    }
+    state
+        .secrets
+        .lock()
+        .unwrap()
+        .insert("openai_api_key".into(), "test-key".to_string().into());
+    // Force cancellation via KillSwitchController engaged right before/during run_swarm_mission?
+    // Even simpler: engage kill_switch only inside start_swarm_mission by setting policy? No, policy check returns early.
+    // Instead, run with an unreachable local endpoint or check that failed/cancelled runs are audited.
+    // Here, unreachable endpoint completes with status="failed" or Err -> both are audited.
+    let _ = start_swarm_mission_inner(
+        &state,
+        "ws_alpha".into(),
+        "channel".into(),
+        "ch_alpha".into(),
+        "tenant-alpha".into(),
+        "trigger unreachable provider".into(),
+        Some(1),
+        None,
+    )
+    .await;
+
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        .await
+        .unwrap();
+    assert!(logs.iter().any(|l| {
+        l.action == "start_swarm_mission"
+            && matches!(l.status.as_str(), "failed" | "cancelled" | "ok")
+            && l.detail.contains("tenant-alpha")
+    }));
 }

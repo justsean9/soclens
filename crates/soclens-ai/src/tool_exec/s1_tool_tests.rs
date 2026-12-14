@@ -50,6 +50,7 @@ fn s1_params(
         model_override: None,
         reasoning_effort: None,
         enable_tools: true,
+        ..Default::default()
     }
 }
 

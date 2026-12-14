@@ -198,6 +198,7 @@ pub(super) async fn run_inner_turn(
             effective_cfg,
             live,
             cancel_token,
+            kill_switch,
         )
         .await?
     } else {
@@ -728,6 +729,7 @@ mod tests {
             model_override: None,
             reasoning_effort: None,
             enable_tools: true,
+            ..Default::default()
         };
         let req = resolve_effective_llm_request(&params);
         assert_eq!(req.provider, "gemini");

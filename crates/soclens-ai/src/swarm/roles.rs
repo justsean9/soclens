@@ -71,6 +71,7 @@ pub(super) fn build_worker_chat_params(cfg: &SwarmRunConfig, role: SwarmRole) ->
         provider_override: None,
         model_override: None,
         reasoning_effort: None,
+        ..Default::default()
     }
 }
 

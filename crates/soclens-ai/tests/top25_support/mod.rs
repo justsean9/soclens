@@ -48,6 +48,7 @@ pub fn base_params(scope_type: &str, scope_id: &str, sub_id: &str) -> ChatTurnPa
         model_override: None,
         reasoning_effort: None,
         enable_tools: true,
+        ..Default::default()
     }
 }
 

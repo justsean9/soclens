@@ -42,6 +42,7 @@ fn turn_params(scope_type: &str, scope_id: &str, tenant_id: &str, prompt: &str) 
         model_override: None,
         reasoning_effort: None,
         enable_tools: true,
+        ..Default::default()
     }
 }
 

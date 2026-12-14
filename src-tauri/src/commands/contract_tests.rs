@@ -422,6 +422,7 @@ fn cross_provider_override_does_not_inherit_previous_model_or_base_url() {
         model_override: None,
         reasoning_effort: None,
         enable_tools: true,
+        ..Default::default()
     };
     let cross = resolve_effective_llm_request(&base_params);
     assert_eq!(cross.provider, "gemini");

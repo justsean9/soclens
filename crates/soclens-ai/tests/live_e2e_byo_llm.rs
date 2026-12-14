@@ -204,6 +204,7 @@ async fn live_e2e_hermes_proxy_streaming_chat_and_dual_chat_turn() {
         model_override: None,
         reasoning_effort: cfg.reasoning_effort.clone(),
         enable_tools: false,
+        ..Default::default()
     };
 
     let msg = execute_dual_chat_turn(&engine, &ks, params)
@@ -390,6 +391,7 @@ async fn live_e2e_hermes_proxy_native_readonly_tool_call() {
         model_override: None,
         reasoning_effort: cfg.reasoning_effort.clone(),
         enable_tools: true,
+        ..Default::default()
     };
 
     let msg = execute_dual_chat_turn_with_tools(&engine, &ks, params, Some(tool_cfg))

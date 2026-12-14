@@ -36,6 +36,7 @@ fn base_turn_params(prompt: &str) -> ChatTurnParams {
         model_override: None,
         reasoning_effort: None,
         enable_tools: true,
+        ..Default::default()
     }
 }
 

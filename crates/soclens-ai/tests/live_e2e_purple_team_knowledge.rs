@@ -89,6 +89,7 @@ fn make_tool_params(tenant_id: &str) -> ChatTurnParams {
         model_override: None,
         reasoning_effort: None,
         enable_tools: true,
+        ..Default::default()
     }
 }
 
@@ -748,6 +749,7 @@ async fn normal_chat_turn_writes_zero_auto_learnings_and_zero_static_context() {
             model_override: None,
             reasoning_effort: None,
             enable_tools: false,
+            ..Default::default()
         };
         params
             .settings

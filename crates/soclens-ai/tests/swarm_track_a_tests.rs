@@ -25,7 +25,7 @@ use soclens_core::{
     ConnectorSettings, SocLearningEntry,
 };
 use soclens_sigma::SigmaConversionProfile;
-use soclens_storage::{embeddings_repo, queue_repo, swarm_repo, StorageEngine};
+use soclens_storage::{audit_repo, embeddings_repo, queue_repo, swarm_repo, StorageEngine};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -320,6 +320,7 @@ async fn muse_glimmer_two_stage_bridge_runs_tool_stage_then_reason_stage_without
         provider_override: None,
         model_override: None,
         reasoning_effort: None,
+        ..Default::default()
     };
 
     let msg = execute_dual_chat_turn_with_tools(
@@ -366,6 +367,7 @@ async fn disabled_integration_tools_are_blocked_in_declarations_and_runtime_disp
         provider_override: None,
         model_override: None,
         reasoning_effort: None,
+        ..Default::default()
     };
     let cfg = ChatToolConfig {
         tools_enabled: true,
@@ -423,6 +425,7 @@ async fn cross_tenant_isolation_denies_tenant_b_alerts_from_tenant_a_tool_calls(
         provider_override: None,
         model_override: None,
         reasoning_effort: None,
+        ..Default::default()
     };
     let out = execute_native_tool(
         &storage,
@@ -639,4 +642,122 @@ async fn embeddings_wiremock_caches_and_reranks_learnings_and_benchmark_runs() {
         .await
         .expect("benchmark");
     assert_eq!(report.metrics.total_scenarios, 0);
+}
+
+#[tokio::test]
+async fn tier1_fast_path_swarm_and_watch_skills_denied_and_audited() {
+    let storage = StorageEngine::connect_sqlite(Path::new(":memory:"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+
+    // Default ChatTurnParams must fail closed (caller_can_operate_swarm == false).
+    assert!(!ChatTurnParams::default().caller_can_operate_swarm);
+
+    for (cmd_prompt, expected_tool) in [
+        (
+            "/swarm Investigate suspicious PowerShell on host-01",
+            "swarm_mission",
+        ),
+        ("/watch 600 Watch for failed logins", "swarm_watch"),
+    ] {
+        let params = ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_t1_deny".into(),
+            sub_id: "default".into(),
+            analyst: "tier1.alice".into(),
+            tenant_id: "tenant-alpha".into(),
+            prompt: cmd_prompt.into(),
+            caller_can_operate_swarm: false,
+            caller_id: "tier1.alice".into(),
+            ..Default::default()
+        };
+        let err = execute_dual_chat_turn_with_tools(&storage, &ks, params, None)
+            .await
+            .expect_err("Tier-1 caller must be denied /swarm and /watch");
+        assert!(
+            matches!(err, AiError::PermissionDenied(_)),
+            "expected PermissionDenied, got: {err:?}"
+        );
+
+        let logs = audit_repo::list_audit_logs(&storage.pool, 20)
+            .await
+            .unwrap();
+        assert!(
+            logs.iter().any(|l| {
+                l.action == "ai_fast_path_skill"
+                    && l.status == "denied"
+                    && l.actor == "tier1.alice"
+                    && l.target.ends_with(expected_tool)
+            }),
+            "expected denied audit log for {expected_tool}, got: {logs:?}"
+        );
+    }
+
+    let missions = swarm_repo::list_missions(&storage.pool, "ws_default", "tenant-alpha", 10)
+        .await
+        .unwrap();
+    assert!(missions.is_empty());
+    let schedules = swarm_repo::list_schedules(&storage.pool, "ws_default", "tenant-alpha")
+        .await
+        .unwrap();
+    assert!(schedules.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_launched_swarm_skill_aborts_when_shared_kill_switch_engaged() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_secs(5))
+                .set_body_string("data: [DONE]\n\n"),
+        )
+        .mount(&server)
+        .await;
+
+    let storage = StorageEngine::connect_sqlite(Path::new(":memory:"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: format!("{}/v1", server.uri()),
+        llm_model: "gemma-4-26B".into(),
+        ..Default::default()
+    };
+    let secrets = HashMap::from([("openai_api_key".into(), "test-key".into())]);
+    let params = ChatTurnParams {
+        scope_type: "channel".into(),
+        scope_id: "ch_ks_abort".into(),
+        sub_id: "default".into(),
+        analyst: "tier2.bob".into(),
+        tenant_id: "tenant-alpha".into(),
+        prompt: "/swarm Investigate lateral movement".into(),
+        settings,
+        secrets,
+        caller_can_operate_swarm: true,
+        caller_id: "tier2.bob".into(),
+        ..Default::default()
+    };
+
+    let ks_clone = ks.clone();
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        ks_clone.set_engaged(true);
+    });
+
+    let started = std::time::Instant::now();
+    let res = execute_dual_chat_turn_with_tools(&storage, &ks, params, None).await;
+    trigger.await.unwrap();
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "shared KillSwitchController should abort chat-launched /swarm promptly"
+    );
+    assert!(
+        matches!(res, Err(AiError::KillSwitchEngaged | AiError::Cancelled)),
+        "expected KillSwitchEngaged or Cancelled, got: {res:?}"
+    );
 }

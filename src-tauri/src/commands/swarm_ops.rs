@@ -75,56 +75,37 @@ pub(crate) fn is_local_llm_provider(settings: &ConnectorSettings) -> bool {
     }
 }
 
-pub(crate) async fn lookup_mission_scope(
+async fn lookup_schedule_meta(
     pool: &DbPool,
-    mission_id: &str,
+    schedule_id: &str,
+    workspace_id: &str,
+    tenant_id: &str,
 ) -> Result<(String, String), String> {
-    let clean_id = mission_id.trim();
-    if clean_id.is_empty() {
-        return Err("Mission ID cannot be empty.".into());
+    let clean_id = schedule_id.trim();
+    let clean_ws = workspace_id.trim();
+    let clean_tenant = tenant_id.trim();
+    if clean_id.is_empty() || clean_ws.is_empty() || clean_tenant.is_empty() {
+        return Err("Workspace ID, tenant ID, and schedule ID are required.".into());
     }
     let row: Option<(String, String)> = match pool {
         DbPool::Sqlite(p) => sqlx::query_as(
-            "SELECT workspace_id, tenant_id FROM swarm_missions WHERE id = ?1 LIMIT 1",
+            "SELECT kind, created_by FROM swarm_schedules WHERE id = ?1 AND workspace_id = ?2 AND tenant_id = ?3 LIMIT 1",
         )
         .bind(clean_id)
+        .bind(clean_ws)
+        .bind(clean_tenant)
         .fetch_optional(p)
         .await
         .map_err(|e| e.to_string())?,
         DbPool::Postgres(p) => sqlx::query_as(
-            "SELECT workspace_id, tenant_id FROM swarm_missions WHERE id = $1 LIMIT 1",
+            "SELECT kind, created_by FROM swarm_schedules WHERE id = $1 AND workspace_id = $2 AND tenant_id = $3 LIMIT 1",
         )
         .bind(clean_id)
+        .bind(clean_ws)
+        .bind(clean_tenant)
         .fetch_optional(p)
         .await
         .map_err(|e| e.to_string())?,
-    };
-    row.ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))
-}
-
-async fn lookup_schedule_meta(
-    pool: &DbPool,
-    schedule_id: &str,
-) -> Result<(String, String), String> {
-    let clean_id = schedule_id.trim();
-    if clean_id.is_empty() {
-        return Err("Schedule ID cannot be empty.".into());
-    }
-    let row: Option<(String, String)> = match pool {
-        DbPool::Sqlite(p) => {
-            sqlx::query_as("SELECT kind, created_by FROM swarm_schedules WHERE id = ?1 LIMIT 1")
-                .bind(clean_id)
-                .fetch_optional(p)
-                .await
-                .map_err(|e| e.to_string())?
-        }
-        DbPool::Postgres(p) => {
-            sqlx::query_as("SELECT kind, created_by FROM swarm_schedules WHERE id = $1 LIMIT 1")
-                .bind(clean_id)
-                .fetch_optional(p)
-                .await
-                .map_err(|e| e.to_string())?
-        }
     };
     row.ok_or_else(|| format!("Swarm schedule `{clean_id}` not found."))
 }
@@ -196,22 +177,52 @@ pub async fn request_tier2_swarm_escalation_inner(
 
 pub async fn steer_swarm_worker_inner(
     state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
     mission_id: String,
     worker_role: String,
     instruction: String,
 ) -> Result<(), String> {
-    let (actor, _role) = require_swarm_operator(state, "steer_swarm_worker").await?;
+    let (actor, caller_role) = require_swarm_operator(state, "steer_swarm_worker").await?;
+    let clean_ws = workspace_id.trim();
+    let clean_tenant = tenant_id.trim();
+    let clean_id = mission_id.trim();
+    if clean_ws.is_empty() || clean_tenant.is_empty() || clean_id.is_empty() {
+        return Err("Workspace ID, tenant ID, and mission ID are required.".into());
+    }
     let clean_instr = redact_secrets(instruction.trim());
     if clean_instr.is_empty() {
         return Err("Steering instruction cannot be empty.".into());
     }
-    let (workspace_id, tenant_id) = lookup_mission_scope(&state.storage.pool, &mission_id).await?;
+    let mission = swarm_repo::get_mission(&state.storage.pool, clean_id, clean_ws, clean_tenant)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
+    if mission.workspace_id != clean_ws || mission.tenant_id != clean_tenant {
+        return Err(format!("Swarm mission `{clean_id}` not found."));
+    }
+    if caller_role != CallerRole::Admin && !mission.created_by.eq_ignore_ascii_case(&actor) {
+        let _ = audit_repo::append_audit_log(
+            &state.storage.pool,
+            &redacted_audit_log(
+                &actor,
+                "steer_swarm_worker",
+                &mission.id,
+                "denied",
+                "Tier-2 analyst attempted to steer another operator's swarm mission",
+            ),
+        )
+        .await;
+        return Err(
+            "Permission denied: Tier-2 analysts may only steer their own swarm missions.".into(),
+        );
+    }
     let role = SwarmRole::from_str_lossy(&worker_role);
     let evt = SwarmBoardEvent {
         id: format!("evt_{}", Uuid::new_v4().simple()),
-        mission_id: mission_id.trim().to_string(),
-        workspace_id,
-        tenant_id,
+        mission_id: mission.id.clone(),
+        workspace_id: clean_ws.to_string(),
+        tenant_id: clean_tenant.to_string(),
         author: actor.clone(),
         role: Some(role),
         event_kind: "steer".to_string(),
@@ -236,18 +247,27 @@ pub async fn steer_swarm_worker_inner(
     Ok(())
 }
 
-pub async fn stop_swarm_mission_inner(state: &AppState, mission_id: String) -> Result<(), String> {
+pub async fn stop_swarm_mission_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
+    mission_id: String,
+) -> Result<(), String> {
     let (actor, role) = require_swarm_operator(state, "stop_swarm_mission").await?;
-    let (workspace_id, tenant_id) = lookup_mission_scope(&state.storage.pool, &mission_id).await?;
-    let mut mission = swarm_repo::get_mission(
-        &state.storage.pool,
-        mission_id.trim(),
-        &workspace_id,
-        &tenant_id,
-    )
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| format!("Swarm mission `{}` not found.", mission_id.trim()))?;
+    let clean_ws = workspace_id.trim();
+    let clean_tenant = tenant_id.trim();
+    let clean_id = mission_id.trim();
+    if clean_ws.is_empty() || clean_tenant.is_empty() || clean_id.is_empty() {
+        return Err("Workspace ID, tenant ID, and mission ID are required.".into());
+    }
+    let mut mission =
+        swarm_repo::get_mission(&state.storage.pool, clean_id, clean_ws, clean_tenant)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
+    if mission.workspace_id != clean_ws || mission.tenant_id != clean_tenant {
+        return Err(format!("Swarm mission `{clean_id}` not found."));
+    }
 
     if role != CallerRole::Admin && !mission.created_by.eq_ignore_ascii_case(&actor) {
         let _ = audit_repo::append_audit_log(
@@ -381,10 +401,16 @@ pub async fn create_swarm_schedule_inner(
 
 pub async fn delete_swarm_schedule_inner(
     state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
     schedule_id: String,
 ) -> Result<(), String> {
     let (actor, role) = require_swarm_operator(state, "delete_swarm_schedule").await?;
-    let (kind, created_by) = lookup_schedule_meta(&state.storage.pool, &schedule_id).await?;
+    let clean_ws = workspace_id.trim();
+    let clean_tenant = tenant_id.trim();
+    let clean_id = schedule_id.trim();
+    let (kind, created_by) =
+        lookup_schedule_meta(&state.storage.pool, clean_id, clean_ws, clean_tenant).await?;
     if kind == "cron" {
         let _ = require_admin(state, "delete_swarm_schedule").await?;
     } else if role != CallerRole::Admin && !created_by.eq_ignore_ascii_case(&actor) {
@@ -393,7 +419,7 @@ pub async fn delete_swarm_schedule_inner(
             &redacted_audit_log(
                 &actor,
                 "delete_swarm_schedule",
-                schedule_id.trim(),
+                clean_id,
                 "denied",
                 "Tier-2 analyst attempted to delete another operator's watch schedule",
             ),
@@ -404,21 +430,28 @@ pub async fn delete_swarm_schedule_inner(
         );
     }
 
-    let clean_id = schedule_id.trim();
     match &state.storage.pool {
         DbPool::Sqlite(p) => {
-            sqlx::query("DELETE FROM swarm_schedules WHERE id = ?1")
-                .bind(clean_id)
-                .execute(p)
-                .await
-                .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "DELETE FROM swarm_schedules WHERE id = ?1 AND workspace_id = ?2 AND tenant_id = ?3",
+            )
+            .bind(clean_id)
+            .bind(clean_ws)
+            .bind(clean_tenant)
+            .execute(p)
+            .await
+            .map_err(|e| e.to_string())?;
         }
         DbPool::Postgres(p) => {
-            sqlx::query("DELETE FROM swarm_schedules WHERE id = $1")
-                .bind(clean_id)
-                .execute(p)
-                .await
-                .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "DELETE FROM swarm_schedules WHERE id = $1 AND workspace_id = $2 AND tenant_id = $3",
+            )
+            .bind(clean_id)
+            .bind(clean_ws)
+            .bind(clean_tenant)
+            .execute(p)
+            .await
+            .map_err(|e| e.to_string())?;
         }
     }
     let _ = audit_repo::append_audit_log(

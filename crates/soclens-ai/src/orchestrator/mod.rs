@@ -105,7 +105,7 @@ impl Drop for ActiveRunGuard<'_> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ChatTurnParams {
     pub scope_type: String,
     pub scope_id: String,
@@ -122,6 +122,10 @@ pub struct ChatTurnParams {
     pub model_override: Option<String>,
     pub reasoning_effort: Option<String>,
     pub enable_tools: bool,
+    /// Verified server-side RBAC capability (`CallerRole >= Tier2Analyst`). Defaults to `false` (fail-closed).
+    pub caller_can_operate_swarm: bool,
+    /// Verified server-side caller identity for forensic audit attribution.
+    pub caller_id: String,
 }
 
 /// Fail-closed tenant scope binding for queue alert triage threads:
