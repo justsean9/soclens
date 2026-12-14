@@ -2,8 +2,13 @@
 //! routed strictly through `HttpJsonTransport` with fail-closed SSRF & private-IP blocking.
 
 mod abusech_feeds;
+pub mod catalog;
 mod free_feeds;
 mod keyed_feeds;
+
+pub use catalog::{
+    build_osint_feed_catalog, OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedStatus,
+};
 
 use crate::http_client::validate_external_ioc_target;
 use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportRequest, TransportResponse};
@@ -66,6 +71,22 @@ pub struct OsintFeedHit {
     pub status: String,
     pub verdict: String,
     pub summary: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub score: Option<u8>,
+    #[serde(default)]
+    pub metrics: Vec<OsintFeedDetailField>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub raw_data: Option<serde_json::Value>,
+    #[serde(default)]
+    pub external_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +94,10 @@ pub struct OsintLookupBundle {
     pub indicator: String,
     pub kind: String,
     pub feeds: Vec<OsintFeedHit>,
+    #[serde(default)]
+    pub queried_at: String,
+    #[serde(default)]
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,12 +176,49 @@ pub(crate) fn make_hit(
     verdict: &str,
     summary: impl AsRef<str>,
 ) -> OsintFeedHit {
+    let (display_name, tier) = catalog::feed_display_and_tier(feed);
     OsintFeedHit {
         feed: feed.into(),
         status: status.into(),
         verdict: verdict.into(),
         summary: redact_secrets(summary.as_ref()),
+        display_name: display_name.into(),
+        tier: tier.into(),
+        latency_ms: 0,
+        score: None,
+        metrics: Vec::new(),
+        tags: Vec::new(),
+        raw_data: None,
+        external_url: None,
     }
+}
+
+pub(crate) fn enrich_hit(
+    mut hit: OsintFeedHit,
+    score: Option<u8>,
+    metrics: Vec<(&str, String)>,
+    tags: Vec<String>,
+    raw_data: Option<serde_json::Value>,
+    secret: Option<&str>,
+) -> OsintFeedHit {
+    hit.score = score.map(|s| s.min(100));
+    hit.metrics = metrics
+        .into_iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .take(16)
+        .map(|(label, value)| OsintFeedDetailField {
+            label: scrub_secret(label, secret),
+            value: scrub_secret(&value, secret),
+        })
+        .collect();
+    hit.tags = tags
+        .into_iter()
+        .map(|t| scrub_secret(&t, secret))
+        .filter(|t| !t.trim().is_empty())
+        .take(20)
+        .collect();
+    hit.raw_data = raw_data.map(|v| catalog::redact_json_value(v, secret, 0));
+    hit
 }
 
 pub(crate) fn scrub_secret(text: &str, secret: Option<&str>) -> String {
@@ -197,6 +259,7 @@ pub(crate) fn resolve_key(
         .map(str::to_owned)
 }
 
+#[allow(clippy::result_large_err)]
 pub(crate) async fn execute_checked(
     feed: &str,
     transport: &dyn HttpJsonTransport,
@@ -301,6 +364,8 @@ async fn lookup_inner(
     transport: &dyn HttpJsonTransport,
     use_cache: bool,
 ) -> OsintLookupBundle {
+    let started = std::time::Instant::now();
+    let queried_at = chrono::Utc::now().to_rfc3339();
     let target = classify_indicator(raw_indicator);
     let expected_kind = (target.kind != TargetKind::Unknown).then_some(target.kind_str.as_str());
     if let Err(err) = validate_external_ioc_target(&target.value, expected_kind) {
@@ -313,13 +378,16 @@ async fn lookup_inner(
             indicator: target.value,
             kind: target.kind_str,
             feeds,
+            queried_at,
+            duration_ms: started.elapsed().as_millis() as u64,
         };
     }
 
     let futures = ALL_OSINT_FEEDS.iter().map(|&feed| {
         let target = target.clone();
         async move {
-            match feed {
+            let feed_started = std::time::Instant::now();
+            let mut hit = match feed {
                 "shodan_internetdb" => free_feeds::query_shodan(&target, transport).await,
                 "nvd_epss" => free_feeds::query_nvd_epss(&target, api_keys, transport).await,
                 "cisa_kev" => free_feeds::query_cisa_kev(&target, transport, use_cache).await,
@@ -341,7 +409,17 @@ async fn lookup_inner(
                     abusech_feeds::query_feodo(&target, api_keys, transport, use_cache).await
                 }
                 _ => not_applicable(feed, &target),
+            };
+            if !matches!(
+                hit.status.as_str(),
+                "needs_key" | "not_applicable" | "blocked"
+            ) {
+                hit.latency_ms = feed_started.elapsed().as_millis() as u64;
             }
+            if hit.status == "ok" && hit.external_url.is_none() {
+                hit.external_url = catalog::build_external_url(feed, &target);
+            }
+            hit
         }
     });
 
@@ -350,6 +428,8 @@ async fn lookup_inner(
         indicator: target.value,
         kind: target.kind_str,
         feeds,
+        queried_at,
+        duration_ms: started.elapsed().as_millis() as u64,
     }
 }
 

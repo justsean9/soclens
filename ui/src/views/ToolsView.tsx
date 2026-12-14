@@ -17,6 +17,7 @@ export interface ToolsViewProps {
   queueItems?: AlertQueueItem[];
   onOpenAlert?: (alertId: string) => void;
   onPivotToHunt?: (prompt: string) => void;
+  onOpenOsintSettings?: () => void;
   onStatus: (msg: string) => void;
 }
 
@@ -27,12 +28,12 @@ export function ToolsView({
   queueItems = [],
   onOpenAlert,
   onPivotToHunt,
+  onOpenOsintSettings,
   onStatus,
 }: ToolsViewProps) {
   const [tab, setTab] = useState<ToolsTabId>(() => initialTab ?? loadWorkspaceUiState().tools.activeTab);
   const mountedRef = useRef(false);
   const sigmaScroll = usePersistentScroll("tools-view-sigma");
-  const osintScroll = usePersistentScroll("tools-view-osint");
   const attackScroll = usePersistentScroll("tools-view-attack");
 
   useEffect(() => {
@@ -99,13 +100,15 @@ export function ToolsView({
 
           <TabsContent
             value="osint"
-            ref={osintScroll.ref}
-            onScroll={osintScroll.onScroll}
-            className="mt-3 flex min-h-0 flex-1 flex-col overflow-y-auto data-[state=inactive]:hidden"
+            className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
           >
             <OsintLookupPanel
               initialIndicator={initialIndicator}
               navigationRevision={navigationRevision}
+              queueItems={queueItems}
+              onOpenAlert={onOpenAlert}
+              onPivotToHunt={onPivotToHunt}
+              onOpenOsintSettings={onOpenOsintSettings}
               onStatus={onStatus}
             />
           </TabsContent>

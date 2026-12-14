@@ -396,3 +396,83 @@ async fn negative_security_blocks_redirects_scrubs_pulsedive_key_and_handles_fau
         pd.summary
     );
 }
+
+#[tokio::test]
+async fn catalog_reports_6_zero_key_and_10_keyed_without_secret_leak_and_bounds_arrays() {
+    use soclens_connectors::osint::build_osint_feed_catalog;
+    let secret_val = "super-secret-vt-token-999";
+    let keys = HashMap::from([
+        ("virustotal_api_key".into(), secret_val.into()),
+        ("pulsedive_api_key".into(), "pd-secret-xyz".into()),
+    ]);
+    let catalog = build_osint_feed_catalog(true, false, &keys);
+    assert!(catalog.osint_enabled);
+    assert!(!catalog.recorded_future_enabled);
+    let zero_key_ready: Vec<_> = catalog
+        .feeds
+        .iter()
+        .filter(|f| f.tier == "zero_key" && f.enabled && f.configured)
+        .collect();
+    assert_eq!(zero_key_ready.len(), 6);
+    assert!(
+        catalog
+            .feeds
+            .iter()
+            .find(|f| f.id == "virustotal")
+            .unwrap()
+            .configured
+    );
+    assert!(
+        !catalog
+            .feeds
+            .iter()
+            .find(|f| f.id == "abuseipdb")
+            .unwrap()
+            .configured
+    );
+    let serialized = serde_json::to_string(&catalog).unwrap();
+    assert!(!serialized.contains(secret_val));
+    assert!(!serialized.contains("pd-secret-xyz"));
+
+    // Verify structured telemetry & array bounds on oversized upstream payloads
+    let mock = MockJsonTransport::new();
+    let many_ports: Vec<u64> = (1..=100).collect();
+    let many_certs: Vec<serde_json::Value> = (0..60)
+        .map(|i| serde_json::json!({ "common_name": format!("sub{i}.example.com"), "issuer_name": "CA", "not_before": "2026-01-01" }))
+        .collect();
+    mock.set_handler(move |req| {
+        let u = req.url.as_str();
+        if u.starts_with(endpoints::SHODAN_BASE) {
+            return Ok(TransportResponse::new(
+                200,
+                serde_json::json!({ "ports": many_ports, "vulns": ["CVE-2024-1111"], "hostnames": ["h1.example.com"], "tags": ["cloud"] }).to_string(),
+            ));
+        }
+        if u.starts_with(endpoints::CRTSH_URL) {
+            return Ok(TransportResponse::new(200, serde_json::Value::Array(many_certs.clone()).to_string()));
+        }
+        Ok(TransportResponse::new(404, "{}"))
+    });
+
+    let ip_res = lookup_ioc_across_16_feeds_with_transport("1.1.1.1", &keys, &mock).await;
+    let shodan = find_hit(&ip_res.feeds, "shodan_internetdb");
+    assert_eq!(shodan.display_name, "Shodan InternetDB");
+    assert_eq!(shodan.tier, "zero_key");
+    assert!(shodan.metrics.iter().any(|m| m.label == "Open Ports"));
+    let ext = shodan.external_url.as_deref().unwrap_or("");
+    assert!(ext.starts_with("https://") && ext.ends_with("/host/1.1.1.1"));
+    if let Some(serde_json::Value::Object(map)) = &shodan.raw_data {
+        let ports_arr = map.get("ports").and_then(|v| v.as_array()).unwrap();
+        assert!(ports_arr.len() <= 25, "raw_data array must be bounded");
+    }
+
+    let dom_res = lookup_ioc_across_16_feeds_with_transport("example.com", &keys, &mock).await;
+    let crt = find_hit(&dom_res.feeds, "crt_sh");
+    assert!(crt
+        .metrics
+        .iter()
+        .any(|m| m.label == "CT Certificates" && m.value == "60"));
+    if let Some(serde_json::Value::Array(arr)) = &crt.raw_data {
+        assert!(arr.len() <= 25);
+    }
+}

@@ -16,8 +16,8 @@ use crate::commands::settings_store::{
     switch_or_create_profile_inner,
 };
 use crate::commands::studios::{
-    add_knowledge_entry_inner, commit_learning_proposals_inner, lookup_ioc_intel_inner,
-    review_knowledge_item_inner, update_knowledge_entry_inner,
+    add_knowledge_entry_inner, commit_learning_proposals_inner, get_osint_feed_catalog_inner,
+    lookup_ioc_intel_inner, review_knowledge_item_inner, update_knowledge_entry_inner,
 };
 use crate::commands::{
     create_alert_thread_inner, create_channel_inner, get_bootstrap_state_inner,
@@ -416,6 +416,21 @@ async fn lookup_ioc_intel_blocks_private_obfuscated_ips_and_local_urls() {
         .await
         .unwrap();
     assert!(logs.iter().any(|l| l.action == "osint_lookup_blocked"));
+
+    // Verify get_osint_feed_catalog_inner returns catalog booleans and never leaks secrets.
+    state
+        .update_snapshot(|snap| {
+            snap.secrets.insert(
+                "virustotal_api_key".into(),
+                zeroize::Zeroizing::new("vt-secret-must-never-leak".into()),
+            );
+        })
+        .unwrap();
+    let catalog = get_osint_feed_catalog_inner(&state).await.unwrap();
+    assert_eq!(catalog.feeds.len(), 17);
+    let serialized = serde_json::to_string(&catalog).unwrap();
+    assert!(!serialized.contains("vt-secret-must-never-leak"));
+    assert!(!serialized.contains("demo-rf-token-do-not-send"));
 }
 
 #[tokio::test]

@@ -477,7 +477,7 @@ export function summarizeIntegration(
   } else if (descriptor.id === "osint") {
     status = "connected";
     statusLabel = "Active · Passive";
-    healthDetail = "8 passive no-key feeds active (add optional API keys below)";
+    healthDetail = "6 passive no-key feeds active (add optional API keys below)";
   } else {
     status = "attention";
     statusLabel = "Needs setup";
