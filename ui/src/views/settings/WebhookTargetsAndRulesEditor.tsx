@@ -4,6 +4,8 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import { MultiSelectCombobox } from "../../components/ui/multi-select-combobox";
+import type { ComboboxOption } from "../../components/ui/searchable-combobox";
 import {
   Select,
   SelectContent,
@@ -21,6 +23,23 @@ import type {
   WebhookTargetSecretInput,
   WebhookTargetSummary,
 } from "../../types/notifications";
+import { INTEGRATION_CATALOG } from "./integrationCatalog";
+
+const COOLDOWN_PRESETS: readonly { value: string; label: string }[] = [
+  { value: "0", label: "0s (No cooldown)" },
+  { value: "60", label: "60s (1 min)" },
+  { value: "300", label: "300s (5 min)" },
+  { value: "900", label: "900s (15 min)" },
+  { value: "1800", label: "1800s (30 min)" },
+  { value: "3600", label: "3600s (1 hour)" },
+];
+
+const SOURCE_OPTIONS: readonly ComboboxOption[] = INTEGRATION_CATALOG.map((item) => ({
+  value: item.id,
+  label: item.label,
+  description: item.id,
+  keywords: [item.id, item.label, item.domain],
+}));
 
 export interface WebhookTargetsAndRulesEditorProps {
   targetProfile: string;
@@ -38,8 +57,6 @@ interface EditableWebhook extends WebhookTargetInput {
 
 interface EditableRule extends NotificationRule {
   _key: string;
-  target_ids_csv: string;
-  sources_csv: string;
 }
 
 let whKeySeq = 1;
@@ -52,8 +69,6 @@ function toEditableRule(r: NotificationRule): EditableRule {
   return {
     ...r,
     _key: nextWhKey("rule"),
-    target_ids_csv: r.target_ids.join(", "),
-    sources_csv: r.sources.join(", "),
   };
 }
 
@@ -149,9 +164,7 @@ export function WebhookTargetsAndRulesEditor({
         name: `Escalation Rule ${idx}`,
         enabled: false,
         target_ids: defaultTargetIds,
-        target_ids_csv: defaultTargetIds.join(", "),
         sources: [],
-        sources_csv: "",
         tenants: [],
         min_severity: "high",
         verdicts: ["true_positive"],
@@ -219,11 +232,7 @@ export function WebhookTargetsAndRulesEditor({
     setBanner(null);
     try {
       const payload: NotificationRule[] = rules.map(
-        ({ _key: _k, target_ids_csv, sources_csv, ...rest }) => ({
-          ...rest,
-          target_ids: target_ids_csv.split(",").map((s) => s.trim()).filter(Boolean),
-          sources: sources_csv.split(",").map((s) => s.trim()).filter(Boolean),
-        }),
+        ({ _key: _k, ...rest }) => rest,
       );
       const saved = await notificationsApi.saveNotificationRules(targetProfile, payload);
       setRules(saved.map(toEditableRule));
@@ -440,17 +449,24 @@ export function WebhookTargetsAndRulesEditor({
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-              <Input
-                value={r.target_ids_csv}
-                onChange={(e) =>
+              <MultiSelectCombobox
+                ariaLabel={`Target IDs for ${r.name || r.id}`}
+                values={r.target_ids}
+                options={targets.map((t) => ({
+                  value: t.id,
+                  label: t.name ? `${t.name} (${t.id})` : t.id,
+                  badge: t.enabled ? undefined : "Disabled",
+                  keywords: [t.id, t.name],
+                }))}
+                allowCustomTags={false}
+                placeholder="Select target(s)..."
+                searchPlaceholder="Search webhook targets..."
+                emptyMessage="No webhook targets configured."
+                onValuesChange={(next) =>
                   setRules((prev) =>
-                    prev.map((x, i) =>
-                      i === idx ? { ...x, target_ids_csv: e.target.value } : x,
-                    ),
+                    prev.map((x, i) => (i === idx ? { ...x, target_ids: next } : x)),
                   )
                 }
-                placeholder="Target IDs (comma-sep)"
-                className="text-xs"
               />
               <Select
                 value={r.min_severity}
@@ -470,31 +486,46 @@ export function WebhookTargetsAndRulesEditor({
                   <SelectItem value="low">Low+</SelectItem>
                 </SelectContent>
               </Select>
-              <Input
-                value={r.sources_csv}
-                onChange={(e) =>
+              <MultiSelectCombobox
+                ariaLabel={`Sources for ${r.name || r.id}`}
+                values={r.sources}
+                options={SOURCE_OPTIONS}
+                allowCustomTags={false}
+                placeholder="All sources (filter...)"
+                searchPlaceholder="Search alert sources..."
+                emptyMessage="No matching sources."
+                onValuesChange={(next) =>
+                  setRules((prev) =>
+                    prev.map((x, i) => (i === idx ? { ...x, sources: next } : x)),
+                  )
+                }
+              />
+              <Select
+                value={String(r.cooldown_secs)}
+                onValueChange={(v) =>
                   setRules((prev) =>
                     prev.map((x, i) =>
-                      i === idx ? { ...x, sources_csv: e.target.value } : x,
+                      i === idx ? { ...x, cooldown_secs: Math.max(0, Number(v) || 0) } : x,
                     ),
                   )
                 }
-                placeholder="Sources (blank = all)"
-                className="text-xs"
-              />
-              <Input
-                type="number"
-                value={r.cooldown_secs}
-                onChange={(e) =>
-                  setRules((prev) =>
-                    prev.map((x, i) =>
-                      i === idx ? { ...x, cooldown_secs: Math.max(0, Number(e.target.value) || 0) } : x,
-                    ),
-                  )
-                }
-                placeholder="Cooldown (s)"
-                className="text-xs"
-              />
+              >
+                <SelectTrigger className="text-xs" aria-label={`Cooldown for ${r.name || r.id}`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {!COOLDOWN_PRESETS.some((p) => p.value === String(r.cooldown_secs)) && (
+                    <SelectItem value={String(r.cooldown_secs)}>
+                      {r.cooldown_secs}s (saved)
+                    </SelectItem>
+                  )}
+                  {COOLDOWN_PRESETS.map((p) => (
+                    <SelectItem key={p.value} value={p.value}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           </div>
         ))}

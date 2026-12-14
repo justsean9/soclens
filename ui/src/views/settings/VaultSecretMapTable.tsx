@@ -3,7 +3,17 @@ import { Code2, Plus, Trash2 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import {
+  SearchableCombobox,
+  type ComboboxOption,
+} from "../../components/ui/searchable-combobox";
 import { Textarea } from "../../components/ui/textarea";
+
+export interface SecretKeyMetadata {
+  key: string;
+  label: string;
+  category: string;
+}
 
 export interface VaultMapRow {
   id: string;
@@ -67,14 +77,16 @@ export function serializeVaultSecretMap(rows: VaultMapRow[]): string {
 interface VaultSecretMapTableProps {
   value: string;
   disabled?: boolean;
-  secretKeySuggestions: string[];
+  secretKeySuggestions?: string[];
+  secretKeyMetadata?: readonly SecretKeyMetadata[];
   onChange: (nextSerialized: string) => void;
 }
 
 export function VaultSecretMapTable({
   value,
   disabled = false,
-  secretKeySuggestions,
+  secretKeySuggestions = [],
+  secretKeyMetadata = [],
   onChange,
 }: VaultSecretMapTableProps) {
   const [rawMode, setRawMode] = useState(false);
@@ -89,11 +101,27 @@ export function VaultSecretMapTable({
     }
   }
 
-  const datalistId = "soclens-vault-secret-keys";
-  const sortedSuggestions = useMemo(
-    () => Array.from(new Set(secretKeySuggestions)).sort(),
-    [secretKeySuggestions],
-  );
+  const keyOptions = useMemo<ComboboxOption[]>(() => {
+    const seen = new Set<string>();
+    const opts: ComboboxOption[] = [];
+    for (const meta of secretKeyMetadata) {
+      if (!meta.key || seen.has(meta.key)) continue;
+      seen.add(meta.key);
+      opts.push({
+        value: meta.key,
+        label: meta.label ? `${meta.label} (${meta.key})` : meta.key,
+        description: meta.key,
+        group: meta.category || undefined,
+        keywords: [meta.key, meta.label, meta.category],
+      });
+    }
+    for (const k of Array.from(new Set(secretKeySuggestions)).sort()) {
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      opts.push({ value: k, label: k });
+    }
+    return opts;
+  }, [secretKeyMetadata, secretKeySuggestions]);
 
   function commitRows(nextRows: VaultMapRow[]) {
     setDraftRows(nextRows);
@@ -171,12 +199,6 @@ export function VaultSecretMapTable({
         />
       ) : (
         <>
-          <datalist id={datalistId}>
-            {sortedSuggestions.map((k) => (
-              <option key={k} value={k} />
-            ))}
-          </datalist>
-
           {draftRows.length === 0 ? (
             <div className="flex items-center justify-between rounded-md border border-dashed border-border/70 px-3 py-2.5 text-xs text-muted-foreground">
               <span>No PAM secret mappings configured yet.</span>
@@ -194,40 +216,47 @@ export function VaultSecretMapTable({
                 <span>PAM / Vault Path</span>
                 <span className="sr-only">Actions</span>
               </div>
-              {draftRows.map((row, idx) => (
-                <div
-                  key={row.id}
-                  className="grid grid-cols-[minmax(160px,1fr)_minmax(200px,1.5fr)_auto] items-center gap-2"
-                >
-                  <Input
-                    list={datalistId}
-                    aria-label={`Mapping ${idx + 1} setting key`}
-                    className="h-8 font-mono text-xs"
-                    disabled={disabled}
-                    value={row.key}
-                    onChange={(e) => handleUpdateRow(idx, { key: e.target.value })}
-                    placeholder="splunk_token"
-                  />
-                  <Input
-                    aria-label={`Mapping ${idx + 1} secret path`}
-                    className="h-8 font-mono text-xs"
-                    disabled={disabled}
-                    value={row.path}
-                    onChange={(e) => handleUpdateRow(idx, { path: e.target.value })}
-                    placeholder="pam://secret/soc/splunk#token"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={disabled}
-                    aria-label={`Remove mapping ${row.key || idx + 1}`}
-                    onClick={() => handleRemoveRow(idx)}
+              {draftRows.map((row, idx) => {
+                const rowOptions =
+                  row.key && !keyOptions.some((o) => o.value === row.key)
+                    ? [{ value: row.key, label: row.key }, ...keyOptions]
+                    : keyOptions;
+                return (
+                  <div
+                    key={row.id}
+                    className="grid grid-cols-[minmax(160px,1fr)_minmax(200px,1.5fr)_auto] items-center gap-2"
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive-bright" />
-                  </Button>
-                </div>
-              ))}
+                    <SearchableCombobox
+                      ariaLabel={`Mapping ${idx + 1} setting key`}
+                      value={row.key}
+                      options={rowOptions}
+                      disabled={disabled}
+                      placeholder="Select secret key..."
+                      searchPlaceholder="Search secret setting keys..."
+                      emptyMessage="No matching secret keys."
+                      onValueChange={(nextKey) => handleUpdateRow(idx, { key: nextKey })}
+                    />
+                    <Input
+                      aria-label={`Mapping ${idx + 1} secret path`}
+                      className="h-8 font-mono text-xs"
+                      disabled={disabled}
+                      value={row.path}
+                      onChange={(e) => handleUpdateRow(idx, { path: e.target.value })}
+                      placeholder="pam://secret/soc/splunk#token"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={disabled}
+                      aria-label={`Remove mapping ${row.key || idx + 1}`}
+                      onClick={() => handleRemoveRow(idx)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive-bright" />
+                    </Button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </>

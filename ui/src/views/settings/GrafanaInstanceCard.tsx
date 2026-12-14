@@ -3,6 +3,10 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import {
+  SearchableCombobox,
+  type ComboboxOption,
+} from "../../components/ui/searchable-combobox";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -11,6 +15,13 @@ import {
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import type { GrafanaInstanceInput, GrafanaInstanceTestResult } from "../../types";
+
+export interface GrafanaDatasourceOption {
+  uid: string;
+  name: string;
+  ds_type: string;
+  is_default: boolean;
+}
 
 export interface GrafanaDraftRow extends GrafanaInstanceInput {
   _key: string;
@@ -26,6 +37,8 @@ export interface GrafanaDraftRow extends GrafanaInstanceInput {
 interface GrafanaInstanceCardProps {
   row: GrafanaDraftRow;
   probe?: GrafanaInstanceTestResult;
+  datasources?: readonly GrafanaDatasourceOption[];
+  hydratingDatasources?: boolean;
   isLocked: boolean;
   showSecrets: boolean;
   testingId: string | null;
@@ -34,9 +47,32 @@ interface GrafanaInstanceCardProps {
   onRemove: (rowKey: string) => void;
 }
 
+function buildDatasourceOptions(
+  datasources: readonly GrafanaDatasourceOption[],
+  predicate: (ds: GrafanaDatasourceOption) => boolean,
+  savedUid: string,
+): ComboboxOption[] {
+  const opts: ComboboxOption[] = datasources.filter(predicate).map((ds) => ({
+    value: ds.uid,
+    label: ds.name ? `${ds.name} (${ds.uid})` : ds.uid,
+    badge: ds.is_default ? "Default" : ds.ds_type || undefined,
+    keywords: [ds.uid, ds.name, ds.ds_type],
+  }));
+  const trimmed = savedUid.trim();
+  if (trimmed && !opts.some((o) => o.value === trimmed)) {
+    opts.unshift({
+      value: trimmed,
+      label: `${trimmed} (saved)`,
+    });
+  }
+  return opts;
+}
+
 export function GrafanaInstanceCard({
   row,
   probe,
+  datasources = [],
+  hydratingDatasources = false,
   isLocked,
   showSecrets,
   testingId,
@@ -47,6 +83,25 @@ export function GrafanaInstanceCard({
   const isDefault = row.id === "default";
   const isBasic = row.auth_mode === "basic";
   const tag = row.id || row._key;
+
+  const lokiOptions = buildDatasourceOptions(
+    datasources,
+    (ds) => ds.ds_type.toLowerCase().includes("loki"),
+    row.default_loki_uid,
+  );
+  const promOptions = buildDatasourceOptions(
+    datasources,
+    (ds) => {
+      const t = ds.ds_type.toLowerCase();
+      return (
+        t.includes("prometheus") ||
+        t.includes("mimir") ||
+        t.includes("cortex") ||
+        t.includes("thanos")
+      );
+    },
+    row.default_prom_uid,
+  );
 
   return (
     <div
@@ -255,24 +310,32 @@ export function GrafanaInstanceCard({
 
         <div className="space-y-1">
           <label className="text-[0.6875rem] font-semibold text-bright">Default Loki UID</label>
-          <Input
-            aria-label={`Default Loki UID (${tag})`}
-            className="h-7 font-mono text-xs"
+          <SearchableCombobox
+            ariaLabel={`Default Loki UID (${tag})`}
             value={row.default_loki_uid}
+            options={lokiOptions}
             disabled={isLocked}
-            onChange={(e) => onUpdate(row._key, { default_loki_uid: e.target.value })}
-            placeholder="loki-prod"
+            loading={hydratingDatasources}
+            clearable
+            placeholder="Select Loki datasource..."
+            searchPlaceholder="Search Loki datasources..."
+            emptyMessage="No Loki datasources found (Test Connection to hydrate)."
+            onValueChange={(next) => onUpdate(row._key, { default_loki_uid: next })}
           />
         </div>
         <div className="space-y-1">
           <label className="text-[0.6875rem] font-semibold text-bright">Default Prom UID</label>
-          <Input
-            aria-label={`Default Prom UID (${tag})`}
-            className="h-7 font-mono text-xs"
+          <SearchableCombobox
+            ariaLabel={`Default Prom UID (${tag})`}
             value={row.default_prom_uid}
+            options={promOptions}
             disabled={isLocked}
-            onChange={(e) => onUpdate(row._key, { default_prom_uid: e.target.value })}
-            placeholder="prom-prod"
+            loading={hydratingDatasources}
+            clearable
+            placeholder="Select Prometheus / Mimir datasource..."
+            searchPlaceholder="Search Prometheus / Mimir datasources..."
+            emptyMessage="No Prometheus/Mimir datasources found (Test Connection to hydrate)."
+            onValueChange={(next) => onUpdate(row._key, { default_prom_uid: next })}
           />
         </div>
         <div className="space-y-1 sm:col-span-2">

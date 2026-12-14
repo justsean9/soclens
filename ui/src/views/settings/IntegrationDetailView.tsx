@@ -28,6 +28,41 @@ import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 import { SlackSettingsSection } from "./SlackSettingsSection";
 import { WebhookTargetsAndRulesEditor } from "./WebhookTargetsAndRulesEditor";
 
+const EXTRA_HIDDEN_KEYS_BY_INTEGRATION: Record<string, readonly string[]> = {
+  grafana: [
+    "grafana_base_url",
+    "grafana_auth_mode",
+    "grafana_api_token",
+    "grafana_username",
+    "grafana_password",
+    "grafana_org_id",
+    "grafana_default_loki_uid",
+    "grafana_default_prom_uid",
+    "grafana_loki_direct_url",
+    "grafana_instances_json",
+  ],
+  salesforce: [
+    "salesforce_name",
+    "salesforce_api_url",
+    "salesforce_login_url",
+    "salesforce_web_base_url",
+    "salesforce_api_version",
+    "salesforce_auth_mode",
+    "salesforce_client_id",
+    "salesforce_client_secret",
+    "salesforce_username",
+    "salesforce_password",
+    "salesforce_security_token",
+    "salesforce_refresh_token",
+    "salesforce_access_token",
+    "salesforce_instances_json",
+  ],
+  webhooks: [
+    "webhook_targets_json",
+    "webhook_rules_json",
+  ],
+};
+
 interface IntegrationDetailViewProps {
   integrationId: string;
   summary: IntegrationRuntimeSummary | undefined;
@@ -232,7 +267,10 @@ export function IntegrationDetailView({
               data={data}
               selectedCat={integrationId}
               searchQuery=""
-              hiddenKeys={[enabledKey]}
+              hiddenKeys={[
+                enabledKey,
+                ...(EXTRA_HIDDEN_KEYS_BY_INTEGRATION[integrationId] ?? []),
+              ]}
               draft={draft}
               clearKeys={clearKeys}
               showSecrets={showSecrets}

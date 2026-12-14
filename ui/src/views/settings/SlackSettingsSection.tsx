@@ -1,12 +1,22 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Bot, ChevronDown, ChevronRight, Lock, ShieldCheck, Webhook } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import {
+  SearchableCombobox,
+  type ComboboxOption,
+} from "../../components/ui/searchable-combobox";
+import { soclensApi } from "../../ipc/client";
 import { describeSettingSource } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
-import type { ConnectorHealthCard, SanitizedSettingItem, StructuredSettingsPayload } from "../../types";
+import type {
+  ConnectorHealthCard,
+  SanitizedSettingItem,
+  SlackChannelInfo,
+  StructuredSettingsPayload,
+} from "../../types";
 
 export interface SlackSettingsSectionProps {
   data: StructuredSettingsPayload;
@@ -66,6 +76,44 @@ export function SlackSettingsSection({
   const botConfigured = isKeyConfigured("slack_bot_token", slackItems, draft, clearKeys);
   const [altExpanded, setAltExpanded] = useState(() =>
     activeMode === "incoming_webhook" ? botConfigured : webhookConfigured,
+  );
+  const [channels, setChannels] = useState<SlackChannelInfo[]>([]);
+  const [loadingChannels, setLoadingChannels] = useState(false);
+
+  useEffect(() => {
+    if (!botConfigured) {
+      setChannels([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingChannels(true);
+    void soclensApi
+      .listSlackChannels()
+      .then((res) => {
+        if (cancelled) return;
+        setChannels(Array.isArray(res?.channels) ? res.channels : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setChannels([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChannels(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [botConfigured]);
+
+  const channelOptions = useMemo<ComboboxOption[]>(
+    () =>
+      channels.map((ch) => ({
+        value: ch.id,
+        label: `#${ch.name} (${ch.id})`,
+        badge: ch.is_private ? "Private" : "Public",
+        keywords: [ch.id, ch.name],
+      })),
+    [channels],
   );
 
   const primarySet = activeMode === "incoming_webhook" ? WEBHOOK_KEYS : BOT_KEYS;
@@ -127,21 +175,45 @@ export function SlackSettingsSection({
         </div>
         {item.description && <p className="text-[0.6875rem] text-muted-foreground">{item.description}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type={item.secret && !showSecrets ? "password" : "text"}
-            value={val}
-            disabled={isReadOnly}
-            onChange={(e) => onChangeDraft(item.key, e.target.value)}
-            placeholder={
-              item.secret && item.configured
-                ? "Configured in vault — enter to replace"
-                : item.value && item.source !== "default"
-                  ? item.value
-                  : item.value || "Not set"
-            }
-            className="h-8 min-w-[240px] flex-1 font-mono text-xs"
-            aria-label={item.label}
-          />
+          {item.key === "slack_alert_channel_id" ||
+          item.key === "slack_default_escalation_channel_id" ? (
+            <div className="min-w-[240px] flex-1">
+              <SearchableCombobox
+                ariaLabel={item.label}
+                value={val}
+                options={
+                  val && !channelOptions.some((o) => o.value === val)
+                    ? [{ value: val, label: `${val} (saved)` }, ...channelOptions]
+                    : channelOptions
+                }
+                disabled={isReadOnly || !botConfigured}
+                loading={loadingChannels}
+                clearable
+                placeholder={
+                  botConfigured ? "Select Slack channel..." : "Configure Slack Bot Token first..."
+                }
+                searchPlaceholder="Search Slack channels..."
+                emptyMessage="No Slack channels found."
+                onValueChange={(next) => onChangeDraft(item.key, next)}
+              />
+            </div>
+          ) : (
+            <Input
+              type={item.secret && !showSecrets ? "password" : "text"}
+              value={val}
+              disabled={isReadOnly}
+              onChange={(e) => onChangeDraft(item.key, e.target.value)}
+              placeholder={
+                item.secret && item.configured
+                  ? "Configured in vault — enter to replace"
+                  : item.value && item.source !== "default"
+                    ? item.value
+                    : item.value || "Not set"
+              }
+              className="h-8 min-w-[240px] flex-1 font-mono text-xs"
+              aria-label={item.label}
+            />
+          )}
           {!isReadOnly && (item.configured || val !== "") && (
             <Button type="button" variant="outline" size="xs" onClick={() => onClearKey(item.key)}>
               Clear
@@ -265,7 +337,13 @@ export function SlackSettingsSection({
         </button>
         {altExpanded && (
           <div className="divide-y divide-border/35 border-t border-border/50 px-3 py-2.5">
-            {altItems.map(renderField)}
+            {altItems.length > 0 ? (
+              altItems.map(renderField)
+            ) : (
+              <p className="py-1 text-xs text-muted-foreground">
+                No fields available for this delivery mode in the current profile.
+              </p>
+            )}
           </div>
         )}
       </div>

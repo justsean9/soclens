@@ -83,7 +83,9 @@ export function PamSecretManagerSection({
     return true;
   });
 
-  const secretKeySuggestions = allSettings.filter((s) => s.secret).map((s) => s.key);
+  const secretKeyMetadata = allSettings
+    .filter((s) => s.secret)
+    .map((s) => ({ key: s.key, label: s.label, category: s.category }));
   const providerMeta = providerItem ? describeSettingSource(providerItem) : null;
   const providerLocked = Boolean(providerMeta?.isLocked && !allowLocked);
   const mapMeta = mapItem ? describeSettingSource(mapItem) : null;
@@ -229,7 +231,7 @@ export function PamSecretManagerSection({
           <VaultSecretMapTable
             value={draft.vault_secret_map ?? mapItem?.value ?? ""}
             disabled={mapLocked}
-            secretKeySuggestions={secretKeySuggestions}
+            secretKeyMetadata={secretKeyMetadata}
             onChange={(nextSerialized) => onChangeDraft("vault_secret_map", nextSerialized)}
           />
         </div>

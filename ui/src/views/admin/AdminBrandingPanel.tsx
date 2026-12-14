@@ -29,6 +29,24 @@ interface AdminBrandingPanelProps {
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
+const ACCENT_SWATCHES: readonly { hex: string; label: string }[] = [
+  { hex: "#38bdf8", label: "Sky Cyan" },
+  { hex: "#549cff", label: "SOC Blue" },
+  { hex: "#22d3ee", label: "Electric Teal" },
+  { hex: "#3fb950", label: "Signal Green" },
+  { hex: "#a78bfa", label: "Violet" },
+  { hex: "#f59e0b", label: "Amber" },
+  { hex: "#f97316", label: "Triage Orange" },
+  { hex: "#ef4444", label: "Alert Red" },
+];
+
+const BANNER_TONE_LABELS: Record<string, string> = {
+  info: "Info",
+  warn: "Warning",
+  ok: "Success",
+  danger: "Critical",
+};
+
 export function AdminBrandingPanel({
   bootstrap,
   activeThemeId,
@@ -134,19 +152,13 @@ export function AdminBrandingPanel({
 
   return (
     <Card className="sl-card space-y-4 border-border/60 bg-card p-5" data-testid="admin-branding-panel">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/45 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-bright">Interface Branding</h3>
-          <p className="text-xs text-muted-foreground">
-            Customize workspace title, logo monogram, environment banner, and accent color.
-          </p>
-        </div>
-        {isDirty && (
+      {isDirty && (
+        <div className="flex justify-end">
           <Badge variant="warn" className="text-[0.625rem]">
             Unsaved changes
           </Badge>
-        )}
-      </div>
+        </div>
+      )}
 
       <SettingsFeedbackBanner
         error={errorMsg}
@@ -186,15 +198,22 @@ export function AdminBrandingPanel({
             }}
           />
         </div>
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <label className="text-xs font-semibold text-bright">Accent Color (#hex)</label>
           <div className="flex items-center gap-2">
-            <span
-              className="h-7 w-7 shrink-0 rounded border border-border"
-              style={{ backgroundColor: hexValid && accentColor.trim() ? accentColor.trim() : "transparent" }}
-              aria-hidden="true"
+            <input
+              type="color"
+              aria-label="Accent color picker"
+              value={hexValid && accentColor.trim().length === 7 ? accentColor.trim() : "#38bdf8"}
+              onChange={(e) => {
+                setAccentColor(e.target.value);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
+              className="h-8 w-9 shrink-0 cursor-pointer rounded border border-border bg-deep p-0.5"
             />
             <Input
+              aria-label="Accent color hex"
               className={cn("font-mono", !hexValid && "border-destructive")}
               value={accentColor}
               onChange={(e) => {
@@ -204,6 +223,32 @@ export function AdminBrandingPanel({
               }}
               placeholder="#38bdf8"
             />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5" role="group" aria-label="Curated SOC accent swatches">
+            {ACCENT_SWATCHES.map((swatch) => {
+              const active = accentColor.trim().toLowerCase() === swatch.hex.toLowerCase();
+              return (
+                <button
+                  key={swatch.hex}
+                  type="button"
+                  title={`${swatch.label} (${swatch.hex})`}
+                  aria-label={`Select accent color ${swatch.label}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    setAccentColor(swatch.hex);
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className={cn(
+                    "h-5 w-5 rounded-full border transition-transform hover:scale-110",
+                    active
+                      ? "border-bright ring-2 ring-ring ring-offset-1 ring-offset-background"
+                      : "border-border/70",
+                  )}
+                  style={{ backgroundColor: swatch.hex }}
+                />
+              );
+            })}
           </div>
         </div>
         <div className="space-y-1">
@@ -229,10 +274,11 @@ export function AdminBrandingPanel({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="info">info</SelectItem>
-              <SelectItem value="warn">warn</SelectItem>
-              <SelectItem value="ok">ok</SelectItem>
-              <SelectItem value="danger">danger</SelectItem>
+              {Object.entries(BANNER_TONE_LABELS).map(([tone, label]) => (
+                <SelectItem key={tone} value={tone}>
+                  {label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

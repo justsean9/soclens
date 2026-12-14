@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Database, Lock, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import {
+  SearchableCombobox,
+  type ComboboxOption,
+} from "../../components/ui/searchable-combobox";
 import { useProviderFieldMappings } from "../../hooks/useProviderFieldMappings";
 import type { ProviderDescriptor, ProviderFieldMapping } from "../../types";
 import { FieldMappingPopover } from "../queue/inspector/FieldMappingPopover";
@@ -41,13 +45,26 @@ export function ProviderFieldMappingsSection({
     );
   });
 
+  const providerOptions = useMemo<ComboboxOption[]>(
+    () => [
+      { value: "*", label: "All Providers (*)", keywords: ["all", "global", "*"] },
+      ...providers.map((p) => ({
+        value: p.id,
+        label: `${p.display_name} (${p.id})`,
+        group: p.category.replace(/_/g, " "),
+        keywords: [p.id, p.display_name, p.short_badge],
+      })),
+    ],
+    [providers],
+  );
+
   return (
     <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Database className="h-3.5 w-3.5 text-cyan-bright" />
           <strong className="text-xs text-bright">
-            Shared Provider Field Mappings (provider_field_mappings)
+            Shared Provider Field Mappings
           </strong>
           <Badge variant={backend === "postgres" ? "cyan" : "secondary"}>{backend}</Badge>
           <Badge variant={allMappings.length > 0 ? "ok" : "secondary"}>
@@ -61,19 +78,17 @@ export function ProviderFieldMappingsSection({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-2.5">
-        <select
-          aria-label="Mapping Provider"
-          value={newProvider}
-          onChange={(e) => setNewProvider(e.target.value)}
-          className="h-7 rounded-md border border-border bg-deep px-2 text-[0.6875rem] text-foreground"
-        >
-          <option value="*">All Providers (*)</option>
-          {providers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.display_name} ({p.id})
-            </option>
-          ))}
-        </select>
+        <div className="w-full sm:w-64">
+          <SearchableCombobox
+            ariaLabel="Mapping Provider"
+            value={newProvider}
+            options={providerOptions}
+            onValueChange={setNewProvider}
+            placeholder="Select provider..."
+            searchPlaceholder="Search providers..."
+            emptyMessage="No matching providers."
+          />
+        </div>
         <Input
           value={newPath}
           onChange={(e) => setNewPath(e.target.value)}
