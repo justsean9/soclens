@@ -212,6 +212,7 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::swarm::get_swarm_mission_detail,
             $crate::commands::swarm::request_tier2_swarm_escalation,
             $crate::commands::swarm::list_swarm_escalations,
+            $crate::commands::swarm::plan_swarm_mission,
             $crate::commands::swarm::start_swarm_mission,
             $crate::commands::swarm::steer_swarm_worker,
             $crate::commands::swarm::stop_swarm_mission,

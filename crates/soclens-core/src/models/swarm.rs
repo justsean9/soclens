@@ -20,12 +20,7 @@ where
 }
 
 fn default_model_context_limits() -> HashMap<String, usize> {
-    HashMap::from([
-        ("gemma-4-26B".to_string(), 262_144),
-        ("gemma-4-31B-w4a16".to_string(), 262_144),
-        ("inkling2-mini".to_string(), 262_144),
-        ("muse-glimmer-30b".to_string(), 131_072),
-    ])
+    HashMap::new()
 }
 
 /// Per-task LLM model routing, context window limits, failover chain, and proxy bypass config.
@@ -228,6 +223,38 @@ pub struct SwarmEscalationRequest {
     pub created_at: DateTime<Utc>,
 }
 
+/// Single turn in a conversational swarm planning session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmPlanMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// Per-worker provider, model, enablement, and guidance assignment for a swarm mission.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmWorkerAssignment {
+    pub role: SwarmRole,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub instruction: Option<String>,
+}
+
+/// Draft mission plan produced or refined during conversational swarm planning.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmDraftPlan {
+    pub objective: String,
+    pub summary: String,
+    pub assistant_reply: String,
+    pub ready_to_launch: bool,
+    pub recommended_workers: Vec<SwarmWorkerAssignment>,
+    pub enabled_integrations: Vec<String>,
+}
+
 /// Streaming IPC event emitted over `tauri::ipc::Channel` during swarm execution.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -275,25 +302,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ai_task_routing_defaults_include_expected_context_limits_and_proxy_bypass() {
+    fn ai_task_routing_defaults_are_provider_agnostic_and_bypass_proxy() {
         let cfg = AiTaskRoutingConfig::default();
         assert!(cfg.llm_bypass_proxy);
-        assert_eq!(cfg.model_context_limits.get("gemma-4-26B"), Some(&262_144));
-        assert_eq!(
-            cfg.model_context_limits.get("gemma-4-31B-w4a16"),
-            Some(&262_144)
-        );
-        assert_eq!(
-            cfg.model_context_limits.get("inkling2-mini"),
-            Some(&262_144)
-        );
-        assert_eq!(
-            cfg.model_context_limits.get("muse-glimmer-30b"),
-            Some(&131_072)
-        );
+        assert!(cfg.model_context_limits.is_empty());
 
         let from_empty: AiTaskRoutingConfig = serde_json::from_str("{}").expect("default serde");
         assert_eq!(from_empty, cfg);
+
+        let custom: AiTaskRoutingConfig =
+            serde_json::from_str(r#"{"model_context_limits":{"model-a":262144,"model-b":131072}}"#)
+                .expect("custom limits serde");
+        assert_eq!(custom.model_context_limits.get("model-a"), Some(&262_144));
+        assert_eq!(custom.model_context_limits.get("model-b"), Some(&131_072));
     }
 
     #[test]
@@ -302,11 +323,41 @@ mod tests {
         let evt = SwarmStreamEvent::MissionStarted {
             mission_id: "m1".to_string(),
             title: "Hunt".to_string(),
-            coordinator_model: "gemma-4-31B-w4a16".to_string(),
+            coordinator_model: "model-a".to_string(),
         };
         let json = serde_json::to_value(&evt).expect("serialize stream event");
         assert_eq!(json["event"], "missionStarted");
         assert_eq!(json["data"]["missionId"], "m1");
-        assert_eq!(json["data"]["coordinatorModel"], "gemma-4-31B-w4a16");
+        assert_eq!(json["data"]["coordinatorModel"], "model-a");
+    }
+
+    #[test]
+    fn swarm_planning_types_round_trip_serde() {
+        let draft = SwarmDraftPlan {
+            objective: "Hunt suspicious Kerberos tickets".into(),
+            summary: "Correlate SIEM and EDR telemetry".into(),
+            assistant_reply: "Ready when you are.".into(),
+            ready_to_launch: false,
+            recommended_workers: vec![SwarmWorkerAssignment {
+                role: SwarmRole::SiemHunter,
+                provider: Some("openai".into()),
+                model_id: Some("model-a".into()),
+                enabled: true,
+                instruction: Some("Focus on 4769 events".into()),
+            }],
+            enabled_integrations: vec!["splunk".into()],
+        };
+        let json = serde_json::to_string(&draft).expect("serialize draft");
+        let parsed: SwarmDraftPlan = serde_json::from_str(&json).expect("deserialize draft");
+        assert_eq!(parsed, draft);
+
+        let msg = SwarmPlanMessage {
+            role: "user".into(),
+            content: "go".into(),
+        };
+        let msg_json = serde_json::to_string(&msg).expect("serialize msg");
+        let parsed_msg: SwarmPlanMessage =
+            serde_json::from_str(&msg_json).expect("deserialize msg");
+        assert_eq!(parsed_msg, msg);
     }
 }

@@ -384,7 +384,7 @@ pub(super) async fn run_inner_turn(
                 }))
             };
 
-            // Two-Stage Tool-Then-Reason Bridge for non-tool models (e.g. `muse-glimmer-30b`).
+            // Two-Stage Tool-Then-Reason Bridge for non-tool reasoning models.
             if !supports_native_tools(&req.model, &routing) && !req.tools.is_empty() {
                 let stage1_model = resolve_task_model_with_routing(
                     &effective_params.settings,

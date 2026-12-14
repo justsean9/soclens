@@ -543,6 +543,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         // SwarmOperator (Tier-2 Analyst or Admin)
         ("create_swarm_schedule", CommandPolicy::SwarmOperator),
         ("delete_swarm_schedule", CommandPolicy::SwarmOperator),
+        ("plan_swarm_mission", CommandPolicy::SwarmOperator),
         ("run_local_model_benchmark", CommandPolicy::SwarmOperator),
         ("start_swarm_mission", CommandPolicy::SwarmOperator),
         ("steer_swarm_worker", CommandPolicy::SwarmOperator),

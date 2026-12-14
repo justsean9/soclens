@@ -9,8 +9,8 @@ use crate::providers::routing::{
     load_admin_task_routing, resolve_routing_config, supports_native_tools,
 };
 use crate::providers::{
-    resolve_llm_api_key, stream_llm_completion_with_routing, LlmStreamRequest, NativeToolExecutor,
-    StreamDelta, StreamDeltaTx, ToolLoopPolicy,
+    resolve_llm_api_key, resolve_provider_base_url, stream_llm_completion_with_routing,
+    LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
 };
 use crate::tool_exec::{build_native_tool_declarations, execute_native_tool};
 use crate::triage::sanitize_untrusted_delimiters;
@@ -33,6 +33,71 @@ fn emit_event(tx: Option<&mpsc::UnboundedSender<SwarmStreamEvent>>, evt: SwarmSt
     }
 }
 
+fn resolve_worker_target(
+    cfg: &SwarmRunConfig,
+    routing: &AiTaskRoutingConfig,
+    role: SwarmRole,
+) -> (String, String, String, Option<String>) {
+    let assignment = cfg.worker_overrides.iter().find(|w| w.role == role);
+    let provider = assignment
+        .and_then(|w| w.provider.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.settings.llm_provider)
+        .trim()
+        .to_ascii_lowercase();
+    let model_id = assignment
+        .and_then(|w| w.model_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let role_model = resolve_role_model(role, routing);
+            if !role_model.is_empty() {
+                role_model
+            } else {
+                cfg.settings.llm_model.trim().to_string()
+            }
+        });
+    let base_url = if !provider.is_empty()
+        && provider.eq_ignore_ascii_case(cfg.settings.llm_provider.trim())
+        && !cfg.settings.llm_base_url.trim().is_empty()
+    {
+        cfg.settings.llm_base_url.trim().to_string()
+    } else {
+        resolve_provider_base_url(&provider, &cfg.settings)
+    };
+    let instruction = assignment
+        .and_then(|w| w.instruction.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (provider, model_id, base_url, instruction)
+}
+
+fn select_effective_worker_roles(
+    cfg: &SwarmRunConfig,
+    clean_obj: &str,
+    max_workers: usize,
+) -> Vec<SwarmRole> {
+    let mut roles = select_worker_roles_for_objective(clean_obj, max_workers);
+    for ov in &cfg.worker_overrides {
+        if ov.enabled
+            && !matches!(ov.role, SwarmRole::Coordinator | SwarmRole::SkepticVerifier)
+            && !roles.contains(&ov.role)
+        {
+            roles.push(ov.role);
+        }
+    }
+    roles.retain(|role| {
+        !cfg.worker_overrides
+            .iter()
+            .any(|ov| ov.role == *role && !ov.enabled)
+    });
+    roles.truncate(max_workers.max(1));
+    roles
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_swarm_worker(
     storage: &StorageEngine,
@@ -52,7 +117,7 @@ async fn execute_swarm_worker(
     }
 
     let spec = spec_for_role(role);
-    let model_id = resolve_role_model(role, routing);
+    let (prov, model_id, base_url, custom_instruction) = resolve_worker_target(cfg, routing, role);
     let worker_id = format!("wrk_{}_{}", role.as_str(), Uuid::new_v4().simple());
     let now = Utc::now();
     let eff_tenant = if cfg.tenant_id.trim().is_empty() {
@@ -61,7 +126,9 @@ async fn execute_swarm_worker(
         cfg.tenant_id.trim().to_string()
     };
 
-    let worker_params = build_worker_chat_params(cfg, role);
+    let mut worker_params = build_worker_chat_params(cfg, role);
+    worker_params.provider_override = (!prov.is_empty()).then(|| prov.clone());
+    worker_params.model_override = (!model_id.is_empty()).then(|| model_id.clone());
     let allow_tools = spec.allow_tools && supports_native_tools(&model_id, routing);
     let tools = if allow_tools {
         build_native_tool_declarations(&worker_params, &cfg.effective_cfg)
@@ -69,7 +136,6 @@ async fn execute_swarm_worker(
         Vec::new()
     };
 
-    let prov = cfg.settings.llm_provider.trim().to_ascii_lowercase();
     let api_key = resolve_llm_api_key(&prov, &cfg.secrets);
     let has_llm = !prov.is_empty() && (!api_key.is_empty() || prov == "ollama");
 
@@ -95,15 +161,24 @@ async fn execute_swarm_worker(
             .unwrap_or(true);
         let safe_obj = sanitize_untrusted_delimiters(&redact_secrets(&cfg.objective));
         let safe_board = sanitize_untrusted_delimiters(&redact_secrets(board_context));
+        let guidance_block = custom_instruction
+            .as_deref()
+            .map(|instr| {
+                let safe_instr = sanitize_untrusted_delimiters(&redact_secrets(instr))
+                    .replace("</coordinator_guidance>", "<\\/coordinator_guidance>");
+                format!("\n<coordinator_guidance>\n{safe_instr}\n</coordinator_guidance>")
+            })
+            .unwrap_or_default();
         let user_prompt = format!(
-            "Tenant: {eff_tenant}\nRole: {}\n{}\n{}",
+            "Tenant: {eff_tenant}\nRole: {}\n{}\n{}{}",
             spec.handle,
             wrap_untrusted_data("swarm_objective", &safe_obj),
             wrap_untrusted_data("swarm_board", &safe_board),
+            guidance_block,
         );
         let req = LlmStreamRequest {
             provider: prov,
-            base_url: cfg.settings.llm_base_url.clone(),
+            base_url,
             api_key,
             model: model_id.clone(),
             system_prompt: spec.system_prompt.to_string(),
@@ -232,7 +307,7 @@ pub async fn run_swarm_mission(
 
     let admin_routing = load_admin_task_routing(&storage.pool).await;
     let routing = resolve_routing_config(&cfg.settings, admin_routing.as_ref());
-    let coord_model = resolve_role_model(SwarmRole::Coordinator, &routing);
+    let (_, coord_model, _, _) = resolve_worker_target(&cfg, &routing, SwarmRole::Coordinator);
     let eff_tenant = if cfg.tenant_id.trim().is_empty() {
         "global".to_string()
     } else {
@@ -269,7 +344,7 @@ pub async fn run_swarm_mission(
     );
 
     let max_workers = cfg.max_concurrent_workers.clamp(1, 8);
-    let roles = select_worker_roles_for_objective(&clean_obj, max_workers);
+    let roles = select_effective_worker_roles(&cfg, &clean_obj, max_workers);
     let sem = Arc::new(Semaphore::new(max_workers));
     let ledger = Arc::new(Mutex::new(EvidenceLedger::default()));
 
@@ -284,7 +359,7 @@ pub async fn run_swarm_mission(
         let lg_c = Arc::clone(&ledger);
         let tx_c = event_tx.clone();
         let spec = spec_for_role(role);
-        let model_id = resolve_role_model(role, &routing);
+        let (_, model_id, _, _) = resolve_worker_target(&cfg, &routing, role);
         emit_event(
             event_tx.as_ref(),
             SwarmStreamEvent::WorkerSpawned {
@@ -369,39 +444,48 @@ pub async fn run_swarm_mission(
         }
     }
 
-    // Run @skeptic-verifier (muse-glimmer-30b, tools = []) to verify worker findings.
-    let board_ctx = board_lines.join("\n\n");
-    let (verifier, verifier_summary) = execute_swarm_worker(
-        storage,
-        kill_switch,
-        cancel_token,
-        &cfg,
-        &routing,
-        SwarmRole::SkepticVerifier,
-        &board_ctx,
-        &ledger,
-    )
-    .await?;
-    let verify_evt = SwarmBoardEvent {
-        id: format!("brd_{}", Uuid::new_v4().simple()),
-        mission_id: mission.id.clone(),
-        workspace_id: cfg.workspace_id.clone(),
-        tenant_id: eff_tenant.clone(),
-        author: verifier.name.clone(),
-        role: Some(SwarmRole::SkepticVerifier),
-        event_kind: "verification".into(),
-        content: redact_secrets(&verifier_summary),
-        evidence: verifier.evidence.clone(),
-        created_at: Utc::now(),
-    };
-    swarm_repo::append_board_event(&storage.pool, &verify_evt).await?;
-    emit_event(
-        event_tx.as_ref(),
-        SwarmStreamEvent::BoardPosted {
+    // Run @skeptic-verifier (tools = []) to verify worker findings unless explicitly disabled.
+    let verifier_disabled = cfg
+        .worker_overrides
+        .iter()
+        .any(|w| w.role == SwarmRole::SkepticVerifier && !w.enabled);
+    let final_summary = if verifier_disabled {
+        board_lines.join("\n")
+    } else {
+        let board_ctx = board_lines.join("\n\n");
+        let (verifier, verifier_summary) = execute_swarm_worker(
+            storage,
+            kill_switch,
+            cancel_token,
+            &cfg,
+            &routing,
+            SwarmRole::SkepticVerifier,
+            &board_ctx,
+            &ledger,
+        )
+        .await?;
+        let verify_evt = SwarmBoardEvent {
+            id: format!("brd_{}", Uuid::new_v4().simple()),
             mission_id: mission.id.clone(),
-            event: verify_evt,
-        },
-    );
+            workspace_id: cfg.workspace_id.clone(),
+            tenant_id: eff_tenant.clone(),
+            author: verifier.name.clone(),
+            role: Some(SwarmRole::SkepticVerifier),
+            event_kind: "verification".into(),
+            content: redact_secrets(&verifier_summary),
+            evidence: verifier.evidence.clone(),
+            created_at: Utc::now(),
+        };
+        swarm_repo::append_board_event(&storage.pool, &verify_evt).await?;
+        emit_event(
+            event_tx.as_ref(),
+            SwarmStreamEvent::BoardPosted {
+                mission_id: mission.id.clone(),
+                event: verify_evt,
+            },
+        );
+        verifier_summary
+    };
 
     mission.status = "completed".into();
     mission.updated_at = Utc::now();
@@ -412,7 +496,7 @@ pub async fn run_swarm_mission(
         SwarmStreamEvent::MissionCompleted {
             mission_id: mission.id.clone(),
             status: mission.status.clone(),
-            summary: redact_secrets(&verifier_summary),
+            summary: redact_secrets(&final_summary),
         },
     );
     Ok(mission)

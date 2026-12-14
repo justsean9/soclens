@@ -90,6 +90,32 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
     }
 }
 
+/// Resolve the effective base URL for `provider`, preferring `settings.llm_base_url`
+/// when `provider` matches `settings.llm_provider`, then any `{provider}_base_url`
+/// entry in `settings.custom_fields`, and finally the built-in default endpoint.
+pub fn resolve_provider_base_url(provider: &str, settings: &ConnectorSettings) -> String {
+    let prov = provider.trim().to_ascii_lowercase();
+    if !prov.is_empty()
+        && prov.eq_ignore_ascii_case(settings.llm_provider.trim())
+        && !settings.llm_base_url.trim().is_empty()
+    {
+        return settings.llm_base_url.trim().to_string();
+    }
+    if !prov.is_empty() {
+        let cf_key = format!("{prov}_base_url");
+        if let Some(custom) = settings
+            .custom_fields
+            .get(&cf_key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return custom.to_string();
+        }
+    }
+    default_base_url_for_provider(&prov).to_string()
+}
+
 fn normalized_origin(raw_url: &str) -> Option<(String, String, u16)> {
     if raw_url.contains('\\') || raw_url.chars().any(char::is_control) {
         return None;
