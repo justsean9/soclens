@@ -1,4 +1,8 @@
 use super::openai_sse::{redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder};
+use super::routing::{
+    build_failover_ring, clamp_max_tokens, estimate_prompt_tokens, is_reasoning_model,
+    is_retryable_failover_error, supports_native_tools,
+};
 use super::streams::read_bounded_body;
 use super::{
     LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopGuard, ToolLoopPolicy,
@@ -9,7 +13,7 @@ use crate::AiError;
 use futures::StreamExt;
 use soclens_connectors::http_client::validate_outbound_url;
 use soclens_core::redaction::redact_secrets;
-use soclens_core::ToolTrace;
+use soclens_core::{AiTaskRoutingConfig, ToolTrace};
 use std::collections::HashSet;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -101,8 +105,26 @@ pub fn validate_openai_compat_base_url(raw: &str) -> Result<reqwest::Url, AiErro
     Ok(parsed)
 }
 
-/// Build an OpenAI Chat Completions JSON request body.
-/// Includes `response_format` ONLY when `active_tools` is empty (Gemini rejects combining both).
+fn sort_openai_tools_alphabetically(tools: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut sorted = tools.to_vec();
+    sorted.sort_by(|a, b| {
+        let na = a
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let nb = b
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        na.cmp(nb)
+    });
+    sorted
+}
+
+/// Build a 100% standard OpenAI Chat Completions JSON request body.
+/// - Sorts `tools` alphabetically by `function.name` for byte-stable vLLM prefix caching.
+/// - Sets `parallel_tool_calls: true` when `active_tools` is non-empty.
+/// - Omits `response_format` when `active_tools` is non-empty OR on reasoning models.
 pub fn build_openai_chat_request_body(
     model: &str,
     messages: &[serde_json::Value],
@@ -110,23 +132,46 @@ pub fn build_openai_chat_request_body(
     active_tools: &[serde_json::Value],
     response_format: Option<&serde_json::Value>,
 ) -> serde_json::Value {
+    build_openai_chat_request_body_with_max_tokens(
+        model,
+        messages,
+        reasoning_effort,
+        active_tools,
+        response_format,
+        None,
+    )
+}
+
+/// Build a standard OpenAI Chat Completions JSON request body with optional `max_tokens`.
+pub fn build_openai_chat_request_body_with_max_tokens(
+    model: &str,
+    messages: &[serde_json::Value],
+    reasoning_effort: Option<&str>,
+    active_tools: &[serde_json::Value],
+    response_format: Option<&serde_json::Value>,
+    max_tokens: Option<usize>,
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
         "stream": true,
         "messages": messages,
     });
     if let Some(obj) = body.as_object_mut() {
+        if let Some(mt) = max_tokens {
+            obj.insert("max_tokens".into(), serde_json::json!(mt));
+        }
         if let Some(eff) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
             obj.insert("reasoning_effort".into(), serde_json::json!(eff));
         }
         if !active_tools.is_empty() {
-            obj.insert(
-                "tools".into(),
-                serde_json::Value::Array(active_tools.to_vec()),
-            );
+            let sorted_tools = sort_openai_tools_alphabetically(active_tools);
+            obj.insert("tools".into(), serde_json::Value::Array(sorted_tools));
             obj.insert("tool_choice".into(), serde_json::json!("auto"));
+            obj.insert("parallel_tool_calls".into(), serde_json::json!(true));
         } else if let Some(rf) = response_format {
-            obj.insert("response_format".into(), rf.clone());
+            if !is_reasoning_model(model) {
+                obj.insert("response_format".into(), rf.clone());
+            }
         }
     }
     body
@@ -281,8 +326,22 @@ async fn dispatch_openai_tool_calls_tx(
         &pending_calls,
     ));
 
+    let mut seen_batch_names = HashSet::new();
+    let has_repeated_tool_name = pending_calls.iter().any(|tc| {
+        let n = tc.name.trim().to_ascii_lowercase();
+        !n.is_empty() && !seen_batch_names.insert(n)
+    });
+
     let mut breaker_tripped = false;
-    for tc in pending_calls {
+    struct ValidCall {
+        idx: usize,
+        tc_id: String,
+        norm_name: String,
+        safe_name: String,
+        args: serde_json::Value,
+    }
+    let mut valid_calls = Vec::new();
+    for (idx, tc) in pending_calls.into_iter().enumerate() {
         let safe_name = redact_secrets(&tc.name);
         if breaker_tripped {
             push_tool_rejection(
@@ -393,37 +452,90 @@ async fn dispatch_openai_tool_calls_tx(
                 "Executing tool `{safe_name}`...\n"
             )))
             .await;
-        let t0 = Instant::now();
-        let out = exec(norm_name.clone(), args).await;
-        loop_guard.record_outcome(&norm_name, &out.status);
-        delta_tx
-            .send(StreamDelta::ToolTrace(ToolTrace {
-                tool_name: safe_name,
-                summary: redact_secrets(&out.summary),
-                status: out.status.clone(),
-                duration_ms: t0.elapsed().as_millis() as u64,
-            }))
-            .await;
-        for mf in out.matched_findings {
+
+        if has_repeated_tool_name {
+            let t0 = Instant::now();
+            let out = exec(norm_name.clone(), args).await;
+            loop_guard.record_outcome(&norm_name, &out.status);
             delta_tx
-                .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
+                .send(StreamDelta::ToolTrace(ToolTrace {
+                    tool_name: safe_name,
+                    summary: redact_secrets(&out.summary),
+                    status: out.status.clone(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                }))
                 .await;
+            for mf in out.matched_findings {
+                delta_tx
+                    .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
+                    .await;
+            }
+            if let Some(card) = out.sigma_card {
+                delta_tx.send(StreamDelta::SigmaCard(card)).await;
+            }
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": redact_secrets(&tc.id),
+                "content": redact_json_value(&out.result_json).to_string(),
+            }));
+        } else {
+            valid_calls.push(ValidCall {
+                idx,
+                tc_id: tc.id,
+                norm_name,
+                safe_name,
+                args,
+            });
         }
-        if let Some(card) = out.sigma_card {
-            delta_tx.send(StreamDelta::SigmaCard(card)).await;
+    }
+
+    if !valid_calls.is_empty() {
+        let mut executed: Vec<(usize, ValidCall, crate::tool_exec::ToolExecutionOutput, u64)> =
+            futures::stream::iter(valid_calls.into_iter().map(|call| async move {
+                let t0 = Instant::now();
+                let out = exec(call.norm_name.clone(), call.args.clone()).await;
+                let elapsed = t0.elapsed().as_millis() as u64;
+                (call.idx, call, out, elapsed)
+            }))
+            .buffer_unordered(6)
+            .collect()
+            .await;
+        executed.sort_by_key(|(idx, _, _, _)| *idx);
+
+        for (_, call, out, elapsed_ms) in executed {
+            loop_guard.record_outcome(&call.norm_name, &out.status);
+            delta_tx
+                .send(StreamDelta::ToolTrace(ToolTrace {
+                    tool_name: call.safe_name,
+                    summary: redact_secrets(&out.summary),
+                    status: out.status.clone(),
+                    duration_ms: elapsed_ms,
+                }))
+                .await;
+            for mf in out.matched_findings {
+                delta_tx
+                    .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
+                    .await;
+            }
+            if let Some(card) = out.sigma_card {
+                delta_tx.send(StreamDelta::SigmaCard(card)).await;
+            }
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": redact_secrets(&call.tc_id),
+                "content": redact_json_value(&out.result_json).to_string(),
+            }));
         }
-        messages.push(serde_json::json!({
-            "role": "tool",
-            "tool_call_id": redact_secrets(&tc.id),
-            "content": redact_json_value(&out.result_json).to_string(),
-        }));
     }
     breaker_tripped
 }
 
-pub(super) async fn stream_openai_compat_with_tools(
+/// Stream an OpenAI-compatible chat completion with client-side failover ring,
+/// dynamic `max_tokens` clamping, and native-tool capability gating.
+pub async fn stream_openai_compat_with_routing(
     client: &reqwest::Client,
     req: &LlmStreamRequest,
+    routing: &AiTaskRoutingConfig,
     delta_tx: StreamDeltaTx,
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
@@ -434,23 +546,72 @@ pub(super) async fn stream_openai_compat_with_tools(
         "{}/chat/completions",
         validated.as_str().trim_end_matches('/')
     );
-    let model = if req.model.trim().is_empty() {
+    let primary_model = if req.model.trim().is_empty() {
         DEFAULT_OPENAI_MODEL
     } else {
         req.model.trim()
     };
+    let ring = build_failover_ring(primary_model, routing);
+    let mut last_err: Option<AiError> = None;
 
+    for (idx, model) in ring.iter().enumerate() {
+        let res = stream_openai_compat_single_model(
+            client,
+            &endpoint,
+            model,
+            req,
+            routing,
+            &delta_tx,
+            tool_executor.as_ref(),
+            loop_policy,
+        )
+        .await;
+        match res {
+            Ok(()) => return Ok(()),
+            Err((err, emitted_any)) => {
+                if !emitted_any && idx + 1 < ring.len() && is_retryable_failover_error(&err) {
+                    let next_model = &ring[idx + 1];
+                    delta_tx
+                        .send(StreamDelta::Thinking(format!(
+                            "Model `{model}` unavailable ({}); failing over to `{next_model}`...\n",
+                            redact_secrets(&err.to_string())
+                        )))
+                        .await;
+                    last_err = Some(err);
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    Err(last_err
+        .unwrap_or_else(|| AiError::Provider("OpenAI-compatible failover ring exhausted.".into())))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_openai_compat_single_model(
+    client: &reqwest::Client,
+    endpoint: &str,
+    model: &str,
+    req: &LlmStreamRequest,
+    routing: &AiTaskRoutingConfig,
+    delta_tx: &StreamDeltaTx,
+    tool_executor: Option<&NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+) -> Result<(), (AiError, bool)> {
     let mut messages = vec![
         serde_json::json!({"role": "system", "content": redact_secrets(&req.system_prompt)}),
         serde_json::json!({"role": "user", "content": redact_secrets(&req.user_prompt)}),
     ];
-    let has_configured_tools = tool_executor.is_some() && !req.tools.is_empty();
+    let has_configured_tools =
+        tool_executor.is_some() && !req.tools.is_empty() && supports_native_tools(model, routing);
     let mut active_tools = if has_configured_tools {
         convert_declarations_to_openai_tools(&req.tools)
     } else {
         Vec::new()
     };
-    let effective_response_format = if has_configured_tools {
+    let effective_response_format = if has_configured_tools || is_reasoning_model(model) {
         None
     } else {
         req.response_format.as_ref()
@@ -465,35 +626,58 @@ pub(super) async fn stream_openai_compat_with_tools(
         } else {
             &[]
         };
-        let body = build_openai_chat_request_body(
+        let est_input = estimate_prompt_tokens(&req.system_prompt, &req.user_prompt, turn_tools);
+        let max_tokens = clamp_max_tokens(model, routing, 0, est_input);
+        let body = build_openai_chat_request_body_with_max_tokens(
             model,
             &messages,
             req.reasoning_effort.as_deref(),
             turn_tools,
             effective_response_format,
+            Some(max_tokens),
         );
         let resp = client
-            .post(&endpoint)
+            .post(endpoint)
             .bearer_auth(req.api_key.trim())
             .json(&body)
             .send()
             .await
-            .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+            .map_err(|e| {
+                (
+                    AiError::Provider(redact_secrets(&e.to_string())),
+                    emitted_text,
+                )
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
-            return Err(AiError::Provider(extract_provider_error(status, &text)));
+            return Err((
+                AiError::Provider(extract_provider_error(status, &text)),
+                emitted_text,
+            ));
         }
 
         let mut stream = resp.bytes_stream();
         let mut decoder = OpenAiSseStreamDecoder::default();
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-            if decoder.push_chunk_tx(&bytes, &delta_tx).await? {
+            let bytes = chunk.map_err(|e| {
+                (
+                    AiError::Provider(redact_secrets(&e.to_string())),
+                    emitted_text,
+                )
+            })?;
+            if decoder
+                .push_chunk_tx(&bytes, delta_tx)
+                .await
+                .map_err(|e| (e, emitted_text))?
+            {
                 break;
             }
         }
-        decoder.finish_tx(&delta_tx).await?;
+        decoder
+            .finish_tx(delta_tx)
+            .await
+            .map_err(|e| (e, emitted_text))?;
         if decoder.emitted_text {
             emitted_text = true;
         }
@@ -501,7 +685,7 @@ pub(super) async fn stream_openai_compat_with_tools(
         if active_tools.is_empty() || decoder.assembler.is_empty() || turn_idx >= max_turns {
             break;
         }
-        let Some(exec) = &tool_executor else {
+        let Some(exec) = tool_executor else {
             break;
         };
 
@@ -511,7 +695,7 @@ pub(super) async fn stream_openai_compat_with_tools(
             &decoder.turn_text,
             &active_tools,
             &mut messages,
-            &delta_tx,
+            delta_tx,
             exec,
             &mut loop_guard,
         )
@@ -522,8 +706,9 @@ pub(super) async fn stream_openai_compat_with_tools(
     }
 
     if !emitted_text {
-        return Err(AiError::Provider(
-            "OpenAI-compatible provider returned an empty response.".into(),
+        return Err((
+            AiError::Provider("OpenAI-compatible provider returned an empty response.".into()),
+            false,
         ));
     }
     Ok(())

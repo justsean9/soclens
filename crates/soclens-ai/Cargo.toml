@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 chrono = { workspace = true }
+chrono-tz = { workspace = true }
+croner = { workspace = true }
 futures = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }

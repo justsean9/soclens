@@ -3,6 +3,7 @@
 
 pub mod benchmark;
 pub mod copilot;
+pub mod embeddings;
 pub mod learn_skill;
 pub mod learning;
 pub mod naming;
@@ -11,6 +12,7 @@ pub mod prompt_safety;
 pub mod provider_helpers;
 pub mod providers;
 pub mod skills;
+pub mod swarm;
 pub mod tool_exec;
 pub mod triage;
 pub mod triage_rules;
