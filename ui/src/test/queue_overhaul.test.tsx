@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviders";
 import type { AlertNote, AlertQueueItem, CustomProviderConfig, ProviderDescriptor } from "../types";
 
@@ -169,6 +170,8 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
+        case "get_auth_status": return makeUnlockedAuthStatus();
+        case "get_role_elevation_status": return makeRoleElevationStatus();
         case "get_bootstrap_state": return makeBootstrap(queueItems);
         case "get_ui_prefs": return { analyst_theme: "default", nav_layout: "horizontal" };
         case "save_queue_ui_prefs": return args?.prefs ?? {};

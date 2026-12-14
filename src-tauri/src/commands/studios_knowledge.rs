@@ -26,8 +26,9 @@ pub async fn list_knowledge(
     tenant_id: Option<String>,
     status_filter: Option<String>,
 ) -> Result<Vec<SocLearningEntry>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     knowledge_repo::query_relevant_learnings(
-        &state.storage.pool,
+        &state.pool(),
         tenant_id.as_deref(),
         status_filter.as_deref(),
     )
@@ -52,12 +53,12 @@ pub async fn review_knowledge_item_inner(
             redact_secrets(status.trim())
         ));
     }
-    knowledge_repo::update_learning_status(&state.storage.pool, clean_id, &clean_status)
+    knowledge_repo::update_learning_status(&state.pool(), clean_id, &clean_status)
         .await
         .map_err(|e| e.to_string())?;
     state.schedule_entity_map_rebuild();
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "knowledge_reviewed",
@@ -71,7 +72,7 @@ pub async fn review_knowledge_item_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", clean_id, "default");
     Ok(())
 }
@@ -92,13 +93,14 @@ pub async fn list_audit_logs(
     state: State<'_, AppState>,
 ) -> Result<Vec<ForensicAuditLog>, crate::ipc_error::IpcError> {
     let _actor = require_admin(&state, "list_audit_logs").await?;
-    audit_repo::list_audit_logs(&state.storage.pool, 200)
+    audit_repo::list_audit_logs(&state.pool(), 200)
         .await
         .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
 
 pub async fn list_personas_inner(state: &AppState) -> Result<Vec<Persona>, String> {
-    channels_repo::list_personas(&state.storage.pool)
+    crate::commands::auth::require_unlocked(state)?;
+    channels_repo::list_personas(&state.pool())
         .await
         .map_err(|e| e.to_string())
 }
@@ -126,11 +128,11 @@ pub async fn upsert_persona_inner(
     if persona.handle.trim().is_empty() {
         persona.handle = persona.name.trim().to_lowercase().replace(' ', "-");
     }
-    channels_repo::upsert_persona(&state.storage.pool, &persona)
+    channels_repo::upsert_persona(&state.pool(), &persona)
         .await
         .map_err(|e| e.to_string())?;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "persona_upserted",
@@ -148,7 +150,7 @@ pub async fn upsert_persona_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("personas_updated", "persona", &persona.id, "default");
     Ok(persona)
 }
@@ -187,7 +189,7 @@ pub async fn add_knowledge_entry_inner(
         || contains_prompt_injection(&clean_lesson)
     {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "knowledge_poisoning_blocked",
@@ -284,14 +286,14 @@ pub async fn add_knowledge_entry_inner(
         ..SocLearningEntry::default()
     };
     entry.linked_entities = extract_entities_from_knowledge(&entry).summary_names;
-    knowledge_repo::upsert_learning(&state.storage.pool, &entry)
+    knowledge_repo::upsert_learning(&state.pool(), &entry)
         .await
         .map_err(|e| e.to_string())?;
     if entry.status.eq_ignore_ascii_case("approved") {
-        let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &entry).await;
+        let _ = entity_repo::ingest_learning_entities(&state.pool(), &entry).await;
     }
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "knowledge_entry_added",
@@ -305,7 +307,7 @@ pub async fn add_knowledge_entry_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", &entry.id, "default");
     Ok(entry)
 }
@@ -322,6 +324,7 @@ pub async fn add_knowledge_entry(
     tags: Vec<String>,
     status: Option<String>,
 ) -> Result<SocLearningEntry, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     add_knowledge_entry_inner(
         &state,
         tenant_id,
@@ -350,7 +353,7 @@ pub async fn update_knowledge_entry_inner(
     if clean_id.is_empty() {
         return Err("Validation error: knowledge entry id cannot be empty.".into());
     }
-    let existing = knowledge_repo::get_learning_by_id(&state.storage.pool, clean_id)
+    let existing = knowledge_repo::get_learning_by_id(&state.pool(), clean_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: knowledge entry `{clean_id}` does not exist."))?;
@@ -366,7 +369,7 @@ pub async fn update_knowledge_entry_inner(
         || contains_prompt_injection(&clean_lesson)
     {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "knowledge_poisoning_blocked",
@@ -439,16 +442,16 @@ pub async fn update_knowledge_entry_inner(
         predicates: preds,
     };
     updated.linked_entities = extract_entities_from_knowledge(&updated).summary_names;
-    knowledge_repo::update_learning_by_id(&state.storage.pool, &updated)
+    knowledge_repo::update_learning_by_id(&state.pool(), &updated)
         .await
         .map_err(|e| e.to_string())?;
     if updated.status.eq_ignore_ascii_case("approved") {
-        let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &updated).await;
+        let _ = entity_repo::ingest_learning_entities(&state.pool(), &updated).await;
     } else if existing.status.eq_ignore_ascii_case("approved") {
         state.schedule_entity_map_rebuild();
     }
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "knowledge_entry_updated",
@@ -465,7 +468,7 @@ pub async fn update_knowledge_entry_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", &updated.id, "default");
     Ok(updated)
 }
@@ -479,6 +482,7 @@ pub async fn update_knowledge_entry(
     lesson: String,
     tags: Vec<String>,
 ) -> Result<SocLearningEntry, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     update_knowledge_entry_inner(&state, id, category, title, lesson, tags)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -493,7 +497,7 @@ pub async fn commit_learning_proposals_inner(
     let actor = resolve_verified_identity(state)?.analyst_id;
     let is_admin = refresh_and_is_caller_admin(state).await?;
     let (scope_type, scope_id, sub_id, card_opt) =
-        knowledge_repo::get_chat_message_learning_proposal(&state.storage.pool, &message_id)
+        knowledge_repo::get_chat_message_learning_proposal(&state.pool(), &message_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Chat message `{message_id}` not found."))?;
@@ -519,7 +523,7 @@ pub async fn commit_learning_proposals_inner(
             || contains_prompt_injection(&item.rationale)
         {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "knowledge_poisoning_blocked",
@@ -604,11 +608,11 @@ pub async fn commit_learning_proposals_inner(
                 ..SocLearningEntry::default()
             };
             entry.linked_entities = extract_entities_from_knowledge(&entry).summary_names;
-            knowledge_repo::upsert_learning(&state.storage.pool, &entry)
+            knowledge_repo::upsert_learning(&state.pool(), &entry)
                 .await
                 .map_err(|e| e.to_string())?;
             if entry.status.eq_ignore_ascii_case("approved") {
-                let _ = entity_repo::ingest_learning_entities(&state.storage.pool, &entry).await;
+                let _ = entity_repo::ingest_learning_entities(&state.pool(), &entry).await;
             }
             committed_ids.push(entry.id.clone());
             saved_entries.push(entry);
@@ -628,12 +632,12 @@ pub async fn commit_learning_proposals_inner(
     };
     card.items = sanitized_items;
     card.committed_ids = committed_ids;
-    knowledge_repo::update_chat_message_learning_proposal(&state.storage.pool, &message_id, &card)
+    knowledge_repo::update_chat_message_learning_proposal(&state.pool(), &message_id, &card)
         .await
         .map_err(|e| e.to_string())?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "learning_proposals_committed",
@@ -648,10 +652,10 @@ pub async fn commit_learning_proposals_inner(
     }
 
     state
-        .storage
+        .storage()
         .emit_sync("knowledge_updated", "knowledge", &message_id, "default");
     state
-        .storage
+        .storage()
         .emit_sync("chat_message_updated", &scope_type, &scope_id, &sub_id);
 
     Ok(CommitLearningProposalsResult {
@@ -667,6 +671,7 @@ pub async fn commit_learning_proposals(
     items: Vec<ProposedLearningItem>,
     target_status: Option<String>,
 ) -> Result<CommitLearningProposalsResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     commit_learning_proposals_inner(&state, message_id, items, target_status)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -678,7 +683,7 @@ pub async fn dismiss_learning_proposal_inner(
 ) -> Result<LearningProposalCard, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
     let (scope_type, scope_id, sub_id, card_opt) =
-        knowledge_repo::get_chat_message_learning_proposal(&state.storage.pool, &message_id)
+        knowledge_repo::get_chat_message_learning_proposal(&state.pool(), &message_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Chat message `{message_id}` not found."))?;
@@ -687,11 +692,11 @@ pub async fn dismiss_learning_proposal_inner(
         format!("Validation error: Message `{message_id}` has no learning proposal.")
     })?;
     card.status = "dismissed".into();
-    knowledge_repo::update_chat_message_learning_proposal(&state.storage.pool, &message_id, &card)
+    knowledge_repo::update_chat_message_learning_proposal(&state.pool(), &message_id, &card)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("chat_message_updated", &scope_type, &scope_id, &sub_id);
     Ok(card)
 }
@@ -701,6 +706,7 @@ pub async fn dismiss_learning_proposal(
     state: State<'_, AppState>,
     message_id: String,
 ) -> Result<LearningProposalCard, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     dismiss_learning_proposal_inner(&state, message_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)

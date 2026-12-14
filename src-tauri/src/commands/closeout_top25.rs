@@ -189,7 +189,7 @@ pub(crate) async fn dispatch_top25_writeback_with_transport(
         Ok(id) if !id.analyst_id.trim().is_empty() => id.analyst_id,
         _ => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     "unknown",
                     "top25_upstream_writeback",
@@ -316,7 +316,7 @@ pub(crate) async fn dispatch_top25_writeback_with_transport(
     };
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "top25_upstream_writeback",

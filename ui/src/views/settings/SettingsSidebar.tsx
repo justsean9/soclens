@@ -50,6 +50,13 @@ export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
     icon: KeyRound,
   },
   {
+    id: "database",
+    label: "Database & Storage",
+    description: "Switch between local SQLite and shared Team PostgreSQL.",
+    keywords: "postgres sqlite dsn pool database engine",
+    icon: Database,
+  },
+  {
     id: "appearance",
     label: "Appearance & Display",
     description: "Color themes, custom theme builder, UI zoom, and text scaling.",
@@ -119,11 +126,11 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
     icon: Users,
   },
   {
-    id: "database",
-    label: "Database & Storage",
-    description: "Admin: switch between local SQLite and shared Team PostgreSQL.",
-    keywords: "postgres sqlite dsn pool database engine",
-    icon: Database,
+    id: "role_access",
+    label: "Role Access & Lockout",
+    description: "Configure Tier 2 / Admin elevation passphrases, idle auto-lockout, and Org Key.",
+    keywords: "role tier2 admin password elevation idle auto lock timeout org key",
+    icon: Shield,
   },
   {
     id: "secret_manager",

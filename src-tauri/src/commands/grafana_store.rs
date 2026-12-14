@@ -1,6 +1,7 @@
 //! Multi-instance Grafana settings persistence, sanitized listing, and
 //! connection probe helpers backed by the encrypted settings store and RBAC.
 
+use crate::commands::auth::require_unlocked;
 use crate::commands::connectors::connector_not_disabled;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::grafana::{
@@ -81,6 +82,7 @@ fn resolve_secret_source(
 pub fn list_grafana_instances_inner(
     state: &AppState,
 ) -> Result<Vec<GrafanaInstanceSummary>, String> {
+    require_unlocked(state)?;
     let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
@@ -211,6 +213,7 @@ pub async fn save_grafana_instances_inner(
     instance_secrets: Option<HashMap<String, GrafanaInstanceSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
+    require_unlocked(state)?;
     let instance_secrets = ZeroizeGrafanaSecretMap(instance_secrets);
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
@@ -476,7 +479,7 @@ pub async fn save_grafana_instances_inner(
     .await?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_instances_saved",

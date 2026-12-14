@@ -24,15 +24,15 @@ pub async fn apply_kill_switch_state(
         snap.policy.kill_switch_engaged = engaged;
         serde_json::to_string(&snap.policy).map_err(|e| e.to_string())
     })??;
-    audit_repo::set_kv_setting(&state.storage.pool, "ai_policy", &policy_json)
+    audit_repo::set_kv_setting(&state.pool(), "ai_policy", &policy_json)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("policy_updated", "policy", "kill_switch", "default");
     let status = if engaged { "engaged" } else { "disengaged" };
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             actor,
             "kill_switch_updated",
@@ -112,6 +112,7 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     payload: SaveSettingsPayload,
 ) -> Result<BootstrapState, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     save_settings_inner(&state, payload)
         .await
         .map_err(crate::ipc_error::IpcError::from)

@@ -176,10 +176,9 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
         res.alert.closeout_note.contains("[REDACTED]") && !res.alert.closeout_note.contains(tok_b)
     );
 
-    let lrns =
-        knowledge_repo::query_relevant_learnings(&state.storage.pool, Some("acme-corp"), None)
-            .await
-            .unwrap();
+    let lrns = knowledge_repo::query_relevant_learnings(&state.pool(), Some("acme-corp"), None)
+        .await
+        .unwrap();
     let taught = lrns.iter().find(|e| e.source == "queue_closeout").unwrap();
     assert!(
         taught.tenant_id == "acme-corp"
@@ -202,7 +201,7 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
     )
     .await
     .unwrap();
-    let closed = queue_repo::get_queue_item(&state.storage.pool, &kb4_a.id)
+    let closed = queue_repo::get_queue_item(&state.pool(), &kb4_a.id)
         .await
         .unwrap()
         .unwrap();
@@ -212,7 +211,7 @@ async fn import_triage_closeout_and_teach_knowledge_end_to_end() {
             && !closed.closeout_note.contains(tok_c)
     );
 
-    let audits = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let audits = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     let acts: Vec<&str> = audits.iter().map(|a| a.action.as_str()).collect();
@@ -366,7 +365,7 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
 
     // 5. Live DB admin-lock refresh (NOT relying on stale in-memory cache)
     admin_settings_repo::upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "custom_alert_providers",
         "[]",
@@ -383,7 +382,7 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
     assert!(lock_err.contains("Permission denied"));
 
     admin_settings_repo::delete_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "custom_alert_providers",
     )
@@ -549,7 +548,7 @@ async fn destructive_action_confirmation_and_bulk_downgrade_guards() {
             "Action '{act}' not blocked: {err}"
         );
     }
-    let audits = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let audits = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(audits
@@ -575,7 +574,7 @@ async fn destructive_action_confirmation_and_bulk_downgrade_guards() {
     let cp_raw2 = r#"{"responseData":[{"entityId":"cp-destr-2","senderEmail":"sender@partner.example","recipients":["u2@acme.example"],"subject":"Newsletter 2","quarantineStatus":"quarantined","threatType":"Spam","severity":"medium","tenant":"acme-corp"}]}"#;
     let alert2 = import_one(&state, cp_raw2, None, None, None, false).await;
     queue_repo::update_alert_ai_triage(
-        &state.storage.pool,
+        &state.pool(),
         &alert2.id,
         &AiTriageAssessment {
             status: "ready".into(),
@@ -727,7 +726,7 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
         }],
         ..AlertQueueItem::default()
     };
-    queue_repo::upsert_queue_item(&state.storage.pool, &alert)
+    queue_repo::upsert_queue_item(&state.pool(), &alert)
         .await
         .unwrap();
 
@@ -736,10 +735,10 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
     repoll.notes = Vec::new();
     repoll.status = "9".into();
     repoll.status_label = "CUSTOM - Closed (SOC Verified)".into();
-    queue_repo::upsert_queue_item(&state.storage.pool, &repoll)
+    queue_repo::upsert_queue_item(&state.pool(), &repoll)
         .await
         .unwrap();
-    let after_repoll = queue_repo::get_queue_item(&state.storage.pool, &alert.id)
+    let after_repoll = queue_repo::get_queue_item(&state.pool(), &alert.id)
         .await
         .unwrap()
         .unwrap();
@@ -809,7 +808,7 @@ async fn add_alert_note_redacts_preserves_status_and_hydrates_es_schema_cache() 
     assert!(!res.alert.notes[0].text.contains(&secret));
     assert!(res.alert.notes[0].text.contains("[REDACTED_API_KEY]"));
 
-    let audits = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let audits = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     let note_aud = audits
@@ -903,7 +902,7 @@ async fn bulk_closeout_preserves_upstream_synced_when_local_db_save_fails() {
         }),
         ..Default::default()
     };
-    queue_repo::upsert_queue_item(&state.storage.pool, &alert)
+    queue_repo::upsert_queue_item(&state.pool(), &alert)
         .await
         .unwrap();
 
@@ -917,7 +916,7 @@ async fn bulk_closeout_preserves_upstream_synced_when_local_db_save_fails() {
     );
 
     // Force the subsequent local DB update to fail after upstream writeback succeeds.
-    if let soclens_storage::DbPool::Sqlite(sqlite) = &state.storage.pool {
+    if let soclens_storage::DbPool::Sqlite(sqlite) = &state.pool() {
         sqlx::query(
             "CREATE TRIGGER fail_alert_update BEFORE UPDATE ON queue_items
              BEGIN

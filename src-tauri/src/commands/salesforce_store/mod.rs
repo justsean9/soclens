@@ -124,20 +124,16 @@ pub async fn save_cached_salesforce_hydration(
     bundle: &SalesforceHydrationBundle,
 ) -> Result<(), String> {
     let payload = serde_json::to_string(bundle).map_err(|e| e.to_string())?;
-    audit_repo::set_kv_setting(
-        &state.storage.pool,
-        &hydration_cache_key(instance_id),
-        &payload,
-    )
-    .await
-    .map_err(|e| e.to_string())
+    audit_repo::set_kv_setting(&state.pool(), &hydration_cache_key(instance_id), &payload)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub async fn get_cached_salesforce_hydration_inner(
     state: &AppState,
     instance_id: &str,
 ) -> Result<Option<SalesforceHydrationBundle>, String> {
-    let raw = audit_repo::get_kv_setting(&state.storage.pool, &hydration_cache_key(instance_id))
+    let raw = audit_repo::get_kv_setting(&state.pool(), &hydration_cache_key(instance_id))
         .await
         .map_err(|e| e.to_string())?;
     match raw {

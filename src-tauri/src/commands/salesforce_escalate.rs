@@ -89,7 +89,7 @@ pub async fn escalate_to_salesforce_and_close_source_with_transport(
         return Err(msg);
     }
 
-    let alert = queue_repo::get_queue_item(&state.storage.pool, &clean_alert_id)
+    let alert = queue_repo::get_queue_item(&state.pool(), &clean_alert_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{clean_alert_id}' not found."))?;
@@ -302,6 +302,7 @@ pub async fn escalate_to_salesforce_and_close_source(
     state: State<'_, AppState>,
     input: SalesforceEscalateAndCloseInput,
 ) -> Result<SalesforceEscalateAndCloseResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     escalate_to_salesforce_and_close_source_with_transport(&state, input, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)

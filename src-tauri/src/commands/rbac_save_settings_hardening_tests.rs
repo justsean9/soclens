@@ -89,7 +89,7 @@ fn assert_no_canary_in_logs(logs: &[soclens_core::ForensicAuditLog], canary: &st
 }
 
 async fn denied_count(state: &AppState, action: &str) -> usize {
-    audit_repo::list_audit_logs(&state.storage.pool, 100)
+    audit_repo::list_audit_logs(&state.pool(), 100)
         .await
         .unwrap()
         .iter()
@@ -140,7 +140,7 @@ async fn admin_test_database_connection_audits_without_leaking_credentials() {
         assert!(!serde_json::to_string(&res).unwrap().contains(canary_pw));
     }
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     let db_logs: Vec<_> = logs
@@ -240,9 +240,8 @@ async fn non_admin_save_settings_blocks_privileged_keys_deletions_duplicates_and
         ("splunk_es_tenant_field", "rogue_tenant"),
         ("SPLUNK_ES_TENANT_ALIASES", "customer,org"),
         ("soclens_admin_analysts", "analyst_bob"),
-        ("db_backend", "postgres"),
+        ("idle_auto_lock_minutes", "0"),
         ("DB_HOST", "db.example.net"),
-        ("postgres_url", "postgres://u:p@127.0.0.1:5432/soclens"),
         ("auto_grafana_learning_enabled", "true"),
         ("learning_mode", "auto"),
         ("max_tool_steps", "99"),
@@ -263,16 +262,21 @@ async fn non_admin_save_settings_blocks_privileged_keys_deletions_duplicates_and
     // 3. Duplicate case-variant smuggling alongside unchanged lowercase key.
     let dup = with_cf(
         &state,
-        &[("db_backend", "sqlite"), ("DB_BACKEND", "postgres")],
+        &[
+            ("splunk_es_tenant_field", "corp_tenant"),
+            ("SPLUNK_ES_TENANT_FIELD", "rogue_tenant"),
+        ],
     );
-    assert_save_err(&state, dup, "Permission denied", "dup DB_BACKEND").await;
+    assert_save_err(
+        &state,
+        dup,
+        "Permission denied",
+        "dup SPLUNK_ES_TENANT_FIELD",
+    )
+    .await;
 
     // 4. Privileged keys submitted in `payload.secrets`, and reserved `system` manual_analyst_id.
-    for (sec_key, sec_val) in [
-        ("db_dsn", "postgres://u:p@127.0.0.1:5432/soclens"),
-        ("db_password", "attacker-db-pass"),
-        ("POSTGRES_URL", "postgres://u:p@127.0.0.1:5432/soclens"),
-    ] {
+    for (sec_key, sec_val) in [("db_password", "attacker-db-pass")] {
         let mut p = snapshot_payload(&state);
         p.secrets = Some(HashMap::from([(sec_key.into(), sec_val.into())]));
         assert_save_err(&state, p, "Permission denied", sec_key).await;
@@ -285,7 +289,7 @@ async fn non_admin_save_settings_blocks_privileged_keys_deletions_duplicates_and
         state.snapshot().unwrap().settings.custom_fields,
         baseline.custom_fields
     );
-    assert!(denied_count(&state, "save_settings").await >= 17);
+    assert!(denied_count(&state, "save_settings").await >= 14);
 }
 
 #[tokio::test]
@@ -432,7 +436,7 @@ async fn save_settings_strips_dsn_case_insensitively_and_validates_grafana_insta
     assert!(canonical.contains(r#""id":"prod""#));
     assert!(canonical.contains(r#""base_url":"https://grafana.example.com""#));
 
-    let kv_raw = audit_repo::get_kv_setting(&state.storage.pool, "connector_settings")
+    let kv_raw = audit_repo::get_kv_setting(&state.pool(), "connector_settings")
         .await
         .unwrap()
         .expect("connector_settings persisted");
@@ -464,7 +468,18 @@ async fn non_admin_and_shared_mode_spoof_rejected_on_test_database_connection_wi
         .or_default()
         .insert("db_dsn".into(), explicit_dsn.clone());
 
+    // Verified analysts can test DB connectivity (AnalystVerified), while reserved `system` identity is rejected without leaking DSN.
     set_role(&state, CallerRole::Analyst);
+    let ok_sqlite = test_database_connection_with_state(&state, None, Some("sqlite".into()))
+        .await
+        .unwrap();
+    assert_eq!(ok_sqlite["ok"], serde_json::json!(true));
+
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("system".into());
+        })
+        .unwrap();
     for (url, backend) in [
         (None, Some("sqlite".into())),
         (Some(explicit_dsn.clone()), Some("postgres".into())),
@@ -476,6 +491,11 @@ async fn non_admin_and_shared_mode_spoof_rejected_on_test_database_connection_wi
         assert!(err.contains("Permission denied"), "got: {err}");
         assert!(!err.contains(canary_pw));
     }
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = None;
+        })
+        .unwrap();
 
     // Shared-DB mode with `manual_analyst_id` spoofing an allowlisted admin must still fail closed.
     {
@@ -492,21 +512,25 @@ async fn non_admin_and_shared_mode_spoof_rejected_on_test_database_connection_wi
         })
         .unwrap();
 
-    let spoof_err =
+    let spoof_res =
         test_database_connection_with_state(&state, Some(explicit_dsn), Some("postgres".into()))
             .await
-            .unwrap_err();
-    assert!(spoof_err.contains("Permission denied"), "got: {spoof_err}");
-    assert!(!spoof_err.contains(canary_pw));
+            .unwrap();
+    assert_eq!(spoof_res["ok"], serde_json::json!(false));
+    assert!(!serde_json::to_string(&spoof_res)
+        .unwrap()
+        .contains(canary_pw));
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "database_connection_tested" && l.actor == "pg_standard_analyst"));
     let denied_logs: Vec<_> = logs
         .iter()
         .filter(|l| l.action == "test_database_connection" && l.status == "denied")
         .collect();
-    assert!(denied_logs.len() >= 4);
-    assert!(denied_logs.iter().any(|l| l.actor == "pg_standard_analyst"));
+    assert!(denied_logs.len() >= 3);
     assert_no_canary_in_logs(&logs, canary_pw);
 }

@@ -93,7 +93,7 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
 
     assert!(run_local_model_benchmark_inner(&state, None).await.is_err());
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     let denied_actions: Vec<&str> = logs
@@ -238,7 +238,7 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
         updated_at: chrono::Utc::now(),
         completed_at: None,
     };
-    swarm_repo::upsert_mission(&state.storage.pool, &other_mission)
+    swarm_repo::upsert_mission(&state.pool(), &other_mission)
         .await
         .unwrap();
     assert!(stop_swarm_mission_inner(
@@ -337,7 +337,7 @@ async fn admin_cron_allows_api_key_and_local_providers_and_denies_m365_copilot()
     // Verify locked DB `soclens_tier2_analysts` resolves Tier2Analyst in shared DB mode.
     let admin_key = state.admin_key_clone();
     admin_settings_repo::upsert_admin_controlled_setting_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         TIER2_ANALYSTS_SETTING_KEY,
         "tier2.dbuser",
@@ -350,7 +350,7 @@ async fn admin_cron_allows_api_key_and_local_providers_and_denies_m365_copilot()
     .await
     .unwrap();
     let rows = admin_settings_repo::load_effective_admin_rows_for_policy(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         admin_key.as_ref(),
     )
@@ -512,7 +512,7 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
     )
     .await;
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs.iter().any(|l| {
@@ -668,7 +668,7 @@ async fn swarm_accessible_models_and_fail_closed_worker_validation_audited() {
     .await;
     assert!(embed_err.is_err());
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs
@@ -690,7 +690,7 @@ async fn live_postgres_and_gemini_swarm_e2e() {
         .expect("AppState::init() against live host settings & soclens-postgres");
     let _ = crate::pam_auto::resolve_pam_references_in_memory(&state).await;
     assert!(
-        matches!(state.storage.pool, DbPool::Postgres(_)),
+        matches!(state.pool(), DbPool::Postgres(_)),
         "Expected live PostgreSQL backend"
     );
 
@@ -956,7 +956,7 @@ async fn live_postgres_and_gemini_swarm_e2e() {
     .is_err());
 
     // 7. Clean up E2E test rows from Postgres so production DB stays clean
-    if let DbPool::Postgres(pg) = &state.storage.pool {
+    if let DbPool::Postgres(pg) = &state.pool() {
         let _ = sqlx::query("DELETE FROM swarm_board_events WHERE mission_id = $1")
             .bind(&mission.id)
             .execute(pg)

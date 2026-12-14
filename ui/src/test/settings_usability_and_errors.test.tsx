@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
 import type { BootstrapState, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
 import { SettingsView } from "../views/SettingsView";
@@ -196,6 +197,8 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     window.history.replaceState({}, "", "/");
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
+      if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
       if (cmd === "get_bootstrap_state") return makeBootstrap(true);
       if (cmd === "get_structured_settings") return makeStructured(true);
@@ -268,12 +271,12 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     expect(screen.getByRole("button", { name: /Save Profile/i })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Discard/i }));
 
-    // 2. Database: switching to postgres shows Save & Apply DSN only (no StickySaveBar)
+    // 2. Database: switching to postgres shows Save & Apply only (no StickySaveBar)
     await user.click(screen.getByTestId("settings-nav-database"));
     await user.click(screen.getByRole("combobox"));
     await user.click(await screen.findByRole("option", { name: /postgres/i }));
     expect(screen.queryByTestId("sticky-save-bar")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Save & Apply DSN/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Save & Apply/i })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Discard/i }));
 
     // 3. AI Provider & Policy: editing tool shows ONLY ONE StickySaveBar
@@ -331,8 +334,8 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     await user.click(screen.getByTestId("settings-nav-database"));
     await user.click(screen.getByRole("combobox"));
     await user.click(await screen.findByRole("option", { name: /postgres/i }));
-    await user.click(screen.getByRole("button", { name: /Save & Apply DSN/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/PostgreSQL DSN is required/i);
+    await user.click(screen.getByRole("button", { name: /Save & Apply/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/PostgreSQL connection details are required/i);
     await user.click(screen.getByRole("button", { name: /Discard/i }));
 
     // 5. Branding invalid hex color

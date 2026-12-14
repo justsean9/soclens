@@ -245,8 +245,8 @@ async fn db_controlled_settings_hydrate_lock_and_resist_local_clobber() {
     assert_eq!(rehydrated.db_controlled_count, 4);
 
     // 8. Without an AdminSettingsKey, refusing plaintext sensitive admin secrets still fails closed!
-    let mut keyless_state = state;
-    keyless_state.admin_settings_key = None;
+    let keyless_state = state;
+    keyless_state.set_admin_settings_key_in_memory(None);
     let err = upsert_admin_controlled_setting_inner(
         &keyless_state,
         Some("default".into()),

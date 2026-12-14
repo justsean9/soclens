@@ -410,7 +410,7 @@ async fn adversarial_remediation_fail_closed_policy_load_secret_stripping_and_de
     .unwrap();
     let other_key = AdminSettingsKey::generate();
     upsert_admin_controlled_setting_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "splunk_token",
         "super-secret-org-splunk-token",
@@ -536,7 +536,7 @@ async fn adversarial_remediation_fail_closed_policy_load_secret_stripping_and_de
 
     // 6. Unsealable encrypted `soclens_admin_analysts` fails closed without wiping `db_admin_rows`.
     upsert_admin_controlled_setting_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "soclens_admin_analysts",
         "real_admin",

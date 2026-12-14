@@ -134,10 +134,21 @@ async fn non_admin_rejected_on_all_privileged_ipc_commands_and_locked_save_setti
             .contains("Permission denied")
     );
 
+    // Verified analysts can configure DB backend (AnalystVerified), while unverified `system` identity is rejected.
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("system".into());
+        })
+        .unwrap();
     assert!(configure_database_backend_inner(&state, None, false)
         .await
         .unwrap_err()
         .contains("Permission denied"));
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = None;
+        })
+        .unwrap();
 
     assert!(toggle_kill_switch_for_tray(&state)
         .await
@@ -222,7 +233,7 @@ async fn non_admin_rejected_on_all_privileged_ipc_commands_and_locked_save_setti
     // Seed a system-owned channel and verify non-admin cannot modify sharing or delete it.
     let now = Utc::now();
     channels_repo::upsert_channel(
-        &state.storage.pool,
+        &state.pool(),
         &Channel {
             id: "ch_system_ops".into(),
             workspace_id: "ws_default".into(),
@@ -347,7 +358,7 @@ async fn review_knowledge_rejects_invalid_status_and_audits_privileged_mutations
     let blocked_spl = dry_run_splunk_query_inner(&state, "index=main | delete".into()).await;
     assert!(blocked_spl.is_err());
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 100)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 100)
         .await
         .unwrap();
     let actions: Vec<&str> = logs.iter().map(|l| l.action.as_str()).collect();
@@ -459,10 +470,10 @@ async fn pam_hydration_is_strictly_memory_only_and_never_persisted_to_disk() {
 #[tokio::test]
 async fn db_backend_json_and_bootstrap_state_never_expose_postgres_url_and_admin_secrets_encrypt() {
     let dir = TempDir::new("dsn_strip");
-    let mut state = AppState::new_for_test(dir.path().to_path_buf()).await;
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
 
     // Inject a credential-bearing postgres_url directly into the workspaces table to verify IPC stripping.
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query("UPDATE workspaces SET postgres_url = ?1 WHERE id = 'ws_default'")
             .bind("postgres://soc_admin:supersecretpw@db.example.com:5432/soclens")
             .execute(sq)
@@ -506,7 +517,7 @@ async fn db_backend_json_and_bootstrap_state_never_expose_postgres_url_and_admin
     )
     .await
     .unwrap();
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         let raw_val: String = sqlx::query_scalar(
             "SELECT value_text FROM admin_controlled_settings WHERE setting_key = 'gemini_api_key'",
         )
@@ -518,7 +529,7 @@ async fn db_backend_json_and_bootstrap_state_never_expose_postgres_url_and_admin
     }
 
     // Without AdminSettingsKey, saving a sensitive non-PAM value fails closed.
-    state.admin_settings_key = None;
+    state.set_admin_settings_key_in_memory(None);
     assert!(upsert_admin_controlled_setting_inner(
         &state,
         Some("default".into()),
@@ -712,7 +723,7 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
 ) {
     let dir = TempDir::new("tray_isolation");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
-    let mut rx = state.storage.events_tx.subscribe();
+    let mut rx = state.events_tx.subscribe();
 
     // Tray kill-switch toggle updates kill_switch, policy, DB ai_policy, sync event, and audit log.
     let engaged = toggle_kill_switch_for_tray(&state).await.unwrap();
@@ -720,7 +731,7 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
     assert!(state.kill_switch.is_engaged());
     assert!(state.snapshot().unwrap().policy.kill_switch_engaged);
 
-    let db_policy_raw = audit_repo::get_kv_setting(&state.storage.pool, "ai_policy")
+    let db_policy_raw = audit_repo::get_kv_setting(&state.pool(), "ai_policy")
         .await
         .unwrap()
         .expect("ai_policy persisted");
@@ -731,7 +742,7 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
     assert_eq!(evt.event_type, "policy_updated");
     assert_eq!(evt.scope_id, "kill_switch");
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -759,15 +770,11 @@ async fn tray_kill_switch_syncs_policy_db_event_and_audit_and_shared_mode_isolat
     assert_eq!(id.source, "pg_session");
 
     // Seed sentinel value in DB app_preferences and confirm persist_runtime_settings_kv does NOT overwrite it.
-    audit_repo::set_kv_setting(
-        &state.storage.pool,
-        "app_preferences",
-        r#"{"sentinel":"keep"}"#,
-    )
-    .await
-    .unwrap();
+    audit_repo::set_kv_setting(&state.pool(), "app_preferences", r#"{"sentinel":"keep"}"#)
+        .await
+        .unwrap();
     persist_runtime_settings_kv(&state).await.unwrap();
-    let after_db = audit_repo::get_kv_setting(&state.storage.pool, "app_preferences")
+    let after_db = audit_repo::get_kv_setting(&state.pool(), "app_preferences")
         .await
         .unwrap()
         .unwrap();

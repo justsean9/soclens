@@ -149,7 +149,7 @@ async fn save_list_test_and_send_webhook_with_confirmation_and_audit() {
     assert!(send_res.ok);
     assert_eq!(send_res.request_id, "ipc-req-1");
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -342,7 +342,7 @@ async fn rule_evaluation_enforces_kill_switch_and_xmatters_recipient_hydration()
     assert!(recips.ok);
     assert_eq!(recips.recipients.len(), 2);
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 30)
         .await
         .unwrap();
     assert!(logs
@@ -488,7 +488,7 @@ async fn edge_audit_paths_and_corrupt_rules_fail_closed() {
     .unwrap_err();
     assert!(err_corrupt.contains("Validation error"));
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 30)
         .await
         .unwrap();
     assert!(logs
@@ -736,7 +736,7 @@ async fn save_settings_and_store_enforce_webhook_rbac_and_db_locks() {
     .unwrap_err();
     assert!(err_struct.contains("administrator role is required"));
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 30)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 30)
         .await
         .unwrap();
     assert!(logs
@@ -1030,7 +1030,7 @@ async fn rule_bound_targets_import_profile_switch_pam_scrub_and_vault_prune_enfo
     )
     .await
     .unwrap();
-    rehydrate_state_from_storage(&state, &state.storage, None, false)
+    rehydrate_state_from_storage(&state, &state.storage(), None, false)
         .await
         .unwrap();
     let relisted = list_webhook_targets_inner(&state).unwrap();

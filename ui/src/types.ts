@@ -12,6 +12,7 @@ import type {
 
 export * from "./types/queue";
 export * from "./types/servicenow";
+export * from "./authTypes";
 
 export interface WorkspaceProfile {
   id: string;

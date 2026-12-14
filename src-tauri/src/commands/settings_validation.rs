@@ -105,7 +105,7 @@ pub(crate) async fn reject_locked_overrides(
         let clean = k.trim();
         if locked_map.contains_key(&clean.to_ascii_lowercase()) {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     actor,
                     action,
@@ -138,7 +138,7 @@ pub(crate) async fn reject_locked_overrides(
             };
             if violates {
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         actor,
                         action,
@@ -184,7 +184,7 @@ pub(crate) async fn validate_settings_store_update(
             && incoming.active_profile != prev_active_profile
         {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     actor,
                     action,
@@ -229,7 +229,7 @@ pub(crate) async fn validate_settings_store_update(
 
     let admin_key = state.admin_key_clone();
     let db_rows = load_effective_admin_rows_for_policy(
-        &state.storage.pool,
+        &state.pool(),
         Some(target_profile),
         admin_key.as_ref(),
     )
@@ -261,7 +261,7 @@ pub(crate) async fn validate_settings_store_update(
                 continue;
             }
             let prof_rows = load_effective_admin_rows_for_policy(
-                &state.storage.pool,
+                &state.pool(),
                 Some(prof_name),
                 admin_key.as_ref(),
             )

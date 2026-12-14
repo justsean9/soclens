@@ -298,7 +298,7 @@ async fn closeout_top25_enforces_rbac_misp_github_confirmations_and_redaction() 
     .unwrap();
     assert!(!gh_unconf.0 && gh_unconf.1.contains("explicit confirmation"));
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs

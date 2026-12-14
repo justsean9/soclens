@@ -8,7 +8,6 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AppPreferences, ConnectorSettings};
 use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
-use soclens_secrets::settings_store::save_settings_store_async;
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_policy_rows_with_key, AdminControlledSettingRow,
 };
@@ -315,7 +314,7 @@ pub(crate) async fn load_profile_pair_db_rows(
 > {
     let admin_key = state.admin_key_clone();
     let target_rows = load_effective_admin_policy_rows_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some(target_profile),
         admin_key.as_ref(),
     )
@@ -325,7 +324,7 @@ pub(crate) async fn load_profile_pair_db_rows(
         target_rows.clone()
     } else {
         load_effective_admin_policy_rows_with_key(
-            &state.storage.pool,
+            &state.pool(),
             Some(active_profile),
             admin_key.as_ref(),
         )
@@ -400,11 +399,7 @@ pub(crate) async fn commit_profile_candidate(
         next_store
     };
     let new_summary = if persist_settings_file {
-        Some(
-            save_settings_store_async(next_store.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-        )
+        Some(crate::commands::auth::save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };

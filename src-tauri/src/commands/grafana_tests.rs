@@ -203,7 +203,7 @@ async fn multi_instance_secrets_hydrate_isolated_from_custom_fields_and_respect_
 
     // Locked admin override blocks non-admin mutation via save_grafana_instances_inner!
     upsert_admin_controlled_setting_with_key(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "grafana_instances_json",
         "[]",
@@ -431,7 +431,7 @@ async fn writeback_enforces_rbac_silence_confirmation_and_secret_redaction_with_
     assert!(!ann.1.contains(&leak_tok));
 
     // 5. All forensic audit logs are redacted (zero raw secret tokens persisted).
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -870,7 +870,7 @@ async fn query_grafana_loki_promql_search_and_get_dashboard_audit_and_redact() {
     assert!(!err.contains(&tok), "error leaked secret token");
 
     // Verify all 4 audit actions were recorded.
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     for action in [

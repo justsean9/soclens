@@ -1,0 +1,158 @@
+//! Argon2id PHC hashing and constant-time verification for SOCLens role elevation
+//! passwords (`tier2`, `admin`).
+
+use crate::settings_store::crypto::{
+    derive_argon2id_kek, validate_argon2_params, DEFAULT_ARGON2_MEMORY_KIB,
+    DEFAULT_ARGON2_PARALLELISM, DEFAULT_ARGON2_TIME_COST, REQUIRED_ARGON2_DKLEN,
+};
+use crate::SecretError;
+use argon2::password_hash::{PasswordHash, PasswordHasher, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+pub const MIN_ROLE_PASSWORD_LEN: usize = 12;
+pub const MAX_ROLE_PASSWORD_LEN: usize = 256;
+
+/// Hash a role elevation password using Argon2id (`v=19`, `m=131072`, `t=4`, `p=4`, 16-byte CSPRNG salt).
+pub fn hash_role_password(password: &str) -> Result<String, SecretError> {
+    if password.chars().count() < MIN_ROLE_PASSWORD_LEN {
+        return Err(SecretError::Crypto(format!(
+            "Role password must be at least {MIN_ROLE_PASSWORD_LEN} characters"
+        )));
+    }
+    if password.len() > MAX_ROLE_PASSWORD_LEN {
+        return Err(SecretError::Crypto(format!(
+            "Role password must be at most {MAX_ROLE_PASSWORD_LEN} bytes"
+        )));
+    }
+
+    let mut salt_bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut salt_bytes);
+    let salt =
+        SaltString::encode_b64(&salt_bytes).map_err(|e| SecretError::Crypto(e.to_string()))?;
+
+    let params = Params::new(
+        DEFAULT_ARGON2_MEMORY_KIB,
+        DEFAULT_ARGON2_TIME_COST,
+        DEFAULT_ARGON2_PARALLELISM,
+        Some(REQUIRED_ARGON2_DKLEN as usize),
+    )
+    .map_err(|e| SecretError::Crypto(e.to_string()))?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let phc = argon
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| SecretError::Crypto(e.to_string()))?;
+    Ok(phc.to_string())
+}
+
+fn parse_phc_u64_param(phc: &PasswordHash<'_>, name: &str) -> Result<u64, SecretError> {
+    let val = phc
+        .params
+        .get(name)
+        .ok_or_else(|| SecretError::Crypto(format!("Missing Argon2id PHC parameter '{name}'")))?;
+    let parsed = val.decimal().map_err(|e| {
+        SecretError::Crypto(format!("Invalid Argon2id PHC parameter '{name}': {e}"))
+    })?;
+    Ok(u64::from(parsed))
+}
+
+/// Verify a candidate role password against an Argon2id PHC hash in constant time.
+/// Validates `m`, `t`, `p`, `dklen`, and `salt_len` via [`validate_argon2_params`]
+/// BEFORE executing Argon2id.
+pub fn verify_role_password(password: &str, phc_hash: &str) -> Result<bool, SecretError> {
+    let parsed = PasswordHash::new(phc_hash)
+        .map_err(|e| SecretError::Crypto(format!("Invalid PHC hash: {e}")))?;
+
+    if parsed.algorithm.as_str() != "argon2id" {
+        return Err(SecretError::Crypto(format!(
+            "Unsupported password hash algorithm: {}",
+            parsed.algorithm
+        )));
+    }
+    if let Some(version) = parsed.version {
+        if version != Version::V0x13 as u32 {
+            return Err(SecretError::Crypto(format!(
+                "Unsupported Argon2id version: {version}"
+            )));
+        }
+    }
+
+    let memory_cost = parse_phc_u64_param(&parsed, "m")?;
+    let time_cost = parse_phc_u64_param(&parsed, "t")?;
+    let parallelism = parse_phc_u64_param(&parsed, "p")?;
+
+    let salt = parsed
+        .salt
+        .ok_or_else(|| SecretError::Crypto("Missing salt in Argon2id PHC hash".into()))?;
+    let salt_bytes = STANDARD_NO_PAD
+        .decode(salt.as_str())
+        .map_err(|e| SecretError::Crypto(format!("Invalid Argon2id PHC salt: {e}")))?;
+
+    let expected = parsed
+        .hash
+        .ok_or_else(|| SecretError::Crypto("Missing digest in Argon2id PHC hash".into()))?;
+    let expected_bytes = expected.as_bytes();
+    let dklen = expected_bytes.len() as u64;
+
+    // Enforce bounded Argon2id parameters BEFORE running the KDF.
+    let validated =
+        validate_argon2_params(memory_cost, time_cost, parallelism, dklen, salt_bytes.len())?;
+
+    if password.is_empty() || password.len() > MAX_ROLE_PASSWORD_LEN {
+        return Ok(false);
+    }
+
+    let derived: Zeroizing<Vec<u8>> = derive_argon2id_kek(password, &salt_bytes, validated)?;
+    Ok(bool::from(derived.as_slice().ct_eq(expected_bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_and_verify_role_password_roundtrip() {
+        let pw = "correct-horse-battery-staple";
+        let phc = hash_role_password(pw).expect("valid password should hash");
+        assert!(phc.starts_with("$argon2id$v=19$m=131072,t=4,p=4$"));
+        assert!(verify_role_password(pw, &phc).expect("verify should succeed"));
+        assert!(!verify_role_password("wrong-horse-battery-staple", &phc)
+            .expect("wrong password should return Ok(false)"));
+    }
+
+    #[test]
+    fn hash_role_password_enforces_length_bounds() {
+        assert!(hash_role_password("short").is_err());
+        let too_long = "a".repeat(MAX_ROLE_PASSWORD_LEN + 1);
+        assert!(hash_role_password(&too_long).is_err());
+    }
+
+    #[test]
+    fn role_password_verify_rejects_out_of_bounds_argon2_params() {
+        // Excessively high memory_cost (above MAX_ARGON2_MEMORY_KIB = 262_144)
+        let high_mem = "$argon2id$v=19$m=1048576,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password("correct-horse-battery-staple", high_mem).is_err());
+
+        // Weak memory_cost (below MIN_ARGON2_MEMORY_KIB = 8_192)
+        let low_mem = "$argon2id$v=19$m=1024,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password("correct-horse-battery-staple", low_mem).is_err());
+
+        // Out-of-bounds time_cost (t=1 < MIN=2, and t=99 > MAX=10)
+        let low_t = "$argon2id$v=19$m=131072,t=1,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password("correct-horse-battery-staple", low_t).is_err());
+        let high_t = "$argon2id$v=19$m=131072,t=99,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password("correct-horse-battery-staple", high_t).is_err());
+
+        // Short salt (< 16 bytes)
+        let short_salt = "$argon2id$v=19$m=131072,t=4,p=4$AAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password("correct-horse-battery-staple", short_salt).is_err());
+
+        // Wrong algorithm
+        let wrong_alg = "$argon2i$v=19$m=131072,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password("correct-horse-battery-staple", wrong_alg).is_err());
+    }
+}

@@ -5,11 +5,24 @@
 pub mod fs_secure;
 pub mod http;
 pub mod local_vault;
+pub mod os_auth;
 pub mod pam;
 pub mod pam_akeyless;
 #[cfg(test)]
 mod pam_tests;
+pub mod role_passwords;
 pub mod settings_store;
+
+pub use os_auth::{
+    NativeOsAuthenticator, OsAuthAvailability, OsAuthError, OsAuthMethod, OsAuthenticator,
+    StaticOsAuthenticator,
+};
+pub use role_passwords::{
+    hash_role_password, verify_role_password, MAX_ROLE_PASSWORD_LEN, MIN_ROLE_PASSWORD_LEN,
+};
+pub use settings_store::{
+    inspect_settings_protection_mode, save_settings_with_passphrase_async, SettingsProtectionMode,
+};
 
 use thiserror::Error;
 

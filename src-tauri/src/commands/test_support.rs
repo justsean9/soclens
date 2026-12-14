@@ -70,7 +70,7 @@ pub async fn seed_alert(state: &AppState, id: &str, source: AlertSource, externa
         raw_json: serde_json::json!({ "id": external_id }),
         ..AlertQueueItem::default()
     };
-    queue_repo::upsert_queue_item(&state.storage.pool, &item)
+    queue_repo::upsert_queue_item(&state.pool(), &item)
         .await
         .expect("seed alert item");
 }

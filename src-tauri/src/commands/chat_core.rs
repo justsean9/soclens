@@ -36,7 +36,7 @@ pub(crate) async fn ensure_scope_access(
     analyst_id: &str,
 ) -> Result<(), String> {
     if scope_type.trim().eq_ignore_ascii_case("channel") {
-        let allowed = channels_repo::can_access_channel(&state.storage.pool, scope_id, analyst_id)
+        let allowed = channels_repo::can_access_channel(&state.pool(), scope_id, analyst_id)
             .await
             .map_err(|e| e.to_string())?;
         if !allowed {
@@ -49,8 +49,9 @@ pub(crate) async fn ensure_scope_access(
 }
 
 pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapState, String> {
+    crate::commands::auth::require_unlocked(state)?;
     let mut workspaces = state
-        .storage
+        .storage()
         .list_workspaces()
         .await
         .map_err(|e| e.to_string())?;
@@ -71,31 +72,23 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
     let (is_admin, caller_role) = resolve_caller_rbac_role(state)?;
     let (channels, chat_groups, queue_items, discovered_tenants) = tokio::try_join!(
         async {
-            channels_repo::list_channels(
-                &state.storage.pool,
-                &active_workspace.id,
-                &identity.analyst_id,
-            )
-            .await
-            .map_err(|e| e.to_string())
+            channels_repo::list_channels(&state.pool(), &active_workspace.id, &identity.analyst_id)
+                .await
+                .map_err(|e| e.to_string())
         },
         async {
-            groups_repo::list_chat_groups(
-                &state.storage.pool,
-                &active_workspace.id,
-                &identity.analyst_id,
-            )
-            .await
-            .map_err(|e| e.to_string())
+            groups_repo::list_chat_groups(&state.pool(), &active_workspace.id, &identity.analyst_id)
+                .await
+                .map_err(|e| e.to_string())
         },
         async {
-            queue_repo::list_queue_items(&state.storage.pool, &active_workspace.id)
+            queue_repo::list_queue_items(&state.pool(), &active_workspace.id)
                 .await
                 .map_err(|e| e.to_string())
         },
         async {
             Ok::<Vec<soclens_core::DiscoveredTenant>, String>(
-                knowledge_repo::list_discovered_tenants(&state.storage.pool)
+                knowledge_repo::list_discovered_tenants(&state.pool())
                     .await
                     .unwrap_or_default(),
             )
@@ -208,7 +201,7 @@ pub async fn create_channel_inner(
         .map(|g| g.trim().to_string())
         .filter(|g| !g.is_empty());
     if let Some(ref gid) = clean_group_id {
-        let group = groups_repo::get_chat_group(&state.storage.pool, gid)
+        let group = groups_repo::get_chat_group(&state.pool(), gid)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Chat group `{gid}` not found."))?;
@@ -261,11 +254,11 @@ pub async fn create_channel_inner(
         created_at: now,
         updated_at: now,
     };
-    channels_repo::upsert_channel(&state.storage.pool, &ch)
+    channels_repo::upsert_channel(&state.pool(), &ch)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("channels_updated", "channel", &ch.id, "default");
     Ok(ch)
 }
@@ -282,6 +275,7 @@ pub async fn create_channel(
     shared_with: Option<Vec<String>>,
     group_id: Option<String>,
 ) -> Result<Channel, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     create_channel_inner(
         &state,
         name,
@@ -304,7 +298,7 @@ pub async fn get_chat_messages_inner(
 ) -> Result<Vec<ChatMessage>, String> {
     let identity = resolve_verified_identity(state)?;
     ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
-    channels_repo::list_chat_messages(&state.storage.pool, &scope_type, &scope_id, &sub_id)
+    channels_repo::list_chat_messages(&state.pool(), &scope_type, &scope_id, &sub_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -316,6 +310,7 @@ pub async fn get_chat_messages(
     scope_id: String,
     sub_id: String,
 ) -> Result<Vec<ChatMessage>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_chat_messages_inner(&state, scope_type, scope_id, sub_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -329,7 +324,7 @@ pub async fn get_live_chat_states_inner(
 ) -> Result<Vec<LiveChatState>, String> {
     let identity = resolve_verified_identity(state)?;
     ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
-    presence_repo::list_live_chat_states(&state.storage.pool, &scope_type, &scope_id, &sub_id)
+    presence_repo::list_live_chat_states(&state.pool(), &scope_type, &scope_id, &sub_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -341,6 +336,7 @@ pub async fn get_live_chat_states(
     scope_id: String,
     sub_id: String,
 ) -> Result<Vec<LiveChatState>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     get_live_chat_states_inner(&state, scope_type, scope_id, sub_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -445,7 +441,7 @@ pub async fn send_chat_message_with_stream_inner(
     let caller_can_operate_swarm = caller_role >= CallerRole::Tier2Analyst;
     let caller_id = identity.analyst_id.clone();
     let eff_tenant_id = if scope_type.trim().eq_ignore_ascii_case("queue") {
-        let alert = queue_repo::get_queue_item(&state.storage.pool, scope_id.trim())
+        let alert = queue_repo::get_queue_item(&state.pool(), scope_id.trim())
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Queue alert `{}` not found.", scope_id.trim()))?;
@@ -464,7 +460,7 @@ pub async fn send_chat_message_with_stream_inner(
     let policy = snap.policy.clone();
 
     execute_dual_chat_turn_with_stream(
-        &state.storage,
+        &state.storage(),
         &state.kill_switch,
         ChatTurnParams {
             scope_type,
@@ -510,6 +506,7 @@ pub async fn send_chat_message<R: tauri::Runtime>(
     tool_config: Option<ChatToolConfig>,
     on_event: Option<JavaScriptChannelId>,
 ) -> Result<ChatMessage, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     let channel: Option<TauriChannel<ChatStreamEvent>> =
         on_event.map(|id| id.channel_on(webview.as_ref().clone()));
     let on_delta: Option<StreamDeltaCallback> = channel.as_ref().map(|ch| {
@@ -585,12 +582,12 @@ pub async fn update_typing_presence_inner(
             run_id: None,
             updated_at: Utc::now(),
         };
-        presence_repo::upsert_live_chat_state(&state.storage.pool, &live)
+        presence_repo::upsert_live_chat_state(&state.pool(), &live)
             .await
             .map_err(|e| e.to_string())?;
     } else {
         presence_repo::clear_live_chat_state(
-            &state.storage.pool,
+            &state.pool(),
             &scope_type,
             &scope_id,
             &sub_id,
@@ -601,7 +598,7 @@ pub async fn update_typing_presence_inner(
         .map_err(|e| e.to_string())?;
     }
     state
-        .storage
+        .storage()
         .emit_sync("chat_live_state", &scope_type, &scope_id, &sub_id);
     Ok(())
 }
@@ -614,6 +611,7 @@ pub async fn update_typing_presence(
     sub_id: String,
     active: bool,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     update_typing_presence_inner(&state, scope_type, scope_id, sub_id, active)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -624,6 +622,7 @@ pub async fn stop_ai_run(
     state: State<'_, AppState>,
     run_id: String,
 ) -> Result<bool, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     let actor = resolve_verified_identity(&state)?.analyst_id;
     let is_admin = refresh_and_is_caller_admin(&state).await?;
     let target = state
@@ -638,7 +637,7 @@ pub async fn stop_ai_run(
             .is_ok();
         if !is_admin && !is_owner && !has_scope {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "stop_ai_run",
@@ -661,6 +660,7 @@ pub async fn stop_ai_run(
 pub async fn list_active_runs(
     state: State<'_, AppState>,
 ) -> Result<Vec<ActiveRunInfo>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     let actor = resolve_verified_identity(&state)?.analyst_id;
     let is_admin = refresh_and_is_caller_admin(&state).await?;
     let runs = state.kill_switch.list_active_runs();
@@ -684,7 +684,8 @@ pub async fn list_active_runs(
 pub async fn list_queue_items(
     state: State<'_, AppState>,
 ) -> Result<Vec<AlertQueueItem>, crate::ipc_error::IpcError> {
-    queue_repo::list_queue_items(&state.storage.pool, "ws_default")
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
+    queue_repo::list_queue_items(&state.pool(), "ws_default")
         .await
         .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
@@ -694,8 +695,9 @@ pub async fn get_alert_threads(
     state: State<'_, AppState>,
     alert_id: String,
 ) -> Result<Vec<AlertTriageThread>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     let identity = resolve_verified_identity(&state)?;
-    queue_repo::ensure_default_triage_thread(&state.storage.pool, &alert_id, &identity.analyst_id)
+    queue_repo::ensure_default_triage_thread(&state.pool(), &alert_id, &identity.analyst_id)
         .await
         .map_err(|e| crate::ipc_error::IpcError::from(e.to_string()))
 }
@@ -723,11 +725,11 @@ pub async fn create_alert_thread_inner(
         title_locked,
         tool_config: ChatToolConfig::default(),
     };
-    queue_repo::create_triage_thread(&state.storage.pool, &thread)
+    queue_repo::create_triage_thread(&state.pool(), &thread)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .storage
+        .storage()
         .emit_sync("thread_updated", "queue", &thread.alert_id, &thread.id);
     Ok(thread)
 }
@@ -738,6 +740,7 @@ pub async fn create_alert_thread(
     alert_id: String,
     title: String,
 ) -> Result<AlertTriageThread, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     create_alert_thread_inner(&state, alert_id, title)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -752,7 +755,7 @@ pub async fn closeout_alert_inner(
 ) -> Result<(), String> {
     let actor = queue_v2::resolve_actor(state)?;
     let clean_comment = redact_secrets(comment.trim());
-    let alert = queue_repo::get_queue_item(&state.storage.pool, &alert_id)
+    let alert = queue_repo::get_queue_item(&state.pool(), &alert_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: Queue alert `{alert_id}` not found."))?;
@@ -771,7 +774,7 @@ pub async fn closeout_alert_inner(
     .await;
 
     queue_repo::update_alert_closeout_with_note(
-        &state.storage.pool,
+        &state.pool(),
         &alert_id,
         &status,
         &disposition,
@@ -791,7 +794,7 @@ pub async fn closeout_alert_inner(
         )
     };
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "alert_closeout",
@@ -805,7 +808,7 @@ pub async fn closeout_alert_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", &alert_id, "default");
     Ok(())
 }
@@ -818,6 +821,7 @@ pub async fn closeout_alert(
     disposition: String,
     comment: String,
 ) -> Result<(), crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     closeout_alert_inner(&state, alert_id, status, disposition, comment)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -835,6 +839,7 @@ pub async fn assign_alert_to_self(
     state: State<'_, AppState>,
     alert_id: String,
 ) -> Result<AlertQueueItem, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     assign_alert_to_self_inner(&state, alert_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)

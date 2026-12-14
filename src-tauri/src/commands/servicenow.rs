@@ -318,6 +318,7 @@ pub async fn servicenow_search_records(
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<ServiceNowSearchResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     servicenow_search_records_with_transport(&state, table, query, limit, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -329,6 +330,7 @@ pub async fn servicenow_get_record(
     table: Option<String>,
     sys_id_or_number: String,
 ) -> Result<ServiceNowRecordDetailResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     servicenow_get_record_with_transport(&state, table, sys_id_or_number, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -339,6 +341,7 @@ pub async fn servicenow_create_record(
     state: State<'_, AppState>,
     input: ServiceNowCreateInput,
 ) -> Result<ServiceNowCreateRecordResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     servicenow_create_record_with_transport(&state, input, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -349,6 +352,7 @@ pub async fn servicenow_update_record(
     state: State<'_, AppState>,
     input: ServiceNowUpdateInput,
 ) -> Result<ServiceNowUpdateRecordResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     servicenow_update_record_with_transport(&state, input, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -360,6 +364,7 @@ pub async fn servicenow_assign_to_me(
     table: Option<String>,
     sys_id: String,
 ) -> Result<ServiceNowUpdateRecordResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     servicenow_assign_to_me_with_transport(&state, table, sys_id, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -370,6 +375,7 @@ pub async fn servicenow_refresh_hydration_cache(
     state: State<'_, AppState>,
     table: Option<String>,
 ) -> Result<ServiceNowHydrateOptionsResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     servicenow_refresh_hydration_cache_with_transport(&state, table, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)

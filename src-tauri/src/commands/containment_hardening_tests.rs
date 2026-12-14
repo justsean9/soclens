@@ -59,7 +59,7 @@ async fn seed_alert(
         raw_json,
         ..AlertQueueItem::default()
     };
-    queue_repo::upsert_queue_item(&st.storage.pool, &alert)
+    queue_repo::upsert_queue_item(&st.pool(), &alert)
         .await
         .unwrap();
 }
@@ -232,7 +232,7 @@ async fn high3_wazuh_enforces_command_allowlist_no_integer_coercion_and_canonica
     );
 
     let rows = containment_blocks_repo::list_containment_blocks(
-        &st.storage.pool,
+        &st.pool(),
         "ws_sec",
         "tenant_a",
         Some("active"),
@@ -368,7 +368,7 @@ async fn high4_and_medium1_enforce_tenant_isolation_block_id_binding_and_normali
     assert!(blk_mde.upstream_synced);
 
     let cf_rec = containment_blocks_repo::list_containment_blocks(
-        &st.storage.pool,
+        &st.pool(),
         "ws_prod",
         "tenant_alpha",
         Some("active"),
@@ -380,7 +380,7 @@ async fn high4_and_medium1_enforce_tenant_isolation_block_id_binding_and_normali
     .pop()
     .unwrap();
     let mde_rec = containment_blocks_repo::list_containment_blocks(
-        &st.storage.pool,
+        &st.pool(),
         "ws_prod",
         "tenant_alpha",
         Some("active"),
@@ -454,7 +454,7 @@ async fn high4_and_medium1_enforce_tenant_isolation_block_id_binding_and_normali
         "tampered/cross-tenant unblocks must issue zero HTTP DELETE requests"
     );
     let mde_still_active = containment_blocks_repo::get_containment_block(
-        &st.storage.pool,
+        &st.pool(),
         "ws_prod",
         "tenant_alpha",
         &mde_rec.id,
@@ -511,7 +511,7 @@ async fn medium1_storage_insert_error_is_surfaced_and_audited_not_swallowed() {
     .await;
 
     // Force `containment_blocks` INSERT failure in SQLite via a trigger to verify error propagation.
-    if let DbPool::Sqlite(ref pool) = st.storage.pool {
+    if let DbPool::Sqlite(ref pool) = st.pool() {
         sqlx::query(
             "CREATE TRIGGER fail_blk_insert BEFORE INSERT ON containment_blocks \
              BEGIN SELECT RAISE(ABORT, 'simulated disk full'); END;",
@@ -554,9 +554,7 @@ async fn medium1_storage_insert_error_is_surfaced_and_audited_not_swallowed() {
         "expected external_rule_id in error message, got: {}",
         res.upstream_message
     );
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 20)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 20).await.unwrap();
     assert!(logs.iter().any(
         |l| l.action == "containment_block_persist_failed" && l.detail.contains("cf-orphan-99")
     ));
@@ -631,7 +629,7 @@ async fn medium2_list_and_expire_containment_blocks_deletes_cloudflare_upstream_
         },
     ];
     for b in &blocks {
-        containment_blocks_repo::insert_containment_block(&st.storage.pool, b)
+        containment_blocks_repo::insert_containment_block(&st.pool(), b)
             .await
             .unwrap();
     }
@@ -723,7 +721,7 @@ async fn medium2_list_and_expire_containment_blocks_deletes_cloudflare_upstream_
     assert_eq!(res.failures[0].block_id, "blk_cf_fail");
 
     let ok_after = containment_blocks_repo::get_containment_block(
-        &st.storage.pool,
+        &st.pool(),
         "ws_ops",
         "tenant_a",
         "blk_cf_ok",
@@ -734,7 +732,7 @@ async fn medium2_list_and_expire_containment_blocks_deletes_cloudflare_upstream_
     assert_eq!(ok_after.status, "expired");
 
     let fail_after = containment_blocks_repo::get_containment_block(
-        &st.storage.pool,
+        &st.pool(),
         "ws_ops",
         "tenant_a",
         "blk_cf_fail",
@@ -748,7 +746,7 @@ async fn medium2_list_and_expire_containment_blocks_deletes_cloudflare_upstream_
     );
 
     let other_tenant_after = containment_blocks_repo::get_containment_block(
-        &st.storage.pool,
+        &st.pool(),
         "ws_ops",
         "tenant_b",
         "blk_other_tenant",

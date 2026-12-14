@@ -124,7 +124,7 @@ async fn non_admin_save_settings_cannot_wipe_locked_sensitive_custom_field_or_re
 #[tokio::test]
 async fn pam_secrets_scrubbed_on_lock_transitions_and_blocked_for_non_admin_locked_overrides() {
     let dir = TempDirGuard::new("pam_scrub_locks");
-    let mut state = AppState::new_for_test(dir.0.clone()).await;
+    let state = AppState::new_for_test(dir.0.clone()).await;
 
     // Seed unlocked PAM secrets into memory across bidirectional/mixed-case aliases.
     let applied = state
@@ -182,7 +182,7 @@ async fn pam_secrets_scrubbed_on_lock_transitions_and_blocked_for_non_admin_lock
 
     // Phase 1: With admin key present, locked literal DB secret replaces stale PAM,
     // and locked empty row scrubs stale PAM aliases (`llm_api_key` + `rf_llm_api_key`).
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
 
@@ -217,8 +217,8 @@ async fn pam_secrets_scrubbed_on_lock_transitions_and_blocked_for_non_admin_lock
                 .insert("s1_api_token".into(), Zeroizing::new("stale-pam-s1".into()));
         })
         .unwrap();
-    state.admin_settings_key = None;
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    state.set_admin_settings_key_in_memory(None);
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
 
@@ -476,7 +476,7 @@ async fn hydrate_pam_secrets_refreshes_stale_db_admin_rows_before_origin_check()
 
     // Meanwhile in DB, admin has locked `vault_url` empty (revoking the old endpoint).
     upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "vault_url",
         "",

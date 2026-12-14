@@ -32,14 +32,12 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
     }
     matches!(
         lower.as_str(),
-        "db_backend"
-            | "db_dsn"
-            | "postgres_url"
-            | "db_host"
+        "db_host"
             | "db_port"
             | "db_name"
             | "db_user"
             | "db_password"
+            | "idle_auto_lock_minutes"
             | "splunk_es_tenant_field"
             | "splunk_es_tenant_aliases"
             | "soclens_tenant_field"

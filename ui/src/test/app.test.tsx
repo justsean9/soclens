@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 
 const mockInvoke = vi.fn();
 
@@ -224,6 +225,12 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       }
       if (cmd === "save_ui_prefs") {
         return null;
+      }
+      if (cmd === "get_auth_status") {
+        return makeUnlockedAuthStatus();
+      }
+      if (cmd === "get_role_elevation_status") {
+        return makeRoleElevationStatus();
       }
       if (cmd === "get_bootstrap_state") {
         return buildBootstrapState();
@@ -712,10 +719,10 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     const calledSaveSettings = mockInvoke.mock.calls.some(([cmd]) => cmd === "save_settings");
     expect(calledSaveSettings).toBe(false);
 
-    // Database category: Test DB Connection & Save & Apply DSN
+    // Database category: Test DB Connection & Save & Apply
     await user.click(screen.getByTestId("settings-nav-database"));
     await waitFor(() => {
-      expect(screen.getByText(/Database Engine & PostgreSQL DSN/i)).toBeTruthy();
+      expect(screen.getByText(/Database Connection & Backend/i)).toBeTruthy();
     });
     await user.click(screen.getByRole("button", { name: /Test DB Connection/i }));
     await waitFor(() => {
@@ -724,7 +731,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
         expect.objectContaining({ dbBackend: "sqlite" }),
       );
     });
-    await user.click(screen.getByRole("button", { name: /Save & Apply DSN/i }));
+    await user.click(screen.getByRole("button", { name: /Save & Apply/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "configure_database_backend",
@@ -920,7 +927,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
   });
 
-  it("regression: DatabaseSettingsSection preserves masked db_dsn ('********') on Save & Apply DSN", async () => {
+  it("regression: DatabaseSettingsSection preserves masked db_dsn ('********') on Save & Apply", async () => {
     const user = userEvent.setup();
     const baseImpl = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
@@ -942,11 +949,11 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
-      expect(screen.getByText(/Database Engine & PostgreSQL DSN/i)).toBeTruthy();
+      expect(screen.getByText(/Database Connection & Backend/i)).toBeTruthy();
     });
 
     mockInvoke.mockClear();
-    await user.click(screen.getByRole("button", { name: /Save & Apply DSN/i }));
+    await user.click(screen.getByRole("button", { name: /Save & Apply/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_structured_settings",
@@ -983,7 +990,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
-      expect(screen.getByText("Dialect: postgres")).toBeTruthy();
+      expect(screen.getByText("Active: Team PostgreSQL")).toBeTruthy();
     });
 
     mockInvoke.mockClear();

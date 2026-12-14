@@ -94,17 +94,11 @@ async fn structured_settings_profile_switch_and_import_enforce_rbac_tls_dsn_and_
 
     set_role(&state, CallerRole::Analyst);
 
-    // Non-admin cannot change db_backend / db_dsn via save_structured_settings.
+    // Non-admin cannot change idle_auto_lock_minutes via save_structured_settings.
     assert!(save_structured_settings_inner(
         &state,
         "default".into(),
-        HashMap::from([
-            ("db_backend".into(), "postgres".into()),
-            (
-                "db_dsn".into(),
-                "postgres://soc:pw@127.0.0.1:5432/soclens".into(),
-            ),
-        ]),
+        HashMap::from([("idle_auto_lock_minutes".into(), "0".into())]),
         vec![],
         false,
     )
@@ -151,11 +145,11 @@ async fn structured_settings_profile_switch_and_import_enforce_rbac_tls_dsn_and_
             .contains("Permission denied")
     );
 
-    // Non-admin cannot import a settings JSON changing DB backend or overriding locked empty keys.
+    // Non-admin cannot import a settings JSON changing privileged keys or overriding locked empty keys.
     let import_priv = dir.path().join("import_priv.json");
     std::fs::write(
         &import_priv,
-        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"db_backend":"postgres","db_dsn":"postgres://soc:pw@127.0.0.1:5432/soclens"}}}"#,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"idle_auto_lock_minutes":"0","learning_mode":"auto"}}}"#,
     )
     .unwrap();
     assert!(
@@ -178,7 +172,7 @@ async fn structured_settings_profile_switch_and_import_enforce_rbac_tls_dsn_and_
             .contains("locked by administrator policy")
     );
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs.iter().any(|l| l.status == "denied"));
@@ -211,7 +205,7 @@ async fn closeout_and_proposal_learning_block_prompt_injection_and_enforce_appro
     .await
     .unwrap();
     assert!(!res_injected.learning_created);
-    let lrns_after_inj = knowledge_repo::query_relevant_learnings(&state.storage.pool, None, None)
+    let lrns_after_inj = knowledge_repo::query_relevant_learnings(&state.pool(), None, None)
         .await
         .unwrap();
     assert!(lrns_after_inj.is_empty());
@@ -230,7 +224,7 @@ async fn closeout_and_proposal_learning_block_prompt_injection_and_enforce_appro
     .await
     .unwrap();
     assert!(res_benign.learning_created);
-    let lrns_benign = knowledge_repo::query_relevant_learnings(&state.storage.pool, None, None)
+    let lrns_benign = knowledge_repo::query_relevant_learnings(&state.pool(), None, None)
         .await
         .unwrap();
     assert_eq!(lrns_benign.len(), 1);
@@ -412,7 +406,7 @@ async fn lookup_ioc_intel_blocks_private_obfuscated_ips_and_local_urls() {
         );
     }
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs.iter().any(|l| l.action == "osint_lookup_blocked"));
@@ -439,7 +433,7 @@ async fn custom_providers_and_system_channel_group_thread_acls_enforced() {
 
     let now = Utc::now();
     channels_repo::upsert_channel(
-        &state.storage.pool,
+        &state.pool(),
         &Channel {
             id: "ch_sys_guard".into(),
             workspace_id: "ws_default".into(),
@@ -466,7 +460,7 @@ async fn custom_providers_and_system_channel_group_thread_acls_enforced() {
     .await
     .unwrap();
     groups_repo::create_or_update_chat_group(
-        &state.storage.pool,
+        &state.pool(),
         &ChatGroup {
             id: "grp_sys_guard".into(),
             workspace_id: "ws_default".into(),
@@ -546,7 +540,7 @@ async fn custom_providers_and_system_channel_group_thread_acls_enforced() {
         .await
         .unwrap();
 
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     let actions: Vec<&str> = logs.iter().map(|l| l.action.as_str()).collect();
@@ -821,7 +815,7 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
     .contains("unconfigured origin"));
 
     // Denied origin attempts must emit a forensic audit log entry.
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(
@@ -854,7 +848,7 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
     .unwrap_err();
     assert!(pam_err.contains("ca_bundle"));
     assert!(!pam_err.contains("token-placeholder"));
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(logs
@@ -926,7 +920,7 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
     use soclens_storage::DbPool;
 
     let dir = TempDir::new("rbac_fail_closed");
-    let mut state = AppState::new_for_test(dir.path().to_path_buf()).await;
+    let state = AppState::new_for_test(dir.path().to_path_buf()).await;
     {
         let mut rbac = state.rbac.lock().unwrap();
         rbac.admin_analysts.clear();
@@ -971,7 +965,7 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
     // 1. Missing or mismatched AdminSettingsKey alongside encrypted sensitive row MUST NOT
     // wipe db_admin_rows, escalate RBAC, leak ciphertext, or allow overriding locked keys.
     for key_opt in [None, Some(AdminSettingsKey::generate())] {
-        state.admin_settings_key = key_opt;
+        state.set_admin_settings_key_in_memory(key_opt);
         state
             .update_snapshot(|snap| {
                 snap.db_admin_rows.clear();
@@ -1045,7 +1039,7 @@ async fn rbac_policy_fails_closed_on_poison_db_revocation_and_missing_admin_key(
         (bs_before.is_admin, bs_before.caller_role.as_str()),
         (true, "admin")
     );
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "UPDATE admin_controlled_settings SET value_text = 'different_admin' WHERE setting_key = 'soclens_admin_analysts'",
         )

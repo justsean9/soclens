@@ -16,6 +16,7 @@ pub async fn open_osint_external_url_with_opener<F>(
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
+    crate::commands::auth::require_unlocked(state)?;
     let actor = resolve_verified_identity(state)?.analyst_id;
     let verified = match validate_osint_external_url(&url) {
         Ok(u) => u,
@@ -26,7 +27,7 @@ where
                 .take(240)
                 .collect();
             if let Err(audit_err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "osint_external_url_blocked",
@@ -46,7 +47,7 @@ where
     match opener(&verified) {
         Ok(()) => {
             if let Err(audit_err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "osint_external_url_opened",
@@ -64,7 +65,7 @@ where
         Err(err) => {
             let clean_err = redact_secrets(&err);
             if let Err(audit_err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "osint_external_url_opened",

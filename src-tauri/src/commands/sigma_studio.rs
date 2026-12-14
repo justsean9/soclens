@@ -146,7 +146,7 @@ pub async fn sigma_transpile_inner(
         results.len()
     );
     let rec = redacted_audit_log(&actor, "sigma_transpile", "sigma_studio", status, &msg);
-    if let Err(err) = audit_repo::append_audit_log(&state.storage.pool, &rec).await {
+    if let Err(err) = audit_repo::append_audit_log(&state.pool(), &rec).await {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
 
@@ -225,7 +225,7 @@ async fn sigma_validate_live_exec(
         status,
         &detail,
     );
-    if let Err(err) = audit_repo::append_audit_log(&state.storage.pool, &rec).await {
+    if let Err(err) = audit_repo::append_audit_log(&state.pool(), &rec).await {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     Ok(res)
@@ -291,7 +291,7 @@ async fn sigma_validation_targets_exec(
         "ok",
         &msg,
     );
-    if let Err(err) = audit_repo::append_audit_log(&state.storage.pool, &rec).await {
+    if let Err(err) = audit_repo::append_audit_log(&state.pool(), &rec).await {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     Ok(vec![sp_st, lk_st])

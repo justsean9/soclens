@@ -33,7 +33,7 @@ fn first_custom_field(settings: &ConnectorSettings, keys: &[&str]) -> Option<Str
 
 async fn record_assign_error_audit(state: &AppState, actor: &str, alert_id: &str, msg: &str) {
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(actor, "alert_assigned", alert_id, "error", msg),
     )
     .await
@@ -565,7 +565,7 @@ mod tests {
                 .unwrap_err();
         assert!(octi_err.contains("opencti_user"));
 
-        let audits = audit_repo::list_audit_logs(&state.storage.pool, 10)
+        let audits = audit_repo::list_audit_logs(&state.pool(), 10)
             .await
             .unwrap();
         assert!(audits.iter().any(|a| a.action == "alert_assigned"

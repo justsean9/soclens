@@ -304,6 +304,7 @@ pub use routing::{evaluate_notification_routing_inner, send_test_notification_wi
 pub async fn list_notification_targets(
     state: State<'_, AppState>,
 ) -> Result<NotificationTargetListResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_notification_targets_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -315,6 +316,7 @@ pub async fn send_slack_notification(
     request: SlackNotificationRequest,
     confirmed: Option<bool>,
 ) -> Result<NotificationDispatchResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     send_slack_notification_with_transport(&state, request, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -326,6 +328,7 @@ pub async fn send_teams_notification(
     request: TeamsNotificationRequest,
     confirmed: Option<bool>,
 ) -> Result<NotificationDispatchResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     send_teams_notification_with_transport(&state, request, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -339,6 +342,7 @@ pub async fn send_test_notification(
     channel_id: Option<String>,
     confirmed: Option<bool>,
 ) -> Result<NotificationDispatchResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     send_test_notification_with_transport(&state, platform, target_id, channel_id, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -349,6 +353,7 @@ pub async fn evaluate_notification_routing(
     state: State<'_, AppState>,
     context: RoutingAlertContext,
 ) -> Result<NotificationRoutingEvalResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     evaluate_notification_routing_inner(&state, context)
         .await
         .map_err(crate::ipc_error::IpcError::from)

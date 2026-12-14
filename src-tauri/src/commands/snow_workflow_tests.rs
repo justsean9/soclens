@@ -94,7 +94,7 @@ async fn seed_alert(state: &AppState, id: &str, source: AlertSource, ext_id: &st
         source_label: source.default_display_label(),
         ..AlertQueueItem::default()
     };
-    queue_repo::upsert_queue_item(&state.storage.pool, &item)
+    queue_repo::upsert_queue_item(&state.pool(), &item)
         .await
         .unwrap();
 }
@@ -171,7 +171,7 @@ async fn csm_case_escalate_and_close_source_persists_exact_closing_note_and_reda
     );
     assert!(!body.to_string().contains(&tok));
 
-    let closed_alert = queue_repo::get_queue_item(&st.storage.pool, "alert_es_csm_1")
+    let closed_alert = queue_repo::get_queue_item(&st.pool(), "alert_es_csm_1")
         .await
         .unwrap()
         .unwrap();
@@ -181,9 +181,7 @@ async fn csm_case_escalate_and_close_source_persists_exact_closing_note_and_reda
             && closed_alert.notes[0].text == res.closing_note
     );
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 30)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 30).await.unwrap();
     assert!(logs
         .iter()
         .any(|l| l.action == "servicenow_record_created" && l.detail.contains("CS0012345")));
@@ -249,7 +247,7 @@ async fn ritm_order_now_lookup_patch_and_close_source_workflow_succeeds() {
     );
     assert_eq!(mock.recorded_requests().len(), 3);
 
-    let closed_alert = queue_repo::get_queue_item(&st.storage.pool, "alert_demo_ritm_1")
+    let closed_alert = queue_repo::get_queue_item(&st.pool(), "alert_demo_ritm_1")
         .await
         .unwrap()
         .unwrap();
@@ -441,7 +439,7 @@ async fn negative_security_gates_deny_unconfirmed_sir_destructive_source_and_bad
     let settings = st.snapshot().unwrap().settings.clone();
     let secrets = st.effective_secrets_snapshot().unwrap();
     let conn = crate::commands::connectors_top25::build_servicenow_connector(&settings, &secrets);
-    let sample = queue_repo::get_queue_item(&st.storage.pool, "alert_okta_1")
+    let sample = queue_repo::get_queue_item(&st.pool(), "alert_okta_1")
         .await
         .unwrap()
         .unwrap();
@@ -456,9 +454,7 @@ async fn negative_security_gates_deny_unconfirmed_sir_destructive_source_and_bad
     .await;
     assert!(!bad_disp.0 && bad_disp.1.contains("invalid ServiceNow urgency"));
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 30)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 30).await.unwrap();
     for target in ["alert_okta_1", "alert_misp_1", "alert_wiz_1", "alert_cp_1"] {
         assert!(logs
             .iter()

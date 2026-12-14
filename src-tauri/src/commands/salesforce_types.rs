@@ -194,7 +194,7 @@ pub(crate) async fn emit_sf_audit(
     detail: &str,
 ) {
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(actor, action, target, status, detail),
     )
     .await

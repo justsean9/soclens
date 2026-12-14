@@ -30,7 +30,7 @@ pub async fn list_provider_field_mappings_inner(
     provider_id: Option<String>,
 ) -> Result<Vec<ProviderFieldMapping>, String> {
     let _ = authorize_analyst_or_admin(state, "field_mapping.list").await?;
-    field_mappings_repo::list_provider_field_mappings(&state.storage.pool, provider_id.as_deref())
+    field_mappings_repo::list_provider_field_mappings(&state.pool(), provider_id.as_deref())
         .await
         .map_err(|e| format!("Failed to list provider field mappings: {e}"))
 }
@@ -49,7 +49,7 @@ pub async fn upsert_provider_field_mapping_inner(
 
     let existing_by_id =
         if let Some(id) = input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            field_mappings_repo::get_provider_field_mapping_by_id(&state.storage.pool, id)
+            field_mappings_repo::get_provider_field_mapping_by_id(&state.pool(), id)
                 .await
                 .map_err(|e| format!("Failed to lookup field mapping: {e}"))?
         } else {
@@ -58,7 +58,7 @@ pub async fn upsert_provider_field_mapping_inner(
 
     let existing_by_key = if !clean_pid.is_empty() && !clean_path.is_empty() {
         field_mappings_repo::get_provider_field_mapping_by_key(
-            &state.storage.pool,
+            &state.pool(),
             &clean_pid,
             clean_path,
         )
@@ -74,7 +74,7 @@ pub async fn upsert_provider_field_mapping_inner(
                 && (global_locked || by_key.locked_for_analysts || by_id.locked_for_analysts)
             {
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "field_mapping.upsert",
@@ -109,7 +109,7 @@ pub async fn upsert_provider_field_mapping_inner(
                 .is_some_and(|e| e.locked_for_analysts))
     {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "field_mapping.upsert",
@@ -136,7 +136,7 @@ pub async fn upsert_provider_field_mapping_inner(
     let normalized = validate_and_normalize_field_mapping(&input, id, &actor, existing)?;
 
     let saved = field_mappings_repo::upsert_provider_field_mapping_with_unlock(
-        &state.storage.pool,
+        &state.pool(),
         &normalized,
         is_admin,
     )
@@ -144,7 +144,7 @@ pub async fn upsert_provider_field_mapping_inner(
     .map_err(|e| format!("Failed to save provider field mapping: {e}"))?;
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "field_mapping.upsert",
@@ -164,7 +164,7 @@ pub async fn upsert_provider_field_mapping_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
 
-    state.storage.emit_sync(
+    state.storage().emit_sync(
         "field_mappings_updated",
         "provider",
         &saved.provider_id,
@@ -189,7 +189,7 @@ pub async fn delete_provider_field_mapping_inner(
     }
 
     let Some(existing) =
-        field_mappings_repo::get_provider_field_mapping_by_id(&state.storage.pool, clean_id)
+        field_mappings_repo::get_provider_field_mapping_by_id(&state.pool(), clean_id)
             .await
             .map_err(|e| format!("Failed to lookup field mapping: {e}"))?
     else {
@@ -198,7 +198,7 @@ pub async fn delete_provider_field_mapping_inner(
 
     if !is_admin && (global_locked || existing.locked_for_analysts) {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "field_mapping.delete",
@@ -217,14 +217,14 @@ pub async fn delete_provider_field_mapping_inner(
         );
     }
 
-    let deleted = field_mappings_repo::delete_provider_field_mapping(&state.storage.pool, clean_id)
+    let deleted = field_mappings_repo::delete_provider_field_mapping(&state.pool(), clean_id)
         .await
         .map_err(|e| format!("Failed to delete provider field mapping: {e}"))?
         .is_some();
 
     if deleted {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "field_mapping.delete",
@@ -238,7 +238,7 @@ pub async fn delete_provider_field_mapping_inner(
             eprintln!("[soclens] Forensic audit write failed: {err}");
         }
 
-        state.storage.emit_sync(
+        state.storage().emit_sync(
             "field_mappings_updated",
             "provider",
             &existing.provider_id,

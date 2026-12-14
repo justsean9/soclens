@@ -2,6 +2,8 @@ use crate::{DbPool, StorageEngine, StorageError};
 use chrono::Utc;
 use soclens_core::{AlertQueueItem, AlertSource};
 
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS workspaces (
         id TEXT PRIMARY KEY,
@@ -462,6 +464,62 @@ const SCHEMA_MIGRATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS schema_migration
     applied_at TEXT NOT NULL
 )";
 
+async fn schema_migrations_exists(pool: &DbPool) -> Result<bool, StorageError> {
+    let exists: bool = match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
+            )
+            .fetch_one(sq)
+            .await?
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query_scalar("SELECT to_regclass('schema_migrations') IS NOT NULL")
+                .fetch_one(pg)
+                .await?
+        }
+    };
+    Ok(exists)
+}
+
+async fn admin_settings_table_exists(pool: &DbPool) -> Result<bool, StorageError> {
+    let exists: bool = match pool {
+        DbPool::Sqlite(sq) => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'admin_controlled_settings')",
+            )
+            .fetch_one(sq)
+            .await?
+        }
+        DbPool::Postgres(pg) => {
+            sqlx::query_scalar(
+                "SELECT to_regclass('public.admin_controlled_settings') IS NOT NULL",
+            )
+            .fetch_one(pg)
+            .await?
+        }
+    };
+    Ok(exists)
+}
+
+pub(crate) fn map_ddl_error(err: StorageError) -> StorageError {
+    if let StorageError::Sqlx(sqlx::Error::Database(ref db_err)) = err {
+        let code_denied = db_err.code().as_deref() == Some("42501");
+        let msg = db_err.message().to_ascii_lowercase();
+        if code_denied
+            || msg.contains("permission denied")
+            || msg.contains("insufficient privilege")
+            || msg.contains("must be owner")
+        {
+            return StorageError::Forbidden(format!(
+                "Database schema is behind v{CURRENT_SCHEMA_VERSION} and requires DDL privileges. Ask an Administrator database user to connect once and run schema setup: {}",
+                db_err.message()
+            ));
+        }
+    }
+    err
+}
+
 async fn has_migration(pool: &DbPool, version: i32) -> Result<bool, StorageError> {
     let found: bool = match pool {
         DbPool::Sqlite(sq) => {
@@ -507,7 +565,38 @@ async fn record_migration(pool: &DbPool, version: i32, name: &str) -> Result<(),
     Ok(())
 }
 
+async fn is_schema_current(pool: &DbPool) -> Result<bool, StorageError> {
+    if !schema_migrations_exists(pool).await? {
+        return Ok(false);
+    }
+    let count: i64 = match pool {
+        DbPool::Sqlite(sq) => sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT version) FROM schema_migrations WHERE version BETWEEN 1 AND ?1",
+        )
+        .bind(CURRENT_SCHEMA_VERSION)
+        .fetch_one(sq)
+        .await?,
+        DbPool::Postgres(pg) => sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT version) FROM schema_migrations WHERE version BETWEEN 1 AND $1",
+        )
+        .bind(CURRENT_SCHEMA_VERSION)
+        .fetch_one(pg)
+        .await?,
+    };
+    Ok(count == i64::from(CURRENT_SCHEMA_VERSION))
+}
+
 pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
+    // Probe first without executing any DDL so least-privilege analyst roles
+    // connect cleanly when the schema is already at CURRENT_SCHEMA_VERSION.
+    if is_schema_current(pool).await? {
+        return Ok(());
+    }
+
+    run_migrations_ddl(pool).await.map_err(map_ddl_error)
+}
+
+async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
     crate::exec_sql(pool, SCHEMA_MIGRATIONS_DDL).await?;
 
     if !has_migration(pool, 1).await? {
@@ -607,11 +696,52 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
         record_migration(pool, 2, "drop_osint_cache_and_align_64bit_counters").await?;
     }
 
+    if !has_migration(pool, 3).await? {
+        match pool {
+            DbPool::Sqlite(sq) => {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS role_elevation_policies (
+                        role_name TEXT PRIMARY KEY,
+                        password_hash TEXT NOT NULL,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        session_ttl_minutes INTEGER NOT NULL DEFAULT 60,
+                        updated_by TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(sq)
+                .await?;
+            }
+            DbPool::Postgres(pg) => {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS role_elevation_policies (
+                        role_name TEXT PRIMARY KEY,
+                        password_hash TEXT NOT NULL,
+                        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                        session_ttl_minutes INTEGER NOT NULL DEFAULT 60,
+                        updated_by TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pg)
+                .await?;
+            }
+        }
+        record_migration(pool, 3, "role_elevation_policies").await?;
+    }
+
     Ok(())
 }
 
-pub async fn seed_defaults_if_empty(engine: &StorageEngine) -> Result<(), StorageError> {
-    crate::admin_settings_repo::ensure_admin_settings_table(&engine.pool).await?;
+pub async fn seed_defaults_if_empty(
+    engine: &StorageEngine,
+    seed_demo_alerts: bool,
+) -> Result<(), StorageError> {
+    if !admin_settings_table_exists(&engine.pool).await? {
+        crate::admin_settings_repo::ensure_admin_settings_table(&engine.pool)
+            .await
+            .map_err(map_ddl_error)?;
+    }
     crate::channels_repo::seed_default_personas_if_empty(&engine.pool).await?;
     let existing = crate::channels_repo::list_workspaces(&engine.pool).await?;
     if !existing.is_empty() {
@@ -648,6 +778,10 @@ pub async fn seed_defaults_if_empty(engine: &StorageEngine) -> Result<(), Storag
             .execute(pg)
             .await?;
         }
+    }
+
+    if !seed_demo_alerts {
+        return Ok(());
     }
 
     let demo_alerts = vec![
@@ -738,12 +872,14 @@ mod tests {
         run_migrations(&pool).await.unwrap();
         assert!(has_migration(&pool, 1).await.unwrap());
         assert!(has_migration(&pool, 2).await.unwrap());
+        assert!(has_migration(&pool, 3).await.unwrap());
         assert!(!has_migration(&pool, 999).await.unwrap());
 
         // Second run must be a no-op and succeed.
         run_migrations(&pool).await.unwrap();
         assert!(has_migration(&pool, 1).await.unwrap());
         assert!(has_migration(&pool, 2).await.unwrap());
+        assert!(has_migration(&pool, 3).await.unwrap());
 
         // Recording an already-recorded migration must be idempotent.
         record_migration(&pool, 1, "initial_schema_and_backfills")

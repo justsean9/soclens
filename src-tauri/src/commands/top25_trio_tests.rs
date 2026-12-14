@@ -134,9 +134,7 @@ async fn trio_ipc_enforces_rbac_validation_and_backend_confirmation_gates() {
     .await;
     assert!(sl_unconf.unwrap_err().contains("Confirmation required"));
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 20)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 20).await.unwrap();
     for act in [
         "servicenow_escalation",
         "xmatters_on_call_paged",
@@ -286,9 +284,7 @@ async fn trio_servicenow_xmatters_and_slack_mocked_e2e_with_redaction() {
             assert!(!v.to_string().contains(&tok));
         }
     }
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 20)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 20).await.unwrap();
     for act in [
         "servicenow_escalation",
         "xmatters_on_call_paged",

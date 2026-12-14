@@ -11,6 +11,7 @@ import type {
   AlertQueueItem,
   AlertTriageThread,
   AppPreferences,
+  AuthStatusPayload,
   BootstrapState,
   Channel,
   ChatGroup,
@@ -21,6 +22,7 @@ import type {
   ChatToolConfig,
   CloseoutActionResult,
   CommitLearningProposalsResult,
+  CompleteOnboardingPayload,
   ConnectorHealthCard,
   ConnectorSettings,
   CustomProviderConfig,
@@ -42,10 +44,13 @@ import type {
   OsintFeedCatalogResponse,
   OsintLookupBundle,
   Persona,
+  PostgresOnboardingProbe,
   ProposedLearningItem,
   ProviderDescriptor,
   ProviderFieldMapping,
   QueueUiPrefs,
+  RoleElevationPolicySummary,
+  RoleElevationStatusPayload,
   ServiceNowCatalogItemDetailResult,
   ServiceNowEscalateAndCloseRequest,
   ServiceNowEscalateAndCloseResult,
@@ -71,6 +76,7 @@ import type {
   SyncConnectorsReport,
   ToolDefinition,
   UiBranding,
+  UpdateAuthPreferencesPayload,
   UpsertProviderFieldMappingInput,
   XMattersOnCallResult,
   XMattersPageRequest,
@@ -771,5 +777,46 @@ export const soclensApi = {
     ipcInvoke<ProviderFieldMapping>("upsert_provider_field_mapping", { input }),
   deleteProviderFieldMapping: (id: string) =>
     ipcInvoke<boolean>("delete_provider_field_mapping", { id }),
+  getAuthStatus: () => ipcInvoke<AuthStatusPayload>("get_auth_status"),
+  unlockWorkspace: (passphrase?: string) =>
+    ipcInvoke<BootstrapState>("unlock_workspace", { passphrase }),
+  lockWorkspace: () => ipcInvoke<void>("lock_workspace"),
+  updateAuthPreferences: (payload: UpdateAuthPreferencesPayload) =>
+    ipcInvoke<AuthStatusPayload>("update_auth_preferences", { payload }),
+  setAdminSettingsKey: (keyBase64: string) =>
+    ipcInvoke<void>("set_admin_settings_key", { keyBase64 }),
+  exportAdminSettingsKey: () => ipcInvoke<string>("export_admin_settings_key"),
+  getRoleElevationStatus: () =>
+    ipcInvoke<RoleElevationStatusPayload>("get_role_elevation_status"),
+  configureRolePassword: (args: {
+    roleName: string;
+    password: string;
+    sessionTtlMinutes?: number;
+  }) =>
+    ipcInvoke<RoleElevationPolicySummary>("configure_role_password", {
+      roleName: args.roleName,
+      password: args.password,
+      sessionTtlMinutes: args.sessionTtlMinutes,
+    }),
+  disableRolePassword: (roleName: string) =>
+    ipcInvoke<boolean>("disable_role_password", { roleName }),
+  elevateSessionRole: (args: {
+    targetRole: string;
+    password: string;
+    optionalPgUsername?: string;
+    optionalPgPassword?: string;
+  }) =>
+    ipcInvoke<RoleElevationStatusPayload>("elevate_session_role", {
+      targetRole: args.targetRole,
+      password: args.password,
+      optionalPgUsername: args.optionalPgUsername,
+      optionalPgPassword: args.optionalPgPassword,
+    }),
+  dropElevatedRole: () =>
+    ipcInvoke<RoleElevationStatusPayload>("drop_elevated_role"),
+  probeOnboardingDatabase: (postgresUrl: string) =>
+    ipcInvoke<PostgresOnboardingProbe>("probe_onboarding_database", { postgresUrl }),
+  completeOnboarding: (payload: CompleteOnboardingPayload) =>
+    ipcInvoke<BootstrapState>("complete_onboarding", { payload }),
   ...createSwarmApi(ipcInvoke, isLiveTauriRuntime),
 };

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import type { BootstrapState } from "../types";
 import { AiPolicyPanel } from "../views/admin/AiPolicyPanel";
 
@@ -281,6 +282,8 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
+      if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_bootstrap_state") return buildBootstrapState();
       if (cmd === "set_kill_switch") {
         killSwitch = Boolean(args?.engaged);

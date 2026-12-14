@@ -83,7 +83,7 @@ async fn save_blk(
         expires_at: Some(Utc::now() + ChronoDuration::days(i64::from(ttl_days))),
         status: "active".into(),
     };
-    match containment_blocks_repo::insert_containment_block(&ctx.state.storage.pool, &rec).await {
+    match containment_blocks_repo::insert_containment_block(&ctx.state.pool(), &rec).await {
         Ok(()) => (wb.synced, redact_secrets(&wb.message)),
         Err(e) => {
             let err_clean = redact_secrets(&e.to_string());
@@ -93,7 +93,7 @@ async fn save_blk(
                 redact_secrets(&wb.message)
             );
             if let Err(err) = audit_repo::append_audit_log(
-                &ctx.state.storage.pool,
+                &ctx.state.pool(),
                 &redacted_audit_log(
                     ctx.actor,
                     "containment_block_persist_failed",
@@ -118,7 +118,7 @@ async fn resolve_unblock(
 ) -> Result<(String, Option<String>), (bool, String)> {
     let (provider, _) = source_provider(&ctx.alert.source);
     let (workspace_id, tenant_id) = normalize_scope(&ctx.alert.workspace_id, &ctx.alert.tenant_id);
-    let pool = &ctx.state.storage.pool;
+    let pool = &ctx.state.pool();
     let bid = extra_str(ctx.extra, "block_id");
     let explicit_rule_id = ["rule_id", "submission_id", "external_rule_id"]
         .into_iter()
@@ -200,7 +200,7 @@ async fn finish_unblock(
     let (provider, lbl) = source_provider(&ctx.alert.source);
     let (workspace_id, tenant_id) = normalize_scope(&ctx.alert.workspace_id, &ctx.alert.tenant_id);
     if let Ok(wb) = res {
-        let pool = &ctx.state.storage.pool;
+        let pool = &ctx.state.pool();
         let mut storage_err: Option<String> = None;
         if let Some(b) = bid {
             if let Err(e) = containment_blocks_repo::update_containment_block_status(

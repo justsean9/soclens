@@ -379,6 +379,8 @@ fn all_setting_specs_have_valid_scopes_and_privileged_keys_are_admin_scoped() {
         "rf_api_token",
         "splunk_token",
         "s1_api_token",
+        "db_backend",
+        "db_dsn",
     ];
     let workspace_keys = ["rf_llm_provider", "rf_llm_model", "rf_llm_reasoning_effort"];
 
@@ -468,9 +470,21 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_WORKSPACE);
     }
 
+    for (idx, key) in ["db_backend", "db_dsn"].into_iter().enumerate() {
+        let item = &by_key[key];
+        assert_eq!(
+            item.scope, SETTING_SCOPE_PERSONAL,
+            "personal DB key at index {idx}"
+        );
+        assert!(
+            !item.privileged,
+            "personal DB key at index {idx} must not be privileged"
+        );
+        assert_eq!(setting_scope_for_key(key), SETTING_SCOPE_PERSONAL);
+    }
+
     for (idx, key) in [
-        "db_backend",
-        "db_dsn",
+        "idle_auto_lock_minutes",
         "splunk_es_tenant_field",
         "splunk_es_tenant_aliases",
         "soclens_tenant_field",
@@ -577,8 +591,7 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
     }
 
     for (idx, priv_key) in [
-        "  DB_BACKEND  ",
-        "db_dsn",
+        "idle_auto_lock_minutes",
         "db_host",
         "db_port",
         "db_name",
@@ -612,6 +625,9 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "auto_learning",
         "learning_enabled",
         "splunk_host",
+        "db_backend",
+        "db_dsn",
+        "postgres_url",
         "db_backend_extra",
     ]
     .into_iter()

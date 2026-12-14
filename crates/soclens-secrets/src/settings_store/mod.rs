@@ -43,6 +43,54 @@ pub enum KeystoreFallbackPolicy {
     AllowLocalKeyfile,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsProtectionMode {
+    NotCreated,
+    OsKeystore,
+    Passphrase,
+    LocalKeyfile,
+    Unencrypted,
+    Corrupt,
+}
+
+/// Inspect the protection mode of `settings.json` from unencrypted envelope
+/// metadata only, without touching the OS keyring or decrypting secrets.
+pub fn inspect_settings_protection_mode(path: &Path) -> SettingsProtectionMode {
+    if !path.is_file() {
+        return SettingsProtectionMode::NotCreated;
+    }
+    let Ok(raw_text) = fs::read_to_string(path) else {
+        return SettingsProtectionMode::Corrupt;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw_text) else {
+        return SettingsProtectionMode::Corrupt;
+    };
+    if parsed.get("encrypted").and_then(Value::as_bool) == Some(true)
+        && parsed.get("format").and_then(Value::as_str) == Some(ENCRYPTED_SETTINGS_FORMAT)
+    {
+        let kp_type = parsed
+            .get("key_protection")
+            .and_then(|kp| kp.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return match kp_type {
+            "argon2id_passphrase" => SettingsProtectionMode::Passphrase,
+            "local_keyfile" => SettingsProtectionMode::LocalKeyfile,
+            "macos_keychain"
+            | "linux_secret_service"
+            | "windows_credential_manager"
+            | "os_keyring" => SettingsProtectionMode::OsKeystore,
+            _ => SettingsProtectionMode::Corrupt,
+        };
+    }
+    if parsed.is_object() {
+        SettingsProtectionMode::Unencrypted
+    } else {
+        SettingsProtectionMode::Corrupt
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsStore {
     pub schema_version: u32,
@@ -439,6 +487,18 @@ pub fn save_settings_with_passphrase(
     Ok(format!(
         "Encrypted ({CIPHER_GCM_SIV} | argon2id_passphrase)"
     ))
+}
+
+pub async fn save_settings_with_passphrase_async(
+    store: SettingsStore,
+    path: PathBuf,
+    passphrase: Zeroizing<String>,
+) -> Result<String, SecretError> {
+    tokio::task::spawn_blocking(move || {
+        save_settings_with_passphrase(&store, &path, passphrase.as_str())
+    })
+    .await
+    .map_err(|e| SecretError::Crypto(format!("Settings save task failed: {e}")))?
 }
 
 fn write_encrypted_envelope(

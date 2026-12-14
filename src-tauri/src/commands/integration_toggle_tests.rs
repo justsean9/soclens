@@ -134,7 +134,7 @@ async fn all_30_integrations_toggle_on_and_off_when_locked_in_admin_db_and_block
 #[tokio::test]
 async fn admin_locked_db_settings_negative_and_security_invariants() {
     let dir = TestWorkspace::new("locked_db_neg");
-    let mut state = AppState::new_for_test(dir.path_buf().clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
 
     upsert_admin_controlled_setting_inner(
@@ -230,7 +230,7 @@ async fn admin_locked_db_settings_negative_and_security_invariants() {
     )
     .await
     .unwrap();
-    state.admin_settings_key = None;
+    state.set_admin_settings_key_in_memory(None);
     let keyless_err = save_structured_settings_inner(
         &state,
         "default".into(),
@@ -270,11 +270,11 @@ async fn postgres_live_all_30_integrations_and_osint_toggle() {
         .expect("SOCLENS_TEST_POSTGRES_URL must be set");
 
     let dir = TestWorkspace::new("pg_live_toggle");
-    let mut state = AppState::new_for_test(dir.path_buf().clone()).await;
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let pg_storage = soclens_storage::StorageEngine::connect_postgres(&url)
         .await
         .expect("connect_postgres");
-    state.storage = pg_storage;
+    *state.storage_cell.write().unwrap() = pg_storage;
     state.rbac.lock().unwrap().shared_db_mode = true;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
 
@@ -287,15 +287,12 @@ async fn postgres_live_all_30_integrations_and_osint_toggle() {
 
     // Clean any leftover rows from prior aborted runs first
     for meta in INTEGRATION_REGISTRY {
-        let _ = delete_admin_controlled_setting(
-            &state.storage.pool,
-            Some(test_profile),
-            meta.enabled_key,
-        )
-        .await;
+        let _ =
+            delete_admin_controlled_setting(&state.pool(), Some(test_profile), meta.enabled_key)
+                .await;
     }
 
-    let mut rx = state.storage.events_tx.subscribe();
+    let mut rx = state.events_tx.subscribe();
 
     // Seed all 30 *_enabled = "false" (locked) on the isolated Postgres profile
     for meta in INTEGRATION_REGISTRY {
@@ -368,11 +365,8 @@ async fn postgres_live_all_30_integrations_and_osint_toggle() {
 
     // Cleanup isolated test profile rows from active Postgres DB
     for meta in INTEGRATION_REGISTRY {
-        let _ = delete_admin_controlled_setting(
-            &state.storage.pool,
-            Some(test_profile),
-            meta.enabled_key,
-        )
-        .await;
+        let _ =
+            delete_admin_controlled_setting(&state.pool(), Some(test_profile), meta.enabled_key)
+                .await;
     }
 }

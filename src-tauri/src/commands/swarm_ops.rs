@@ -1,5 +1,6 @@
 //! Helper operations and inner implementations for Swarm IPC commands.
 
+use crate::commands::auth::require_unlocked;
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, require_swarm_operator,
     CallerRole,
@@ -31,7 +32,7 @@ pub(crate) async fn resolve_cached_or_probe_swarm_models(
     secrets: &HashMap<String, String>,
     force_refresh: bool,
 ) -> AccessibleSwarmModelsReport {
-    let admin_routing = load_admin_task_routing(&state.storage.pool).await;
+    let admin_routing = load_admin_task_routing(&state.pool()).await;
     let routing = resolve_routing_config(settings, admin_routing.as_ref());
     let fingerprint = swarm_models_cache_fingerprint(settings, secrets, &routing);
 
@@ -163,11 +164,11 @@ pub async fn request_tier2_swarm_escalation_inner(
         status: "pending".to_string(),
         created_at: Utc::now(),
     };
-    swarm_repo::create_escalation(&state.storage.pool, &req)
+    swarm_repo::create_escalation(&state.pool(), &req)
         .await
         .map_err(|e| e.to_string())?;
     let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "request_tier2_swarm_escalation",
@@ -199,7 +200,7 @@ pub async fn steer_swarm_worker_inner(
     if clean_instr.is_empty() {
         return Err("Steering instruction cannot be empty.".into());
     }
-    let mission = swarm_repo::get_mission(&state.storage.pool, clean_id, clean_ws, clean_tenant)
+    let mission = swarm_repo::get_mission(&state.pool(), clean_id, clean_ws, clean_tenant)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
@@ -208,7 +209,7 @@ pub async fn steer_swarm_worker_inner(
     }
     if caller_role != CallerRole::Admin && !mission.created_by.eq_ignore_ascii_case(&actor) {
         let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "steer_swarm_worker",
@@ -235,11 +236,11 @@ pub async fn steer_swarm_worker_inner(
         evidence: Vec::new(),
         created_at: Utc::now(),
     };
-    swarm_repo::append_board_event(&state.storage.pool, &evt)
+    swarm_repo::append_board_event(&state.pool(), &evt)
         .await
         .map_err(|e| e.to_string())?;
     let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "steer_swarm_worker",
@@ -265,18 +266,17 @@ pub async fn stop_swarm_mission_inner(
     if clean_ws.is_empty() || clean_tenant.is_empty() || clean_id.is_empty() {
         return Err("Workspace ID, tenant ID, and mission ID are required.".into());
     }
-    let mut mission =
-        swarm_repo::get_mission(&state.storage.pool, clean_id, clean_ws, clean_tenant)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
+    let mut mission = swarm_repo::get_mission(&state.pool(), clean_id, clean_ws, clean_tenant)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
     if mission.workspace_id != clean_ws || mission.tenant_id != clean_tenant {
         return Err(format!("Swarm mission `{clean_id}` not found."));
     }
 
     if role != CallerRole::Admin && !mission.created_by.eq_ignore_ascii_case(&actor) {
         let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "stop_swarm_mission",
@@ -301,12 +301,12 @@ pub async fn stop_swarm_mission_inner(
         mission.status = "cancelled".to_string();
         mission.updated_at = now;
         mission.completed_at = Some(now);
-        swarm_repo::upsert_mission(&state.storage.pool, &mission)
+        swarm_repo::upsert_mission(&state.pool(), &mission)
             .await
             .map_err(|e| e.to_string())?;
     }
     let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "stop_swarm_mission",
@@ -330,13 +330,14 @@ pub async fn create_swarm_schedule_inner(
     timezone: String,
     ttl_secs: Option<u64>,
 ) -> Result<SwarmSchedule, String> {
+    require_unlocked(state)?;
     let clean_kind = kind.trim().to_ascii_lowercase();
     let (actor, sched) = if clean_kind == "watch" {
         let (actor, _role) = require_swarm_operator(state, "create_swarm_schedule").await?;
         let ttl = i64::try_from(ttl_secs.unwrap_or(3600))
             .map_err(|_| "Watch TTL exceeds maximum supported duration.".to_string())?;
         let sched = create_watch_schedule(
-            &state.storage,
+            &state.storage(),
             workspace_id.trim(),
             tenant_id.trim(),
             &prompt,
@@ -351,7 +352,7 @@ pub async fn create_swarm_schedule_inner(
         let settings = state.snapshot()?.settings.clone();
         if is_delegated_interactive_copilot_provider(&settings) {
             let _ = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "create_swarm_schedule",
@@ -367,7 +368,7 @@ pub async fn create_swarm_schedule_inner(
         }
         let expr = cron_expr.as_deref().unwrap_or("").trim();
         let mut sched = create_cron_schedule(
-            &state.storage,
+            &state.storage(),
             workspace_id.trim(),
             tenant_id.trim(),
             expr,
@@ -378,7 +379,7 @@ pub async fn create_swarm_schedule_inner(
         .await
         .map_err(|e| e.to_string())?;
         sched.approved_by = Some(actor.clone());
-        swarm_repo::upsert_schedule(&state.storage.pool, &sched)
+        swarm_repo::upsert_schedule(&state.pool(), &sched)
             .await
             .map_err(|e| e.to_string())?;
         (actor, sched)
@@ -387,7 +388,7 @@ pub async fn create_swarm_schedule_inner(
     };
 
     let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "create_swarm_schedule",
@@ -411,12 +412,12 @@ pub async fn delete_swarm_schedule_inner(
     let clean_tenant = tenant_id.trim();
     let clean_id = schedule_id.trim();
     let (kind, created_by) =
-        lookup_schedule_meta(&state.storage.pool, clean_id, clean_ws, clean_tenant).await?;
+        lookup_schedule_meta(&state.pool(), clean_id, clean_ws, clean_tenant).await?;
     if kind == "cron" {
         let _ = require_admin(state, "delete_swarm_schedule").await?;
     } else if role != CallerRole::Admin && !created_by.eq_ignore_ascii_case(&actor) {
         let _ = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "delete_swarm_schedule",
@@ -431,7 +432,7 @@ pub async fn delete_swarm_schedule_inner(
         );
     }
 
-    match &state.storage.pool {
+    match &state.pool() {
         DbPool::Sqlite(p) => {
             sqlx::query(
                 "DELETE FROM swarm_schedules WHERE id = ?1 AND workspace_id = ?2 AND tenant_id = ?3",
@@ -456,7 +457,7 @@ pub async fn delete_swarm_schedule_inner(
         }
     }
     let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "delete_swarm_schedule",
@@ -483,7 +484,7 @@ pub async fn run_local_model_benchmark_inner(
     let llm_cfg = TriageLlmConfig { settings, secrets };
     let report = evaluate_benchmark_suite_with_config(&[], true, Some(&llm_cfg)).await?;
     let _ = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "run_local_model_benchmark",

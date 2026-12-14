@@ -30,6 +30,7 @@ soclens-secrets = { path = "../crates/soclens-secrets" }
 soclens-sigma = { path = "../crates/soclens-sigma" }
 soclens-storage = { path = "../crates/soclens-storage" }
 sqlx = { workspace = true }
+subtle = { workspace = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"

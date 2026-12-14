@@ -98,6 +98,7 @@ pub async fn list_splunk_es_users(
     state: State<'_, AppState>,
     refresh: Option<bool>,
 ) -> Result<Vec<SplunkEsUser>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     list_splunk_es_users_inner(&state, refresh)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -112,7 +113,7 @@ pub async fn assign_alert_to_self_inner(
         return Err("Validation error: alert_id cannot be empty.".into());
     }
     let identity = resolve_verified_identity(state)?;
-    let mut item = queue_repo::get_queue_item(&state.storage.pool, clean_id)
+    let mut item = queue_repo::get_queue_item(&state.pool(), clean_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Alert '{clean_id}' not found."))?;
@@ -124,16 +125,16 @@ pub async fn assign_alert_to_self_inner(
     item.assignee = owner.clone();
     item.updated_at = Utc::now();
     item.unread = false;
-    queue_repo::upsert_queue_item(&state.storage.pool, &item)
+    queue_repo::upsert_queue_item(&state.pool(), &item)
         .await
         .map_err(|e| e.to_string())?;
-    let fresh = queue_repo::get_queue_item(&state.storage.pool, &item.id)
+    let fresh = queue_repo::get_queue_item(&state.pool(), &item.id)
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or(item);
 
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &identity.analyst_id,
             "alert_assigned",
@@ -150,7 +151,7 @@ pub async fn assign_alert_to_self_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state
-        .storage
+        .storage()
         .emit_sync("queue_updated", "queue", &fresh.id, "default");
     Ok(fresh)
 }
@@ -336,7 +337,7 @@ mod tests {
         let a2 = sample_splunk_alert("splunk_evt_2", "evt-2@@notable@@2");
         let a3 = sample_splunk_alert("splunk_evt_3", "evt-3@@notable@@3");
         for a in [&a1, &a2, &a3] {
-            queue_repo::upsert_queue_item(&state.storage.pool, a)
+            queue_repo::upsert_queue_item(&state.pool(), a)
                 .await
                 .unwrap();
         }
@@ -347,7 +348,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(assign_err, SPLUNK_OWNER_REQUIRED_ERR);
         assert_eq!(
-            queue_repo::get_queue_item(&state.storage.pool, &a1.id)
+            queue_repo::get_queue_item(&state.pool(), &a1.id)
                 .await
                 .unwrap()
                 .unwrap()
@@ -460,13 +461,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let a1_after = queue_repo::get_queue_item(&state.storage.pool, &a1.id)
+        let a1_after = queue_repo::get_queue_item(&state.pool(), &a1.id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(a1_after.assignee, "daniel.brooks");
 
-        let audits = audit_repo::list_audit_logs(&state.storage.pool, 20)
+        let audits = audit_repo::list_audit_logs(&state.pool(), 20)
             .await
             .unwrap();
         assert!(audits

@@ -147,9 +147,7 @@ async fn notification_ipc_enforces_rbac_confirmation_and_ai_forbidden_methods() 
         .unwrap_err();
     assert!(tm_err.contains("Confirmation required"));
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 20)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 20).await.unwrap();
     assert!(logs
         .iter()
         .any(|l| l.action == "slack_notification_sent" && l.status == "denied"));
@@ -269,9 +267,7 @@ async fn notification_ipc_mocked_delivery_redaction_and_kill_switch() {
     let allowed = evaluate_notification_routing_inner(&st, ctx).await.unwrap();
     assert!(allowed.ok && !allowed.kill_switch_engaged && allowed.matched.len() == 1);
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 30)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 30).await.unwrap();
     assert!(logs
         .iter()
         .any(|l| l.action == "slack_notification_sent" && l.status == "ok"));
@@ -542,9 +538,7 @@ async fn nt_b3_routing_rbac_test_confirmation_and_routing_audit_logs() {
         .unwrap();
     assert!(r3.ok && r3.matched.is_empty());
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 50).await.unwrap();
     assert!(logs
         .iter()
         .any(|l| l.action == "save_settings" && l.status == "denied"));
@@ -721,9 +715,7 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
         .await
         .unwrap();
 
-    let logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
-        .await
-        .unwrap();
+    let logs = audit_repo::list_audit_logs(&st.pool(), 50).await.unwrap();
     assert!(logs
         .iter()
         .any(|l| l.action == "slack_notification_sent" && l.status == "error"));
@@ -834,9 +826,7 @@ async fn adversarial_persistence_proxy_audit_and_import_hardening() {
         "got: {pinned_tm_err}"
     );
 
-    let all_logs = audit_repo::list_audit_logs(&st.storage.pool, 50)
-        .await
-        .unwrap();
+    let all_logs = audit_repo::list_audit_logs(&st.pool(), 50).await.unwrap();
     for entry in &all_logs {
         assert!(!entry.target.contains('\r') && !entry.target.contains('\n'));
         assert!(!entry.detail.contains('\r') && !entry.detail.contains('\n'));

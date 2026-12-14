@@ -87,7 +87,7 @@ async fn decoy_keys_placeholder_masks_and_privileged_secrets_blocked_in_import_a
         serde_json::json!({
             "schema_version": 2,
             "active_profile": "default",
-            "profiles": { "default": { "db_backend": "********" } }
+            "profiles": { "default": { "idle_auto_lock_minutes": "********" } }
         })
         .to_string(),
     )
@@ -102,7 +102,7 @@ async fn decoy_keys_placeholder_masks_and_privileged_secrets_blocked_in_import_a
     assert!(save_structured_settings_inner(
         &state,
         "default".into(),
-        HashMap::from([("db_backend".into(), "********".into())]),
+        HashMap::from([("idle_auto_lock_minutes".into(), "********".into())]),
         vec![],
         false,
     )
@@ -157,7 +157,11 @@ async fn decoy_keys_placeholder_masks_and_privileged_secrets_blocked_in_import_a
     .unwrap_err()
     .contains("Permission denied"));
 
-    for priv_secret in ["db_dsn", "db_password", "soclens_admin_analysts"] {
+    for priv_secret in [
+        "db_password",
+        "soclens_admin_analysts",
+        "idle_auto_lock_minutes",
+    ] {
         assert!(save_settings_inner(
             &state,
             SaveSettingsPayload {
@@ -250,7 +254,7 @@ async fn locked_analyst_id_secret_oracle_and_locked_empty_non_secret_scrubbing_e
             );
         })
         .unwrap();
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
     assert!(!state
@@ -414,7 +418,7 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
     )
     .await
     .unwrap();
-    if let DbPool::Sqlite(sq) = &state.storage.pool {
+    if let DbPool::Sqlite(sq) = &state.pool() {
         sqlx::query(
             "INSERT INTO admin_controlled_settings (profile_name, setting_key, category, value_text, is_sensitive, locked_for_analysts, updated_by, updated_at) VALUES ('default', 'SECRET_PROVIDER', 'secret_manager', 'hashicorp_vault', 0, 1, 'admin', 0)",
         )
@@ -422,7 +426,7 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
         .await
         .unwrap();
     }
-    rehydrate_state_from_storage(&state, &state.storage, Some("default"), false)
+    rehydrate_state_from_storage(&state, &state.storage(), Some("default"), false)
         .await
         .unwrap();
 
@@ -492,10 +496,7 @@ async fn canonical_keys_case_clear_profile_omission_priv_secret_oracle_and_ca_bu
 
     // 5. Privileged secret oracle closed: exact match on db_dsn / db_password is denied.
     for (k, v) in [
-        (
-            "db_dsn",
-            "postgres://u:ExactDsnSecret-2026@db.example.com:5432/soclens?sslmode=require",
-        ),
+        ("idle_auto_lock_minutes", "0"),
         ("db_password", "test-db-pw"),
     ] {
         assert!(save_structured_settings_inner(

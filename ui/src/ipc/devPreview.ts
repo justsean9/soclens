@@ -5,6 +5,7 @@ import { FALLBACK_TOOL_CATALOG, filterToolsByEnabledIntegrations } from "../lib/
 import { buildDevPreviewOsintCatalog, buildDevPreviewOsintLookup } from "./devPreviewOsint";
 import { isSafeExternalHttpsUrl } from "../views/tools/osint/osintTypes";
 import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
+import { buildAuthDevPreviewHandlers } from "./devPreviewAuth";
 import { createDevPreviewSwarmState } from "./devPreviewSwarm";
 import { buildSyntheticTriage, parseRawEml, seedQueueAlerts } from "./devPreviewSeed";
 import { buildDefaultPreviewEntities, buildEntityPreviewHandlers, readWindowPreviewSeed } from "./devPreviewEntities";
@@ -229,6 +230,11 @@ function installDevPreviewIpc(): void {
     if (!ids) return;
     const payload = { event_type: eventType, timestamp: new Date().toISOString(), ...extra };
     for (const id of ids) callbacks.get(id)?.fn({ event: "workspace:sync_event", id, payload });
+  };
+  const emitWindowEvent = (eventName: string, payload: unknown = {}) => {
+    const ids = eventListeners.get(eventName);
+    if (!ids) return;
+    for (const id of ids) callbacks.get(id)?.fn({ event: eventName, id, payload });
   };
   const findMessageById = (messageId: string): ChatMessage | undefined => {
     for (const list of Object.values(messagesByScope)) {
@@ -920,6 +926,12 @@ function installDevPreviewIpc(): void {
       return true;
     },
     ...swarmState.handlers,
+    ...buildAuthDevPreviewHandlers({
+      bootstrap,
+      isPostgresPreview,
+      isAnalystRolePreview,
+      emitWindowEvent,
+    }),
   };
 
   const w = window as unknown as Record<string, unknown>;

@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../App";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import type {
   AlertQueueItem,
@@ -171,6 +172,8 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
 
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
+        case "get_auth_status": return makeUnlockedAuthStatus();
+        case "get_role_elevation_status": return makeRoleElevationStatus();
         case "get_bootstrap_state": {
           const state: BootstrapState = {
             workspaces: [{ id: "ws_default", name: "Default", slug: "default", backend: "sqlite", description: "" }],

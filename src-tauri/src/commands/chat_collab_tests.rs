@@ -199,7 +199,7 @@ async fn channel_sharing_and_command_access_control_enforced() {
 async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     let dir = TestDir::new("ipc_collab");
     let state = AppState::new_for_test(dir.path_buf().clone()).await;
-    let mut rx = state.storage.events_tx.subscribe();
+    let mut rx = state.events_tx.subscribe();
 
     assert_eq!(list_available_tools_inner(&state, false).unwrap().len(), 7);
 
@@ -311,7 +311,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     assert_eq!(loaded_b, ChatToolConfig::default());
 
     // Audit log & sync event emitted for tool config update
-    let audits = audit_repo::list_audit_logs(&state.storage.pool, 20)
+    let audits = audit_repo::list_audit_logs(&state.pool(), 20)
         .await
         .unwrap();
     assert!(audits
@@ -398,7 +398,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     .await
     .unwrap();
     assert_eq!(forced, "Sigma: Evil PowerShell Cradle");
-    let ch_forced = channels_repo::get_channel(&state.storage.pool, &ch_a.id)
+    let ch_forced = channels_repo::get_channel(&state.pool(), &ch_a.id)
         .await
         .unwrap()
         .unwrap();
@@ -452,7 +452,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     .await
     .unwrap();
     assert_eq!(thr_forced_title, "OSINT: 198.51.100.42");
-    let thr_after_force = queue_repo::get_triage_thread(&state.storage.pool, &thr.id)
+    let thr_after_force = queue_repo::get_triage_thread(&state.pool(), &thr.id)
         .await
         .unwrap()
         .unwrap();
@@ -521,7 +521,7 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
     .await
     .unwrap();
 
-    let after_send = channels_repo::get_channel(&state.storage.pool, &ch.id)
+    let after_send = channels_repo::get_channel(&state.pool(), &ch.id)
         .await
         .unwrap()
         .unwrap();
@@ -555,7 +555,7 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
     );
 
     delete_channel_inner(&state, dup.id.clone()).await.unwrap();
-    assert!(channels_repo::get_channel(&state.storage.pool, &dup.id)
+    assert!(channels_repo::get_channel(&state.pool(), &dup.id)
         .await
         .unwrap()
         .is_none());
@@ -567,7 +567,7 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
     delete_alert_thread_inner(&state, thr.id.clone())
         .await
         .unwrap();
-    assert!(queue_repo::get_triage_thread(&state.storage.pool, &thr.id)
+    assert!(queue_repo::get_triage_thread(&state.pool(), &thr.id)
         .await
         .unwrap()
         .is_none());
@@ -641,7 +641,7 @@ async fn ai_learn_proposal_commit_and_dismiss_lifecycle() {
     let card = msg.learning_proposal.expect("proposal card");
     assert_eq!(card.status, "proposed");
     assert!(soclens_storage::knowledge_repo::query_relevant_learnings(
-        &state.storage.pool,
+        &state.pool(),
         Some("contoso-prod"),
         None,
     )
@@ -928,7 +928,7 @@ async fn disabled_integrations_block_dry_run_grafana_webhooks_writebacks_and_sen
 
     // 5. Unlocked is_sensitive non-secret-store key never persists "********" placeholder.
     soclens_storage::admin_settings_repo::upsert_admin_controlled_setting(
-        &state.storage.pool,
+        &state.pool(),
         Some("default"),
         "splunk_host",
         "pam://vault/splunk/url",

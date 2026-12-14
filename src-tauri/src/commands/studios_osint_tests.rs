@@ -198,7 +198,7 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
 
     // Verify ALL persisted audit logs (both osint_external_url_* and osint_lookup_blocked)
     // exist and contain zero raw credential canary leaks.
-    let all_logs = audit_repo::list_audit_logs(&state.storage.pool, 100)
+    let all_logs = audit_repo::list_audit_logs(&state.pool(), 100)
         .await
         .unwrap();
     assert!(all_logs

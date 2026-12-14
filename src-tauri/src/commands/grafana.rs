@@ -238,7 +238,7 @@ pub async fn test_grafana_connection_with_transport(
 
     let ok = !results.is_empty() && results.iter().all(|r| r.ok);
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_connection_tested",
@@ -263,6 +263,7 @@ pub async fn test_grafana_connection(
     state: State<'_, AppState>,
     instance_id: Option<String>,
 ) -> Result<GrafanaConnectionTestReport, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     test_grafana_connection_with_transport(&state, instance_id, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -299,7 +300,7 @@ pub async fn query_grafana_loki_with_transport(
     }
     .map_err(|e| redact_secrets(&e.to_string()));
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_loki_query",
@@ -327,6 +328,7 @@ pub async fn query_grafana_loki(
     lookback_minutes: Option<u64>,
     limit: Option<usize>,
 ) -> Result<LokiQueryResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     query_grafana_loki_with_transport(
         &state,
         instance_id,
@@ -376,7 +378,7 @@ pub async fn query_grafana_promql_with_transport(
     }
     .map_err(|e| redact_secrets(&e.to_string()));
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_promql_query",
@@ -407,6 +409,7 @@ pub async fn query_grafana_promql(
     step_secs: Option<u64>,
     baseline_offset_secs: Option<u64>,
 ) -> Result<PromQueryResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     query_grafana_promql_with_transport(
         &state,
         instance_id,
@@ -459,7 +462,7 @@ pub async fn search_grafana_dashboards_with_transport(
     }
     .map_err(|e| redact_secrets(&e.to_string()));
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_search_dashboards",
@@ -483,6 +486,7 @@ pub async fn search_grafana_dashboards(
     tag: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<GrafanaDashboardSummary>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     search_grafana_dashboards_with_transport(&state, instance_id, query, tag, limit, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -509,7 +513,7 @@ pub async fn get_grafana_dashboard_with_transport(
     }
     .map_err(|e| redact_secrets(&e.to_string()));
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "grafana_get_dashboard",
@@ -531,6 +535,7 @@ pub async fn get_grafana_dashboard(
     instance_id: Option<String>,
     uid: String,
 ) -> Result<GrafanaDashboardDetail, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     get_grafana_dashboard_with_transport(&state, instance_id, uid, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -601,6 +606,7 @@ pub async fn build_grafana_deep_link(
     to_ms: Option<i64>,
     vars: Option<HashMap<String, String>>,
 ) -> Result<String, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     build_grafana_deep_link_inner(
         &state,
         instance_id,

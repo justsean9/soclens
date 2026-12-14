@@ -1,4 +1,5 @@
 import type { Mock } from "vitest";
+import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./authTestFixtures";
 
 export const NOW_ISO = new Date().toISOString();
 
@@ -208,6 +209,12 @@ export function setupAppMock(mockInvoke: Mock) {
       }
       if (cmd === "save_ui_prefs") {
         return null;
+      }
+      if (cmd === "get_auth_status") {
+        return makeUnlockedAuthStatus();
+      }
+      if (cmd === "get_role_elevation_status") {
+        return makeRoleElevationStatus();
       }
       if (cmd === "get_bootstrap_state") {
         return buildBootstrapState();

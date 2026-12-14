@@ -165,6 +165,7 @@ pub async fn save_webhook_targets(
 pub async fn list_notification_rules(
     state: State<'_, AppState>,
 ) -> Result<Vec<NotificationRule>, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_notification_rules_inner(&state).map_err(crate::ipc_error::IpcError::from)
 }
 
@@ -190,7 +191,7 @@ pub async fn test_webhook_target_with_transport(
     if confirmed != Some(true) {
         let msg = "Confirmation required: sending a live webhook test requires explicit analyst confirmation.".to_string();
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(&actor, "webhook_test_sent", &clean_target, "denied", &msg),
         )
         .await
@@ -203,7 +204,7 @@ pub async fn test_webhook_target_with_transport(
         Ok(t) => t,
         Err(msg) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(&actor, "webhook_test_sent", &clean_target, "denied", &msg),
             )
             .await
@@ -225,7 +226,7 @@ pub async fn test_webhook_target_with_transport(
     match res {
         Ok(report) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "webhook_test_sent",
@@ -243,7 +244,7 @@ pub async fn test_webhook_target_with_transport(
         Err(err) => {
             let msg = redact_secrets(&err.to_string());
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(&actor, "webhook_test_sent", &target.id, "error", &msg),
             )
             .await
@@ -261,6 +262,7 @@ pub async fn test_webhook_target(
     target_id: String,
     confirmed: Option<bool>,
 ) -> Result<WebhookDeliveryResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     test_webhook_target_with_transport(&state, target_id, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -278,7 +280,7 @@ pub async fn send_webhook_notification_with_transport(
     if confirmed != Some(true) {
         let msg = "Confirmation required: outbound webhook notification dispatch requires explicit analyst confirmation.".to_string();
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "webhook_notification_sent",
@@ -296,7 +298,7 @@ pub async fn send_webhook_notification_with_transport(
     if context.title.trim().is_empty() && context.summary.trim().is_empty() {
         let msg = "Validation error: notification title or summary cannot be empty.".to_string();
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "webhook_notification_sent",
@@ -316,7 +318,7 @@ pub async fn send_webhook_notification_with_transport(
         Ok(t) => t,
         Err(msg) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "webhook_notification_sent",
@@ -344,7 +346,7 @@ pub async fn send_webhook_notification_with_transport(
     match res {
         Ok(report) => {
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "webhook_notification_sent",
@@ -365,7 +367,7 @@ pub async fn send_webhook_notification_with_transport(
         Err(err) => {
             let msg = redact_secrets(&err.to_string());
             if let Err(err) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "webhook_notification_sent",
@@ -390,6 +392,7 @@ pub async fn send_webhook_notification(
     context: NotificationContext,
     confirmed: Option<bool>,
 ) -> Result<WebhookDeliveryResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state)?;
     send_webhook_notification_with_transport(&state, target_id, context, confirmed, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)
@@ -412,7 +415,7 @@ pub async fn evaluate_notification_rules_with_transport(
     if confirmed != Some(true) {
         let msg = "Confirmation required: evaluating and dispatching notification rules requires explicit analyst confirmation.".to_string();
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "notification_rule_evaluated",
@@ -431,7 +434,7 @@ pub async fn evaluate_notification_rules_with_transport(
     let settings = state.snapshot()?.settings.clone();
     if !connector_not_disabled(&settings, "webhooks_enabled") {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "notification_rule_evaluated",
@@ -461,7 +464,7 @@ pub async fn evaluate_notification_rules_with_transport(
                 let msg =
                     redact_secrets(&format!("Invalid webhook_rules_json configuration: {err}"));
                 if let Err(err) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "notification_rule_evaluated",
@@ -484,7 +487,7 @@ pub async fn evaluate_notification_rules_with_transport(
     };
     if decisions.is_empty() {
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "notification_rule_evaluated",
@@ -511,7 +514,7 @@ pub async fn evaluate_notification_rules_with_transport(
     for dec in &decisions {
         if let Some(ref reason) = dec.suppressed_reason {
             if let Err(e) = audit_repo::append_audit_log(
-                &state.storage.pool,
+                &state.pool(),
                 &redacted_audit_log(
                     &actor,
                     "notification_rule_suppressed",
@@ -529,7 +532,7 @@ pub async fn evaluate_notification_rules_with_transport(
         for tid in &dec.target_ids {
             let Some(target) = targets.iter().find(|t| t.id.eq_ignore_ascii_case(tid)) else {
                 if let Err(e) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "notification_rule_dispatched",
@@ -589,7 +592,7 @@ pub async fn evaluate_notification_rules_with_transport(
         match res {
             Ok(rep) => {
                 if let Err(e) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "notification_rule_dispatched",
@@ -607,7 +610,7 @@ pub async fn evaluate_notification_rules_with_transport(
             Err(err) => {
                 let msg = redact_secrets(&err.to_string());
                 if let Err(e) = audit_repo::append_audit_log(
-                    &state.storage.pool,
+                    &state.pool(),
                     &redacted_audit_log(
                         &actor,
                         "notification_rule_dispatched",
@@ -644,6 +647,7 @@ pub async fn evaluate_notification_rules(
     context: NotificationContext,
     confirmed: Option<bool>,
 ) -> Result<RuleEvaluationReport, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     evaluate_notification_rules_with_transport(
         &state,
         context,
@@ -674,7 +678,7 @@ pub async fn list_xmatters_recipients_with_transport(
         let msg =
             "xMatters REST credentials are not configured or connector is disabled.".to_string();
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "xmatters_recipients_listed",
@@ -722,7 +726,7 @@ pub async fn list_xmatters_recipients_with_transport(
             people_err.as_deref().unwrap_or("")
         );
         if let Err(err) = audit_repo::append_audit_log(
-            &state.storage.pool,
+            &state.pool(),
             &redacted_audit_log(
                 &actor,
                 "xmatters_recipients_listed",
@@ -770,7 +774,7 @@ pub async fn list_xmatters_recipients_with_transport(
     };
     let msg = format!("Loaded {} xMatters recipient(s).", recipients.len());
     if let Err(err) = audit_repo::append_audit_log(
-        &state.storage.pool,
+        &state.pool(),
         &redacted_audit_log(
             &actor,
             "xmatters_recipients_listed",
@@ -795,6 +799,7 @@ pub async fn list_xmatters_recipients(
     state: State<'_, AppState>,
     query: Option<String>,
 ) -> Result<XMattersRecipientsResult, crate::ipc_error::IpcError> {
+    crate::commands::auth::require_unlocked(&state).map_err(crate::ipc_error::IpcError::from)?;
     list_xmatters_recipients_with_transport(&state, query, None)
         .await
         .map_err(crate::ipc_error::IpcError::from)

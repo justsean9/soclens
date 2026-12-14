@@ -1,18 +1,20 @@
-import { useEffect, useRef, useState } from "react";
-import { KeyRound, RotateCcw } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Eye, EyeOff, KeyRound, Lock, RotateCcw, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
-import { soclensApi } from "../../ipc/client";
+import { formatIpcError, soclensApi } from "../../ipc/client";
 import { describeSettingSource, isSettingLocked } from "../../lib/settingsUtils";
 import type {
   AIPolicyConfig,
   AppPreferences,
+  AuthStatusPayload,
   BootstrapState,
   ConnectorSettings,
   SanitizedSettingItem,
   UiBranding,
+  UnlockMode,
   UserCredentialSummary,
 } from "../../types";
 import { IntegrationIdentityMappingsCard } from "./IntegrationIdentityMappingsCard";
@@ -411,6 +413,89 @@ export function PersonalVaultPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const newMasterPassId = useId();
+  const currentMasterPassId = useId();
+  const orgKeyInputId = useId();
+  const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null);
+  const [unlockModeDraft, setUnlockModeDraft] = useState<UnlockMode>("os_native");
+  const [currentMasterPass, setCurrentMasterPass] = useState("");
+  const [newMasterPass, setNewMasterPass] = useState("");
+  const [showMasterPass, setShowMasterPass] = useState(false);
+  const [savingAuthPrefs, setSavingAuthPrefs] = useState(false);
+  const [orgKeyInput, setOrgKeyInput] = useState("");
+  const [importingOrgKey, setImportingOrgKey] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void soclensApi
+      .getAuthStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setAuthStatus(status);
+        setUnlockModeDraft(status.unlock_mode);
+      })
+      .catch(() => { /* ignore in standalone tests without auth mock */ });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function handleSaveAuthPreferences() {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (unlockModeDraft === "master_passphrase" && newMasterPass.trim().length < 12) {
+      setErrorMsg("New master passphrase must be at least 12 characters.");
+      return;
+    }
+    setSavingAuthPrefs(true);
+    try {
+      const next = await soclensApi.updateAuthPreferences({
+        unlockMode: unlockModeDraft,
+        currentPassphrase: currentMasterPass.trim() || undefined,
+        newMasterPassphrase:
+          unlockModeDraft === "master_passphrase" ? newMasterPass.trim() : undefined,
+      });
+      setAuthStatus(next);
+      setCurrentMasterPass("");
+      setNewMasterPass("");
+      const msg =
+        next.unlock_mode === "os_native"
+          ? "Vault unlock mode set to Native OS Auth."
+          : "Vault unlock mode set to Master Passphrase.";
+      setSuccessMsg(msg);
+      onStatus(msg);
+    } catch (err) {
+      setErrorMsg(formatIpcError(err));
+    } finally {
+      setSavingAuthPrefs(false);
+    }
+  }
+
+  async function handleImportOrgKey() {
+    const trimmed = orgKeyInput.trim();
+    if (!trimmed) {
+      setErrorMsg("Paste the Base64 Org Encryption Key (AdminSettingsKey) to import.");
+      return;
+    }
+    setImportingOrgKey(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await soclensApi.setAdminSettingsKey(trimmed);
+      setOrgKeyInput("");
+      const next = await soclensApi.getAuthStatus().catch(() => null);
+      if (next) setAuthStatus(next);
+      await onSettingsUpdated();
+      const msg = "Org Encryption Key imported into your local vault.";
+      setSuccessMsg(msg);
+      onStatus(msg);
+    } catch (err) {
+      setErrorMsg(formatIpcError(err));
+    } finally {
+      setImportingOrgKey(false);
+    }
+  }
+
   async function handleSaveVault() {
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -543,6 +628,171 @@ export function PersonalVaultPanel({
           </div>
         </form>
       </Card>
+
+      {authStatus && (
+        <Card className="sl-card space-y-4 border-border/60 bg-card p-5" data-testid="vault-lock-security-card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
+              <div>
+                <strong className="text-xs text-bright">Vault Lock &amp; Security</strong>
+                <p className="text-[0.6875rem] text-muted-foreground">
+                  Choose how you unlock SOCLens and manage workspace encryption keys.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant="secondary" data-testid="vault-idle-lock-display">
+                Idle Auto-Lock:{" "}
+                {authStatus.idle_auto_lock_minutes > 0
+                  ? `${authStatus.idle_auto_lock_minutes}m`
+                  : "Off (Manual)"}
+              </Badge>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="vault-lock-now-btn"
+                onClick={() => void soclensApi.lockWorkspace()}
+              >
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                Lock Now
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              aria-pressed={unlockModeDraft === "os_native"}
+              onClick={() => setUnlockModeDraft("os_native")}
+              className={
+                unlockModeDraft === "os_native"
+                  ? "rounded-md border border-cyan-bright/70 bg-cyan-bg/30 p-3 text-left text-xs font-semibold text-bright"
+                  : "rounded-md border border-border/70 bg-surface/50 p-3 text-left text-xs text-muted-foreground hover:bg-hover hover:text-bright"
+              }
+            >
+              <div>Native OS Authentication</div>
+              <div className="text-[0.65625rem] font-normal text-dim">
+                {authStatus.os_auth.available
+                  ? "Touch ID, Windows Hello, or Linux Polkit"
+                  : "OS auth helper currently unavailable"}
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-pressed={unlockModeDraft === "master_passphrase"}
+              onClick={() => setUnlockModeDraft("master_passphrase")}
+              className={
+                unlockModeDraft === "master_passphrase"
+                  ? "rounded-md border border-cyan-bright/70 bg-cyan-bg/30 p-3 text-left text-xs font-semibold text-bright"
+                  : "rounded-md border border-border/70 bg-surface/50 p-3 text-left text-xs text-muted-foreground hover:bg-hover hover:text-bright"
+              }
+            >
+              <div>Local Master Passphrase</div>
+              <div className="text-[0.65625rem] font-normal text-dim">
+                Argon2id-derived local vault passphrase (12+ chars)
+              </div>
+            </button>
+          </div>
+
+          {unlockModeDraft === "master_passphrase" && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {authStatus.unlock_mode === "master_passphrase" && (
+                <div className="space-y-1">
+                  <label htmlFor={currentMasterPassId} className="block text-[0.6875rem] font-semibold text-bright">
+                    Current Master Passphrase
+                  </label>
+                  <Input
+                    id={currentMasterPassId}
+                    type={showMasterPass ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={currentMasterPass}
+                    onChange={(e) => setCurrentMasterPass(e.target.value)}
+                    placeholder="Current passphrase..."
+                    className="font-mono text-xs"
+                  />
+                </div>
+              )}
+              <div className="space-y-1">
+                <label htmlFor={newMasterPassId} className="block text-[0.6875rem] font-semibold text-bright">
+                  New Master Passphrase (12+ chars)
+                </label>
+                <div className="flex items-center gap-1">
+                  <Input
+                    id={newMasterPassId}
+                    type={showMasterPass ? "text" : "password"}
+                    autoComplete="new-password"
+                    value={newMasterPass}
+                    onChange={(e) => setNewMasterPass(e.target.value)}
+                    placeholder="Min 12 characters..."
+                    className="font-mono text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-pressed={showMasterPass}
+                    aria-label={showMasterPass ? "Hide passphrase" : "Show passphrase"}
+                    onClick={() => setShowMasterPass((prev) => !prev)}
+                  >
+                    {showMasterPass ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="xs"
+              disabled={savingAuthPrefs}
+              data-testid="vault-save-unlock-mode-btn"
+              onClick={() => void handleSaveAuthPreferences()}
+            >
+              {savingAuthPrefs ? "Updating..." : "Save Unlock Mode"}
+            </Button>
+          </div>
+
+          {authStatus.backend_kind === "postgres" && (
+            <div className="space-y-2 border-t border-border/50 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor={orgKeyInputId} className="text-xs font-semibold text-bright">
+                  Org Encryption Key (AdminSettingsKey)
+                </label>
+                <Badge variant={authStatus.admin_settings_key_present ? "ok" : "warn"}>
+                  {authStatus.admin_settings_key_present ? "Key Present" : "Key Missing"}
+                </Badge>
+              </div>
+              <p className="text-[0.6875rem] text-muted-foreground">
+                Paste the Base64 AdminSettingsKey from your SOC Admin to decrypt shared org
+                integration secrets.
+              </p>
+              <div className="flex items-center gap-2">
+                <Input
+                  id={orgKeyInputId}
+                  type="password"
+                  value={orgKeyInput}
+                  onChange={(e) => setOrgKeyInput(e.target.value)}
+                  placeholder="Paste Base64 Org Encryption Key..."
+                  className="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={importingOrgKey}
+                  data-testid="vault-import-org-key-btn"
+                  onClick={() => void handleImportOrgKey()}
+                >
+                  {importingOrgKey ? "Importing..." : "Import Org Key"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
 
       {userCredentials.length > 0 && (
         <Card className="sl-card space-y-2.5 border-border/60 bg-card p-4">

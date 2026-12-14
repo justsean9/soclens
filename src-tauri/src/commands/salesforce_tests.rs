@@ -306,7 +306,7 @@ async fn salesforce_ipc_enforces_confirmation_gates_identity_assign_and_audit() 
     assert_eq!(cmnt.id, "00a5g00000CMNT0099");
 
     // 6. Verify forensic audit logs recorded actions without leaking secrets.
-    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
         .await
         .unwrap();
     assert!(logs.iter().any(|l| l.action == "salesforce_assign_case"));
@@ -888,7 +888,7 @@ async fn salesforce_fp_closure_blocks_cross_clause_bidi_and_case_comment_denials
     .await
     .unwrap();
     assert_eq!(tx.recorded_requests().len(), 1);
-    let learnings = knowledge_repo::list_all_learnings(&state.storage.pool)
+    let learnings = knowledge_repo::list_all_learnings(&state.pool())
         .await
         .unwrap();
     assert!(!learnings.iter().any(|l| l.category == "salesforce_fp_case"));
