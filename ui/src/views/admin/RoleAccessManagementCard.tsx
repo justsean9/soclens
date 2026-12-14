@@ -73,6 +73,7 @@ export function RoleAccessManagementCard({
   const [copiedKey, setCopiedKey] = useState(false);
 
   const [busyRole, setBusyRole] = useState<string | null>(null);
+  const [lockingRole, setLockingRole] = useState(false);
   const [savingIdle, setSavingIdle] = useState(false);
   const [exportingKey, setExportingKey] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -145,6 +146,23 @@ export function RoleAccessManagementCard({
       setErrorMsg(formatIpcError(err));
     } finally {
       setBusyRole(null);
+    }
+  }
+
+  async function handleLockRole() {
+    setLockingRole(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await soclensApi.dropElevatedRole();
+      await refreshStatus();
+      const msg = "Elevated role locked; session dropped back to Tier 1.";
+      setSuccessMsg(msg);
+      onStatus(msg);
+    } catch (err) {
+      setErrorMsg(formatIpcError(err));
+    } finally {
+      setLockingRole(false);
     }
   }
 
@@ -243,7 +261,44 @@ export function RoleAccessManagementCard({
             have full local admin access, so extra Tier 2 / Admin role passwords are not required.
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="space-y-3">
+            {roleStatus && (
+              <div
+                data-testid="role-access-session-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-surface/60 px-3 py-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-bright">Active Session:</span>
+                  <Badge variant={roleStatus.effective_role === "admin" ? "cyan" : "secondary"}>
+                    {roleStatus.effective_role === "admin"
+                      ? "SOC Administrator"
+                      : roleStatus.effective_role === "tier2_analyst"
+                        ? "Tier 2 Analyst"
+                        : "Tier 1 Analyst"}
+                  </Badge>
+                  <span className="text-[0.6875rem] text-muted-foreground">
+                    {roleStatus.elevated_until_epoch_ms != null
+                      ? "Elevated (password required on reboot & lock)"
+                      : "Base role"}
+                  </span>
+                </div>
+                {roleStatus.elevated_until_epoch_ms != null && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={lockingRole}
+                    data-testid="role-access-lock-role-btn"
+                    onClick={() => void handleLockRole()}
+                    className="gap-1.5 border-warn/60 text-warn-bright hover:bg-warn-bg/30"
+                  >
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    {lockingRole ? "Locking..." : "Lock Admin & Drop to Tier 1"}
+                  </Button>
+                )}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {[
               {
                 role: "tier2" as const,
@@ -353,6 +408,7 @@ export function RoleAccessManagementCard({
                 </div>
               </form>
             ))}
+            </div>
           </div>
         )}
       </Card>

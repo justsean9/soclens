@@ -438,6 +438,25 @@ export function Topbar({
           </Button>
         ) : null}
 
+        {onDropElevatedRole && authStatus?.role_elevation.elevated_until_epoch_ms != null && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid="topbar-lock-role-btn"
+            onClick={() => void onDropElevatedRole()}
+            title="Lock elevated role & drop back to Tier 1"
+            className="sl-win98-btn h-7 shrink-0 gap-1 border-cyan-bright/50 bg-cyan-bg/25 px-2 text-cyan-bright hover:bg-cyan-bg/45"
+          >
+            <Lock className="h-3 w-3" aria-hidden="true" />
+            <span className="font-mono text-[0.625rem] font-semibold uppercase">
+              {(authStatus.role_elevation.effective_role ?? callerRbacRole) === "admin"
+                ? "Lock ADM"
+                : "Lock T2"}
+            </span>
+          </Button>
+        )}
+
         <div className="relative" ref={userMenuRef}>
           <Button
             ref={userMenuTriggerRef}
@@ -569,7 +588,11 @@ export function Topbar({
                       className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright"
                     >
                       <LogOut className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span>Drop to Tier 1</span>
+                      <span>
+                        {(authStatus.role_elevation.effective_role ?? callerRbacRole) === "admin"
+                          ? "Lock Admin (Drop to Tier 1)"
+                          : "Lock Tier 2 (Drop to Tier 1)"}
+                      </span>
                     </button>
                   )}
                   {onLockWorkspace && (

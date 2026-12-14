@@ -20,6 +20,7 @@ import type {
 export interface DevPreviewSwarmContext {
   getAnalystId: () => string;
   isKillSwitchEngaged: () => boolean;
+  getCallerRole?: () => CallerRbacRoleName | undefined;
 }
 
 const STREAM_LISTENERS = new Set<(evt: SwarmStreamEvent) => void>();
@@ -620,7 +621,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         const ch = a.onEvent as { onmessage?: (evt: SwarmStreamEvent) => void } | undefined;
         return startWithChannel(a, (evt: SwarmStreamEvent) => ch?.onmessage?.(evt));
       },
-      get_caller_rbac_role: () => buildCallerRbacInfo(activeRole, ctx.getAnalystId()),
+      get_caller_rbac_role: () => buildCallerRbacInfo(ctx.getCallerRole?.() ?? activeRole, ctx.getAnalystId()),
       list_swarm_accessible_models: () => structuredClone(devAccessibleModels),
       plan_swarm_mission: (a: Record<string, unknown>): SwarmDraftPlan => {
         const messages = Array.isArray(a.messages) ? (a.messages as SwarmPlanMessage[]) : [];

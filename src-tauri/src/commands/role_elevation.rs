@@ -4,7 +4,7 @@
 use crate::commands::auth::require_unlocked;
 use crate::commands::rbac::{
     authorize_analyst_or_admin, caller_role_str, redacted_audit_log, require_admin,
-    resolve_caller_role, CallerRole,
+    resolve_base_caller_role, resolve_caller_role, CallerRole, RbacContext,
 };
 use crate::state::{load_db_dsn_from_keyring_async, AppState, RuntimeSnapshot};
 use crate::state_persistence::probe_postgres_session_identity_with_tier2;
@@ -16,7 +16,7 @@ use soclens_storage::role_passwords_repo::{
     RoleElevationPolicySummary,
 };
 use soclens_storage::{audit_repo, probe_can_write_admin_settings, DbPool, StorageEngine};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 use zeroize::Zeroizing;
@@ -27,6 +27,27 @@ fn lookup_base_dsn_in_snapshot(snap: &RuntimeSnapshot) -> Option<Zeroizing<Strin
         .find(|(k, _)| k.trim().eq_ignore_ascii_case("db_dsn"))
         .map(|(_, v)| v.clone())
         .filter(|v| !v.trim().is_empty())
+}
+
+/// Sync `tier2_password_policy_enabled` and `admin_password_policy_enabled` flags from storage
+/// into `RbacContext` so shared PostgreSQL sessions enforce step-up elevation on boot and lock.
+pub(crate) async fn sync_role_policy_flags_into_rbac(
+    rbac_arc: &Arc<Mutex<RbacContext>>,
+    pool: &DbPool,
+) {
+    let Ok(policies) = list_role_policies(pool).await else {
+        return;
+    };
+    let tier2_enabled = policies
+        .iter()
+        .any(|p| p.role_name == "tier2" && p.configured && p.enabled);
+    let admin_enabled = policies
+        .iter()
+        .any(|p| p.role_name == "admin" && p.configured && p.enabled);
+    if let Ok(mut rbac) = rbac_arc.lock() {
+        rbac.tier2_password_policy_enabled = tier2_enabled;
+        rbac.admin_password_policy_enabled = admin_enabled;
+    }
 }
 
 async fn load_base_pg_dsn(state: &AppState) -> Option<Zeroizing<String>> {
@@ -107,17 +128,18 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
             let Some(next) = next_engine else {
                 return;
             };
+            let next_pool = next.pool.clone();
             let old = {
                 let mut guard = storage_cell.write().unwrap_or_else(|e| e.into_inner());
                 std::mem::replace(&mut *guard, next.clone())
             };
             old.shutdown().await;
 
-            let is_postgres = matches!(next.pool, DbPool::Postgres(_));
+            let is_postgres = matches!(next_pool, DbPool::Postgres(_));
             let (db_session_user, db_role_is_admin, db_role_is_tier2, can_write) = if is_postgres {
                 let (user, is_adm, is_t2) =
-                    probe_postgres_session_identity_with_tier2(&next.pool).await;
-                let cw = probe_can_write_admin_settings(&next.pool).await;
+                    probe_postgres_session_identity_with_tier2(&next_pool).await;
+                let cw = probe_can_write_admin_settings(&next_pool).await;
                 (user, is_adm, is_t2, cw)
             } else {
                 (None, false, false, true)
@@ -133,6 +155,7 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
                 rbac.elevated_until = None;
                 rbac.elevated_pg_session = false;
             }
+            sync_role_policy_flags_into_rbac(&rbac_arc, &next_pool).await;
             if let Ok(guard) = app_handle.lock() {
                 if let Some(handle) = guard.as_ref() {
                     let _ =
@@ -164,7 +187,9 @@ fn normalize_policy_role_name(raw: &str) -> Result<(&'static str, CallerRole), S
 pub async fn get_role_elevation_status_inner(
     state: &AppState,
 ) -> Result<RoleElevationStatusPayload, String> {
-    let is_shared_db = matches!(state.pool(), DbPool::Postgres(_));
+    let pool = state.pool();
+    sync_role_policy_flags_into_rbac(&state.rbac, &pool).await;
+    let is_shared_db = matches!(pool, DbPool::Postgres(_));
     let (can_write_admin_settings, elevated_until_epoch_ms) = {
         let rbac = state
             .rbac
@@ -180,13 +205,13 @@ pub async fn get_role_elevation_status_inner(
         });
         (rbac.can_write_admin_settings, until_ms)
     };
+    let base = resolve_base_caller_role(state).unwrap_or(CallerRole::Analyst);
     let effective = resolve_caller_role(state).unwrap_or(CallerRole::Analyst);
-    let effective_str = caller_role_str(effective).to_string();
-    let policies = list_role_policies(&state.pool()).await.unwrap_or_default();
+    let policies = list_role_policies(&pool).await.unwrap_or_default();
 
     Ok(RoleElevationStatusPayload {
-        base_role: effective_str.clone(),
-        effective_role: effective_str,
+        base_role: caller_role_str(base).to_string(),
+        effective_role: caller_role_str(effective).to_string(),
         elevated_until_epoch_ms,
         can_write_admin_settings,
         is_shared_db,
@@ -224,6 +249,18 @@ pub async fn configure_role_password_inner(
         .await
         .map_err(|e| e.to_string())?;
 
+    if let Ok(mut rbac) = state.rbac.lock() {
+        if clean_role == "tier2" {
+            rbac.tier2_password_policy_enabled = true;
+        } else if clean_role == "admin" {
+            rbac.admin_password_policy_enabled = true;
+            if rbac.elevated_role != Some(CallerRole::Admin) {
+                rbac.elevated_role = Some(CallerRole::Admin);
+                rbac.elevated_until = Some(Instant::now() + Duration::from_secs((ttl as u64) * 60));
+            }
+        }
+    }
+
     let _ = audit_repo::append_audit_log(
         &state.pool(),
         &redacted_audit_log(
@@ -236,6 +273,7 @@ pub async fn configure_role_password_inner(
     )
     .await;
 
+    state.emit_auth_state_changed();
     Ok(summary)
 }
 
@@ -263,6 +301,16 @@ pub async fn disable_role_password_inner(
         .await
         .map_err(|e| e.to_string())?;
 
+    if updated {
+        if let Ok(mut rbac) = state.rbac.lock() {
+            if clean_role == "tier2" {
+                rbac.tier2_password_policy_enabled = false;
+            } else if clean_role == "admin" {
+                rbac.admin_password_policy_enabled = false;
+            }
+        }
+    }
+
     let _ = audit_repo::append_audit_log(
         &state.pool(),
         &redacted_audit_log(
@@ -275,6 +323,7 @@ pub async fn disable_role_password_inner(
     )
     .await;
 
+    state.emit_auth_state_changed();
     Ok(updated)
 }
 

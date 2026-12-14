@@ -158,9 +158,13 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
             auth.db_connection_error.clone(),
         )
     };
+    let pool = state.pool();
+    if phase == AuthPhase::Unlocked {
+        crate::commands::role_elevation::sync_role_policy_flags_into_rbac(&state.rbac, &pool).await;
+    }
     let os_auth = state.os_authenticator.availability();
     let idle_auto_lock_minutes = read_idle_auto_lock_minutes(state);
-    let backend_kind = match state.pool() {
+    let backend_kind = match pool {
         DbPool::Postgres(_) => "postgres".to_string(),
         DbPool::Sqlite(_) => "sqlite".to_string(),
     };
@@ -183,6 +187,11 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
             until_ms,
         )
     };
+    let base_role = crate::commands::rbac::caller_role_str(
+        crate::commands::rbac::resolve_base_caller_role(state)
+            .unwrap_or(crate::commands::rbac::CallerRole::Analyst),
+    )
+    .to_string();
     let (_, effective_role) =
         crate::commands::rbac::resolve_caller_rbac_role(state).unwrap_or((false, "analyst".into()));
     let admin_settings_key_present = state.admin_key_clone().is_some();
@@ -195,7 +204,7 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
         os_identity,
         backend_kind,
         role_elevation: RoleElevationSummary {
-            base_role: effective_role.clone(),
+            base_role,
             effective_role,
             elevated_until_epoch_ms,
             can_write_admin_settings,

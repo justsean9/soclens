@@ -168,6 +168,8 @@ impl AppState {
             rbac.elevated_role = None;
             rbac.elevated_until = None;
         }
+        crate::commands::role_elevation::sync_role_policy_flags_into_rbac(&self.rbac, &next.pool)
+            .await;
 
         if let Err(err) =
             crate::hydration::rehydrate_state_from_storage(self, &next, None, true).await

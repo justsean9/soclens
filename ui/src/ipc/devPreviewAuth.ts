@@ -59,12 +59,14 @@ export function buildAuthDevPreviewHandlers(
   let phase: AuthPhase = readInitialAuthPhase();
   let unlockMode: UnlockMode = readInitialUnlockMode();
   let backendKind: "sqlite" | "postgres" = isPostgresPreview ? "postgres" : "sqlite";
-  const baseRole = isAnalystRolePreview ? "analyst" : "admin";
   let elevatedRole: "tier2" | "admin" | null = null;
   let elevatedUntilEpochMs: number | null = null;
   let adminSettingsKeyPresent = !(isPostgresPreview && isAnalystRolePreview);
   let storedPassphrase = "preview-passphrase-1234";
-  const configuredPasswords = new Map<string, string>();
+  const configuredPasswords = new Map<string, string>([
+    ["tier2", "password1234"],
+    ["admin", "password1234"],
+  ]);
 
   const policies: RoleElevationPolicySummary[] = [
     {
@@ -85,7 +87,17 @@ export function buildAuthDevPreviewHandlers(
     },
   ];
 
-  const effectiveRole = (): string => callerRoleForPolicyRole(elevatedRole, baseRole);
+  const getBaseRole = (): string => {
+    if (backendKind === "postgres") {
+      const adminEnforced = policies.some((p) => p.role_name === "admin" && p.configured && p.enabled);
+      const tier2Enforced = policies.some((p) => p.role_name === "tier2" && p.configured && p.enabled);
+      if (isAnalystRolePreview || adminEnforced || tier2Enforced) return "analyst";
+      return "admin";
+    }
+    return isAnalystRolePreview ? "analyst" : "admin";
+  };
+
+  const effectiveRole = (): string => callerRoleForPolicyRole(elevatedRole, getBaseRole());
   const canWriteAdmin = (): boolean => backendKind === "sqlite" || effectiveRole() === "admin";
   const idleMinutes = (): number => {
     const raw = bootstrap.settings.custom_fields?.idle_auto_lock_minutes;
@@ -98,6 +110,7 @@ export function buildAuthDevPreviewHandlers(
     bootstrap.caller_role = eff as BootstrapState["caller_role"];
     bootstrap.is_admin = eff === "admin";
   };
+  syncBootstrapRole();
 
   const buildAuthStatus = (): AuthStatusPayload => ({
     phase,
@@ -111,7 +124,7 @@ export function buildAuthDevPreviewHandlers(
     os_identity: bootstrap.identity.analyst_id,
     backend_kind: backendKind,
     role_elevation: {
-      base_role: baseRole,
+      base_role: getBaseRole(),
       effective_role: effectiveRole(),
       elevated_until_epoch_ms: elevatedUntilEpochMs,
       can_write_admin_settings: canWriteAdmin(),
@@ -121,7 +134,7 @@ export function buildAuthDevPreviewHandlers(
   });
 
   const buildRoleStatus = (): RoleElevationStatusPayload => ({
-    base_role: baseRole,
+    base_role: getBaseRole(),
     effective_role: effectiveRole(),
     elevated_until_epoch_ms: elevatedUntilEpochMs,
     can_write_admin_settings: canWriteAdmin(),

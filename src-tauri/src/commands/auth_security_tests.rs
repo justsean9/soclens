@@ -501,3 +501,66 @@ async fn t13_update_auth_preferences_rate_limits_wrong_current_passphrase() {
     .unwrap_err();
     assert!(blocked.contains("Too many failed passphrase attempts"));
 }
+
+#[tokio::test]
+async fn t12_shared_pg_enabled_role_passwords_cap_db_admin_to_tier1_until_elevated_and_relock_on_drop(
+) {
+    use crate::commands::rbac::{require_admin, resolve_caller_role, CallerRole};
+    use crate::commands::role_elevation::{
+        configure_role_password_inner, drop_elevated_role_inner, elevate_session_role_inner,
+        get_role_elevation_status_inner, sync_role_policy_flags_into_rbac,
+    };
+
+    let ws = TestWorkspace::new("t12_shared_pg_role_gate");
+    let state = ws.state().await;
+
+    configure_role_password_inner(&state, "tier2".into(), "password1234".into(), Some(60))
+        .await
+        .expect("configure tier2 password");
+    configure_role_password_inner(&state, "admin".into(), "password1234".into(), Some(30))
+        .await
+        .expect("configure admin password");
+
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.shared_db_mode = true;
+        rbac.db_session_user = Some("soclens_pg_admin".into());
+        rbac.db_role_is_admin = true;
+        rbac.db_role_is_tier2 = true;
+        rbac.elevated_role = None;
+        rbac.elevated_until = None;
+    }
+    sync_role_policy_flags_into_rbac(&state.rbac, &state.pool()).await;
+
+    assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Analyst);
+    assert!(require_admin(&state, "test_admin_gate").await.is_err());
+    let status_before = get_role_elevation_status_inner(&state).await.unwrap();
+    assert_eq!(status_before.base_role, "analyst");
+    assert_eq!(status_before.effective_role, "analyst");
+    assert!(status_before.elevated_until_epoch_ms.is_none());
+
+    let t2_status =
+        elevate_session_role_inner(&state, "tier2".into(), "password1234".into(), None, None)
+            .await
+            .expect("elevate tier2");
+    assert_eq!(t2_status.effective_role, "tier2_analyst");
+    assert_eq!(
+        resolve_caller_role(&state).unwrap(),
+        CallerRole::Tier2Analyst
+    );
+
+    let adm_status =
+        elevate_session_role_inner(&state, "admin".into(), "password1234".into(), None, None)
+            .await
+            .expect("elevate admin");
+    assert_eq!(adm_status.effective_role, "admin");
+    assert!(adm_status.elevated_until_epoch_ms.is_some());
+    assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Admin);
+    assert!(require_admin(&state, "test_admin_gate").await.is_ok());
+
+    let dropped = drop_elevated_role_inner(&state).await.expect("drop role");
+    assert_eq!(dropped.effective_role, "analyst");
+    assert!(dropped.elevated_until_epoch_ms.is_none());
+    assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Analyst);
+    assert!(require_admin(&state, "test_admin_gate").await.is_err());
+}

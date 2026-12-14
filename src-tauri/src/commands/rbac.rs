@@ -57,6 +57,8 @@ pub struct RbacContext {
     pub elevated_until: Option<Instant>,
     pub elevated_pg_session: bool,
     pub can_write_admin_settings: bool,
+    pub tier2_password_policy_enabled: bool,
+    pub admin_password_policy_enabled: bool,
     /// Test-only role override (compiled only under `#[cfg(test)]`, never exposed via IPC).
     #[cfg(test)]
     pub role_override: Option<CallerRole>,
@@ -98,6 +100,8 @@ impl RbacContext {
             elevated_until: None,
             elevated_pg_session: false,
             can_write_admin_settings: !shared_db_mode || db_role_is_admin,
+            tier2_password_policy_enabled: false,
+            admin_password_policy_enabled: false,
             #[cfg(test)]
             role_override: None,
         }
@@ -166,10 +170,11 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
     Ok(rbac.os_identity)
 }
 
-/// Resolve the caller's effective RBAC role (`Analyst < Tier2Analyst < Admin`) fail-closed.
-/// Returns `Ok(CallerRole::Analyst)` when membership is absent, and `Err` on corrupted/unavailable RBAC state.
-pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
-    crate::commands::role_elevation::clear_expired_elevation_and_revert_pg_if_needed(state);
+/// Resolve the caller's un-elevated base RBAC role (`Analyst < Tier2Analyst < Admin`) fail-closed.
+/// When connected to shared PostgreSQL and Tier 2 / Admin role passwords are enabled in
+/// `role_elevation_policies`, DB/allowlist privileges are capped down until the analyst
+/// unlocks the corresponding role passphrase for this session.
+pub fn resolve_base_caller_role(state: &AppState) -> Result<CallerRole, String> {
     let rbac = state
         .rbac
         .lock()
@@ -216,25 +221,24 @@ pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
         }
     }
 
-    let elevated_active = rbac.elevated_role.filter(|_| {
-        rbac.elevated_until
-            .is_some_and(|until| Instant::now() < until)
-    });
+    let has_tier2_grant = (!tier2_allowlist.is_empty() && tier2_allowlist.contains(&verified_id))
+        || (is_shared && rbac.db_role_is_tier2);
 
-    let apply_elevation = |base: CallerRole| -> CallerRole {
-        match elevated_active {
-            Some(elevated) => base.max(elevated),
-            None => base,
-        }
-    };
-
-    if !admin_allowlist.is_empty() {
+    let raw_base = if !admin_allowlist.is_empty() {
         if admin_allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_admin) {
-            return Ok(CallerRole::Admin);
+            CallerRole::Admin
+        } else if has_tier2_grant {
+            CallerRole::Tier2Analyst
+        } else {
+            CallerRole::Analyst
         }
     } else if is_shared {
         if rbac.db_role_is_admin {
-            return Ok(CallerRole::Admin);
+            CallerRole::Admin
+        } else if has_tier2_grant {
+            CallerRole::Tier2Analyst
+        } else {
+            CallerRole::Analyst
         }
     } else {
         let manual = snap.preferences.manual_analyst_id.clone();
@@ -244,18 +248,46 @@ pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
             .filter(|s| !s.is_empty())
             .is_some_and(|m| !m.eq_ignore_ascii_case(&rbac.os_identity.analyst_id));
         if !impersonating {
-            return Ok(CallerRole::Admin);
+            CallerRole::Admin
+        } else if has_tier2_grant {
+            CallerRole::Tier2Analyst
+        } else {
+            CallerRole::Analyst
+        }
+    };
+
+    if is_shared {
+        if rbac.admin_password_policy_enabled && raw_base == CallerRole::Admin {
+            if !rbac.tier2_password_policy_enabled && has_tier2_grant {
+                return Ok(CallerRole::Tier2Analyst);
+            }
+            return Ok(CallerRole::Analyst);
+        }
+        if rbac.tier2_password_policy_enabled && raw_base == CallerRole::Tier2Analyst {
+            return Ok(CallerRole::Analyst);
         }
     }
 
-    if (!tier2_allowlist.is_empty()
-        && (tier2_allowlist.contains(&verified_id) || (is_shared && rbac.db_role_is_tier2)))
-        || (is_shared && rbac.db_role_is_tier2)
-    {
-        return Ok(apply_elevation(CallerRole::Tier2Analyst));
-    }
+    Ok(raw_base)
+}
 
-    Ok(apply_elevation(CallerRole::Analyst))
+/// Resolve the caller's effective RBAC role (`Analyst < Tier2Analyst < Admin`) fail-closed.
+/// Returns `Ok(CallerRole::Analyst)` when membership is absent, and `Err` on corrupted/unavailable RBAC state.
+pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
+    crate::commands::role_elevation::clear_expired_elevation_and_revert_pg_if_needed(state);
+    let base = resolve_base_caller_role(state)?;
+    let rbac = state
+        .rbac
+        .lock()
+        .map_err(|_| "Permission denied: RBAC state unavailable.".to_string())?;
+    let elevated_active = rbac.elevated_role.filter(|_| {
+        rbac.elevated_until
+            .is_some_and(|until| Instant::now() < until)
+    });
+    Ok(match elevated_active {
+        Some(elevated) => base.max(elevated),
+        None => base,
+    })
 }
 
 /// Fail-closed check verifying whether the current caller holds administrator privilege.

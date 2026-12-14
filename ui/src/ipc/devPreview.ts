@@ -184,8 +184,8 @@ function installDevPreviewIpc(): void {
   }
 
   const bootstrap: BootstrapState = {
-    workspaces: [{ id: "ws_default", name: "Default SOC", slug: "default", backend: "sqlite", description: "Local-first SOC workspace" }],
-    active_workspace: { id: "ws_default", name: "Default SOC", slug: "default", backend: "sqlite", description: "Local-first SOC workspace" },
+    workspaces: [{ id: "ws_default", name: "Default SOC", slug: "default", backend: isPostgresPreview ? "postgres" : "sqlite", description: isPostgresPreview ? "Shared Team PostgreSQL workspace" : "Local-first SOC workspace" }],
+    active_workspace: { id: "ws_default", name: "Default SOC", slug: "default", backend: isPostgresPreview ? "postgres" : "sqlite", description: isPostgresPreview ? "Shared Team PostgreSQL workspace" : "Local-first SOC workspace" },
     channels, chat_groups: chatGroups, queue_items: queueItems,
     identity: { analyst_id: "analyst.demo", display_name: "Demo Analyst", source: "os_env" },
     policy: {
@@ -302,6 +302,7 @@ function installDevPreviewIpc(): void {
   const swarmState = createDevPreviewSwarmState({
     getAnalystId: () => bootstrap.identity.analyst_id,
     isKillSwitchEngaged: () => bootstrap.policy.kill_switch_engaged,
+    getCallerRole: () => bootstrap.caller_role,
   });
 
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
@@ -762,7 +763,7 @@ function installDevPreviewIpc(): void {
     test_connector_health: (): ConnectorHealthCard[] => DEV_PREVIEW_HEALTH_CARDS,
     list_admin_controlled_settings: () => adminSettings,
     upsert_admin_controlled_setting: (a) => {
-      if (isAnalystRolePreview) throw new Error("Permission denied: administrator role required.");
+      if (!bootstrap.is_admin) throw new Error("Permission denied: administrator role required.");
       const key = String(a?.key ?? "").trim().toLowerCase();
       const val = String(a?.value ?? "").trim();
       const category = String(a?.category ?? "general");
@@ -802,7 +803,7 @@ function installDevPreviewIpc(): void {
       return structuredClone(adminSettings);
     },
     delete_admin_controlled_setting: (a) => {
-      if (isAnalystRolePreview) throw new Error("Permission denied: administrator role required.");
+      if (!bootstrap.is_admin) throw new Error("Permission denied: administrator role required.");
       const key = String(a?.key ?? "").trim().toLowerCase();
       const idx = adminSettings.findIndex((r) => r.key === key);
       if (idx >= 0) adminSettings.splice(idx, 1);
@@ -820,7 +821,7 @@ function installDevPreviewIpc(): void {
     get_structured_settings: (): StructuredSettingsPayload => ({
       categories: DEV_PREVIEW_SETTINGS_CATEGORIES,
       settings: structuredClone(structuredItems), active_profile: "default", target_profile: "default", profiles: ["default"],
-      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", db_backend: isPostgresPreview ? "postgres" : "sqlite", db_controlled_count: adminSettings.length, enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: !isAnalystRolePreview, caller_role: isAnalystRolePreview ? "analyst" : "admin",
+      settings_path: "local-vault://default", encryption_summary: "Argon2id + AES-256-GCM-SIV (Preview)", db_backend: isPostgresPreview ? "postgres" : "sqlite", db_controlled_count: adminSettings.length, enabled_integrations: bootstrap.enabled_integrations ?? [], is_admin: bootstrap.is_admin, caller_role: bootstrap.caller_role,
     }),
     ...buildEntityPreviewHandlers({ knowledge, queueItems, entities: previewEntities, edges: previewEdges, staticEntries, suggestions, emitSyncEvent }),
     ...buildStaticContextPreviewHandlers({ staticEntries, suggestions, entities: previewEntities, knowledge, emitSyncEvent }),
@@ -838,7 +839,7 @@ function installDevPreviewIpc(): void {
     save_structured_settings: (a) => {
       const updates = (a?.updates as Record<string, string>) ?? {};
       const clearKeys = (a?.clearKeys as string[]) ?? [];
-      if (isAnalystRolePreview) {
+      if (!bootstrap.is_admin) {
         for (const k of [...clearKeys, ...Object.keys(updates)]) {
           const item = structuredItems.find((s) => s.key === k);
           if (item?.locked || item?.privileged || k.endsWith("_enabled")) {
