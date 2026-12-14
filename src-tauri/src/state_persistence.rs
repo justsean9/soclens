@@ -393,10 +393,12 @@ pub fn load_or_provision_admin_settings_key() -> Option<AdminSettingsKey> {
     }
 }
 
-/// Query PostgreSQL session user and admin role membership (`superuser` or `soclens_admin`).
-pub async fn probe_postgres_session_identity(pool: &DbPool) -> (Option<String>, bool) {
+/// Query PostgreSQL session user and admin/tier2 role membership (`superuser`, `soclens_admin`/`soclens_admin_role`, `soclens_tier2`/`soclens_tier2_role`).
+pub async fn probe_postgres_session_identity_with_tier2(
+    pool: &DbPool,
+) -> (Option<String>, bool, bool) {
     let DbPool::Postgres(pg) = pool else {
-        return (None, false);
+        return (None, false, false);
     };
     let user = sqlx::query_scalar::<_, String>("SELECT current_user::text")
         .fetch_one(pg)
@@ -406,15 +408,32 @@ pub async fn probe_postgres_session_identity(pool: &DbPool) -> (Option<String>, 
         .filter(|s| !s.is_empty());
 
     let is_admin = sqlx::query_scalar::<_, bool>(
-        "SELECT (current_setting('is_superuser') = 'on') OR COALESCE(
-            (SELECT pg_has_role(current_user, oid, 'MEMBER')
-             FROM pg_roles WHERE rolname = 'soclens_admin'),
-            FALSE
+        "SELECT (current_setting('is_superuser') = 'on') OR EXISTS (
+            SELECT 1 FROM pg_roles
+            WHERE rolname IN ('soclens_admin', 'soclens_admin_role')
+              AND pg_has_role(current_user, oid, 'MEMBER')
          )",
     )
     .fetch_one(pg)
     .await
     .unwrap_or(false);
 
+    let is_tier2 = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_roles
+            WHERE rolname IN ('soclens_tier2', 'soclens_tier2_role')
+              AND pg_has_role(current_user, oid, 'MEMBER')
+         )",
+    )
+    .fetch_one(pg)
+    .await
+    .unwrap_or(false);
+
+    (user, is_admin, is_tier2)
+}
+
+/// Query PostgreSQL session user and admin role membership (`superuser` or `soclens_admin`).
+pub async fn probe_postgres_session_identity(pool: &DbPool) -> (Option<String>, bool) {
+    let (user, is_admin, _is_tier2) = probe_postgres_session_identity_with_tier2(pool).await;
     (user, is_admin)
 }

@@ -47,6 +47,8 @@ pub mod studios;
 pub mod studios_entities;
 pub mod studios_knowledge;
 pub mod studios_static_context;
+pub mod swarm;
+pub(crate) mod swarm_ops;
 pub mod trio_actions;
 pub(crate) mod trio_actions_slack;
 pub mod trio_actions_snow;
@@ -121,6 +123,8 @@ mod servicenow_tests;
 mod sigma_studio_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
+#[cfg(test)]
+mod swarm_rbac_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
