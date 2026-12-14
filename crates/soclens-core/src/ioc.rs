@@ -88,6 +88,9 @@ fn is_credentialed_token(raw_tok: &str) -> bool {
     if tok.is_empty() {
         return false;
     }
+    if tok.to_ascii_uppercase().contains("[REDACTED") {
+        return true;
+    }
     if let Some((_, after_sep)) = tok.split_once("://") {
         let auth_end = after_sep
             .find(['/', '\\', '?', '#'])
@@ -114,7 +117,11 @@ fn is_credentialed_token(raw_tok: &str) -> bool {
             return true;
         }
     }
-    false
+    crate::redaction::redact_secrets(tok) != tok
+}
+
+fn is_in_spans(spans: &[(usize, usize)], start: usize, end: usize) -> bool {
+    spans.iter().any(|&(s, e)| start >= s && end <= e)
 }
 
 fn collect_excluded_cred_spans(text: &str) -> Vec<(usize, usize)> {
@@ -140,9 +147,11 @@ fn collect_excluded_cred_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Extract unique, classified IOCs from arbitrary text.
+/// Extract unique, classified IOCs from arbitrary text (redacting secrets first so hex API keys,
+/// Bearer tokens, Vault tokens, and embedded credentials can never be extracted as standalone IOCs).
 pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
-    let text = refang_text(raw);
+    let refanged = refang_text(raw);
+    let text = crate::redaction::redact_secrets(&refanged);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut url_spans: Vec<(usize, usize)> = Vec::new();
@@ -165,10 +174,7 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
 
     for m in URL_RE.find_iter(&text) {
         url_spans.push((m.start(), m.end()));
-        if excluded_cred_spans
-            .iter()
-            .any(|&(s, e)| m.start() >= s && m.end() <= e)
-        {
+        if is_in_spans(&excluded_cred_spans, m.start(), m.end()) {
             continue;
         }
         let v = m
@@ -183,12 +189,8 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in EMAIL_RE.find_iter(&text) {
-        if url_spans
-            .iter()
-            .any(|&(s, e)| m.start() >= s && m.end() <= e)
-            || excluded_cred_spans
-                .iter()
-                .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        if is_in_spans(&url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
         {
             continue;
         }
@@ -214,6 +216,11 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in SHA256_RE.find_iter(&text) {
+        if is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
+        {
+            continue;
+        }
         let v = m.as_str().to_lowercase();
         if seen.insert(("hash", v.clone())) {
             out.push(ExtractedIoc {
@@ -223,6 +230,11 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in SHA1_RE.find_iter(&text) {
+        if is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
+        {
+            continue;
+        }
         let v = m.as_str().to_lowercase();
         if seen.insert(("hash", v.clone())) {
             out.push(ExtractedIoc {
@@ -232,6 +244,11 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in MD5_RE.find_iter(&text) {
+        if is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
+        {
+            continue;
+        }
         let v = m.as_str().to_lowercase();
         if seen.insert(("hash", v.clone())) {
             out.push(ExtractedIoc {
@@ -241,6 +258,11 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in CVE_RE.find_iter(&text) {
+        if is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
+        {
+            continue;
+        }
         let v = m.as_str().to_uppercase();
         if seen.insert(("cve", v.clone())) {
             out.push(ExtractedIoc {
@@ -250,12 +272,8 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in IPV4_RE.find_iter(&text) {
-        if non_http_url_spans
-            .iter()
-            .any(|&(s, e)| m.start() >= s && m.end() <= e)
-            || excluded_cred_spans
-                .iter()
-                .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        if is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
         {
             continue;
         }
@@ -268,15 +286,9 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in DOMAIN_RE.find_iter(&text) {
-        if email_spans
-            .iter()
-            .any(|&(s, e)| m.start() >= s && m.end() <= e)
-            || non_http_url_spans
-                .iter()
-                .any(|&(s, e)| m.start() >= s && m.end() <= e)
-            || excluded_cred_spans
-                .iter()
-                .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        if is_in_spans(&email_spans, m.start(), m.end())
+            || is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
         {
             continue;
         }
@@ -394,5 +406,23 @@ mod tests {
         let benign = extract_iocs("https://example.com/login?email=bob@example.com");
         assert!(benign.iter().any(|i| i.kind == IocKind::Url
             && i.value == "https://example.com/login?email=bob@example.com"));
+
+        // M-1: Hex passwords/API keys, Bearer hex tokens, and Vault tokens must never be
+        // extracted as standalone MD5/SHA256/Domain IOCs.
+        let hex32 = "0123456789abcdef0123456789abcdef";
+        let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let vault_tok = ["hvs.", "CAESIG1234567890abcdefgh"].concat();
+        for secret_sample in [
+            format!("{}://alice:{hex32}@internal.example/api", "https"),
+            format!("https://api.example.com/v1?api_key={hex64}"),
+            format!("Authorization: Bearer {hex64}"),
+            format!("VAULT_TOKEN={vault_tok}"),
+        ] {
+            let extracted = extract_iocs(&secret_sample);
+            assert!(
+                extracted.is_empty(),
+                "must never extract IOCs from secret-bearing `{secret_sample}`: {extracted:?}"
+            );
+        }
     }
 }

@@ -225,32 +225,93 @@ fn lossy_percent_decode_once(input: &str) -> String {
 }
 
 fn has_nested_credentialed_url(raw: &str) -> bool {
-    let mut search_from = 0;
-    while let Some(rel) = raw[search_from..].find("://") {
-        let sep = search_from + rel;
-        let bytes = raw.as_bytes();
-        let mut scheme_start = sep;
-        while scheme_start > search_from
-            && (bytes[scheme_start - 1].is_ascii_alphanumeric()
-                || matches!(bytes[scheme_start - 1], b'+' | b'-' | b'.'))
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !matches!(bytes[i], b':' | b'/') {
+            i += 1;
+            continue;
+        }
+        let sep_len = if raw[i..].starts_with("://") {
+            3
+        } else if (raw[i..].starts_with(":/") || raw[i..].starts_with(":\\")) && i > 0 {
+            let mut s = i;
+            while s > 0
+                && (bytes[s - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[s - 1], b'+' | b'-' | b'.'))
+            {
+                s -= 1;
+            }
+            if s < i && bytes[s].is_ascii_alphabetic() {
+                2
+            } else {
+                0
+            }
+        } else if raw[i..].starts_with("//")
+            && (i == 0
+                || raw[..i].chars().next_back().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, '=' | '?' | '&' | '#' | '"' | '\'' | '(' | '[')
+                }))
         {
-            scheme_start -= 1;
+            2
+        } else {
+            0
+        };
+
+        if sep_len == 0 {
+            i += 1;
+            continue;
         }
-        while scheme_start < sep && !bytes[scheme_start].is_ascii_alphabetic() {
-            scheme_start += 1;
+
+        let mut after_start = i + sep_len;
+        while after_start < bytes.len() && matches!(bytes[after_start], b'/' | b'\\') {
+            after_start += 1;
         }
-        if scheme_start < sep {
-            let tail = &raw[scheme_start..];
-            let url_end = tail
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
-                .unwrap_or(tail.len());
-            if let Ok(parsed) = Url::parse(&tail[..url_end]) {
-                if !parsed.username().is_empty() || parsed.password().is_some() {
-                    return true;
+        let after = &raw[after_start..];
+        let in_query = raw[..i]
+            .chars()
+            .rev()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '{' | '}'))
+            .any(|c| c == '?');
+        let mut auth_end = after.len();
+        for (idx, c) in after.char_indices() {
+            if c.is_whitespace()
+                || matches!(
+                    c,
+                    '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>' | '{' | '}'
+                )
+            {
+                auth_end = idx;
+                break;
+            }
+            if c == '&' && in_query {
+                let before_amp = &after[..idx];
+                let after_amp = &after[idx + 1..];
+                // Stop at `&key=val` ONLY if `before_amp` is already a clean dotted host or already
+                // has `@` (preserving `?u=https://other.example&contact=ops@example.com`, while
+                // failing closed on `?next=https://tokSecret&a=1@evil.example&label=foo:bar`).
+                let looks_like_host = !before_amp.is_empty()
+                    && !before_amp.contains('@')
+                    && before_amp.contains('.')
+                    && before_amp
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
+                let after_is_param = after_amp.split_once('=').is_some_and(|(k, _)| {
+                    !k.is_empty()
+                        && k.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                });
+                if after_is_param && (before_amp.contains('@') || looks_like_host) {
+                    auth_end = idx;
+                    break;
                 }
             }
         }
-        search_from = sep + 3;
+        let authority = &after[..auth_end];
+        if authority.contains('@') || authority.to_ascii_lowercase().contains("%40") {
+            return true;
+        }
+        i = after_start;
     }
     false
 }

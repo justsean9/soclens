@@ -410,12 +410,7 @@ fn starts_with_pct_query_param_key(after_pct_amp: &str) -> bool {
         && bytes[i + 2].eq_ignore_ascii_case(&b'd')
 }
 
-fn find_auth_end(
-    after_scheme: &str,
-    percent_encoded_scheme: bool,
-    in_query: bool,
-    quoted: bool,
-) -> usize {
+fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool, in_query: bool) -> usize {
     let bytes = after_scheme.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -425,16 +420,10 @@ fn find_auth_end(
         if (percent_encoded_scheme || in_query)
             && bytes[i] == b'&'
             && crate::redaction::credentials::starts_with_query_param_key(&after_scheme[i + 1..])
-        {
-            return i;
-        }
-        if matches!(bytes[i], b',' | b';')
-            && crate::redaction::credentials::is_host_list_email_boundary(
-                &after_scheme[..i],
-                &after_scheme[i + 1..],
-                in_query,
-                quoted,
-            )
+            && (after_scheme[..i].contains('@')
+                || crate::redaction::credentials::is_complete_authority_host_before_amp(
+                    &after_scheme[..i],
+                ))
         {
             return i;
         }
@@ -444,7 +433,11 @@ fn find_auth_end(
             && ((bytes[i + 1] == b'2' && bytes[i + 2].eq_ignore_ascii_case(&b'f'))
                 || (bytes[i + 1] == b'2'
                     && bytes[i + 2] == b'6'
-                    && starts_with_pct_query_param_key(&after_scheme[i + 3..]))
+                    && starts_with_pct_query_param_key(&after_scheme[i + 3..])
+                    && (after_scheme[..i].to_ascii_lowercase().contains("%40")
+                        || crate::redaction::credentials::is_complete_authority_host_before_amp(
+                            &after_scheme[..i],
+                        )))
                 || (bytes[i + 1] == b'3' && bytes[i + 2].eq_ignore_ascii_case(&b'f'))
                 || (bytes[i + 1] == b'2' && bytes[i + 2] == b'3'))
         {
@@ -495,15 +488,10 @@ fn find_next_scheme_start(slice: &str) -> Option<usize> {
     None
 }
 
-fn scrub_single_scheme_url(
-    url: &str,
-    preserve_redacted_user: bool,
-    in_query: bool,
-    quoted: bool,
-) -> String {
+fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool, in_query: bool) -> String {
     if let Some((scheme_pos, sep_len)) = find_scheme_sep(url) {
         let after_scheme = &url[scheme_pos + sep_len..];
-        let auth_end = find_auth_end(after_scheme, sep_len == 9, in_query, quoted);
+        let auth_end = find_auth_end(after_scheme, sep_len == 9, in_query);
         let authority = &after_scheme[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
             let userinfo = &authority[..at_pos];
@@ -563,17 +551,11 @@ fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String 
             .rev()
             .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '{' | '}'))
             .any(|c| c == '?');
-        let quoted = raw[..scheme_start]
-            .chars()
-            .rev()
-            .take_while(|c| !c.is_whitespace() && !matches!(c, '<' | '>' | '{' | '}' | ','))
-            .any(|c| matches!(c, '"' | '\''));
         out.push_str(&raw[cursor..scheme_start]);
         out.push_str(&scrub_single_scheme_url(
             &raw[scheme_start..url_end],
             preserve_redacted_user,
             in_query,
-            quoted,
         ));
         cursor = url_end;
     }

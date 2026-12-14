@@ -74,18 +74,6 @@ fn token_preceded_by_query(text: &str, pos: usize) -> bool {
     false
 }
 
-fn token_starts_inside_quotes(text: &str, pos: usize) -> bool {
-    for c in text[..pos].chars().rev() {
-        if matches!(c, '"' | '\'') {
-            return true;
-        }
-        if c.is_whitespace() || matches!(c, '<' | '>' | '{' | '}' | ',') {
-            return false;
-        }
-    }
-    false
-}
-
 /// Returns `true` if `after_amp` starts with a query parameter assignment (`key=value`)
 /// whose value is NOT itself a URL authority+path/port (`a=1@evil.example/login`), avoiding
 /// consuming `&contact=ops@example.com` while still catching `tok&Secret@host` and
@@ -124,8 +112,42 @@ pub(crate) fn starts_with_query_param_key(after_amp: &str) -> bool {
     true
 }
 
-fn is_valid_dotted_dns_host_with_alpha_tld(candidate: &str) -> bool {
-    let bare = candidate.trim_end_matches('.');
+/// Returns `true` if `candidate` is a complete host (dotted DNS host with alphabetic TLD,
+/// `localhost`, or IPv4/bracketed-IPv6 literal, optionally with numeric `:port`), without `@`.
+/// Used to decide whether `&key=val` inside an outer query string terminates a nested URL's
+/// host (`?u=https://other.example&contact=ops@example.com`) rather than splitting a bare
+/// opaque token (`?next=https://tokSecret&a=1@evil.example`).
+pub(crate) fn is_complete_authority_host_before_amp(candidate: &str) -> bool {
+    if candidate.is_empty() || candidate.contains('@') {
+        return false;
+    }
+    let host_only = if candidate.starts_with('[') {
+        let Some(end) = candidate.find(']') else {
+            return false;
+        };
+        let rest = &candidate[end + 1..];
+        if !rest.is_empty()
+            && !rest
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        return candidate[1..end].parse::<std::net::Ipv6Addr>().is_ok();
+    } else if let Some((h, port)) = candidate.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        candidate
+    };
+    if host_only.eq_ignore_ascii_case("localhost")
+        || host_only.parse::<std::net::Ipv4Addr>().is_ok()
+    {
+        return true;
+    }
+    let bare = host_only.trim_end_matches('.');
     if bare.is_empty() || bare.starts_with('.') || bare.contains("..") {
         return false;
     }
@@ -145,38 +167,6 @@ fn is_valid_dotted_dns_host_with_alpha_tld(candidate: &str) -> bool {
             && !lbl.ends_with('-')
             && lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
-}
-
-/// Returns `true` when `,` or `;` separates an unquoted, non-query dotted DNS hostname URL
-/// from a trailing bare email (e.g. `https://a.example,bob@example.com`) rather than appearing
-/// inside URL userinfo (`https://tok.v1;Secret@evil.example` or quoted/query-nested URLs).
-pub(crate) fn is_host_list_email_boundary(
-    before_delim: &str,
-    after_delim: &str,
-    in_query: bool,
-    quoted: bool,
-) -> bool {
-    if in_query || quoted {
-        return false;
-    }
-    if !is_valid_dotted_dns_host_with_alpha_tld(before_delim) {
-        return false;
-    }
-    let tok_end = after_delim
-        .char_indices()
-        .find(|&(_, c)| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '{' | '}'))
-        .map_or(after_delim.len(), |(idx, _)| idx);
-    let tail = &after_delim[..tok_end];
-    let Some((local, host)) = tail.split_once('@') else {
-        return true;
-    };
-    !local.is_empty()
-        && !local
-            .chars()
-            .any(|c| matches!(c, ':' | '/' | '\\' | '?' | '#'))
-        && !host
-            .chars()
-            .any(|c| matches!(c, '/' | '\\' | '?' | '#' | ':'))
 }
 
 fn match_authority_sep(text: &str, pos: usize) -> Option<usize> {
@@ -224,7 +214,7 @@ fn rfind_at_marker(authority: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn is_single_safe_username(user: &str) -> bool {
+pub(crate) fn is_single_safe_username(user: &str) -> bool {
     let lc = user.to_ascii_lowercase();
     !user.is_empty()
         && !user.contains(':')
@@ -255,7 +245,7 @@ pub(crate) fn is_already_redacted_userinfo(userinfo: &str) -> bool {
 
 /// Scrub userinfo (`user:pass@` or `token@`) following defanged, single-slash, protocol-relative,
 /// or bare `://` authority separators anywhere in arbitrary text (including query/fragment values).
-fn scrub_authority_userinfo(input: &str) -> String {
+pub(crate) fn scrub_authority_userinfo(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut cursor = 0;
@@ -277,7 +267,6 @@ fn scrub_authority_userinfo(input: &str) -> String {
         }
         let after = &input[after_start..];
         let in_query = token_preceded_by_query(input, i);
-        let quoted = token_starts_inside_quotes(input, i);
         let mut auth_end = after.len();
         for (idx, c) in after.char_indices() {
             let hard_delim = c.is_whitespace()
@@ -285,14 +274,12 @@ fn scrub_authority_userinfo(input: &str) -> String {
                     c,
                     '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>' | '{' | '}'
                 );
-            let soft_delim = match c {
-                ',' | ';' => {
-                    is_host_list_email_boundary(&after[..idx], &after[idx + 1..], in_query, quoted)
-                }
-                '&' => in_query && starts_with_query_param_key(&after[idx + 1..]),
-                _ => false,
-            };
-            if hard_delim || soft_delim {
+            let query_amp_boundary = c == '&'
+                && in_query
+                && starts_with_query_param_key(&after[idx + 1..])
+                && (after[..idx].contains('@')
+                    || is_complete_authority_host_before_amp(&after[..idx]));
+            if hard_delim || query_amp_boundary {
                 auth_end = idx;
                 break;
             }
@@ -324,28 +311,28 @@ fn scrub_authority_userinfo(input: &str) -> String {
 }
 
 // Pass 2a (greedy, excludes `&`): catches standard, `;`, `,`, `=`, `@`-in-password, Unicode &
-// RFC 3986 sub-delim (`!`, `$`, `~`, `*`) usernames, IDN hosts, and IPv4-mapped IPv6 hosts.
+// RFC 3986 sub-delim (`!`, `$`, `~`, `*`, `(`, `)`) usernames, IDN/`_`-prefixed hosts, and IPv4-mapped IPv6 hosts.
 static COLON_AT_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#&]+)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}][\p{L}\p{N}\-]{1,62}))"#,
+        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*()]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#&]+)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
     )
     .unwrap()
 });
 
-// Pass 2b (non-greedy, permits `&` and `=` together): catches `alice:Pass&Secret=@host` while
-// never crossing query-adjacent `&contact=ops@example.com`.
+// Pass 2b (non-greedy, permits `&` and `=` together): catches `alice:Pass&Secret=@host` and
+// `alice:Secret&a=1@host/login` while preserving numeric timestamps like `?time=12:30&contact=ops@example.com`.
 static COLON_AT_AMP_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#]+?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}][\p{L}\p{N}\-]{1,62}))"#,
+        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*()]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#]+?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
     )
     .unwrap()
 });
 
 // Pass 2c: catches empty-username PAT credentials (`:Secret987654@host`) at token/delimiter boundaries
-// without matching JSON (`"email":"user@host"`) or prose (`email: user@host`).
+// (including `&`, `)`, `]`) without matching JSON (`"email":"user@host"`) or prose (`email: user@host`).
 static EMPTY_USER_COLON_AT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(^|[\s"'=/?#(\[<,;])(:|%3A|\[:\]|\(:\))([^\s"'<>\{\}/\\?#]+?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}][\p{L}\p{N}\-]{1,62}))"#,
+        r#"(?i)(^|[\s"'=/?#&(\[<,;)\]])(:|%3A|\[:\]|\(:\))([^\s"'<>\{\}/\\?#]+?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
     )
     .unwrap()
 });
@@ -370,12 +357,27 @@ fn is_single_pct_encoded_scheme(prefix: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
+/// Returns `true` ONLY for clearly numeric timestamp prefixes inside a query param (e.g.
+/// `?time=12:30&contact=ops@example.com`), never for usernames/secrets (`alice:Secret&a=1@evil.example`).
+fn is_safe_timestamp_before_amp(prefix: &str, before_amp: &str) -> bool {
+    let Some(lead_num) = prefix.strip_suffix(':') else {
+        return false;
+    };
+    !lead_num.is_empty()
+        && lead_num.bytes().all(|b| b.is_ascii_digit())
+        && !before_amp.is_empty()
+        && before_amp
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.' | b'Z' | b'z' | b'+' | b'-'))
+}
+
 fn replace_colon_at_match(caps: &Captures<'_>, full_input: &str, check_query_amp: bool) -> String {
     let m = caps.get(0).unwrap();
     let full = m.as_str();
     let prefix = &caps[1];
     let prefix_lc = prefix.to_ascii_lowercase();
-    let pass = &caps[2];
+    let pass_cap = caps.get(2).unwrap();
+    let pass = pass_cap.as_str();
     let at = &caps[3];
     let host = &caps[4];
     let host_lc = host.to_ascii_lowercase();
@@ -389,17 +391,18 @@ fn replace_colon_at_match(caps: &Captures<'_>, full_input: &str, check_query_amp
         return full.to_string();
     }
 
-    // In Pass 2b, avoid crossing a separate query parameter `&contact=ops@example.com` after an
-    // earlier colon in the same query string (e.g. `?time=12:30&contact=ops@example.com`), while
-    // still redacting `alice:Pass&Secret=@evil.example` and non-query `alice:Pass&a=b@example.com`.
-    if check_query_amp
-        && pass.contains('&')
-        && token_preceded_by_query(full_input, m.start())
-        && pass
-            .rsplit_once('&')
-            .is_some_and(|(_, tail)| starts_with_query_param_key(tail))
-    {
-        return full.to_string();
+    // In Pass 2b, only preserve numeric timestamps followed by a clean email query param
+    // (`?time=12:30&contact=ops@example.com`); pass the full post-`&` suffix from `full_input`
+    // so `@host/path` and `@host:port` are inspected and never skipped.
+    if check_query_amp && pass.contains('&') && token_preceded_by_query(full_input, m.start()) {
+        if let Some(rel_amp) = pass.rfind('&') {
+            let abs_after_amp = pass_cap.start() + rel_amp + 1;
+            if is_safe_timestamp_before_amp(prefix, &pass[..rel_amp])
+                && starts_with_query_param_key(&full_input[abs_after_amp..])
+            {
+                return full.to_string();
+            }
+        }
     }
 
     let pass_lc = pass.to_ascii_lowercase();
@@ -426,22 +429,13 @@ fn replace_colon_at_match(caps: &Captures<'_>, full_input: &str, check_query_amp
     format!("[REDACTED]{at}{host}")
 }
 
-fn replace_empty_user_match(caps: &Captures<'_>, full_input: &str) -> String {
-    let m = caps.get(0).unwrap();
-    let full = m.as_str();
+fn replace_empty_user_match(caps: &Captures<'_>) -> String {
+    let full = caps.get(0).unwrap().as_str();
     let lead = &caps[1];
     let pass = &caps[3];
     let at = &caps[4];
     let host = &caps[5];
     if pass == "[REDACTED]" {
-        return full.to_string();
-    }
-    if pass.contains('&')
-        && token_preceded_by_query(full_input, m.start())
-        && pass
-            .rsplit_once('&')
-            .is_some_and(|(_, tail)| starts_with_query_param_key(tail))
-    {
         return full.to_string();
     }
     format!("{lead}[REDACTED]{at}{host}")
@@ -459,15 +453,13 @@ fn scrub_colon_at_credentials(input: &str) -> String {
         })
         .into_owned();
     EMPTY_USER_COLON_AT_RE
-        .replace_all(&step2, |caps: &Captures<'_>| {
-            replace_empty_user_match(caps, &step2)
-        })
+        .replace_all(&step2, replace_empty_user_match)
         .into_owned()
 }
 
 /// Scrub defanged/single-slash/protocol-relative URL authority userinfo and colon-separated
 /// `user:pass@host` / `:pass@host` credentials (including bare, path-prefixed, query-nested,
-/// IDN, RFC 3986 sub-delim, and `;`/`,`/`&`/`=` forms).
+/// IDN/`_`-prefixed, RFC 3986 sub-delim, and `;`/`,`/`&`/`=` forms).
 pub(crate) fn redact_embedded_credentials(input: &str) -> String {
     let step1 = scrub_authority_userinfo(input);
     scrub_colon_at_credentials(&step1)

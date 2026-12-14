@@ -322,6 +322,37 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
     .concat();
     let empty_user_query = "https://ok.example/?u=:Secret987654@evil.example".to_string();
     let placeholder_url = "https://example.com/?api_key=[REDACTED]".to_string();
+    let query_amp_path =
+        "https://ok.example/?u=alice:Secret987654&a=1@evil.example/login".to_string();
+    let nested_bad_port = [
+        "https://ok.example/?next=https",
+        "://tokSecret987654&a=1@evil.example&label=foo:bar",
+    ]
+    .concat();
+    let nested_frag_pipe = [
+        "https://ok.example/#next=https",
+        "://a.example;SecretToken987654@evil.example|1",
+    ]
+    .concat();
+    let nested_single_slash =
+        "https://ok.example/?next=https:/tokSecret987654&a=1@evil.example".to_string();
+    let nested_proto_rel =
+        "https://ok.example/?next=//tokSecret987654&a=1@evil.example".to_string();
+    let paren_user = "https://ok.example/?u=user(1):Secret987654@evil.example".to_string();
+    let amp_empty_user = "https://ok.example/?foo=1&:Secret987654@evil.example".to_string();
+    let underscore_host = "https://ok.example/?u=alice:Secret987654@_svc.example".to_string();
+    let slack_dbl_slash = [
+        "https://hooks.",
+        "slack",
+        ".com/services//T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let slack_long_s = [
+        "https://hooks.\u{017F}",
+        "lack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
     for blocked_url in [
         "https:010.0.0.1#://8.0.0.1".to_string(),
         slack_hook,
@@ -331,12 +362,22 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         slack_dotseg,
         slack_fullwidth,
         slack_vs_supp,
+        slack_dbl_slash,
+        slack_long_s,
         query_secret_url,
         oauth_frag_url,
         pct_nested_url,
         dot_tok_semi,
         empty_user_query,
         placeholder_url,
+        query_amp_path,
+        nested_bad_port,
+        nested_frag_pipe,
+        nested_single_slash,
+        nested_proto_rel,
+        paren_user,
+        amp_empty_user,
+        underscore_host,
     ] {
         assert!(
             matches!(

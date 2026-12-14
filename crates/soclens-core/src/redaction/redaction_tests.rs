@@ -666,6 +666,78 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         format!("https:\u{E0100}//{pw}@example.com/login"),
         format!("https://ok.example/reset?api_key%3D{pw}"),
         format!("https://ok.example/reset;api_key={pw}"),
+        format!("https://ok.example/reset%3Bapi_key={pw}"),
+        // H-1: Pre-`@` query-param `&a=1@host/path` and `:port` cases
+        format!("https://ok.example/?u=alice:{pw}&a=1@evil.example/login"),
+        format!("https://ok.example/?u=:{pw}&a=1@evil.example/login"),
+        format!("https://ok.example/?u=alice:{pw}&a=1@evil.example:8443/login"),
+        // H-2: Nested URLs with trailing `:bar`/`|`, single-slash, protocol-relative, and RFC 3986 `;` userinfo
+        format!(
+            "https://ok.example/?next={}://tok{pw}&a=1@evil.example&label=foo:bar",
+            "https"
+        ),
+        format!(
+            "https://ok.example/#next={}://a.example;{pw}@evil.example|1",
+            "https"
+        ),
+        format!("https://ok.example/?next=https:/tok{pw}&a=1@evil.example"),
+        format!("https://ok.example/?next=//tok{pw}&a=1@evil.example"),
+        format!("{}://a.example;{pw}@evil.example", "https"),
+        // H-3: RFC 3986 sub-delims `)` / `&` and `_`-prefixed hosts
+        format!("https://ok.example/?u=user(1):{pw}@evil.example"),
+        format!("https://ok.example/?u=(alice):{pw}@evil.example"),
+        format!("https://ok.example/?foo=1&:{pw}@evil.example"),
+        format!("https://ok.example/?u=alice:{pw}@_svc.example"),
+        format!("Alert (alice):{pw}@example.com"),
+        // H-4: Double-slash Slack webhooks, post-services dot-segments, empty port `:`, %2F, and UTS #46 non-fullwidth hosts
+        [
+            "https://hooks.",
+            "slack",
+            ".com/services//T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            ".com/services/T12345678/./B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            ".com:/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678%2F",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.slac\u{212A}",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://contoso.webhook.o\u{FB03}",
+            "ce",
+            ".com/webhookb2/",
+            pw,
+        ]
+        .concat(),
     ];
     for c in &cases {
         let out = redact_secrets(c);
@@ -705,8 +777,8 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         "https://example.com:8443/path?email=bob@example.com",
         "https://ok.example/?u=https://other.example&contact=ops@example.com",
         "https://ok.example/?time=12:30&contact=ops@example.com",
-        "https://a.example,bob@example.com",
-        "https://a.example;bob@example.com",
+        "https://a.example, bob@example.com",
+        "https://a.example; bob@example.com",
     ] {
         assert_eq!(
             redact_secrets(safe),

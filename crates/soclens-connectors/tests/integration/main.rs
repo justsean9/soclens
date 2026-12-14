@@ -4,6 +4,7 @@ mod containment_snow_tests;
 mod free10_a_connectors_tests;
 mod free10_b_connectors_tests;
 mod grafana_connector_tests;
+mod osint_guard_regression_tests;
 mod osint_live_contract_tests;
 mod replay_harness_tests;
 mod salesforce_connector_tests;

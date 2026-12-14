@@ -20,42 +20,42 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))hooks(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})slack(?:-gov)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d+)?[/\\](?:[^\s"'<>]*[/\\])?(?:services|workflows)[/\\][A-Za-z0-9]+[/\\][A-Za-z0-9]+[/\\][A-Za-z0-9_\-]{8,}"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))hooks(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})slack(?:-gov)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d*)?[/\\]+(?:[^\s"'<>]*[/\\]+)?(?:services|workflows)(?:[/\\]|%2f)+[^\s"'<>]{12,}"#,
             )
             .unwrap(),
             "[REDACTED_SLACK_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2fhooks\.slack(?:-gov)?\.com(?:\.?(?:%3a\d+)?)?%2f(?:[^\s"'<>&]*%2f)?(?:services|workflows)%2f[A-Za-z0-9]+%2f[A-Za-z0-9]+%2f[A-Za-z0-9_\-]{8,}"#,
+                r#"(?i)https?%3a%2f%2fhooks\.slack(?:-gov)?\.com(?:\.?(?:%3a\d*)?)?(?:%2f)+(?:[^\s"'<>&]*%2f)?(?:services|workflows)(?:%2f)+[^\s"'<>&]{12,}"#,
             )
             .unwrap(),
             "[REDACTED_SLACK_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?webhook(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})office(?:365)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d+)?[/\\](?:[^\s"'<>]*[/\\])?webhookb2[/\\][^\s"'<>]+"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?webhook(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})office(?:365)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d*)?[/\\]+(?:[^\s"'<>]*[/\\]+)?webhookb2(?:[/\\]|%2f)+[^\s"'<>]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+%2e?\.?webhook\.office(?:365)?\.com(?:\.?(?:%3a\d+)?)?%2f(?:[^\s"'<>&]*%2f)?webhookb2%2f[^\s"'<>&]+"#,
+                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+%2e?\.?webhook\.office(?:365)?\.com(?:\.?(?:%3a\d*)?)?(?:%2f)+(?:[^\s"'<>&]*%2f)?webhookb2(?:%2f)+[^\s"'<>&]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?(?:logic(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})azure(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com|api(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})powerplatform(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com)\.?(?::\d+)?[/\\][^\s"'<>]*triggers[/\\][^\s"'<>]+"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?(?:logic(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})azure(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com|api(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})powerplatform(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com)\.?(?::\d*)?[/\\]+[^\s"'<>]*triggers(?:[/\\]|%2f)+[^\s"'<>]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)(?:\.?(?:%3a\d+)?)?%2f[^\s"'<>&]*triggers%2f[^\s"'<>&]+"#,
+                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)(?:\.?(?:%3a\d*)?)?(?:%2f)+[^\s"'<>&]*triggers(?:%2f)+[^\s"'<>&]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
@@ -95,7 +95,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         (
             Regex::new(
-                r#"(?i)((?:[?&#;]|%3f|%26|%23)(?:api_?key|key|access_?token|refresh_?token|auth_?token|id_?token|token|sig|client_?secret|secret_?key|private_?key|password|passwd)(?:=|%3d))[^\s"'<>&#]{12,}"#,
+                r#"(?i)((?:[?&#;]|%3f|%26|%23|%3b)(?:api_?key|key|access_?token|refresh_?token|auth_?token|id_?token|token|sig|client_?secret|secret_?key|private_?key|password|passwd)(?:=|%3d))[^\s"'<>&#]{12,}"#,
             )
             .unwrap(),
             "$1[REDACTED]",
@@ -162,7 +162,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
     ]
 });
 
-fn redact_secrets_direct(input: &str) -> String {
+fn redact_patterns_and_creds(input: &str) -> String {
     let mut out = std::borrow::Cow::Borrowed(input);
     for (re, rep) in SECRET_PATTERNS.iter() {
         if let std::borrow::Cow::Owned(replaced) = re.replace_all(&out, *rep) {
@@ -171,6 +171,97 @@ fn redact_secrets_direct(input: &str) -> String {
     }
     let url_redacted = crate::settings_specs::redact_urls_in_text(&out);
     credentials::redact_embedded_credentials(&url_redacted)
+}
+
+fn parsed_url_has_unredacted_userinfo(parsed: &url::Url) -> bool {
+    if parsed.username().is_empty() && parsed.password().is_none() {
+        return false;
+    }
+    let user = parsed.username();
+    let pass = parsed.password();
+    let redacted_user_only =
+        (user == "[REDACTED]" || user.eq_ignore_ascii_case("%5BREDACTED%5D")) && pass.is_none();
+    let redacted_user_pass = credentials::is_single_safe_username(user)
+        && pass.is_some_and(|p| p == "[REDACTED]" || p.eq_ignore_ascii_case("%5BREDACTED%5D"));
+    !(redacted_user_only || redacted_user_pass)
+}
+
+/// Probe URL-like tokens through real WHATWG + UTS #46 `url::Url::parse` so non-ASCII IDNA
+/// mappings (`ſ`->`s`, `K`->`k`, `ﬃ`->`ffi`, `𝐚`->`a`), dot-segments (`/./`, `/../`), backslashes,
+/// empty ports, and WHATWG userinfo cannot evade `redact_secrets` in audit logs or LLM egress.
+fn redact_whatwg_url_tokens(input: &str) -> String {
+    if !input.contains(':') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    let mut tok_start: Option<usize> = None;
+
+    let is_token_delim =
+        |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '{' | '}');
+
+    let process_token = |start: usize, end: usize, out: &mut String, cursor: &mut usize| {
+        let tok = &input[start..end];
+        if !tok.contains("://") && !tok.contains(":/") && !tok.contains(":\\") {
+            return;
+        }
+        let lead_trim = tok
+            .find(|c: char| !matches!(c, '(' | '[' | ',' | ';'))
+            .unwrap_or(tok.len());
+        let trail_slice = &tok[lead_trim..];
+        let trimmed = trail_slice.trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | ';'));
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(mut parsed) = url::Url::parse(trimmed) else {
+            return;
+        };
+        let mut changed = false;
+        if parsed_url_has_unredacted_userinfo(&parsed) {
+            let _ = parsed.set_username("[REDACTED]");
+            let _ = parsed.set_password(None);
+            changed = true;
+        }
+        let norm_str = parsed
+            .as_str()
+            .replace("%5BREDACTED%5D", "[REDACTED]")
+            .replace("%5bredacted%5d", "[REDACTED]");
+        let norm_redacted = redact_patterns_and_creds(&norm_str);
+        if norm_redacted != norm_str {
+            changed = true;
+        }
+        if changed {
+            let abs_trim_start = start + lead_trim;
+            let abs_trim_end = abs_trim_start + trimmed.len();
+            out.push_str(&input[*cursor..abs_trim_start]);
+            out.push_str(&norm_redacted);
+            *cursor = abs_trim_end;
+        }
+    };
+
+    for (idx, c) in input.char_indices() {
+        if is_token_delim(c) {
+            if let Some(start) = tok_start.take() {
+                process_token(start, idx, &mut out, &mut cursor);
+            }
+        } else if tok_start.is_none() {
+            tok_start = Some(idx);
+        }
+    }
+    if let Some(start) = tok_start {
+        process_token(start, input.len(), &mut out, &mut cursor);
+    }
+
+    if cursor == 0 {
+        return input.to_string();
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_secrets_direct(input: &str) -> String {
+    let pass1 = redact_patterns_and_creds(input);
+    redact_whatwg_url_tokens(&pass1)
 }
 
 fn needs_unicode_evasion_normalization(ch: char) -> bool {
