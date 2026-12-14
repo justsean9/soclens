@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { ArrowDownUp, CheckCircle2, HelpCircle, Network, XCircle } from "lucide-react";
+import { ChatMarkdown } from "../chat/ChatMarkdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
@@ -19,6 +20,7 @@ export function SwarmEvidenceLedger({ evidence }: SwarmEvidenceLedgerProps) {
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("confidence");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
 
   function toggleSort(nextKey: SortKey) {
     if (sortKey === nextKey) {
@@ -199,8 +201,32 @@ export function SwarmEvidenceLedger({ evidence }: SwarmEvidenceLedgerProps) {
                     <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-cyan-bright">
                       {item.source}
                     </td>
-                    <td className="px-3 py-2">
-                      <div className="text-foreground">{item.summary}</div>
+                    <td className="px-3 py-2 align-top">
+                      {(() => {
+                        const isLong = item.summary.length > 320;
+                        const isExpanded = Boolean(expandedFindings[item.id]);
+                        return (
+                          <div>
+                            <div className={isLong && !isExpanded ? "max-h-36 overflow-hidden" : undefined}>
+                              <ChatMarkdown content={item.summary} />
+                            </div>
+                            {isLong && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedFindings((prev) => ({
+                                    ...prev,
+                                    [item.id]: !prev[item.id],
+                                  }))
+                                }
+                                className="mt-1 text-[10.5px] font-medium text-cyan-bright hover:underline"
+                              >
+                                {isExpanded ? "Collapse" : "Expand finding"}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {item.entities.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">
                           {item.entities.map((ent) => (

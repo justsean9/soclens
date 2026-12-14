@@ -266,6 +266,8 @@ pub struct SwarmDraftPlan {
     pub assistant_reply: String,
     #[serde(default)]
     pub ready_to_launch: bool,
+    #[serde(default = "default_true")]
+    pub propose_plan: bool,
     #[serde(default)]
     pub coordinator_provider: Option<String>,
     #[serde(default)]
@@ -392,6 +394,7 @@ mod tests {
             summary: "Correlate SIEM and EDR telemetry".into(),
             assistant_reply: "Ready when you are.".into(),
             ready_to_launch: false,
+            propose_plan: true,
             coordinator_provider: Some("openai".into()),
             coordinator_model: Some("model-a".into()),
             recommended_workers: vec![SwarmWorkerAssignment {
@@ -409,11 +412,17 @@ mod tests {
         let parsed: SwarmDraftPlan = serde_json::from_str(&json).expect("deserialize draft");
         assert_eq!(parsed, draft);
 
-        // Verify `workers` alias deserialization from frontend drafts.
+        // Verify `workers` alias deserialization and `propose_plan` default/override.
         let alias_json =
             r#"{"objective":"Sweep","workers":[{"role":"siem_hunter","enabled":true}]}"#;
         let alias_parsed: SwarmDraftPlan = serde_json::from_str(alias_json).expect("workers alias");
         assert_eq!(alias_parsed.recommended_workers.len(), 1);
+        assert!(alias_parsed.propose_plan);
+
+        let no_plan_json = r#"{"objective":"Follow-up","propose_plan":false}"#;
+        let no_plan_parsed: SwarmDraftPlan =
+            serde_json::from_str(no_plan_json).expect("propose_plan false");
+        assert!(!no_plan_parsed.propose_plan);
 
         let report = AccessibleSwarmModelsReport {
             models: vec![AccessibleSwarmModel {

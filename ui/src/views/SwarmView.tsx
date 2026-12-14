@@ -62,7 +62,7 @@ export function SwarmView({
   const devPreview = !isLiveTauriRuntime();
 
   return (
-    <div className="swarm-container flex h-full flex-col gap-3 overflow-y-auto bg-canvas p-4" data-testid="swarm-view">
+    <div className="swarm-container flex h-full flex-col gap-3 overflow-y-auto bg-canvas p-4 lg:overflow-hidden" data-testid="swarm-view">
       {/* Pre-mounted live status region */}
       <div role="status" aria-live="polite" className="sr-only">
         {liveStatus}
@@ -116,7 +116,7 @@ export function SwarmView({
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
-        <div className="min-h-0 lg:col-span-5">
+        <div className="flex min-h-0 flex-col lg:col-span-5">
           {!callerRbac.canLaunchSwarm ? (
             <SwarmTier1GateCard
               workspaceId={workspaceId}
@@ -134,12 +134,18 @@ export function SwarmView({
               isRunning={swarm.isRunning}
               planningBusy={swarm.planningBusy}
               messages={swarm.planMessages}
+              workers={swarm.workers}
               draft={swarm.draft}
+              planCollapsed={swarm.planCollapsed}
+              planLaunched={swarm.planLaunched}
               accessibleModels={swarm.accessibleModels}
               modelsLoading={swarm.modelsLoading}
               enabledIntegrations={enabledIntegrations}
               onSendMessage={(text) => swarm.handleSendCoordinatorMessage(text)}
               onUpdateDraft={swarm.setDraft}
+              onTogglePlanCollapsed={() => swarm.setPlanCollapsed((c) => !c)}
+              onDismissDraft={swarm.handleDismissDraft}
+              onResetConversation={swarm.handleResetConversation}
               onRefreshModels={() => void swarm.handleRefreshAccessibleModels()}
               onOpenSettings={onOpenSettings}
               onApproveAndLaunch={() => void swarm.handleLaunch()}
@@ -148,7 +154,7 @@ export function SwarmView({
           )}
         </div>
 
-        <div className="min-h-0 lg:col-span-7">
+        <div className="flex min-h-0 flex-col lg:col-span-7 lg:overflow-y-auto">
           <Tabs defaultValue="workers" className="flex-1 space-y-3">
             <TabsList>
               <TabsTrigger value="workers">Live Board ({swarm.workers.length})</TabsTrigger>

@@ -230,6 +230,14 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
             latencyMs: 310,
           },
         });
+        ch?.onmessage?.({
+          event: "missionCompleted",
+          data: {
+            missionId: "m_live",
+            status: "completed",
+            summary: "### Verification Verdict\n\n**203.0.113.42** confirmed benign after counter-hypothesis review.",
+          },
+        });
         return { ...SAMPLE_DETAIL.mission, id: "m_live", status: "running" };
       }
       if (cmd === "create_swarm_schedule") {
@@ -319,8 +327,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     await expectNoA11yViolations(container);
   });
 
-  it("allows free-form Coordinator chat, per-worker multi-provider model picker, Approve & Launch, steer, and /watch", async () => {
+  it("hides draft until user asks, supports Coordinator chat, per-worker multi-provider model picker, Approve & Launch with Markdown verdict, follow-up Q&A, steer, and /watch", async () => {
     const user = userEvent.setup();
+    const onStatus = vi.fn();
     const tier2: CallerRbacRoleInfo = {
       role: "tier2_analyst",
       analystId: "tier2.user",
@@ -336,29 +345,35 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         callerRbac={tier2}
         killSwitchEngaged={false}
         enabledIntegrations={["splunk_es", "sentinel_one"]}
+        onStatus={onStatus}
       />,
     );
 
     expect(container.textContent).not.toMatch(/H100/);
-    expect(await screen.findByTestId("swarm-draft-plan-card")).toBeInTheDocument();
+    // No premature draft or Approve & Launch Swarm button before user sends a message
+    expect(screen.queryByTestId("swarm-draft-plan-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("swarm-launch-btn")).not.toBeInTheDocument();
 
-    // Free-form Coordinator chat updates Draft Plan (and never sends duplicate workers + recommended_workers)
+    // First user message creates and displays Draft Plan
     await user.type(screen.getByTestId("swarm-coordinator-input"), "Hunt Cobalt Strike on WS-FIN-042");
     await user.click(screen.getByTestId("swarm-coordinator-send"));
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "plan_swarm_mission",
-        expect.objectContaining({ workspaceId: "ws_default", scopeType: "channel" }),
-      );
-    });
-    const planCall = mockInvoke.mock.calls.find((c) => c[0] === "plan_swarm_mission");
-    const sentDraft = (planCall?.[1] as { currentDraft?: Record<string, unknown> } | undefined)?.currentDraft;
-    expect(sentDraft).toBeDefined();
-    expect("workers" in (sentDraft ?? {})).toBe(false);
-    expect(Array.isArray(sentDraft?.recommended_workers)).toBe(true);
+    expect(await screen.findByTestId("swarm-draft-plan-card")).toBeInTheDocument();
     expect(screen.getByTestId("swarm-draft-objective")).toHaveTextContent(
       "Refined: Hunt Cobalt Strike on WS-FIN-042",
     );
+
+    // Second message sends currentDraft with recommended_workers and NO duplicate workers field
+    await user.type(screen.getByTestId("swarm-coordinator-input"), "Narrow lookback to 2h");
+    await user.click(screen.getByTestId("swarm-coordinator-send"));
+    await waitFor(() => {
+      expect(mockInvoke.mock.calls.filter((c) => c[0] === "plan_swarm_mission").length).toBeGreaterThanOrEqual(2);
+    });
+    const planCalls = mockInvoke.mock.calls.filter((c) => c[0] === "plan_swarm_mission");
+    const secondPlanCall = planCalls[1];
+    const sentDraft = (secondPlanCall?.[1] as { currentDraft?: Record<string, unknown> } | undefined)?.currentDraft;
+    expect(sentDraft).toBeDefined();
+    expect("workers" in (sentDraft ?? {})).toBe(false);
+    expect(Array.isArray(sentDraft?.recommended_workers)).toBe(true);
 
     // Per-worker multi-provider model picker excludes embedding models and allows mixing accessible providers
     const coordSelect = screen.getByTestId("coordinator-model-select") as HTMLSelectElement;
@@ -385,7 +400,44 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         }),
       );
     });
+    expect(await screen.findByTestId("swarm-draft-plan-collapsed")).toBeInTheDocument();
     expect(await screen.findByTestId("adaptive-search-bisection-badge")).toHaveTextContent("24h -> 6h");
+
+    // Final verdict from missionCompleted renders as safe Markdown inside Coordinator chat, NOT dumped into top bar
+    const chatMessages = screen.getByTestId("swarm-coordinator-messages");
+    await waitFor(() => {
+      expect(chatMessages).toHaveTextContent("Verification Verdict");
+    });
+    const heading = chatMessages.querySelector("h4");
+    expect(heading).toHaveTextContent("Verification Verdict");
+    expect(chatMessages.textContent).not.toContain("###");
+    for (const call of onStatus.mock.calls) {
+      const msg = String(call[0] ?? "");
+      expect(msg.length).toBeLessThanOrEqual(140);
+      expect(msg).not.toContain("###");
+    }
+
+    // Follow-up conversational reply (propose_plan: false) answers in chat without reopening draft card
+    const prevImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementationOnce(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "plan_swarm_mission") {
+        return {
+          objective: "Follow-up",
+          assistant_reply: "It belongs to **AS13335**.",
+          ready_to_launch: false,
+          propose_plan: false,
+          enabled_integrations: ["splunk_es"],
+          recommended_workers: [],
+        } satisfies SwarmDraftPlan;
+      }
+      return prevImpl ? prevImpl(cmd, args) : null;
+    });
+    await user.type(screen.getByTestId("swarm-coordinator-input"), "Which ASN owns it?");
+    await user.click(screen.getByTestId("swarm-coordinator-send"));
+    await waitFor(() => {
+      expect(chatMessages).toHaveTextContent("AS13335");
+    });
+    expect(screen.queryByTestId("swarm-draft-plan-card")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("steer-worker-siem_hunter"));
     await user.type(screen.getByPlaceholderText(/Narrow Splunk lookback/i), "Focus on WS-FIN-042");
@@ -435,7 +487,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
 
     expect(container.textContent).not.toMatch(/H100/);
     expect(screen.getByTestId("swarm-killswitch-status")).toHaveTextContent(/ENGAGED/i);
-    expect(screen.getByTestId("swarm-launch-btn")).toBeDisabled();
+    expect(screen.getByTestId("swarm-coordinator-input")).toBeDisabled();
+    expect(screen.getByTestId("swarm-coordinator-send")).toBeDisabled();
+    expect(screen.queryByTestId("swarm-launch-btn")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: /Scheduler/i }));
     expect(screen.getByText(/user-delegated M365 Copilot is excluded/i)).toBeInTheDocument();
@@ -727,6 +781,13 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         enabledIntegrations={["splunk_es"]}
       />,
     );
+
+    // Refresh Models button is immediately visible before sending a message
+    expect(await screen.findByTestId("swarm-refresh-models-btn")).toBeInTheDocument();
+
+    // Send a message to reveal Draft Swarm Plan with accessible model selectors
+    await user.type(screen.getByTestId("swarm-coordinator-input"), "Research 1.1.1.1");
+    await user.click(screen.getByTestId("swarm-coordinator-send"));
 
     const siemSelect = (await screen.findByTestId("worker-model-select-siem_hunter")) as HTMLSelectElement;
     await waitFor(() => {

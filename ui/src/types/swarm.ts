@@ -123,6 +123,7 @@ export interface SwarmDraftPlan {
   recommended_workers?: SwarmWorkerAssignment[];
   workers?: SwarmWorkerAssignment[];
   ready_to_launch: boolean;
+  propose_plan?: boolean;
   notes?: string;
 }
 

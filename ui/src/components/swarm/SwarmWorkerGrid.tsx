@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Clock, Compass, SplitSquareHorizontal, Square } from "lucide-react";
+import { ChatMarkdown } from "../chat/ChatMarkdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
@@ -26,6 +27,7 @@ export function SwarmWorkerGrid({
   const [instruction, setInstruction] = useState("");
   const [steerBusy, setSteerBusy] = useState(false);
   const [openThinking, setOpenThinking] = useState<Record<string, boolean>>({});
+  const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
 
   function openSteer(worker: SwarmWorkerState) {
     setSteerTarget(worker);
@@ -104,11 +106,28 @@ export function SwarmWorkerGrid({
                 )}
 
                 <p className="text-[11px] text-muted-foreground">{w.task_summary}</p>
-                {w.output_summary && (
-                  <p className="rounded border border-border/50 bg-surface px-2.5 py-1.5 text-[11px] text-foreground">
-                    {w.output_summary}
-                  </p>
-                )}
+                {w.output_summary && (() => {
+                  const isLong = w.output_summary.length > 360;
+                  const isExpanded = Boolean(expandedOutputs[w.id]);
+                  return (
+                    <div className="rounded border border-border/50 bg-surface px-2.5 py-2 text-xs text-foreground">
+                      <div className={isLong && !isExpanded ? "max-h-40 overflow-hidden" : undefined}>
+                        <ChatMarkdown content={w.output_summary} />
+                      </div>
+                      {isLong && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedOutputs((prev) => ({ ...prev, [w.id]: !prev[w.id] }))
+                          }
+                          className="mt-1.5 text-[10.5px] font-medium text-cyan-bright hover:underline"
+                        >
+                          {isExpanded ? "Show less" : "Show full output"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {w.thinking_text && (
                   <div className="rounded border border-border/50 bg-deep/60">

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { AlertTriangle, Play, RefreshCw, Settings, Square, Wrench } from "lucide-react";
+import { ChevronDown, ChevronUp, Play, Square, Wrench, X } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
@@ -19,9 +19,11 @@ export interface SwarmDraftPlanCardProps {
   canLaunch: boolean;
   isRunning: boolean;
   killSwitchEngaged: boolean;
+  collapsed?: boolean;
+  launched?: boolean;
+  onToggleCollapsed?: () => void;
+  onDismiss?: () => void;
   onUpdateDraft: (next: SwarmDraftPlan) => void;
-  onRefreshModels: () => void;
-  onOpenSettings?: () => void;
   onApproveAndLaunch: () => void;
   onStop: () => void;
 }
@@ -31,14 +33,16 @@ const CORE_INTEGRATIONS = ["splunk", "sentinelone", "osint", "recorded_future"];
 export function SwarmDraftPlanCard({
   draft,
   accessibleModels,
-  modelsLoading,
+  modelsLoading: _modelsLoading,
   enabledIntegrations,
   canLaunch,
   isRunning,
   killSwitchEngaged,
+  collapsed = false,
+  launched = false,
+  onToggleCollapsed,
+  onDismiss,
   onUpdateDraft,
-  onRefreshModels,
-  onOpenSettings,
   onApproveAndLaunch,
   onStop,
 }: SwarmDraftPlanCardProps) {
@@ -134,6 +138,53 @@ export function SwarmDraftPlanCard({
       ? `${draft.coordinator_provider}::${draft.coordinator_model}`
       : "";
 
+  if (collapsed) {
+    return (
+      <div
+        data-testid="swarm-draft-plan-collapsed"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-cyan/30 bg-surface/90 px-3 py-1.5 text-xs"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Badge variant={isRunning ? "cyan" : launched ? "ok" : "secondary"} className="shrink-0 text-[10px]">
+            {isRunning ? "Running" : launched ? "Launched" : "Draft"}
+          </Badge>
+          <span className="truncate font-medium text-bright">{draft.objective}</span>
+          <span className="shrink-0 text-[10.5px] text-muted-foreground">
+            {enabledWorkersCount}/{workers.length} workers
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isRunning && (
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              onClick={onStop}
+              data-testid="swarm-stop-btn"
+              className="gap-1"
+            >
+              <Square className="h-3 w-3" aria-hidden="true" />
+              Stop
+            </Button>
+          )}
+          {onToggleCollapsed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onToggleCollapsed}
+              data-testid="swarm-expand-plan-btn"
+              className="gap-1"
+            >
+              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+              Expand Plan
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <Card
       data-testid="swarm-draft-plan-card"
@@ -142,31 +193,39 @@ export function SwarmDraftPlanCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="text-xs font-bold text-bright">Draft Swarm Plan</div>
-          <Badge variant={hasAccessibleModels ? "ok" : "warn"} className="text-[10px]">
-            {modelsLoading
-              ? "Probing access..."
-              : `${models.length} accessible (${accessibleModels?.configured_providers.length ?? 0} provider${
-                  (accessibleModels?.configured_providers.length ?? 0) === 1 ? "" : "s"
-                })`}
+          <Badge variant="cyan">
+            {enabledWorkersCount}/{workers.length} Workers Active
           </Badge>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={modelsLoading || isRunning}
-            onClick={onRefreshModels}
-            data-testid="swarm-refresh-models-btn"
-            className="gap-1"
-          >
-            <RefreshCw className={`h-3 w-3 ${modelsLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-            Refresh Models
-          </Button>
-          <Badge variant="cyan">
-            {enabledWorkersCount}/{workers.length} Workers Active
-          </Badge>
+          {onToggleCollapsed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onToggleCollapsed}
+              data-testid="swarm-collapse-plan-btn"
+              className="gap-1"
+            >
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              Hide
+            </Button>
+          )}
+          {onDismiss && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={isRunning}
+              onClick={onDismiss}
+              data-testid="swarm-dismiss-plan-btn"
+              className="gap-1"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+              Dismiss
+            </Button>
+          )}
         </div>
       </div>
 
@@ -187,60 +246,6 @@ export function SwarmDraftPlanCard({
           </Badge>
         ))}
       </div>
-
-      {accessibleModels?.warnings && accessibleModels.warnings.length > 0 && (
-        <div
-          role="status"
-          data-testid="swarm-models-warnings"
-          className="space-y-1 rounded border border-warn/40 bg-warn-bg/40 px-2.5 py-2 text-[11px] text-warn-bright"
-        >
-          {accessibleModels.warnings.map((w, idx) => (
-            <div key={idx} className="flex items-start gap-1.5">
-              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{w}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {!modelsLoading && !hasAccessibleModels && (
-        <div
-          role="alert"
-          data-testid="swarm-no-accessible-models"
-          className="space-y-2 rounded border border-destructive/50 bg-destructive-bg/40 p-2.5 text-xs text-destructive-bright"
-        >
-          <div className="font-semibold">
-            No accessible Swarm models detected for your current credentials.
-          </div>
-          <p className="text-[11px] text-foreground/85">
-            Configure an API key or local endpoint in AI Settings, or refresh models after updating credentials.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              onClick={onRefreshModels}
-              className="gap-1"
-            >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              Retry Discovery
-            </Button>
-            {onOpenSettings && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={onOpenSettings}
-                className="gap-1"
-              >
-                <Settings className="h-3 w-3" aria-hidden="true" />
-                Open AI Settings
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-card px-2.5 py-1.5 text-xs">
         <div className="min-w-0">
@@ -345,7 +350,7 @@ export function SwarmDraftPlanCard({
           className="gap-1.5"
         >
           <Play className="h-3.5 w-3.5" aria-hidden="true" />
-          {isRunning ? "Swarm Running..." : "Approve & Launch Swarm"}
+          {isRunning ? "Swarm Running..." : launched ? "Re-run Swarm" : "Approve & Launch Swarm"}
         </Button>
       </div>
     </Card>
