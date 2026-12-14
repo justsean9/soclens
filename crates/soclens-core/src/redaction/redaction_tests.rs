@@ -492,3 +492,58 @@ fn streaming_redactor_holds_across_double_whitespace_and_crlf_boundaries() {
         "CRLF Authorization Bearer leaked JWT: {full3}"
     );
 }
+
+#[test]
+fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_without_false_positives(
+) {
+    let pw = "EmbeddedCredSecret987654";
+    let pair = format!("alice:{pw}");
+    let cases = [
+        format!("https:/{pair}@example.com/login"),
+        format!("https:\\{pair}@example.com/login"),
+        format!("https:///{pw}@example.com/login"),
+        format!("//{pair}@example.com/login"),
+        format!("https(:)//{pair}@example.com/login"),
+        format!("https[:]//{pair}(@)example.com/login"),
+        format!("https[://]{pair}@example.com/login"),
+        format!("https[:][//]{pair}[@]example[.]com/login"),
+        format!("foo/{pair}@example.com"),
+        format!("https://ok.example/?u={pair}@evil.example&x=1"),
+        format!("https://ok.example/?u=://{pair}@evil.example"),
+        format!("https://ok.example/?u=//{pw}@evil.example"),
+        format!(r#"{{"indicator":"{pair}@example.com"}}"#),
+        format!("Alert ftp:{pair}@example.com"),
+        format!("Alert\u{00A0}{pair}@example.com"),
+        format!("Alert\u{3000}https[:]//{pair}(@)example.com/p"),
+        format!("mailto:{pair}@example.com"),
+    ];
+    for c in &cases {
+        let out = redact_secrets(c);
+        assert!(
+            !out.contains(pw),
+            "secret password leaked from `{c}` -> `{out}`"
+        );
+        assert!(
+            out.contains("[REDACTED]"),
+            "expected [REDACTED] marker for `{c}` -> `{out}`"
+        );
+    }
+
+    // Zero false positives on legitimate non-credential SOC identifiers & JSON.
+    for safe in [
+        "19:abc123def456@thread.tacv2",
+        "soclens:assignee:admin@example.com",
+        "mailto:alice@example.com",
+        "registry.example.com/org/app:v1.2.3@sha256:deadbeef",
+        r#"{"website":"https://acme.example.com","contacts":[{"id":"003","email":"lead@acme.example.com"}]}"#,
+        "// comment mentioning bob@example.com",
+        "path:/home/bob@example.com",
+        "https://example.com:8443/path?email=bob@example.com",
+    ] {
+        assert_eq!(
+            redact_secrets(safe),
+            safe,
+            "unexpected redaction on safe non-credential string `{safe}`"
+        );
+    }
+}

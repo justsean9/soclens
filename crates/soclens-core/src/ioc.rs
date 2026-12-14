@@ -53,15 +53,19 @@ pub struct ExtractedIoc {
 static HXXPS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)hxxps://").unwrap());
 static HXXP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)hxxp://").unwrap());
 
-/// Refang common SOC defang notations (`hxxps://`, `[.]`, `(.)`, `[:]`, `[://]`, `(://)`, `[@]`).
+/// Refang common SOC defang notations (`hxxps://`, `[.]`, `(.)`, `[:]`, `(:)`, `[://]`, `(://)`, `[//]`, `(//)`, `[@]`, `(@)`).
 pub fn refang_text(input: &str) -> String {
     let normalized = input
         .replace("[://]", "://")
         .replace("(://)", "://")
+        .replace("[//]", "//")
+        .replace("(//)", "//")
         .replace("[:]", ":")
+        .replace("(:)", ":")
         .replace("[.]", ".")
         .replace("(.)", ".")
-        .replace("[@]", "@");
+        .replace("[@]", "@")
+        .replace("(@)", "@");
     let step1 = HXXPS_RE.replace_all(&normalized, "https://");
     HXXP_RE.replace_all(&step1, "http://").into_owned()
 }
@@ -124,8 +128,10 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
             }
         }
         let tok_start = text[..m.start()]
-            .rfind(char::is_whitespace)
-            .map_or(0, |idx| idx + 1);
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(idx, c)| idx + c.len_utf8());
         let tok_end = text[m.end()..]
             .find(char::is_whitespace)
             .map_or(text.len(), |off| m.end() + off);
@@ -267,5 +273,33 @@ mod tests {
         assert!(!iocs
             .iter()
             .any(|i| i.kind == IocKind::Domain && i.value == "acme.example"));
+    }
+
+    #[test]
+    fn extract_iocs_handles_multibyte_unicode_whitespace_without_panicking() {
+        for ws in ['\u{00A0}', '\u{2002}', '\u{2003}', '\u{3000}'] {
+            let valid = format!("Alert{ws}user@example.com{ws}done");
+            let iocs = extract_iocs(&valid);
+            assert!(
+                iocs.iter()
+                    .any(|i| i.kind == IocKind::Email && i.value == "user@example.com"),
+                "expected valid email extracted after U+{:04X}",
+                ws as u32
+            );
+
+            let cred_pw = "MultiByteCred987654";
+            let cred = format!("Alert{ws}alice:{cred_pw}@example.com");
+            let cred_iocs = extract_iocs(&cred);
+            assert!(
+                !cred_iocs.iter().any(|i| i.value.contains(cred_pw)),
+                "must never extract password from colon-credential after U+{:04X}: {cred_iocs:?}",
+                ws as u32
+            );
+        }
+
+        assert_eq!(
+            refang_text("hxxps(:)(//)phish(.)example/login?u=a(@)b(.)example"),
+            "https://phish.example/login?u=a@b.example"
+        );
     }
 }

@@ -208,10 +208,25 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         .mount(&server)
         .await;
 
+    let huge_crit = format!("Critical {} token={} end", "C".repeat(120), tok);
+    let huge_summary = format!(
+        "Risk summary {} raw={} pct={} end",
+        "S".repeat(620),
+        tok,
+        tok.replace('-', "%2D")
+    );
     Mock::given(method("GET"))
         .and(path_regex(r"^/v2/ip/.*"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "id": "ip:198.51.100.10", "risk": { "score": 85, "riskString": "3/10" } }
+            "data": {
+                "id": "ip:198.51.100.10",
+                "risk": {
+                    "score": 85,
+                    "riskString": "3/10",
+                    "criticalityLabel": huge_crit,
+                    "riskSummary": huge_summary
+                }
+            }
         })))
         .mount(&server)
         .await;
@@ -234,11 +249,29 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         rf.lookup_entity("ip", "198.51.100.10").await.is_err(),
         "RFC 5737 TEST-NET IP must be blocked from external OSINT"
     );
+    assert!(
+        rf.lookup_entity("url", "https:010.0.0.1#://8.0.0.1")
+            .await
+            .is_err(),
+        "scheme-decoy octal URL must be blocked before Recorded Future egress"
+    );
     let intel = rf
         .lookup_entity("ip", "8.8.8.8")
         .await
         .expect("rf lookup_entity");
     assert_eq!(intel.risk_score, 85);
+    assert!(
+        !intel.criticality.contains(&tok) && intel.criticality.chars().count() <= 83,
+        "RF HTTP 200 criticality must scrub token and stay bounded: {}",
+        intel.criticality
+    );
+    assert!(
+        !intel.summary.contains(&tok)
+            && !intel.summary.contains(&tok.replace('-', "%2D"))
+            && intel.summary.chars().count() <= 503,
+        "RF HTTP 200 summary must scrub token and stay bounded: {}",
+        intel.summary
+    );
 
     // Upstream 401 echoing secret must be redacted
     Mock::given(method("POST"))

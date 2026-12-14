@@ -61,6 +61,10 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
         join_cred_url("https", &cred_pair, &format!("{allowed_host}/host/1.1.1.1"));
     let defanged_portal_cred = format!("https[:]//{cred_pair}@{allowed_host}/host/1.1.1.1");
     let colon_portal_cred = format!("{cred_pair}@{allowed_host}/host/1.1.1.1");
+    let query_nested_portal_cred =
+        format!("https://evil.example.com/?u={cred_pair}@evil.example.com");
+    let query_sep_portal_cred =
+        format!("https://evil.example.com/?u=://{cred_pair}@evil.example.com");
     let blocked_portal_urls = [
         "javascript:alert(1)".to_string(),
         format!("http://{allowed_host}/host/1.1.1.1"),
@@ -68,6 +72,8 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
         cred_portal_url,
         defanged_portal_cred,
         colon_portal_cred,
+        query_nested_portal_cred,
+        query_sep_portal_cred,
         format!("https://{allowed_host}:8443/host/1.1.1.1"),
         "https://127.0.0.1/internal".to_string(),
     ];
@@ -116,8 +122,14 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
     let multi_ftp_colon = format!("Alert ftp:{colon_email}");
     let bracketed_cred = format!("https[://]{alice_pair}@example.com/login");
     let query_url_cred = format!("{alice_pair}@example.com?next=https://ok.example");
+    let single_slash_cred = format!("https:/{alice_pair}@example.com/login");
+    let proto_rel_cred = format!("//{alice_pair}@example.com/login");
+    let paren_defang_cred = format!("https(:)//{alice_pair}(@)example.com/login");
+    let path_prefixed_cred = format!("foo/{alice_pair}@example.com");
+    let nbsp_cred = format!("Alert\u{00A0}{alice_pair}@example.com");
     let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
     let idna_octal = format!("010{}0{}0{}1", '\u{3002}', '\u{3002}', '\u{3002}');
+    let idna_octal_scheme_decoy = format!("https:{idna_octal}#://8.0.0.1");
     for blocked in [
         upper_cred_domain,
         upper_cred_ip,
@@ -132,6 +144,15 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
         multi_ftp_colon,
         bracketed_cred,
         query_url_cred,
+        single_slash_cred,
+        proto_rel_cred,
+        paren_defang_cred,
+        path_prefixed_cred,
+        nbsp_cred,
+        "https:010.0.0.1#://8.0.0.1".to_string(),
+        "https:/010.0.0.1#://8.0.0.1".to_string(),
+        idna_octal_scheme_decoy,
+        "https:example%2ecom#://ok.example".to_string(),
         "https://intranet/admin".to_string(),
         "https://.intranet/admin".to_string(),
         ".intranet".to_string(),

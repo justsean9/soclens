@@ -479,6 +479,10 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         ("10.0.0.1", "hash"),
         ("prod-db-01", "vulnerability"),
         ("https://.intranet/admin", "url"),
+        ("https:010.0.0.1#://8.0.0.1", "url"),
+        ("https:/010.0.0.1#://8.0.0.1", "url"),
+        ("https:example%2ecom#://ok.example", "url"),
+        ("alice@example.com", "domain"),
     ] {
         let rf_out = execute_native_tool(
             &engine,
@@ -500,8 +504,13 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
     let defang_pw = "UnifiedDefangSecret987654";
     for bad_cred in [
         format!("https[:]//alice:{defang_pw}@example.com/login"),
+        format!("https(:)//alice:{defang_pw}(@)example.com/login"),
+        format!("https:/alice:{defang_pw}@example.com/login"),
+        format!("//alice:{defang_pw}@example.com/login"),
+        format!("foo/alice:{defang_pw}@example.com"),
         format!("alice:{defang_pw}@example.com"),
         format!("Alert ftp:alice:{defang_pw}@example.com"),
+        format!("Alert\u{00A0}alice:{defang_pw}@example.com"),
     ] {
         let osint_cred_out = execute_native_tool(
             &engine,
@@ -533,6 +542,24 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
             .matched_findings
             .iter()
             .all(|f| !f.contains(defang_pw)));
+    }
+
+    // H-4: Verify persisted record_tool_audit logs never store plaintext defanged or colon credentials.
+    let tool_logs = audit_repo::list_audit_logs(&engine.pool, 100)
+        .await
+        .unwrap();
+    assert!(
+        tool_logs.iter().any(|l| l.action == "ai_tool_call"),
+        "expected persisted ai_tool_call forensic audit logs"
+    );
+    for log in &tool_logs {
+        assert!(
+            !log.detail.contains(defang_pw) && !log.target.contains(defang_pw),
+            "plaintext credential leaked into persisted tool audit log [{}]: target={} detail={}",
+            log.action,
+            log.target,
+            log.detail
+        );
     }
 }
 
@@ -618,6 +645,24 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
             "defanged credential leaked into fast-path audit log: target={} detail={}",
             log.target,
             log.detail
+        );
+    }
+
+    // H-4: Verify persisted user + assistant chat_messages never store plaintext defanged/colon credentials.
+    let persisted_msgs =
+        channels_repo::list_chat_messages(&engine.pool, "channel", "ch_general_hunt", "default")
+            .await
+            .unwrap();
+    assert!(
+        persisted_msgs.iter().any(|m| m.role == "user"),
+        "expected persisted user chat messages"
+    );
+    for msg in &persisted_msgs {
+        let serialized = serde_json::to_string(msg).unwrap();
+        assert!(
+            !serialized.contains(defang_pw) && !serialized.contains(&secret),
+            "plaintext secret leaked into persisted chat_messages (role={}): {serialized}",
+            msg.role
         );
     }
 }

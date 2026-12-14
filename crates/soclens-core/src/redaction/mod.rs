@@ -1,3 +1,4 @@
+mod credentials;
 #[cfg(test)]
 mod redaction_tests;
 mod streaming;
@@ -146,7 +147,8 @@ pub fn redact_secrets(input: &str) -> String {
             out = std::borrow::Cow::Owned(replaced);
         }
     }
-    crate::settings_specs::redact_urls_in_text(&out)
+    let url_redacted = crate::settings_specs::redact_urls_in_text(&out);
+    credentials::redact_embedded_credentials(&url_redacted)
 }
 
 pub(crate) fn is_credential_lead_token(word: &str) -> bool {

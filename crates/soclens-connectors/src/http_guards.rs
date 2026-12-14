@@ -3,19 +3,30 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+/// Returns `true` if `ch` is an invisible Unicode format/tag character or BiDi override.
+pub fn is_forbidden_invisible_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
+}
+
 /// Returns `true` if `input` contains invisible Unicode format/tag characters or BiDi overrides.
 pub fn contains_forbidden_invisible_char(input: &str) -> bool {
-    input.chars().any(|ch| {
-        matches!(
-            ch,
-            '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{E0000}'..='\u{E007F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2060}'
-                | '\u{FEFF}'
-        )
-    })
+    input.chars().any(is_forbidden_invisible_char)
+}
+
+/// Strip invisible Unicode format/tag characters and BiDi overrides for safe display/audit logging.
+pub fn strip_forbidden_invisible_chars(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&ch| !is_forbidden_invisible_char(ch))
+        .collect()
 }
 
 /// Returns `true` for cloud metadata, link-local, unspecified, broadcast, multicast,

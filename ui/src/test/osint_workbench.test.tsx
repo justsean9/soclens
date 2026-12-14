@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDevPreviewOsintCatalog, buildDevPreviewOsintLookup } from "../ipc/devPreviewOsint";
+import { resetWorkspaceUiStateStore } from "../lib/workspaceUiState";
 import type { AlertQueueItem } from "../types";
 import { OsintLookupPanel } from "../views/tools/OsintLookupPanel";
 import {
@@ -15,6 +16,7 @@ import {
   isPrivateOrInternalHost,
   isSafeExternalHttpsUrl,
   isSafePivotTag,
+  refangIndicator,
   stripInvisibleUnicode,
 } from "../views/tools/osint/osintTypes";
 
@@ -396,12 +398,16 @@ describe("OSINT Enrichment Workbench", () => {
     const input = screen.getByLabelText("IOC indicator");
     await user.type(input, "10.0.0.5{Enter}");
     await waitFor(() => {
-      expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
+      const results = screen.getByTestId("osint-results-section");
+      expect(within(results).getByText("10.0.0.5")).toBeInTheDocument();
     });
+    expect(mockInvoke).toHaveBeenCalledWith("lookup_ioc_intel", { indicator: "10.0.0.5" });
     expect(screen.queryByRole("button", { name: /Hunt in AI Chat/i })).not.toBeInTheDocument();
 
     // All-blocked bundle with non-'blocked' kind (e.g. ipv4) also hides Hunt in AI Chat button
     cleanup();
+    resetWorkspaceUiStateStore();
+    mockInvoke.mockClear();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_osint_feed_catalog") return SAMPLE_CATALOG;
       if (cmd === "lookup_ioc_intel") {
@@ -424,14 +430,19 @@ describe("OSINT Enrichment Workbench", () => {
     });
     render(<OsintLookupPanel onPivotToHunt={vi.fn()} onStatus={vi.fn()} />);
     const inputAllBlocked = screen.getByLabelText("IOC indicator");
+    expect(inputAllBlocked).toHaveValue("");
     await user.type(inputAllBlocked, "10.0.0.6{Enter}");
     await waitFor(() => {
-      expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
+      const results = screen.getByTestId("osint-results-section");
+      expect(within(results).getByText("10.0.0.6")).toBeInTheDocument();
     });
+    expect(mockInvoke).toHaveBeenCalledWith("lookup_ioc_intel", { indicator: "10.0.0.6" });
     expect(screen.queryByRole("button", { name: /Hunt in AI Chat/i })).not.toBeInTheDocument();
 
     // Unknown kind bundle also hides Hunt in AI Chat button
     cleanup();
+    resetWorkspaceUiStateStore();
+    mockInvoke.mockClear();
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_osint_feed_catalog") return SAMPLE_CATALOG;
       if (cmd === "lookup_ioc_intel") {
@@ -454,9 +465,14 @@ describe("OSINT Enrichment Workbench", () => {
     });
     render(<OsintLookupPanel onPivotToHunt={vi.fn()} onStatus={vi.fn()} />);
     const input2 = screen.getByLabelText("IOC indicator");
+    expect(input2).toHaveValue("");
     await user.type(input2, "unclassified-token{Enter}");
     await waitFor(() => {
-      expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
+      const results = screen.getByTestId("osint-results-section");
+      expect(within(results).getByText("unclassified-token")).toBeInTheDocument();
+    });
+    expect(mockInvoke).toHaveBeenCalledWith("lookup_ioc_intel", {
+      indicator: "unclassified-token",
     });
     expect(screen.queryByRole("button", { name: /Hunt in AI Chat/i })).not.toBeInTheDocument();
   });
@@ -514,5 +530,16 @@ describe("OSINT Enrichment Workbench", () => {
     await waitFor(() => {
       expect(lookedUp).toEqual(["fdesk.example.com", "1.1.1.1"]);
     });
+
+    // Defense-in-depth UI parity: refangIndicator handles [://]/(://)/(:)/(@) and
+    // isSafeExternalHttpsUrl rejects invisible Unicode / BiDi characters.
+    expect(refangIndicator("hxxps[://]bad[.]example/p?u=a(@)b(.)example")).toBe(
+      "https://bad.example/p?u=a@b.example",
+    );
+    expect(refangIndicator("https(://)bad(.)example/x")).toBe("https://bad.example/x");
+    const allowedHost = [...ALLOWED_OSINT_PORTAL_HOSTS][0];
+    expect(isSafeExternalHttpsUrl(`https://${allowedHost}/host/1.1.1.1`)).toBe(true);
+    expect(isSafeExternalHttpsUrl(`https://${allowedHost}/\u200Bhost/1.1.1.1`)).toBe(false);
+    expect(isSafeExternalHttpsUrl(`https://${allowedHost}/\u202Ehost/1.1.1.1`)).toBe(false);
   });
 });

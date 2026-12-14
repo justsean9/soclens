@@ -885,6 +885,14 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     let parens_cred = format!("https(://){pair}@example.com/login");
     let schemeless_sep_cred = format!("://{pair}@example.com/login");
     let query_url_cred = format!("{pair}@example.com?next=https://ok.example");
+    let single_slash_cred = format!("https:/{pair}@example.com/login");
+    let proto_rel_cred = format!("//{pair}@example.com/login");
+    let paren_defang_cred = format!("https(:)//{pair}@example.com/login");
+    let paren_at_cred = format!("https[:]//{pair}(@)example.com/login");
+    let path_prefixed_cred = format!("foo/{pair}@example.com");
+    let query_nested_cred = format!("https://ok.example/?u={pair}@evil.example");
+    let query_nested_sep_cred = format!("https://ok.example/?u=://{pair}@evil.example");
+    let nbsp_cred = format!("Alert\u{00A0}{pair}@example.com");
     for raw in [
         &ws_ftp_dom,
         &ws_ftp_ip,
@@ -898,6 +906,12 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         &parens_cred,
         &schemeless_sep_cred,
         &query_url_cred,
+        &single_slash_cred,
+        &proto_rel_cred,
+        &paren_defang_cred,
+        &paren_at_cred,
+        &path_prefixed_cred,
+        &nbsp_cred,
     ] {
         let res = lookup_ioc_across_16_feeds_with_transport(raw, &keys, &ws_mock).await;
         assert!(
@@ -915,11 +929,19 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
             "password leaked in redact_indicator_for_display for `{raw}`: {disp}"
         );
     }
+    for nested_disp in [&query_nested_cred, &query_nested_sep_cred] {
+        let disp = redact_indicator_for_display(nested_disp);
+        assert!(
+            !disp.contains(secret_pw),
+            "query-nested password leaked in redact_indicator_for_display for `{nested_disp}`: {disp}"
+        );
+    }
     assert!(ws_mock.recorded_requests().is_empty());
 
     let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
     let fullwidth_local = format!("foo.{}ocal", '\u{FF4C}');
     let idna_octal = format!("010{}0{}0{}1", '\u{3002}', '\u{3002}', '\u{3002}');
+    let idna_octal_scheme_decoy = format!("https:{idna_octal}#://8.0.0.1");
     let fullwidth_octal = format!(
         "{}{}{}.{}.{}.{}",
         '\u{FF10}', '\u{FF11}', '\u{FF10}', '\u{FF10}', '\u{FF10}', '\u{FF11}'
@@ -929,12 +951,17 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         "https://.intranet/admin",
         ".intranet",
         "..prod-db-01",
+        "[example.com]",
         "metadata.google.%69nternal",
         "foo.%6cocal",
         "alice@metadata.google.%69nternal",
         fullwidth_meta.as_str(),
         fullwidth_local.as_str(),
         idna_octal.as_str(),
+        idna_octal_scheme_decoy.as_str(),
+        "https:010.0.0.1#://8.0.0.1",
+        "https:/010.0.0.1#://8.0.0.1",
+        "https:example%2ecom#://ok.example",
         fullwidth_octal.as_str(),
         fullwidth_short.as_str(),
         "file://example.com/etc/passwd",
@@ -947,6 +974,37 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
             "expected validate_external_ioc_target(None) to block `{bad}`"
         );
     }
+    for bad_url in [
+        "https:010.0.0.1#://8.0.0.1",
+        idna_octal_scheme_decoy.as_str(),
+        "https:/010.0.0.1#://8.0.0.1",
+        "https:example%2ecom#://ok.example",
+    ] {
+        assert!(
+            validate_external_ioc_target(bad_url, Some("url")).is_err(),
+            "expected validate_external_ioc_target(Some(url)) to block `{bad_url}`"
+        );
+        let blocked_res = lookup_ioc_across_16_feeds_with_transport(bad_url, &keys, &ws_mock).await;
+        assert!(
+            blocked_res.feeds.iter().all(|f| f.status == "blocked"),
+            "expected all 16 feeds blocked for scheme-decoy `{bad_url}`"
+        );
+    }
+    assert!(ws_mock.recorded_requests().is_empty());
+    for bad_domain in [
+        "1.1.1.1",
+        "alice@example.com",
+        "https://example.com/p",
+        "[example.com]",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "CVE-2024-3094",
+    ] {
+        assert!(
+            validate_external_ioc_target(bad_domain, Some("domain")).is_err(),
+            "expected validate_external_ioc_target(Some(domain)) to reject `{bad_domain}`"
+        );
+    }
+    assert!(validate_external_ioc_target("example.com", Some("domain")).is_ok());
     assert!(validate_external_ioc_target(&email_kind_url, Some("email")).is_err());
     assert!(validate_external_ioc_target(&colon_email, Some("email")).is_err());
 

@@ -68,12 +68,14 @@ const CVE_RE = /\bCVE-\d{4}-\d{4,7}\b/gi;
 export function refangIndicator(raw: string): string {
   return raw
     .trim()
-    .replace(/\[:\]/g, ":")
+    .replace(/\[:\/\/\]|\(:\/\/\)/g, "://")
+    .replace(/\[\/\/\]|\(\/\/\)/g, "//")
+    .replace(/\[:\]|\(:\)/g, ":")
     .replace(/^hxxps:/i, "https:")
     .replace(/^hxxp:/i, "http:")
     .replace(/\[\.\]/g, ".")
     .replace(/\(\.\)/g, ".")
-    .replace(/\[@\]/g, "@");
+    .replace(/\[@\]|\(@\)/g, "@");
 }
 
 export function defangIndicator(raw: string): string {
@@ -513,12 +515,15 @@ export const ALLOWED_OSINT_PORTAL_HOSTS = new Set<string>([
 ]);
 
 const MAX_EXTERNAL_URL_LEN = 2048;
+const FORBIDDEN_INVISIBLE_UNICODE_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/u;
 
 export function isSafeExternalHttpsUrl(raw?: string | null): raw is string {
   if (!raw || typeof raw !== "string") return false;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_EXTERNAL_URL_LEN) return false;
   if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  if (FORBIDDEN_INVISIBLE_UNICODE_RE.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return false;

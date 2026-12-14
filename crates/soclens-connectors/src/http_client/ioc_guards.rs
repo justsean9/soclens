@@ -1,4 +1,7 @@
-use super::url_guards::{extract_raw_url_authority_host, validate_canonical_parsed_ipv4};
+use super::url_guards::{
+    extract_raw_url_authority_host, has_explicit_http_scheme_authority,
+    validate_canonical_parsed_ipv4,
+};
 use super::{
     contains_forbidden_invisible_char, is_disallowed_metadata_domain, is_disallowed_metadata_ip,
 };
@@ -147,10 +150,23 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
         ));
     }
     let lower = raw_host.trim().to_ascii_lowercase();
-    let bare = lower
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
+    // Only accept square brackets around canonical IPv6 literals, never domains or IPv4.
+    let bare = if lower.starts_with('[') || lower.ends_with(']') {
+        let inner = lower
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or_else(|| {
+                ConnectorError::GuardBlocked("Blocked malformed bracketed host indicator.".into())
+            })?;
+        if inner.parse::<Ipv6Addr>().is_err() {
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked malformed bracketed non-IPv6 host indicator.".into(),
+            ));
+        }
+        inner
+    } else {
+        lower.trim_end_matches('.')
+    };
     check_host_blocklists(bare)?;
     if bare.parse::<IpAddr>().is_ok() {
         return Ok(());
@@ -191,6 +207,11 @@ fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
     if trimmed.chars().any(char::is_whitespace) {
         return Err(ConnectorError::GuardBlocked(
             "URL indicator cannot contain whitespace.".into(),
+        ));
+    }
+    if !has_explicit_http_scheme_authority(trimmed) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked URL indicator missing explicit `http://` or `https://` authority.".into(),
         ));
     }
     let raw_host = extract_raw_url_authority_host(trimmed)
@@ -279,16 +300,20 @@ fn validate_email_local_part(local: &str) -> Result<(), ConnectorError> {
 }
 
 fn has_disallowed_scheme_without_authority(trimmed: &str) -> bool {
-    if trimmed.contains("://") {
-        return false;
-    }
-    let Some((scheme, _)) = trimmed.split_once(':') else {
+    let Some((scheme, rest)) = trimmed.split_once(':') else {
         return false;
     };
+    // Only exempt when the scheme's own colon is immediately followed by `//`;
+    // a later `://` in a query or fragment (e.g. `https:010.0.0.1#://8.0.0.1`) must fail closed.
+    if rest.starts_with("//") {
+        return false;
+    }
     matches!(
         scheme.to_ascii_lowercase().as_str(),
         "http"
             | "https"
+            | "hxxp"
+            | "hxxps"
             | "ftp"
             | "ftps"
             | "file"
@@ -327,12 +352,12 @@ pub fn validate_scheme_tokens_in_text(text: &str) -> Result<(), ConnectorError> 
                 '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
             )
         });
-        if tok.contains("://") {
-            validate_external_url_target(tok)?;
-        } else if has_disallowed_scheme_without_authority(tok) {
+        if has_disallowed_scheme_without_authority(tok) {
             return Err(ConnectorError::GuardBlocked(
                 "Blocked malformed URL indicator missing `://` authority.".into(),
             ));
+        } else if tok.contains("://") {
+            validate_external_url_target(tok)?;
         } else if let Some((local, domain)) = tok.rsplit_once('@') {
             validate_email_local_part(local)?;
             validate_external_host_target(domain)?;
@@ -427,6 +452,22 @@ pub fn validate_external_ioc_target(
                 ));
             }
             Ok(())
+        }
+        Some("domain") => {
+            if trimmed.contains("://")
+                || trimmed.contains('@')
+                || trimmed.contains('/')
+                || trimmed.contains('\\')
+                || trimmed.contains(':')
+                || trimmed.starts_with('[')
+                || trimmed.ends_with(']')
+                || trimmed.trim_end_matches('.').parse::<IpAddr>().is_ok()
+            {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked non-domain indicator supplied as domain.".into(),
+                ));
+            }
+            validate_external_host_target(trimmed)
         }
         Some("email") => {
             let (local, domain) = trimmed.rsplit_once('@').ok_or_else(|| {
