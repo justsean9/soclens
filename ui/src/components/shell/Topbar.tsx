@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown, Keyboard, Lock,
+  ChevronDown, Keyboard, KeyRound, Lock, LogOut,
   Search, Settings, Shield, ShieldAlert, User,
 } from "lucide-react";
 import { VIEW_META } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
-import type { ActiveRunInfo, AnalystIdentity, CallerRbacRoleName, FocusedQueueContext, UiBranding, ViewId } from "../../types";
+import type {
+  ActiveRunInfo,
+  AnalystIdentity,
+  AuthStatusPayload,
+  CallerRbacRoleName,
+  FocusedQueueContext,
+  UiBranding,
+  ViewId,
+} from "../../types";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { ActiveRunsPopover } from "./ActiveRunsPopover";
@@ -36,6 +44,10 @@ export interface TopbarProps {
   onOpenShortcuts: () => void;
   onOpenAnalystDialog: () => void;
   onOpenTimezoneDialog?: () => void;
+  authStatus?: AuthStatusPayload | null;
+  onOpenRoleElevation?: (targetRole: "tier2" | "admin") => void;
+  onDropElevatedRole?: () => void | Promise<void>;
+  onLockWorkspace?: () => void | Promise<void>;
 }
 
 const VIEW_LABELS: Record<ViewId, string> = {
@@ -72,6 +84,10 @@ export function Topbar({
   onOpenCommandPalette,
   onOpenShortcuts,
   onOpenAnalystDialog,
+  authStatus,
+  onOpenRoleElevation,
+  onDropElevatedRole,
+  onLockWorkspace,
 }: TopbarProps) {
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -442,8 +458,25 @@ export function Topbar({
             <span className="max-w-[110px] truncate text-xs font-medium text-bright">
               {identity.display_name}
             </span>
-            <span className="mr-0.5 rounded border border-border/80 bg-bar px-1 py-px font-mono text-[0.59375rem] font-semibold uppercase tracking-wide text-foreground">
-              {userBadgeText}
+            <span
+              data-testid="topbar-role-badge"
+              title={
+                authStatus?.role_elevation.elevated_until_epoch_ms
+                  ? "Session role is temporarily elevated"
+                  : `Active role: ${userBadgeText}`
+              }
+              className={cn(
+                "mr-0.5 rounded border px-1 py-px font-mono text-[0.59375rem] font-semibold uppercase tracking-wide",
+                authStatus?.role_elevation.elevated_until_epoch_ms
+                  ? "border-cyan-bright/70 bg-cyan-bg/40 text-cyan-bright"
+                  : "border-border/80 bg-bar text-foreground",
+              )}
+            >
+              {(() => {
+                const eff = authStatus?.role_elevation.effective_role ?? callerRbacRole ?? (isAdmin ? "admin" : "analyst");
+                const short = eff === "admin" ? "ADM" : eff === "tier2_analyst" || eff === "tier2" ? "T2" : "T1";
+                return authStatus?.role_elevation.elevated_until_epoch_ms ? `${short} ↑` : short;
+              })()}
             </span>
             <ChevronDown
               className={cn(
@@ -498,6 +531,66 @@ export function Topbar({
                   </button>
                 ))}
               </div>
+
+              {(onOpenRoleElevation || onDropElevatedRole || onLockWorkspace) && (
+                <div className="flex flex-col gap-0.5 border-t border-border py-1">
+                  {onOpenRoleElevation &&
+                    (authStatus?.role_elevation.effective_role ?? callerRbacRole) === "analyst" && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="menu-unlock-tier2"
+                        onClick={() => { setUserMenuOpen(false); onOpenRoleElevation("tier2"); }}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright"
+                      >
+                        <KeyRound className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
+                        <span>Unlock Tier 2...</span>
+                      </button>
+                    )}
+                  {onOpenRoleElevation &&
+                    (authStatus?.role_elevation.effective_role ?? callerRbacRole) !== "admin" && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="menu-unlock-admin"
+                        onClick={() => { setUserMenuOpen(false); onOpenRoleElevation("admin"); }}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright"
+                      >
+                        <Shield className="h-3.5 w-3.5 text-warn-bright" aria-hidden="true" />
+                        <span>Unlock Admin...</span>
+                      </button>
+                    )}
+                  {onDropElevatedRole && authStatus?.role_elevation.elevated_until_epoch_ms != null && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="menu-drop-tier1"
+                      onClick={() => { setUserMenuOpen(false); void onDropElevatedRole(); }}
+                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright"
+                    >
+                      <LogOut className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>Drop to Tier 1</span>
+                    </button>
+                  )}
+                  {onLockWorkspace && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="menu-lock-workspace"
+                      onClick={() => { setUserMenuOpen(false); void onLockWorkspace(); }}
+                      className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                        <span>Lock Workspace</span>
+                      </span>
+                      <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
+                        {typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘⇧L" : "Ctrl+Shift+L"}
+                      </kbd>
+                    </button>
+                  )}
+                </div>
+              )}
 
             </div>
           )}

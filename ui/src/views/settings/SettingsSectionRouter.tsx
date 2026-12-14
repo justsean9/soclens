@@ -1,10 +1,14 @@
-import { Lock, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
+import { soclensApi } from "../../ipc/client";
 import type { SettingsSectionId } from "../../lib/navigation";
 import type {
   AIPolicyConfig,
   AppPreferences,
+  AuthStatusPayload,
   BootstrapState,
   ConnectorHealthCard,
   ConnectorSettings,
@@ -22,6 +26,8 @@ import { AiPolicyPanel } from "../admin/AiPolicyPanel";
 import { PersonasPanel } from "../admin/PersonasPanel";
 import { PluggableSourcesSection } from "../admin/PluggableSourcesSection";
 import { ProviderFieldMappingsSection } from "../admin/ProviderFieldMappingsSection";
+import { RoleAccessManagementCard } from "../admin/RoleAccessManagementCard";
+import { RoleElevationModal } from "../auth/RoleElevationModal";
 import { ForensicLogsView } from "../ForensicLogsView";
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
@@ -42,10 +48,34 @@ import {
 import { SettingsCategoryPanel } from "./SettingsCategoryPanel";
 import { SettingsSearchResults } from "./SettingsSearchResults";
 
-function AdminAccessRequiredCard() {
+function AdminAccessRequiredCard({
+  onElevated,
+}: {
+  onElevated?: () => Promise<void> | void;
+}) {
+  const [adminPasswordConfigured, setAdminPasswordConfigured] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      soclensApi.getRoleElevationStatus().catch(() => null),
+      soclensApi.getAuthStatus().catch(() => null),
+    ]).then(([roleStatus, auth]) => {
+      if (cancelled) return;
+      const adminPolicy = roleStatus?.policies.find((p) => p.role_name === "admin");
+      setAdminPasswordConfigured(Boolean(adminPolicy?.configured && adminPolicy?.enabled));
+      if (auth) setAuthStatus(auth);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return (
     <Card
-      className="mx-auto max-w-md space-y-2 border-border/60 bg-card p-6 text-center"
+      className="mx-auto max-w-md space-y-3 border-border/60 bg-card p-6 text-center"
       data-testid="settings-admin-denied"
     >
       <Lock className="mx-auto h-5 w-5 text-warn-bright" aria-hidden="true" />
@@ -54,6 +84,30 @@ function AdminAccessRequiredCard() {
         Organization governance, AI policy, and connector administration are restricted to SOC
         administrators.
       </p>
+      {adminPasswordConfigured && authStatus && (
+        <div className="pt-1">
+          <Button
+            type="button"
+            variant="cyan"
+            size="sm"
+            data-testid="settings-unlock-admin-btn"
+            onClick={() => setModalOpen(true)}
+            className="gap-1.5"
+          >
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            Unlock Admin Mode
+          </Button>
+          <RoleElevationModal
+            open={modalOpen}
+            initialTargetRole="admin"
+            authStatus={authStatus}
+            onClose={() => setModalOpen(false)}
+            onElevated={async () => {
+              await onElevated?.();
+            }}
+          />
+        </div>
+      )}
     </Card>
   );
 }
@@ -370,7 +424,7 @@ export function SettingsSectionRouter({
           onStatus={onStatus}
         />
       ) : (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
     case "ai_policy":
       return isAdmin ? (
@@ -397,10 +451,10 @@ export function SettingsSectionRouter({
           )}
         </div>
       ) : (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
     case "database":
-      return isAdmin ? (
+      return (
         <DatabaseSettingsSection
           items={data.settings.filter((s) => s.category === "database")}
           draft={draft}
@@ -414,8 +468,20 @@ export function SettingsSectionRouter({
           onDirtyStateChange={onSectionDirtyChange}
           onStatus={onStatus}
         />
+      );
+    case "role_access":
+      return isAdmin && bootstrap ? (
+        <RoleAccessManagementCard
+          bootstrap={bootstrap}
+          settings={settings}
+          policy={policy}
+          preferences={preferences}
+          branding={branding}
+          onBootstrapUpdated={onBootstrapUpdated}
+          onStatus={onStatus}
+        />
       ) : (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
     case "network":
       return isAdmin ? (
@@ -462,7 +528,7 @@ export function SettingsSectionRouter({
           />
         </div>
       ) : (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
     case "secret_manager":
       return isAdmin ? (
@@ -478,7 +544,7 @@ export function SettingsSectionRouter({
           onOpenPamModal={onOpenPamModal}
         />
       ) : (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
     case "admin_locks":
       return isAdmin ? (
@@ -508,11 +574,11 @@ export function SettingsSectionRouter({
           />
         </div>
       ) : (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
     case "branding":
       return !isAdmin ? (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       ) : bootstrap && onBootstrapUpdated ? (
         <AdminBrandingPanel
           bootstrap={bootstrap}
@@ -525,7 +591,7 @@ export function SettingsSectionRouter({
       ) : null;
     case "personas":
       return !isAdmin ? (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       ) : onRefreshPersonas ? (
         <PersonasPanel
           personas={personas}
@@ -536,7 +602,7 @@ export function SettingsSectionRouter({
       ) : null;
     case "diagnostics":
       return !isAdmin ? (
-        <AdminAccessRequiredCard />
+        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       ) : bootstrap ? (
         <AdminDiagnosticsPanel
           bootstrap={bootstrap}

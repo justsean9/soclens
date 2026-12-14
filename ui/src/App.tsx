@@ -11,6 +11,7 @@ import { useAppKeyboardShortcuts } from "./hooks/useAppKeyboardShortcuts";
 import { useAvailableTools } from "./hooks/useAvailableTools";
 import { useChatMessaging } from "./hooks/useChatMessaging";
 import { useDisplayPrefs } from "./hooks/useDisplayPrefs";
+import { useAppAuthLifecycle } from "./hooks/useIdleAutoLock";
 import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
 import { useQueueActions } from "./hooks/useQueueActions";
 import {
@@ -23,6 +24,8 @@ import { AppBootstrapGate } from "./hooks/AppBootstrapGate";
 import { parseSwarmSlashPrompt, useAppSwarmState } from "./hooks/useAppSwarmState";
 import { useWorkspaceSyncEvents } from "./hooks/useWorkspaceSyncEvents";
 import { formatIpcError, soclensApi } from "./ipc/client";
+import { LockScreen } from "./views/auth/LockScreen";
+import { RoleElevationModal } from "./views/auth/RoleElevationModal";
 import {
   resolveNavigationForRole,
   VIEW_TITLES,
@@ -47,24 +50,13 @@ import type {
   ViewId,
 } from "./types";
 
-const FreeChatView = lazy(() =>
-  import("./views/FreeChatView").then((m) => ({ default: m.FreeChatView })),
-);
-const QueueCloseoutView = lazy(() =>
-  import("./views/QueueCloseoutView").then((m) => ({ default: m.QueueCloseoutView })),
-);
-const SettingsView = lazy(() =>
-  import("./views/SettingsView").then((m) => ({ default: m.SettingsView })),
-);
-const ToolsView = lazy(() =>
-  import("./views/ToolsView").then((m) => ({ default: m.ToolsView })),
-);
-const KnowledgeView = lazy(() =>
-  import("./views/KnowledgeView").then((m) => ({ default: m.KnowledgeView })),
-);
-const SwarmView = lazy(() =>
-  import("./views/SwarmView").then((m) => ({ default: m.SwarmView })),
-);
+const FreeChatView = lazy(() => import("./views/FreeChatView").then((m) => ({ default: m.FreeChatView })));
+const QueueCloseoutView = lazy(() => import("./views/QueueCloseoutView").then((m) => ({ default: m.QueueCloseoutView })));
+const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
+const ToolsView = lazy(() => import("./views/ToolsView").then((m) => ({ default: m.ToolsView })));
+const KnowledgeView = lazy(() => import("./views/KnowledgeView").then((m) => ({ default: m.KnowledgeView })));
+const SwarmView = lazy(() => import("./views/SwarmView").then((m) => ({ default: m.SwarmView })));
+const OnboardingWizard = lazy(() => import("./views/onboarding/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })));
 
 function isErrorBannerMessage(msg: string): boolean {
   return /^(failed|error|could not|invalid|cannot)\b/i.test(msg.trim()) || /\b(failed|error):/i.test(msg);
@@ -349,17 +341,35 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    void loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
+  const clearSensitiveState = useCallback(() => {
+    setBootstrap(null);
+    bootstrapAppliedRef.current = false;
+    setFreeMessages([]);
+    setQueueMessages([]);
+    setSelectedAlert(null);
+    setAlertThreads([]);
+    setPersonas([]);
+    setActiveRuns([]);
+  }, [setFreeMessages, setQueueMessages]);
+
+  const loadUnlockedWorkspace = useCallback(async () => {
+    await loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
     void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${formatIpcError(err)}`));
     void refreshActiveRuns().catch(() => { /* non-fatal */ });
-    void soclensApi
-      .listChatSkills()
-      .then((skills) => {
-        if (mountedRef.current && Array.isArray(skills)) setChatSkills(skills);
-      })
-      .catch(() => { /* ignore */ });
-  }, []);
+    void soclensApi.listChatSkills().then((skills) => {
+      if (mountedRef.current && Array.isArray(skills)) setChatSkills(skills);
+    }).catch(() => { /* ignore */ });
+  }, [loadBootstrap, refreshActiveRuns, refreshPersonas]);
+
+  const {
+    authStatus, setAuthStatus, authLoading,
+    roleElevationTarget, setRoleElevationTarget,
+    refreshAuthAndBoot, handleAuthUnlocked, handleLockWorkspace, handleDropElevatedRole,
+  } = useAppAuthLifecycle({
+    mountedRef, clearSensitiveState, loadUnlockedWorkspace,
+    applyBootstrap, loadBootstrap, loadPendingKnowledge,
+    refreshPersonas, refreshActiveRuns, setBootstrapError, setStatusBanner,
+  });
 
   useEffect(() => {
     if (activeChannelId) void refreshFreeChat(activeChannelId);
@@ -468,6 +478,7 @@ export function App() {
     },
     onChangeUiZoom: (z) => void handleChangeUiZoom(z),
     onResetUiZoom: () => void handleChangeUiZoom(DEFAULT_UI_ZOOM),
+    onLockWorkspace: () => void handleLockWorkspace(),
   });
 
   useEffect(() => {
@@ -740,14 +751,14 @@ export function App() {
     ],
   );
 
-  if (!bootstrap || !shellContextValue) {
-    return (
-      <AppBootstrapGate
-        bootstrapError={bootstrapError}
-        onRetry={loadBootstrap}
-        onError={setBootstrapError}
-      />
-    );
+  if (authStatus?.phase === "onboarding_required") {
+    return <Suspense fallback={<ViewLoadingFallback />}><OnboardingWizard authStatus={authStatus} onComplete={handleAuthUnlocked} /></Suspense>;
+  }
+  if (authStatus?.phase === "locked") {
+    return <LockScreen authStatus={authStatus} onUnlocked={handleAuthUnlocked} onAuthStatusUpdated={setAuthStatus} />;
+  }
+  if ((authLoading && !authStatus) || !bootstrap || !shellContextValue) {
+    return <AppBootstrapGate bootstrapError={bootstrapError} onRetry={refreshAuthAndBoot} onError={setBootstrapError} />;
   }
 
   const keyReadiness = computeKeyReadiness(bootstrap);
@@ -763,32 +774,43 @@ export function App() {
             className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
           >
             <Topbar
-              activeView={activeView}
-              navLayout={navLayout}
-              verticalNavOpen={verticalNavOpen}
-              branding={bootstrap.branding}
-              identity={bootstrap.identity}
-              queueCount={bootstrap.queue_items.length}
-              pendingKnowledgeCount={pendingKnowledgeCount}
-              isAdmin={isAdmin}
-              callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
-              killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
-              activeRuns={activeRuns}
-              focusedQueueContext={focusedQueueContext}
-              onReturnToQueue={() => handleReturnToQueue()}
+              activeView={activeView} navLayout={navLayout} verticalNavOpen={verticalNavOpen}
+              branding={bootstrap.branding} identity={bootstrap.identity}
+              queueCount={bootstrap.queue_items.length} pendingKnowledgeCount={pendingKnowledgeCount}
+              isAdmin={isAdmin} callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
+              killSwitchEngaged={bootstrap.policy.kill_switch_engaged} activeRuns={activeRuns}
+              focusedQueueContext={focusedQueueContext} onReturnToQueue={() => handleReturnToQueue()}
               onSelectView={(v) => handleNavigate({ view: v })}
               onToggleNavOrientation={() => void handleToggleNavOrientation()}
               onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
-              onToggleKillSwitch={() =>
-                killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)
-              }
-              onStopRun={handleStopRun}
-              onJumpToRun={handleJumpToRun}
-              onOpenCommandPalette={() => setCommandOpen(true)}
-              onOpenShortcuts={() => setShortcutsOpen(true)}
-              onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
-              onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+              onToggleKillSwitch={() => killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)}
+              onStopRun={handleStopRun} onJumpToRun={handleJumpToRun}
+              onOpenCommandPalette={() => setCommandOpen(true)} onOpenShortcuts={() => setShortcutsOpen(true)}
+              onOpenAnalystDialog={() => setAnalystDialogOpen(true)} onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+              authStatus={authStatus} onOpenRoleElevation={(role) => setRoleElevationTarget(role)}
+              onDropElevatedRole={handleDropElevatedRole} onLockWorkspace={handleLockWorkspace}
             />
+
+            {authStatus?.db_connection_error && (
+              <div
+                data-testid="db-connection-error-banner"
+                role="alert"
+                className="flex items-center justify-between gap-3 border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright"
+              >
+                <span className="truncate">
+                  <strong>Database Connection Error:</strong> {authStatus.db_connection_error}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="open-db-settings-banner-btn"
+                  onClick={() => handleNavigate({ view: "settings", settingsSection: "database" })}
+                >
+                  Open Database Settings
+                </Button>
+              </div>
+            )}
 
             {bootstrap.policy.kill_switch_engaged && (
               <div id="killSwitchBanner" data-testid="kill-switch-banner" role="alert" className="flex items-center justify-between border-b border-destructive bg-destructive-bg px-4 py-1.5 text-xs text-destructive-bright">
@@ -945,37 +967,20 @@ export function App() {
 
                 {activeView === "settings" && (
                   <SettingsView
-                    bootstrap={bootstrap}
-                    activeThemeId={activeThemeId}
-                    themeControls={{
-                      ...themeControls,
-                      onSaveOrg: isAdmin ? themeControls.onSaveOrg : undefined,
-                      onDeleteOrg: isAdmin ? themeControls.onDeleteOrg : undefined,
-                    }}
-                    preferences={bootstrap.preferences}
-                    policy={bootstrap.policy}
-                    branding={bootstrap.branding}
-                    settings={bootstrap.settings}
-                    isAdmin={isAdmin}
-                    personas={personas}
-                    providers={queueActions.providers}
-                    uiZoom={uiZoom}
-                    textScale={textScale}
-                    initialSection={settingsSection}
-                    initialIntegrationId={settingsIntegrationId}
-                    navigationRevision={navRevision}
-                    logsRunFilter={logsRunFilter}
-                    onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
+                    bootstrap={bootstrap} activeThemeId={activeThemeId}
+                    themeControls={{ ...themeControls, onSaveOrg: isAdmin ? themeControls.onSaveOrg : undefined, onDeleteOrg: isAdmin ? themeControls.onDeleteOrg : undefined }}
+                    preferences={bootstrap.preferences} policy={bootstrap.policy} branding={bootstrap.branding} settings={bootstrap.settings}
+                    isAdmin={isAdmin} personas={personas} providers={queueActions.providers} uiZoom={uiZoom} textScale={textScale}
+                    initialSection={settingsSection} initialIntegrationId={settingsIntegrationId} navigationRevision={navRevision}
+                    logsRunFilter={logsRunFilter} onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
                     onSelectTheme={(id) => void handleSelectTheme(id)}
                     onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
                     onChangeTextScale={(s) => void handleChangeTextScale(s)}
                     onResetDisplayScale={() => void handleResetDisplayScale()}
                     onSaveDesktopPrefs={handleSaveDesktopPrefs}
                     onSettingsUpdated={async () => { await loadBootstrap(); }}
-                    onBootstrapUpdated={applyBootstrap}
-                    onRefreshPersonas={refreshPersonas}
-                    onSaveCustomProvider={queueActions.saveCustomProvider}
-                    onDeleteCustomProvider={queueActions.deleteCustomProvider}
+                    onBootstrapUpdated={applyBootstrap} onRefreshPersonas={refreshPersonas}
+                    onSaveCustomProvider={queueActions.saveCustomProvider} onDeleteCustomProvider={queueActions.deleteCustomProvider}
                     onStatus={setStatusBanner}
                   />
                 )}
@@ -997,13 +1002,7 @@ export function App() {
                     workspaceId={bootstrap.active_workspace?.id ?? "ws_default"}
                     tenantId={swarmKickoffContext?.tenantId ?? bootstrap.discovered_tenants?.[0]?.tenant_id ?? "acme-corp"}
                     analystId={bootstrap.identity?.analyst_id ?? "analyst"}
-                    callerRbac={callerRbac ?? {
-                      role: isAdmin ? "admin" : "analyst",
-                      analystId: bootstrap.identity?.analyst_id ?? "analyst",
-                      canLaunchSwarm: isAdmin,
-                      canManageStandingCron: isAdmin,
-                      canManageAdminPolicy: isAdmin,
-                    }}
+                    callerRbac={callerRbac ?? { role: isAdmin ? "admin" : "analyst", analystId: bootstrap.identity?.analyst_id ?? "analyst", canLaunchSwarm: isAdmin, canManageStandingCron: isAdmin, canManageAdminPolicy: isAdmin }}
                     killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
                     enabledIntegrations={bootstrap.enabled_integrations ?? []}
                     kickoffContext={swarmKickoffContext}
@@ -1054,30 +1053,20 @@ export function App() {
             />
 
             <AppModals
-              commandOpen={commandOpen}
-              onCommandOpenChange={setCommandOpen}
-              shortcutsOpen={shortcutsOpen}
-              onShortcutsOpenChange={setShortcutsOpen}
-              analystDialogOpen={analystDialogOpen}
-              onAnalystDialogOpenChange={setAnalystDialogOpen}
-              timezoneDialogOpen={timezoneDialogOpen}
-              onTimezoneDialogOpenChange={setTimezoneDialogOpen}
-              isAdmin={isAdmin}
-              activeRuns={activeRuns}
-              identity={bootstrap.identity}
-              preferences={bootstrap.preferences}
+              commandOpen={commandOpen} onCommandOpenChange={setCommandOpen}
+              shortcutsOpen={shortcutsOpen} onShortcutsOpenChange={setShortcutsOpen}
+              analystDialogOpen={analystDialogOpen} onAnalystDialogOpenChange={setAnalystDialogOpen}
+              timezoneDialogOpen={timezoneDialogOpen} onTimezoneDialogOpenChange={setTimezoneDialogOpen}
+              isAdmin={isAdmin} activeRuns={activeRuns}
+              identity={bootstrap.identity} preferences={bootstrap.preferences}
               killSwitchTargetEngaged={killSwitchDialog.targetEngaged}
               killSwitchSubmitting={killSwitchDialog.submitting}
               killSwitchCurrentEngaged={bootstrap.policy.kill_switch_engaged}
               onCloseKillSwitch={killSwitchDialog.closeDialog}
               onConfirmKillSwitch={killSwitchDialog.confirmKillSwitch}
               onRequestKillSwitch={killSwitchDialog.requestKillSwitch}
-              onSelectView={(v) => handleNavigate({ view: v })}
-              onNavigate={handleNavigate}
-              onNewHunt={() => {
-                setActiveView("free-chat");
-                void handleNewThread();
-              }}
+              onSelectView={(v) => handleNavigate({ view: v })} onNavigate={handleNavigate}
+              onNewHunt={() => { setActiveView("free-chat"); void handleNewThread(); }}
               onSelectTheme={(id) => void handleSelectTheme(id)}
               onSyncQueue={() => void runLiveConnectorSync(false).then(() => loadBootstrap())}
               onRefreshWorkspace={() => void handleWorkspaceRefresh()}
@@ -1087,6 +1076,19 @@ export function App() {
               onStopRun={handleStopRun}
               onSaveDesktopPrefs={(prefs) => void handleSaveDesktopPrefs(prefs)}
             />
+            {authStatus && (
+              <RoleElevationModal
+                open={roleElevationTarget !== null}
+                initialTargetRole={roleElevationTarget ?? "tier2"}
+                authStatus={authStatus}
+                onClose={() => setRoleElevationTarget(null)}
+                onElevated={async () => {
+                  const next = await soclensApi.getAuthStatus().catch(() => null);
+                  if (next && mountedRef.current) setAuthStatus(next);
+                  await loadBootstrap();
+                }}
+              />
+            )}
           </div>
         </QueueProvider>
       </ChatSyncProvider>

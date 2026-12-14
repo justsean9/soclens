@@ -1,10 +1,12 @@
-import { useRef, useState } from "react";
-import { Lock, Send, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { KeyRound, Lock, Send, ShieldAlert } from "lucide-react";
+import { soclensApi } from "../../ipc/client";
+import { RoleElevationModal } from "../../views/auth/RoleElevationModal";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
 import { Textarea } from "../ui/textarea";
-import type { SwarmEscalationRequest } from "../../types";
+import type { AuthStatusPayload, SwarmEscalationRequest } from "../../types";
 
 export interface SwarmTier1GateCardProps {
   workspaceId: string;
@@ -13,6 +15,7 @@ export interface SwarmTier1GateCardProps {
   defaultScopeType?: string;
   defaultScopeId?: string;
   onSubmitEscalation: (scopeType: string, scopeId: string, reason: string) => Promise<void>;
+  onElevated?: () => Promise<void> | void;
 }
 
 export function SwarmTier1GateCard({
@@ -21,6 +24,7 @@ export function SwarmTier1GateCard({
   defaultScopeType = "channel",
   defaultScopeId = "ch_general_hunt",
   onSubmitEscalation,
+  onElevated,
 }: SwarmTier1GateCardProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [reason, setReason] = useState(
@@ -28,6 +32,25 @@ export function SwarmTier1GateCard({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [tier2Configured, setTier2Configured] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null);
+  const [elevationModalOpen, setElevationModalOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      soclensApi.getRoleElevationStatus().catch(() => null),
+      soclensApi.getAuthStatus().catch(() => null),
+    ]).then(([roleStatus, auth]) => {
+      if (cancelled) return;
+      const t2 = roleStatus?.policies.find((p) => p.role_name === "tier2");
+      setTier2Configured(Boolean(t2?.configured && t2?.enabled));
+      if (auth) setAuthStatus(auth);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function openDialog() {
     setError("");
@@ -79,18 +102,45 @@ export function SwarmTier1GateCard({
           </p>
         </div>
 
-        <Button
-          type="button"
-          variant="cyan"
-          size="sm"
-          onClick={openDialog}
-          data-testid="request-tier2-escalation-btn"
-          className="gap-1.5"
-        >
-          <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-          Request Tier-2 Swarm Escalation
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {tier2Configured && authStatus && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setElevationModalOpen(true)}
+              data-testid="swarm-unlock-tier2-btn"
+              className="gap-1.5"
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              Unlock Tier 2
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="cyan"
+            size="sm"
+            onClick={openDialog}
+            data-testid="request-tier2-escalation-btn"
+            className="gap-1.5"
+          >
+            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+            Request Tier-2 Swarm Escalation
+          </Button>
+        </div>
       </div>
+
+      {authStatus && (
+        <RoleElevationModal
+          open={elevationModalOpen}
+          initialTargetRole="tier2"
+          authStatus={authStatus}
+          onClose={() => setElevationModalOpen(false)}
+          onElevated={async () => {
+            await onElevated?.();
+          }}
+        />
+      )}
 
       {escalations.length > 0 && (
         <div className="mt-3 space-y-1.5 border-t border-border/50 pt-2.5">

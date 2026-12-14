@@ -13,6 +13,7 @@ interface UseAppKeyboardShortcutsOpts {
   onCloseModals: () => void;
   onChangeUiZoom: (zoom: number) => void;
   onResetUiZoom: () => void;
+  onLockWorkspace?: () => void;
 }
 
 export function useAppKeyboardShortcuts(opts: UseAppKeyboardShortcutsOpts) {
@@ -24,6 +25,13 @@ export function useAppKeyboardShortcuts(opts: UseAppKeyboardShortcutsOpts) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const cur = optsRef.current;
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "l") {
+        if (cur.onLockWorkspace) {
+          e.preventDefault();
+          cur.onLockWorkspace();
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (cur.killSwitchOpenRef?.current) return;
         e.preventDefault();
