@@ -15,14 +15,8 @@ use soclens_core::{
     SwarmSchedule, SwarmWorkerState,
 };
 use soclens_storage::{audit_repo, swarm_repo, DbPool};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
-
-#[cfg(test)]
-pub(crate) fn collect_runtime_secrets(state: &AppState) -> Result<HashMap<String, String>, String> {
-    let snap = state.snapshot()?;
-    Ok(snap.effective_secrets.clone())
-}
 
 pub(crate) fn is_delegated_interactive_copilot_provider(settings: &ConnectorSettings) -> bool {
     matches!(
