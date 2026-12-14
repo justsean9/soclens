@@ -209,8 +209,8 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
       );
 
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page"));
-      expect(screen.getByText("Personal")).toBeInTheDocument();
-      expect(screen.queryByText("Administration")).not.toBeInTheDocument();
+      expect(screen.getByText("Account")).toBeInTheDocument();
+      expect(screen.queryByText("Access & Governance")).not.toBeInTheDocument();
       expect(screen.queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
 
       await user.click(screen.getByTestId("settings-nav-connected_services"));
@@ -262,8 +262,8 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
 
       const hub = await screen.findByTestId("integrations-hub");
       const sidebarNav = screen.getByRole("navigation");
-      expect(within(sidebarNav).getByText("Personal")).toBeInTheDocument();
-      expect(within(sidebarNav).getByText("Administration")).toBeInTheDocument();
+      expect(within(sidebarNav).getByText("Account")).toBeInTheDocument();
+      expect(within(sidebarNav).getByText("Access & Governance")).toBeInTheDocument();
       expect(screen.queryByText(/Open & Free-Testable Integrations/i)).not.toBeInTheDocument();
 
       for (const tab of [/^All\b/i, /^Enabled\b/i, /^Needs Attention\b/i, /^Disabled\b/i]) {
@@ -319,14 +319,16 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
       expect(screen.queryByLabelText(/Vault URL/i)).not.toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: /Add Mapping/i }));
-      const keyInput2 = screen.getByLabelText("Mapping 2 setting key");
+      const keyInput2 = screen.getByRole("combobox", { name: "Mapping 2 setting key" });
       const pathInput2 = screen.getByLabelText("Mapping 2 secret path");
-      await user.type(keyInput2, "rf_token");
+      await user.click(keyInput2);
+      await user.type(await screen.findByPlaceholderText("Search secret setting keys..."), "vault_token");
+      await user.click(await screen.findByRole("option", { name: /vault_token/i }));
       await user.clear(pathInput2);
-      await user.type(pathInput2, "pam://secret/soc/rf");
-      expect(keyInput2).toHaveValue("rf_token");
+      await user.type(pathInput2, "pam://secret/soc/vault");
+      expect(keyInput2).toHaveTextContent(/vault_token/i);
 
-      await user.click(screen.getByRole("button", { name: /Remove mapping rf_token/i }));
+      await user.click(screen.getByRole("button", { name: /Remove mapping vault_token/i }));
       expect(screen.queryByLabelText("Mapping 2 setting key")).not.toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: /Raw Text/i }));

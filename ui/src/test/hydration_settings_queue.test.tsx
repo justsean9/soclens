@@ -320,6 +320,20 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
               description: "Gemini API key.",
               choices: [],
             },
+            {
+              key: "rf_verify_ssl",
+              category: "recorded_future",
+              label: "Recorded Future Verify SSL",
+              secret: false,
+              value_type: "bool",
+              value: "true",
+              configured: true,
+              source: "default",
+              locked: false,
+              db_controlled: false,
+              description: "Verify TLS for Recorded Future.",
+              choices: ["true"],
+            },
           ],
           active_profile: "default",
           target_profile: "default",
@@ -348,6 +362,34 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
           { username: "daniel.brooks", realname: "Daniel Brooks (Tier 3)", email: "", roles: ["ess_admin"] },
           { username: "emily.carter", realname: "Emily Carter", email: "", roles: ["ess_analyst"] },
         ];
+      }
+      if (cmd === "list_integration_users") {
+        const integrationId = String(args?.integrationId || "splunk");
+        if (integrationId === "splunk") {
+          return {
+            integration_id: "splunk",
+            users: [
+              { value: "admin", label: "Administrator (admin)", username: "admin", display_name: "Administrator", email: "admin@example.com", role: "admin" },
+              { value: "daniel.brooks", label: "Daniel Brooks (Tier 3) (daniel.brooks)", username: "daniel.brooks", display_name: "Daniel Brooks (Tier 3)", role: "ess_admin" },
+              { value: "emily.carter", label: "Emily Carter (emily.carter)", username: "emily.carter", display_name: "Emily Carter", role: "ess_analyst" },
+            ],
+            hydrated: true,
+            source: "live",
+            error: null,
+          };
+        }
+        if (integrationId === "servicenow") {
+          return {
+            integration_id: "servicenow",
+            users: [
+              { value: "snow.analyst", label: "Snow Analyst (snow.analyst)", username: "snow.analyst", display_name: "Snow Analyst" },
+            ],
+            hydrated: true,
+            source: "live",
+            error: null,
+          };
+        }
+        return { integration_id: integrationId, users: [], hydrated: false, source: "disconnected", error: null };
       }
       if (cmd === "list_admin_controlled_settings") return adminRows;
       if (cmd === "upsert_admin_controlled_setting") {
@@ -457,8 +499,10 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       expect(screen.getByText("splunk_token")).toBeTruthy();
     });
 
-    // Push a new DB-controlled setting
-    await user.type(screen.getByLabelText("Admin DB Setting Key"), "rf_verify_ssl");
+    // Push a new DB-controlled setting via SearchableCombobox
+    await user.click(screen.getByRole("combobox", { name: "Admin DB Setting Key" }));
+    await user.type(await screen.findByPlaceholderText("Search setting keys..."), "rf_verify_ssl");
+    await user.click(await screen.findByRole("option", { name: /rf_verify_ssl/i }));
     await user.type(screen.getByLabelText("Admin DB Setting Value"), "false");
     await user.click(screen.getByRole("button", { name: "Push to DB" }));
 
@@ -523,30 +567,41 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     expect(screen.getByRole("tab", { name: /Static Reference/i })).toBeInTheDocument();
   });
 
-  it("hydrates Splunk ES User Profile dropdown from list_splunk_es_users, refreshes live, and persists selection", async () => {
+  it("hydrates Splunk ES User Profile dropdown from list_integration_users, refreshes live, and persists selection", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
     await user.click(screen.getByTitle("Settings (Alt+5)"));
 
-    // 1. Settings lands on Profile & Identity: hydrates dropdown from list_splunk_es_users(false)
-    const ownerSelect = (await screen.findByLabelText(
-      "Splunk ES User Profile (Default Owner)",
-    )) as HTMLSelectElement;
-    expect(ownerSelect.tagName).toBe("SELECT");
-    expect(mockInvoke).toHaveBeenCalledWith("list_splunk_es_users", { refresh: false });
-    expect(within(ownerSelect).getByRole("option", { name: "Daniel Brooks (Tier 3) (daniel.brooks)" })).toBeInTheDocument();
-    expect(within(ownerSelect).getByRole("option", { name: "Emily Carter (emily.carter)" })).toBeInTheDocument();
-
-    // 2. Refresh Users calls list_splunk_es_users(true)
-    await user.click(screen.getByRole("button", { name: /Refresh Users/i }));
+    // 1. Settings lands on Profile & Identity: hydrates dropdown from list_integration_users(splunk, false)
+    const ownerCombobox = await screen.findByRole("combobox", {
+      name: "Splunk ES User Profile (Default Owner)",
+    });
+    expect(ownerCombobox.tagName).toBe("BUTTON");
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith("list_splunk_es_users", { refresh: true });
+      expect(mockInvoke).toHaveBeenCalledWith("list_integration_users", {
+        integrationId: "splunk",
+        refresh: false,
+      });
+      expect(ownerCombobox).toBeEnabled();
     });
 
-    // 3. Selecting a user & clicking Save Profile persists splunk_es_user
-    await user.selectOptions(ownerSelect, "daniel.brooks");
+    await user.click(ownerCombobox);
+    expect(await screen.findByRole("option", { name: /Daniel Brooks \(Tier 3\) \(daniel\.brooks\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Emily Carter \(emily\.carter\)/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: /Daniel Brooks \(Tier 3\) \(daniel\.brooks\)/i }));
+
+    // 2. Refresh Users calls list_integration_users(splunk, true)
+    await user.click(screen.getByRole("button", { name: /Refresh Splunk & Splunk ES users/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_integration_users", {
+        integrationId: "splunk",
+        refresh: true,
+      });
+    });
+
+    // 3. Clicking Save Profile persists splunk_es_user
     mockInvoke.mockClear();
     await user.click(screen.getByRole("button", { name: /Save Profile/i }));
     await waitFor(() => {
@@ -563,17 +618,18 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     // 4. Integrations Hub -> Splunk & Splunk ES card ALSO renders hydrated dropdown
     await user.click(screen.getByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-splunk")).getByRole("button"));
-    const catSelect = (await screen.findByLabelText(
-      "Splunk ES User Profile (Default Owner)",
-    )) as HTMLSelectElement;
-    expect(catSelect.tagName).toBe("SELECT");
-    expect(within(catSelect).getByRole("option", { name: "Administrator (admin)" })).toBeInTheDocument();
+    const catCombobox = await screen.findByRole("combobox", {
+      name: "Splunk ES User Profile (Default Owner)",
+    });
+    expect(catCombobox.tagName).toBe("BUTTON");
+    await waitFor(() => expect(catCombobox).toBeEnabled());
+    await user.click(catCombobox);
+    expect(await screen.findByRole("option", { name: /Administrator \(admin\)/i })).toBeInTheDocument();
   });
 
-  it("renders universal Integration Identity & Assignee Mappings, toggles Show all 30 integrations, and saves profile mappings", async () => {
-    const { INTEGRATION_CATALOG } = await import("../views/settings/integrationCatalog");
-    const { INTEGRATION_PROFILE_MAPPINGS } = await import("../views/settings/integrationProfileMappings");
-    expect(INTEGRATION_PROFILE_MAPPINGS.length).toBe(INTEGRATION_CATALOG.length);
+  it("renders directory-capable Integration Identity & Assignee Mappings, toggles Show all 13 directory integrations, and saves profile mappings", async () => {
+    const { DIRECTORY_PROFILE_MAPPINGS, INTEGRATION_PROFILE_MAPPINGS } = await import("../views/settings/integrationProfileMappings");
+    expect(DIRECTORY_PROFILE_MAPPINGS.length).toBe(13);
     expect(INTEGRATION_PROFILE_MAPPINGS.length).toBe(30);
 
     const user = userEvent.setup();
@@ -585,19 +641,22 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const mappingsSection = await screen.findByTestId("integration-identity-mappings-section");
     expect(mappingsSection).toBeInTheDocument();
 
-    // Toggle "Show all 30 integrations" and verify CrowdStrike / Wazuh rows appear
+    // Toggle "Show all 13 directory integrations" and verify ServiceNow / DFIR-IRIS appear, while non-user integrations stay hidden
     const toggleBtn = within(mappingsSection).getByTestId("toggle-show-all-integrations");
     await user.click(toggleBtn);
-    expect(within(mappingsSection).getByTestId("profile-mapping-row-crowdstrike")).toBeInTheDocument();
-    expect(within(mappingsSection).getByTestId("profile-mapping-row-wazuh")).toBeInTheDocument();
+    expect(within(mappingsSection).getByTestId("profile-mapping-row-servicenow")).toBeInTheDocument();
+    expect(within(mappingsSection).getByTestId("profile-mapping-row-dfir_iris")).toBeInTheDocument();
+    expect(within(mappingsSection).queryByTestId("profile-mapping-row-passive_osint")).not.toBeInTheDocument();
+    expect(within(mappingsSection).queryByTestId("profile-mapping-row-webhooks")).not.toBeInTheDocument();
 
-    // Fill Analyst Email, Default Note Signature, and Wazuh Assignee Override
+    // Fill Analyst Email, Default Note Signature, and select ServiceNow user from HydratedUserPicker
     await user.type(screen.getByPlaceholderText("analyst@example.com"), "tier2@example.com");
     await user.type(screen.getByPlaceholderText(/Tier 2 SOC/i), "-- Tier 2");
-    await user.type(
-      within(mappingsSection).getByLabelText("Wazuh SIEM / XDR Assignee Override"),
-      "wazuh.analyst",
-    );
+    const snowRow = within(mappingsSection).getByTestId("profile-mapping-row-servicenow");
+    const snowPicker = within(snowRow).getByRole("combobox");
+    await waitFor(() => expect(snowPicker).toBeEnabled());
+    await user.click(snowPicker);
+    await user.click(await screen.findByRole("option", { name: /Snow Analyst/i }));
 
     mockInvoke.mockClear();
     await user.click(screen.getByRole("button", { name: /Save Profile/i }));
@@ -609,7 +668,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
           updates: expect.objectContaining({
             analyst_email: "tier2@example.com",
             note_signature: "-- Tier 2",
-            profile_user_wazuh: "wazuh.analyst",
+            profile_user_servicenow: "snow.analyst",
           }),
         }),
       );

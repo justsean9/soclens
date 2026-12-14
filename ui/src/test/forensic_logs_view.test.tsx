@@ -189,17 +189,23 @@ describe("ForensicLogsView component", () => {
     expect(getSelectableRows()).toHaveLength(6);
     expect(screen.getByRole("button", { name: /^Reset$/i })).toBeDisabled();
 
-    await user.selectOptions(screen.getByLabelText("Level"), "WARN");
+    await user.click(screen.getByRole("combobox", { name: "Level" }));
+    await user.click(await screen.findByRole("option", { name: "WARN" }));
     expect(getSelectableRows()).toHaveLength(1);
-    await user.selectOptions(screen.getByLabelText("Level"), "ALL");
+    await user.click(screen.getByRole("combobox", { name: "Level" }));
+    await user.click(await screen.findByRole("option", { name: "Level: All" }));
 
-    await user.selectOptions(screen.getByLabelText("Event Type"), "ui.theme_pref");
+    await user.click(screen.getByRole("combobox", { name: "Event Type" }));
+    await user.click(await screen.findByRole("option", { name: "ui.theme_pref" }));
     expect(getSelectableRows()).toHaveLength(1);
-    await user.selectOptions(screen.getByLabelText("Event Type"), "ALL");
+    await user.click(screen.getByRole("combobox", { name: "Event Type" }));
+    await user.click(await screen.findByRole("option", { name: "Event Type: All" }));
 
-    await user.selectOptions(screen.getByLabelText("Service / Module"), "sentinelone");
+    await user.click(screen.getByRole("combobox", { name: "Service / Module" }));
+    await user.click(await screen.findByRole("option", { name: "sentinelone" }));
     expect(getSelectableRows()).toHaveLength(1);
-    await user.selectOptions(screen.getByLabelText("Service / Module"), "ALL");
+    await user.click(screen.getByRole("combobox", { name: "Service / Module" }));
+    await user.click(await screen.findByRole("option", { name: "Service / Module: All" }));
 
     const search = screen.getByRole("searchbox", { name: "Search forensic logs" });
     expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();

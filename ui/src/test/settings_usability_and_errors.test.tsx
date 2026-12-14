@@ -196,7 +196,7 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
   beforeEach(() => {
     window.history.replaceState({}, "", "/");
     mockInvoke.mockReset();
-    mockInvoke.mockImplementation(async (cmd: string) => {
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
       if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
@@ -206,6 +206,19 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
       if (cmd === "list_available_tools") return FALLBACK_TOOL_CATALOG;
       if (cmd === "list_splunk_es_users") {
         return [{ username: "daniel.brooks", realname: "Daniel Brooks", email: "", roles: [] }];
+      }
+      if (cmd === "list_integration_users") {
+        const integrationId = String(args?.integrationId ?? "splunk");
+        return {
+          integration_id: integrationId,
+          users:
+            integrationId === "splunk"
+              ? [{ value: "daniel.brooks", label: "Daniel Brooks (daniel.brooks)", username: "daniel.brooks", display_name: "Daniel Brooks" }]
+              : [],
+          hydrated: true,
+          source: "live",
+          error: null,
+        };
       }
       if (cmd === "list_ai_models") {
         return {
@@ -264,9 +277,12 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     );
 
     // 1. Profile: changing Splunk ES Owner shows Save Profile only (no StickySaveBar)
-    await screen.findByRole("option", { name: /Daniel Brooks/i });
-    const ownerSelect = screen.getByLabelText("Splunk ES User Profile (Default Owner)");
-    await user.selectOptions(ownerSelect, "daniel.brooks");
+    const ownerSelect = await screen.findByRole("combobox", {
+      name: "Splunk ES User Profile (Default Owner)",
+    });
+    await waitFor(() => expect(ownerSelect).toBeEnabled());
+    await user.click(ownerSelect);
+    await user.click(await screen.findByRole("option", { name: /Daniel Brooks/i }));
     expect(screen.queryByTestId("sticky-save-bar")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Save Profile/i })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Discard/i }));
@@ -310,12 +326,12 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
       />,
     );
 
-    // 1. Profile invalid timezone
-    const tzInput = await screen.findByPlaceholderText("America/New_York or UTC");
-    await user.clear(tzInput);
-    await user.type(tzInput, "Mars/Olympus");
+    // 1. Profile failed desktop preference save shows alert
+    const tzCombobox = await screen.findByRole("combobox", { name: /Timezone/i });
+    await user.click(tzCombobox);
+    await user.click(await screen.findByRole("option", { name: /Europe\/London/i }));
     await user.click(screen.getByRole("button", { name: /Save Profile/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid IANA timezone/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Failed to save desktop profile preferences/i);
     await user.click(screen.getByRole("button", { name: /Discard/i }));
 
     // 2. Personal Vault short passphrase

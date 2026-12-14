@@ -107,8 +107,8 @@ describe("Settings, RBAC & Analyst Tools — Non-Admin", () => {
       );
 
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page"));
-      expect(screen.getByText("Personal")).toBeInTheDocument();
-      expect(screen.queryByText("Administration")).not.toBeInTheDocument();
+      expect(screen.getByText("Account")).toBeInTheDocument();
+      expect(screen.queryByText("Access & Governance")).not.toBeInTheDocument();
       expect(screen.queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
 
       await user.click(screen.getByTestId("settings-nav-connected_services"));
