@@ -43,8 +43,6 @@ function osPrefersDark(): boolean {
 
 export function useDisplayPrefs() {
   const initialQueryTheme = readValidThemeQueryOverride();
-  const [navLayout, setNavLayout] = useState<"horizontal" | "vertical">("horizontal");
-  const [verticalNavOpen, setVerticalNavOpen] = useState(false);
   const [activeThemeId, setActiveThemeId] = useState<string>(initialQueryTheme ?? DEFAULT_THEME_ID);
   const [uiZoom, setUiZoom] = useState<number>(DEFAULT_UI_ZOOM);
   const [textScale, setTextScale] = useState<number>(DEFAULT_TEXT_SCALE);
@@ -58,7 +56,6 @@ export function useDisplayPrefs() {
   const [preferredLightTheme, setPreferredLightTheme] = useState<string>(DEFAULT_LIGHT_THEME_ID);
 
   const activeThemeRef = useRef(activeThemeId);
-  const navLayoutRef = useRef(navLayout);
   const uiZoomRef = useRef(uiZoom);
   const textScaleRef = useRef(textScale);
   const followOsRef = useRef(followOsAppearance);
@@ -67,7 +64,6 @@ export function useDisplayPrefs() {
 
   useLayoutEffect(() => {
     activeThemeRef.current = activeThemeId;
-    navLayoutRef.current = navLayout;
     uiZoomRef.current = uiZoom;
     textScaleRef.current = textScale;
     followOsRef.current = followOsAppearance;
@@ -116,7 +112,6 @@ export function useDisplayPrefs() {
         const zoom = clampUiZoom(prefs?.ui_zoom);
         const scale = clampTextScale(prefs?.text_scale);
         setActiveThemeId(effectiveTheme);
-        setNavLayout(prefs?.nav_layout === "vertical" ? "vertical" : "horizontal");
         setUiZoom(zoom);
         setTextScale(scale);
         if (prefs?.queue_prefs) setInitialQueuePrefs(prefs.queue_prefs);
@@ -148,7 +143,6 @@ export function useDisplayPrefs() {
   const persistPrefs = useCallback(
     async (
       themeId = activeThemeRef.current,
-      nav = navLayoutRef.current,
       zoom = uiZoomRef.current,
       scale = textScaleRef.current,
       followOs = followOsRef.current,
@@ -156,7 +150,8 @@ export function useDisplayPrefs() {
       lightId = lightPrefRef.current,
     ) => {
       try {
-        await soclensApi.saveUiPrefs(themeId, nav, zoom, scale, followOs, darkId, lightId);
+        // Post-merge with backend: remove legacy 2nd placeholder once client.ts drops navLayout.
+        await soclensApi.saveUiPrefs(themeId, "", zoom, scale, followOs, darkId, lightId);
       } catch {
         /* non-fatal */
       }
@@ -188,7 +183,7 @@ export function useDisplayPrefs() {
         setActiveThemeId(nextActive);
         applyTheme(nextActive);
       }
-      await persistPrefs(nextActive, navLayoutRef.current, uiZoomRef.current, textScaleRef.current, follow, darkId, lightId);
+      await persistPrefs(nextActive, uiZoomRef.current, textScaleRef.current, follow, darkId, lightId);
     },
     [persistPrefs],
   );
@@ -253,19 +248,12 @@ export function useDisplayPrefs() {
     applyTheme(activeThemeRef.current);
   }, []);
 
-  const handleToggleNavOrientation = useCallback(async () => {
-    const next = navLayoutRef.current === "horizontal" ? "vertical" : "horizontal";
-    setNavLayout(next);
-    setVerticalNavOpen(false);
-    await persistPrefs(activeThemeRef.current, next);
-  }, [persistPrefs]);
-
   const handleChangeUiZoom = useCallback(
     async (nextZoom: number) => {
       const z = clampUiZoom(nextZoom);
       setUiZoom(z);
       applyUiZoomAndTextScale(z, textScaleRef.current);
-      await persistPrefs(activeThemeRef.current, navLayoutRef.current, z, textScaleRef.current);
+      await persistPrefs(activeThemeRef.current, z, textScaleRef.current);
     },
     [persistPrefs],
   );
@@ -275,7 +263,7 @@ export function useDisplayPrefs() {
       const t = clampTextScale(nextScale);
       setTextScale(t);
       applyUiZoomAndTextScale(uiZoomRef.current, t);
-      await persistPrefs(activeThemeRef.current, navLayoutRef.current, uiZoomRef.current, t);
+      await persistPrefs(activeThemeRef.current, uiZoomRef.current, t);
     },
     [persistPrefs],
   );
@@ -286,16 +274,12 @@ export function useDisplayPrefs() {
     applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
     await persistPrefs(
       activeThemeRef.current,
-      navLayoutRef.current,
       DEFAULT_UI_ZOOM,
       DEFAULT_TEXT_SCALE,
     );
   }, [persistPrefs]);
 
   return {
-    navLayout,
-    verticalNavOpen,
-    setVerticalNavOpen,
     activeThemeId,
     allThemes,
     personalThemes,
@@ -315,7 +299,6 @@ export function useDisplayPrefs() {
     handleDeleteOrgTheme,
     previewThemeDefinition,
     revertThemePreview,
-    handleToggleNavOrientation,
     handleChangeUiZoom,
     handleChangeTextScale,
     handleResetDisplayScale,

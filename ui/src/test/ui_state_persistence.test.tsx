@@ -281,10 +281,11 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
       "Knowledge (Alt+3)",
       "Tools (Alt+4)",
       "Settings (Alt+5)",
-      "AI Threat Hunt (Alt+1)",
     ]) {
       await user.click(screen.getByTitle(title));
     }
+    await user.click(await screen.findByTestId("sidebar-back-to-app"));
+    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
 
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4);
@@ -381,7 +382,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
     await user.click(screen.getByTitle("Settings (Alt+5)"));
-    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
+    await user.click(await screen.findByTestId("sidebar-back-to-app"));
 
     const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
     await user.click(restoreBtn);
@@ -443,10 +444,11 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    // Settings: pick AI Policy (admin), swap away and back via plain tab click
+    // Settings: pick AI Policy (admin), swap away and back via Back to app + nav click
     await user.click(screen.getByTitle("Settings (Alt+5)"));
     await waitFor(() => expect(screen.getByTestId("settings-nav-ai_policy")).toBeTruthy());
     await user.click(screen.getByTestId("settings-nav-ai_policy"));
+    await user.click(screen.getByTestId("sidebar-back-to-app"));
     await user.click(screen.getByTitle("Tools (Alt+4)"));
 
     // Tools: switch to IOC & OSINT Lookup and type indicator
@@ -470,6 +472,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.type(logSearch, "splunk_search");
 
     // Return to Tools -> still on OSINT with indicator
+    await user.click(screen.getByTestId("sidebar-back-to-app"));
     await user.click(screen.getByTitle("Tools (Alt+4)"));
     expect((screen.getByLabelText("IOC indicator") as HTMLInputElement).value).toBe("203.0.113.88");
 
@@ -478,6 +481,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     expect((await screen.findByLabelText("Search forensic logs") as HTMLInputElement).value).toBe("splunk_search");
 
     // Return to Knowledge -> Entity Map tab preserved
+    await user.click(screen.getByTestId("sidebar-back-to-app"));
     await user.click(screen.getByTitle("Knowledge (Alt+3)"));
     expect(await screen.findByRole("tab", { name: /Entity Map/i })).toHaveAttribute("aria-selected", "true");
 
@@ -490,7 +494,6 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     resetWorkspaceUiStateStore({ keepDurable: true });
     isAdmin = false;
     render(<App />);
-    await user.click(await screen.findByTitle("Settings (Alt+5)"));
     await waitFor(() => {
       expect(screen.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page");
     });

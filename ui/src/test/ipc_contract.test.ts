@@ -763,7 +763,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     expect(prefsCallArgs).not.toHaveProperty("copilotMode");
 
     invokeSpy.mockClear();
-    const wsPayload = { shell: { activeView: "free-chat" as const, activeChannelId: "ch_1", selectedAlertId: null, activeQueueThreadId: "default" } };
+    const wsPayload = { shell: { activeView: "free-chat" as const, activeChannelId: "ch_1", selectedAlertId: null, activeQueueThreadId: "default", sidebarCollapsed: false, sidebarWidth: 260 } };
     await soclensApi.saveWorkspaceUiState(wsPayload);
     expect(invokeSpy.mock.calls).toEqual([
       ["save_workspace_ui_state", { uiState: wsPayload }, undefined],

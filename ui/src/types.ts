@@ -71,6 +71,29 @@ export interface Channel {
   persona_id?: string | null;
   unread_count: number;
   is_pinned?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type SavedCommandScope = "personal" | "shared";
+export type SavedCommandCategory = "hunt" | "triage" | "detection" | "osint" | "reporting" | "custom";
+
+export interface SavedCommand {
+  id: string;
+  workspace_id: string;
+  title: string;
+  description: string;
+  prompt_template: string;
+  category: SavedCommandCategory | string;
+  scope: SavedCommandScope;
+  owner: string;
+  default_persona_id?: string | null;
+  default_lookback?: string | null;
+  is_builtin: boolean;
+  use_count: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ChatSkillDefinition {
@@ -506,6 +529,7 @@ export interface ChatSendOptions {
   enableTools?: boolean;
   personaPrompt?: string;
   toolConfig?: ChatToolConfig;
+  tenantId?: string;
 }
 
 export interface ChatTilePane {
@@ -770,14 +794,7 @@ export interface BootstrapState {
   caller_role?: CallerRole;
 }
 
-export type ViewId =
-  | "free-chat"
-  | "queue-chat"
-  | "swarm"
-  | "tools"
-  | "settings"
-  | "logs"
-  | "knowledge";
+export type ViewId = "free-chat" | "queue-chat" | "swarm" | "tools" | "settings" | "logs" | "knowledge";
 
 export interface SettingCategoryInfo {
   id: string;
@@ -893,6 +910,14 @@ export interface FreeChatViewProps {
   onEscalateToSwarm?: (ctx: import("./types/swarm").SwarmKickoffContext) => void;
   onPivotToOsint?: (indicator: string) => void;
   onInspectRunInLogs?: (runId?: string) => void;
+  hideSidebar?: boolean;
+  savedCommands?: SavedCommand[];
+  onOpenSavedCommandsModal?: () => void;
+  isAdmin?: boolean;
+  externalPersona?: Persona | null;
+  tenantId?: string;
+  onTenantIdChange?: (tenantId: string) => void;
+  onSavedCommandsChanged?: () => void | Promise<void>;
 }
 
 export interface QueueCloseoutViewProps {
@@ -1041,13 +1066,7 @@ export interface KnowledgeViewProps {
   onUseInThreatHunt?: (lessonText: string) => Promise<void>;
 }
 
-export type IpcErrorCode =
-  | "validation"
-  | "permission_denied"
-  | "not_found"
-  | "conflict"
-  | "upstream"
-  | "internal";
+export type IpcErrorCode = "validation" | "permission_denied" | "not_found" | "conflict" | "upstream" | "internal";
 
 export interface IpcError {
   code: IpcErrorCode;

@@ -27,6 +27,8 @@ export interface ShellUiState {
   activeChannelId: string;
   selectedAlertId: string | null;
   activeQueueThreadId: string;
+  sidebarCollapsed: boolean;
+  sidebarWidth: number;
 }
 
 export interface ChatUiState {
@@ -38,6 +40,7 @@ export interface ChatUiState {
   sidebarWidth: number;
   scope: "all" | "mine" | "shared";
   lookback: string;
+  tenantId: string;
   stepsExpanded: boolean;
   provider: string;
   model: string;
@@ -228,7 +231,14 @@ function sanitizePanes(raw: unknown): ChatTilePane[] {
 
 export function createDefaultWorkspaceUiState(): WorkspaceUiState {
   return {
-    shell: { activeView: "free-chat", activeChannelId: "", selectedAlertId: null, activeQueueThreadId: "default" },
+    shell: {
+      activeView: "free-chat",
+      activeChannelId: "",
+      selectedAlertId: null,
+      activeQueueThreadId: "default",
+      sidebarCollapsed: false,
+      sidebarWidth: 260,
+    },
     chat: {
       tiledPanes: [],
       activePaneId: "",
@@ -238,6 +248,7 @@ export function createDefaultWorkspaceUiState(): WorkspaceUiState {
       sidebarWidth: 264,
       scope: "all",
       lookback: "-7d",
+      tenantId: "",
       stepsExpanded: false,
       provider: "",
       model: "__auto__",
@@ -338,6 +349,8 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
       activeChannelId: strOr(own(sh, "activeChannelId"), def.shell.activeChannelId, 128),
       selectedAlertId: optStrOr(own(sh, "selectedAlertId"), def.shell.selectedAlertId, 128),
       activeQueueThreadId: strOr(own(sh, "activeQueueThreadId"), def.shell.activeQueueThreadId, 128) || "default",
+      sidebarCollapsed: boolOr(own(sh, "sidebarCollapsed"), def.shell.sidebarCollapsed),
+      sidebarWidth: clampNum(own(sh, "sidebarWidth"), 240, 360, def.shell.sidebarWidth),
     };
   }
 
@@ -364,6 +377,7 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
       sidebarWidth: clampNum(own(ch, "sidebarWidth"), 180, 480, def.chat.sidebarWidth),
       scope: enumOr(own(ch, "scope"), VALID_SCOPES, def.chat.scope),
       lookback: strOr(own(ch, "lookback"), def.chat.lookback, 32),
+      tenantId: strOr(own(ch, "tenantId"), def.chat.tenantId, 128),
       stepsExpanded: boolOr(own(ch, "stepsExpanded"), def.chat.stepsExpanded),
       provider: strOr(own(ch, "provider"), def.chat.provider, 64),
       model: strOr(own(ch, "model"), def.chat.model, 160),

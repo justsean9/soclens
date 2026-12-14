@@ -741,13 +741,14 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     channels = channels.map((c) => (c.id === "ch_2" ? { ...c, unread_count: 3 } : c));
     render(<App />);
 
-    const badge = await screen.findByTestId("unread-badge-ch_2");
+    const huntTree = await screen.findByTestId("app-sidebar-hunt-tree");
+    const badge = await within(huntTree).findByTestId("unread-badge-ch_2");
     expect(badge).toHaveTextContent("3");
 
-    await user.click(within(screen.getByTestId("hunt-sidebar")).getByText("Lateral Movement"));
+    await user.click(within(huntTree).getByText("Lateral Movement"));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("mark_channel_read", { channelId: "ch_2" });
-      expect(screen.queryByTestId("unread-badge-ch_2")).toBeNull();
+      expect(within(huntTree).queryByTestId("unread-badge-ch_2")).toBeNull();
     });
   });
 
