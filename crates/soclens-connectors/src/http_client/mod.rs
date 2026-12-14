@@ -68,6 +68,30 @@ impl Default for HttpClientConfig {
     }
 }
 
+/// Outbound HTTP client configuration with explicit `bypass_proxy` control.
+#[derive(Debug, Clone)]
+pub struct OutboundHttpClientConfig {
+    pub verify_ssl: bool,
+    pub ca_bundle: Option<String>,
+    pub https_proxy: Option<String>,
+    pub bypass_proxy: bool,
+    pub timeout_secs: u64,
+    pub connect_timeout_secs: u64,
+}
+
+impl Default for OutboundHttpClientConfig {
+    fn default() -> Self {
+        Self {
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            bypass_proxy: false,
+            timeout_secs: 30,
+            connect_timeout_secs: 10,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpClientOptions<'a> {
     pub verify_ssl: bool,
@@ -161,6 +185,30 @@ pub fn build_http_client_with_options_pinned_no_proxy(
     no_proxy: bool,
 ) -> Result<Client, ConnectorError> {
     build_http_client_internal(opts, pinned_addrs, no_proxy, false, true)
+}
+
+/// Build an outbound `reqwest::Client` with optional `bypass_proxy` (`.no_proxy()`),
+/// preserving `verify_ssl = true`, TLS >= 1.2, `redirect::Policy::none()`, custom
+/// `ca_bundle`, and `SsrfValidatingDnsResolver`.
+pub fn build_http_client_with_bypass_proxy(
+    opts: &HttpClientOptions<'_>,
+    bypass_proxy: bool,
+) -> Result<Client, ConnectorError> {
+    build_http_client_with_options_pinned_no_proxy(opts, None, bypass_proxy)
+}
+
+/// Build an outbound `reqwest::Client` from `OutboundHttpClientConfig`.
+pub fn build_outbound_http_client(
+    cfg: &OutboundHttpClientConfig,
+) -> Result<Client, ConnectorError> {
+    let opts = HttpClientOptions {
+        verify_ssl: cfg.verify_ssl,
+        ca_bundle_path: cfg.ca_bundle.as_deref(),
+        https_proxy: cfg.https_proxy.as_deref(),
+        timeout_secs: cfg.timeout_secs,
+        connect_timeout_secs: cfg.connect_timeout_secs,
+    };
+    build_http_client_with_bypass_proxy(&opts, cfg.bypass_proxy)
 }
 
 fn build_http_client_internal(
@@ -378,6 +426,17 @@ pub async fn build_ssrf_pinned_client_with_options(
     raw_url: &str,
     opts: &HttpClientOptions<'_>,
 ) -> Result<(Client, Url), ConnectorError> {
+    build_ssrf_pinned_client_with_bypass_proxy(raw_url, opts, false).await
+}
+
+/// Validate a public HTTPS URL with `HttpClientOptions` and explicit `bypass_proxy`
+/// (calling `.no_proxy()` when `true` while preserving TLS >= 1.2, `verify_ssl = true`,
+/// `redirect::Policy::none()`, `ca_bundle`, and `SsrfValidatingDnsResolver`).
+pub async fn build_ssrf_pinned_client_with_bypass_proxy(
+    raw_url: &str,
+    opts: &HttpClientOptions<'_>,
+    bypass_proxy: bool,
+) -> Result<(Client, Url), ConnectorError> {
     if !opts.verify_ssl {
         return Err(ConnectorError::GuardBlocked(
             TLS_VERIFICATION_REQUIRED_MSG.into(),
@@ -387,10 +446,11 @@ pub async fn build_ssrf_pinned_client_with_options(
     if let Some(ca_path) = opts.ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = preload_ca_bundle_async(ca_path).await?;
     }
-    let has_proxy = opts
-        .https_proxy
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
+    let has_proxy = !bypass_proxy
+        && opts
+            .https_proxy
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
     let port = parsed.port_or_known_default().unwrap_or(443);
 
     match parsed.host() {
@@ -428,7 +488,7 @@ pub async fn build_ssrf_pinned_client_with_options(
         }
     }
 
-    let client = build_http_client_internal(opts, None, false, true, false)?;
+    let client = build_http_client_internal(opts, None, bypass_proxy, true, false)?;
     Ok((client, parsed))
 }
 

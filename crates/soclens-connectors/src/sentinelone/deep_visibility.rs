@@ -4,6 +4,9 @@ use super::client::{Res, S1RetryPolicy};
 use super::models::{
     join_clean_csv, scrub_s1_json_value, S1DeepVisibilityResult, S1DvOptions, SentinelOneConnector,
 };
+use crate::adaptive_search::{
+    run_adaptive_windowed_search_with_fallback, AdaptiveSearchConfig, AdaptiveSearchOutcome,
+};
 use crate::http_client::validate_and_encode_path_segment;
 use crate::transport::{HttpJsonTransport, TransportBody, TransportRequest};
 use crate::ConnectorError;
@@ -295,5 +298,82 @@ impl SentinelOneConnector {
             total_events: events.len(),
             events,
         })
+    }
+
+    /// Run a SentinelOne Deep Visibility query with adaptive time-window bisection on timeout.
+    pub async fn run_deep_visibility_query_adaptive(
+        &self,
+        query: &str,
+        opts: &S1DvOptions,
+        adaptive_cfg: &AdaptiveSearchConfig,
+    ) -> Res<AdaptiveSearchOutcome<S1DeepVisibilityResult>> {
+        let tx = self.transport_with_options(None, None, adaptive_cfg.timeout_secs.max(1));
+        self.run_deep_visibility_query_adaptive_with_transport(
+            query,
+            opts,
+            adaptive_cfg,
+            S1RetryPolicy::default(),
+            &tx,
+        )
+        .await
+    }
+
+    /// Run a SentinelOne Deep Visibility query with adaptive time-window bisection using
+    /// an explicit `HttpJsonTransport` and retry policy.
+    pub async fn run_deep_visibility_query_adaptive_with_transport(
+        &self,
+        query: &str,
+        opts: &S1DvOptions,
+        adaptive_cfg: &AdaptiveSearchConfig,
+        policy: S1RetryPolicy,
+        tx: &dyn HttpJsonTransport,
+    ) -> Res<AdaptiveSearchOutcome<S1DeepVisibilityResult>> {
+        let clean_query = validate_s1_dv_query(query)?;
+        let (from_str, to_str) =
+            validate_s1_dv_date_range(opts.from_date.as_deref(), opts.to_date.as_deref())?;
+        let from_dt = DateTime::parse_from_rfc3339(&from_str)
+            .map_err(|_| ConnectorError::GuardBlocked("Invalid SentinelOne DV from_date.".into()))?
+            .with_timezone(&Utc);
+        let to_dt = DateTime::parse_from_rfc3339(&to_str)
+            .map_err(|_| ConnectorError::GuardBlocked("Invalid SentinelOne DV to_date.".into()))?
+            .with_timezone(&Utc);
+        let initial_window_secs = (to_dt - from_dt).num_seconds().max(1) as u64;
+        let max_timeout_ms = adaptive_cfg.timeout_secs.saturating_mul(1000).max(1);
+
+        run_adaptive_windowed_search_with_fallback(
+            initial_window_secs,
+            opts.limit,
+            adaptive_cfg,
+            |window_secs, row_cap| {
+                let mut attempt_opts = opts.clone();
+                let attempt_from = if window_secs == initial_window_secs {
+                    from_dt
+                } else {
+                    to_dt - ChronoDuration::seconds(window_secs as i64)
+                };
+                attempt_opts.from_date = Some(attempt_from.to_rfc3339());
+                attempt_opts.to_date = Some(to_dt.to_rfc3339());
+                attempt_opts.limit = row_cap;
+                attempt_opts.timeout_ms = opts.timeout_ms.min(max_timeout_ms);
+                async move {
+                    self.run_deep_visibility_query_with_policy_and_transport(
+                        query,
+                        &attempt_opts,
+                        policy,
+                        tx,
+                    )
+                    .await
+                }
+            },
+            |_last_window| S1DeepVisibilityResult {
+                query_id: String::new(),
+                query: clean_query.clone(),
+                status: "TIMED_OUT".into(),
+                progress: 0,
+                total_events: 0,
+                events: Vec::new(),
+            },
+        )
+        .await
     }
 }
