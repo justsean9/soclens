@@ -12,6 +12,8 @@ import {
   DialogTitle,
 } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
+import { MultiSelectCombobox } from "../../components/ui/multi-select-combobox";
+import type { ComboboxOption } from "../../components/ui/searchable-combobox";
 import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
 import { useAvailableTools } from "../../hooks/useAvailableTools";
@@ -28,6 +30,17 @@ import { StickySaveBar } from "../settings/StickySaveBar";
 import { AllowlistedToolsAccordion, type ToolGroupBucket } from "./AllowlistedToolsAccordion";
 
 export { READONLY_TOOL_GROUPS };
+
+const SUGGESTED_TENANT_FIELDS: ComboboxOption[] = [
+  { value: "tenant", label: "tenant", keywords: ["tenant"] },
+  { value: "tenant_id", label: "tenant_id", keywords: ["tenant_id", "id"] },
+  { value: "customer", label: "customer", keywords: ["customer"] },
+  { value: "customer_code", label: "customer_code", keywords: ["customer_code"] },
+  { value: "client", label: "client", keywords: ["client"] },
+  { value: "org", label: "org", keywords: ["org", "organization"] },
+  { value: "fi", label: "fi", keywords: ["fi", "financial institution"] },
+  { value: "account", label: "account", keywords: ["account"] },
+];
 
 interface AiPolicyPanelProps {
   bootstrap: BootstrapState;
@@ -58,8 +71,8 @@ export function AiPolicyPanel({
   onStatus,
 }: AiPolicyPanelProps) {
   const [draft, setDraft] = useState<AIPolicyConfig>(() => normalizePolicy(bootstrap.policy));
-  const [tenantInput, setTenantInput] = useState(() =>
-    (bootstrap.policy.env_tenant_fields ?? []).join(", "),
+  const [tenantFields, setTenantFields] = useState<string[]>(() =>
+    (bootstrap.policy.env_tenant_fields ?? []).map((s) => s.trim()).filter(Boolean),
   );
   const toolCatalog = useAvailableTools(true, bootstrap.enabled_integrations);
   const [toolSearch, setToolSearch] = useState("");
@@ -72,7 +85,9 @@ export function AiPolicyPanel({
 
   useEffect(() => {
     setDraft(normalizePolicy(bootstrap.policy));
-    setTenantInput((bootstrap.policy.env_tenant_fields ?? []).join(", "));
+    setTenantFields(
+      (bootstrap.policy.env_tenant_fields ?? []).map((s) => s.trim()).filter(Boolean),
+    );
     setDirty(false);
   }, [bootstrap.policy]);
 
@@ -125,8 +140,7 @@ export function AiPolicyPanel({
     try {
       const nextPolicy: AIPolicyConfig = {
         ...draft,
-        env_tenant_fields: tenantInput
-          .split(",")
+        env_tenant_fields: tenantFields
           .map((s) => s.trim())
           .filter(Boolean),
       };
@@ -154,7 +168,9 @@ export function AiPolicyPanel({
 
   function handleDiscard() {
     setDraft(normalizePolicy(bootstrap.policy));
-    setTenantInput((bootstrap.policy.env_tenant_fields ?? []).join(", "));
+    setTenantFields(
+      (bootstrap.policy.env_tenant_fields ?? []).map((s) => s.trim()).filter(Boolean),
+    );
     setDirty(false);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -283,17 +299,24 @@ export function AiPolicyPanel({
         </div>
 
         <div className="space-y-1">
-          <label className="text-[0.6875rem] font-semibold text-bright">
-            Tenant / Grouping Field Auto-Detection (env_tenant_fields)
+          <label
+            htmlFor="ai-policy-tenant-fields"
+            className="text-[0.6875rem] font-semibold text-bright"
+          >
+            Tenant / Grouping Field Auto-Detection
           </label>
-          <Input
-            className="font-mono text-xs"
-            value={tenantInput}
-            onChange={(e) => {
-              setTenantInput(e.target.value);
+          <MultiSelectCombobox
+            id="ai-policy-tenant-fields"
+            ariaLabel="Tenant / Grouping Field Auto-Detection"
+            values={tenantFields}
+            options={SUGGESTED_TENANT_FIELDS}
+            allowCustomTags
+            placeholder="+ Add field name..."
+            searchPlaceholder="Search or type custom field name..."
+            onValuesChange={(vals) => {
+              setTenantFields(vals);
               setDirty(true);
             }}
-            placeholder="tenant, customer, client, fi, org"
           />
         </div>
 

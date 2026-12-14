@@ -3,8 +3,16 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
 import { soclensApi } from "../../ipc/client";
 import { describeSettingSource, isSettingLocked } from "../../lib/settingsUtils";
+import { HydratedUserPicker } from "./HydratedUserPicker";
 import { SplunkEsUserPicker } from "./SplunkEsUserPicker";
 import type {
   AIPolicyConfig,
@@ -316,68 +324,89 @@ export function UserProfileSection({
             <label className="text-[0.71875rem] font-semibold text-bright">
               Recorded Future User Account (Global Fallback)
             </label>
-            <Input
+            <HydratedUserPicker
+              integrationId="recorded_future"
+              integrationLabel="Recorded Future"
               value={rfUser}
-              onChange={(e) => setRfUser(e.target.value)}
-              placeholder="RF user ID (uhash:...) or email"
-              className="font-mono"
+              ariaLabel="Recorded Future User Account (Global Fallback)"
+              onChange={setRfUser}
+              onStatus={onStatus}
             />
           </div>
           <div className="space-y-1">
             <label className="text-[0.71875rem] font-semibold text-bright">
               DFIR-IRIS Assignee Override
             </label>
-            <Input
+            <HydratedUserPicker
+              integrationId="dfir_iris"
+              integrationLabel="DFIR-IRIS"
               value={irisUser}
-              onChange={(e) => setIrisUser(e.target.value)}
-              placeholder="IRIS login, email, or user ID"
-              className="font-mono"
+              ariaLabel="DFIR-IRIS Assignee Override"
+              onChange={setIrisUser}
+              onStatus={onStatus}
             />
           </div>
           <div className="space-y-1">
             <label className="text-[0.71875rem] font-semibold text-bright">
               OpenCTI Assignee Override
             </label>
-            <Input
+            <HydratedUserPicker
+              integrationId="opencti"
+              integrationLabel="OpenCTI"
               value={openCtiUser}
-              onChange={(e) => setOpenCtiUser(e.target.value)}
-              placeholder="OpenCTI user name, email, or UUID"
-              className="font-mono"
+              ariaLabel="OpenCTI Assignee Override"
+              onChange={setOpenCtiUser}
+              onStatus={onStatus}
             />
           </div>
           <div className="space-y-1">
             <label className="text-[0.71875rem] font-semibold text-bright">
               Elastic Security Assignee Override
             </label>
-            <Input
+            <HydratedUserPicker
+              integrationId="elastic_security"
+              integrationLabel="Elastic Security"
               value={elasticUser}
-              onChange={(e) => setElasticUser(e.target.value)}
-              placeholder="Kibana / Elastic username"
-              className="font-mono"
+              ariaLabel="Elastic Security Assignee Override"
+              onChange={setElasticUser}
+              onStatus={onStatus}
             />
           </div>
           <div className="space-y-1">
             <label className="text-[0.71875rem] font-semibold text-bright">
               MISP Assignee Override
             </label>
-            <Input
+            <HydratedUserPicker
+              integrationId="misp"
+              integrationLabel="MISP"
               value={mispUser}
-              onChange={(e) => setMispUser(e.target.value)}
-              placeholder="MISP user email"
-              className="font-mono"
+              ariaLabel="MISP Assignee Override"
+              onChange={setMispUser}
+              onStatus={onStatus}
             />
           </div>
           <div className="space-y-1">
             <label className="text-[0.71875rem] font-semibold text-bright">
               Token Expiration Warning (Days)
             </label>
-            <Input
-              type="number"
-              min={1}
-              max={365}
-              value={expiryDays}
-              onChange={(e) => setExpiryDays(e.target.value)}
-            />
+            <Select
+              value={expiryDays || "14"}
+              onValueChange={setExpiryDays}
+            >
+              <SelectTrigger aria-label="Token Expiration Warning (Days)" className="h-8 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {!["7", "14", "30", "60", "90"].includes(expiryDays || "14") && expiryDays && (
+                  <SelectItem value={expiryDays}>{expiryDays} days (saved)</SelectItem>
+                )}
+                <SelectItem value="7">7 days</SelectItem>
+                <SelectItem value="14">14 days</SelectItem>
+                <SelectItem value="30">30 days</SelectItem>
+                <SelectItem value="60">60 days</SelectItem>
+                <SelectItem value="90">90 days</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 

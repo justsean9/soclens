@@ -17,29 +17,20 @@ import type {
   UnlockMode,
   UserCredentialSummary,
 } from "../../types";
+import { TimezoneCombobox } from "../../components/ui/timezone-combobox";
 import { IntegrationIdentityMappingsCard } from "./IntegrationIdentityMappingsCard";
 import {
+  DIRECTORY_PROFILE_MAPPINGS,
   extractProfileMappingValues,
   INTEGRATION_PROFILE_MAPPINGS,
 } from "./integrationProfileMappings";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
+import { SettingsGroup, SettingsRow } from "./SettingsLayoutPrimitives";
 
 export interface SectionSaveActions {
   save: () => Promise<boolean>;
   discard: () => void;
 }
-
-const COMMON_TIMEZONES = [
-  "UTC",
-  "America/New_York",
-  "America/Chicago",
-  "America/Denver",
-  "America/Los_Angeles",
-  "Europe/London",
-  "Europe/Berlin",
-  "Asia/Tokyo",
-  "Australia/Sydney",
-];
 
 function isValidIanaTimezone(tz: string): boolean {
   if (!tz) return true;
@@ -248,7 +239,7 @@ export function ProfileIdentityPanel({
   }, [isDirty, onDirtyStateChange]);
 
   return (
-    <Card className="sl-card space-y-4 border-border/60 bg-card p-5" data-testid="settings-profile-panel">
+    <div className="space-y-4" data-testid="settings-profile-panel">
       {isDirty && (
         <div className="flex justify-end">
           <Badge variant="warn" className="text-[10px]">
@@ -264,10 +255,14 @@ export function ProfileIdentityPanel({
         onDismissSuccess={() => setSuccessMsg(null)}
       />
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">Analyst ID</label>
+      <SettingsGroup title="Analyst Identity">
+        <SettingsRow
+          label="Analyst ID"
+          htmlFor="profile-analyst-id"
+          description="Used for audit trails and queue assignment."
+        >
           <Input
+            id="profile-analyst-id"
             className="font-mono text-xs"
             value={analystId}
             onChange={(e) => {
@@ -276,12 +271,15 @@ export function ProfileIdentityPanel({
             }}
             placeholder="Blank = OS / DB auto-detect"
           />
-          <p className="text-[0.6875rem] text-dim">Used for audit trails and queue assignment.</p>
-        </div>
+        </SettingsRow>
 
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">Display Name</label>
+        <SettingsRow
+          label="Display Name"
+          htmlFor="profile-display-name"
+          description="Your name in chats and notes."
+        >
           <Input
+            id="profile-display-name"
             className="text-xs"
             value={displayName}
             onChange={(e) => {
@@ -290,11 +288,15 @@ export function ProfileIdentityPanel({
             }}
             placeholder="Your name in chats and notes"
           />
-        </div>
+        </SettingsRow>
 
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">Analyst Email</label>
+        <SettingsRow
+          label="Analyst Email"
+          htmlFor="profile-analyst-email"
+          description="Used to auto-match your account in DFIR-IRIS & OpenCTI when no override is set."
+        >
           <Input
+            id="profile-analyst-email"
             className="font-mono text-xs"
             value={analystEmail}
             onChange={(e) => {
@@ -303,14 +305,15 @@ export function ProfileIdentityPanel({
             }}
             placeholder="analyst@example.com"
           />
-          <p className="text-[0.6875rem] text-dim">
-            Used to auto-match your account in DFIR-IRIS &amp; OpenCTI when no override is set.
-          </p>
-        </div>
+        </SettingsRow>
 
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">Default Note Signature</label>
+        <SettingsRow
+          label="Default Note Signature"
+          htmlFor="profile-note-signature"
+          description="Appended to outbound investigation notes."
+        >
           <Input
+            id="profile-note-signature"
             className="text-xs"
             value={noteSignature}
             onChange={(e) => {
@@ -319,53 +322,52 @@ export function ProfileIdentityPanel({
             }}
             placeholder="e.g. — Tier 2 SOC"
           />
-        </div>
+        </SettingsRow>
 
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-bright">Display Timezone</label>
-          <Input
-            list="soclens-common-timezones"
-            className="font-mono text-xs"
+        <SettingsRow
+          label="Display Timezone"
+          htmlFor="profile-display-timezone"
+          description="Timezone used for timeline, log, and alert timestamps."
+        >
+          <TimezoneCombobox
+            id="profile-display-timezone"
+            ariaLabel="Display Timezone"
             value={timezone}
-            onChange={(e) => {
-              setTimezone(e.target.value);
+            onChange={(tz) => {
+              setTimezone(tz);
               setErrorMsg(null);
               setSuccessMsg(null);
             }}
-            placeholder="America/New_York or UTC"
           />
-          <datalist id="soclens-common-timezones">
-            {COMMON_TIMEZONES.map((tz) => (
-              <option key={tz} value={tz} />
-            ))}
-          </datalist>
-        </div>
-      </div>
+        </SettingsRow>
+      </SettingsGroup>
 
-      <IntegrationIdentityMappingsCard
-        mappings={INTEGRATION_PROFILE_MAPPINGS}
-        values={mappingValues}
-        enabledIntegrations={enabledIntegrations}
-        esUserLocked={esUserLocked}
-        onChangeMapping={(key, value) => {
-          setMappingValues((prev) => ({ ...prev, [key]: value }));
-          setSuccessMsg(null);
-        }}
-        onStatus={onStatus}
-      />
+      <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
+        <IntegrationIdentityMappingsCard
+          mappings={DIRECTORY_PROFILE_MAPPINGS}
+          values={mappingValues}
+          enabledIntegrations={enabledIntegrations}
+          esUserLocked={esUserLocked}
+          onChangeMapping={(key, value) => {
+            setMappingValues((prev) => ({ ...prev, [key]: value }));
+            setSuccessMsg(null);
+          }}
+          onStatus={onStatus}
+        />
 
-      <div className="flex items-center justify-end gap-2 border-t border-border/40 pt-3">
-        {isDirty && (
-          <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={handleDiscard}>
-            <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            Discard
+        <div className="flex items-center justify-end gap-2 border-t border-border/40 pt-3">
+          {isDirty && (
+            <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={handleDiscard}>
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              Discard
+            </Button>
+          )}
+          <Button type="button" size="xs" disabled={saving} onClick={() => void handleSave()}>
+            {saving ? "Saving..." : "Save Profile"}
           </Button>
-        )}
-        <Button type="button" size="xs" disabled={saving} onClick={() => void handleSave()}>
-          {saving ? "Saving..." : "Save Profile"}
-        </Button>
-      </div>
-    </Card>
+        </div>
+      </Card>
+    </div>
   );
 }
 
