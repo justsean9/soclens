@@ -751,3 +751,96 @@ fn load_settings_store_surfaces_load_error_on_corrupt_file() {
     assert!(loaded.load_error.is_some());
     assert!(loaded.encryption_summary.starts_with("Locked/Error:"));
 }
+
+#[test]
+fn inspect_settings_protection_mode_identifies_all_modes_without_keyring_access() {
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("missing.json");
+    assert_eq!(
+        inspect_settings_protection_mode(&missing),
+        SettingsProtectionMode::NotCreated
+    );
+
+    let corrupt = dir.path().join("corrupt.json");
+    fs::write(&corrupt, b"{not json").unwrap();
+    assert_eq!(
+        inspect_settings_protection_mode(&corrupt),
+        SettingsProtectionMode::Corrupt
+    );
+
+    let unenc = dir.path().join("unenc.json");
+    fs::write(&unenc, r#"{"schema_version":2,"profiles":{}}"#).unwrap();
+    assert_eq!(
+        inspect_settings_protection_mode(&unenc),
+        SettingsProtectionMode::Unencrypted
+    );
+
+    let keyfile_env = dir.path().join("keyfile.json");
+    let kf_path = dir.path().join(".settings.key");
+    let store = SettingsStore::default();
+    save_settings_to_path_with_provider(
+        &store,
+        &keyfile_env,
+        &kf_path,
+        KeystoreFallbackPolicy::AllowLocalKeyfile,
+        &UnavailableKeystore,
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_settings_protection_mode(&keyfile_env),
+        SettingsProtectionMode::LocalKeyfile
+    );
+
+    let os_env = dir.path().join("os.json");
+    let mock_provider = MockMemoryKeystore::new("linux_secret_service");
+    save_settings_to_path_with_provider(
+        &store,
+        &os_env,
+        &kf_path,
+        KeystoreFallbackPolicy::FailClosed,
+        &mock_provider,
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_settings_protection_mode(&os_env),
+        SettingsProtectionMode::OsKeystore
+    );
+
+    let pw_env = dir.path().join("pw.json");
+    save_settings_with_passphrase(&store, &pw_env, "strong-passphrase-test").unwrap();
+    assert_eq!(
+        inspect_settings_protection_mode(&pw_env),
+        SettingsProtectionMode::Passphrase
+    );
+}
+
+#[tokio::test]
+async fn save_settings_with_passphrase_async_preserves_passphrase_mode() {
+    let dir = TempDir::new().unwrap();
+    let settings_path = dir.path().join("settings.json");
+    let keyfile_path = dir.path().join(".settings.key");
+    let mut store = SettingsStore::default();
+    store.profiles.entry("default".into()).or_default().insert(
+        "splunk_host".into(),
+        "https://splunk.example.com:8089".into(),
+    );
+
+    let pw = Zeroizing::new("strong-async-passphrase".to_string());
+    let summary = save_settings_with_passphrase_async(store, settings_path.clone(), pw.clone())
+        .await
+        .expect("async passphrase save should succeed");
+    assert!(summary.contains("argon2id_passphrase"));
+    assert_eq!(
+        inspect_settings_protection_mode(&settings_path),
+        SettingsProtectionMode::Passphrase
+    );
+
+    let (loaded, _) =
+        load_settings_from_path(&settings_path, &keyfile_path, Some(pw.as_str())).unwrap();
+    assert_eq!(
+        loaded.profiles["default"]
+            .get("splunk_host")
+            .map(String::as_str),
+        Some("https://splunk.example.com:8089")
+    );
+}

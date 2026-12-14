@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>SOCLens</vendor>
+  <vendor_url>https://github.com/justsean9/soclens</vendor_url>
+  <action id="com.justsean9.soclens.unlock">
+    <description>Unlock SOCLens local vault or elevated role session</description>
+    <message>Authenticate to unlock SOCLens</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

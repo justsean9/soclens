@@ -276,13 +276,15 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "sqlite",
         "Local SQLite or shared Team PostgreSQL (LISTEN/NOTIFY).",
         &["sqlite", "postgres"],
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     secret(
         "db_dsn",
         "database",
         "PostgreSQL DSN",
         "PostgreSQL connection URI when db_backend=postgres.",
-    ),
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
     // Network
     verify_ssl("verify_ssl", "network", "Global SSL Verification"),
     text(
@@ -359,5 +361,12 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "Max IP Block Duration (Days)",
         "30",
         "Maximum containment block TTL in days (1-365; default 30).",
+    ),
+    text(
+        "idle_auto_lock_minutes",
+        "workspace",
+        "Idle Auto-Lock Timeout (Minutes)",
+        "15",
+        "Minutes of inactivity before elevated role sessions automatically lock (0 disables; valid range 0-480, up to 8 hours).",
     ),
 ];
