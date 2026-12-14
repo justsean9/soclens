@@ -124,9 +124,9 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
     it.each([false, undefined])("hides Admin tab, shows Tools (Alt+4), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
       setupMockInvoke(roleFlag);
       render(<App />);
-      const header = await screen.findByRole("banner");
-      expect(within(header).queryByTitle(/Admin/i)).not.toBeInTheDocument();
-      expect(within(header).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
+      const sidebar = await screen.findByTestId("app-sidebar");
+      expect(within(sidebar).queryByTitle(/Admin/i)).not.toBeInTheDocument();
+      expect(within(sidebar).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
 
       fireEvent.keyDown(window, { key: "5", altKey: true });
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toBeInTheDocument());

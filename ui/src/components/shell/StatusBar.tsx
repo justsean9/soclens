@@ -25,7 +25,6 @@ import { ActiveRunsPopover } from "./ActiveRunsPopover";
 export interface StatusBarProps {
   workspace: WorkspaceProfile;
   timezone: string;
-  navLayout: "horizontal" | "vertical";
   activeRuns: ActiveRunInfo[];
   keysConfigured: boolean;
   configuredSecretsCount?: number | null;
@@ -37,7 +36,6 @@ export interface StatusBarProps {
   onChangeTextScale?: (scale: number) => void;
   onResetDisplayScale?: () => void;
   onSelectView: (v: ViewId) => void;
-  onToggleNavOrientation: () => void;
   onOpenTimezoneDialog: () => void;
   onStopRun: (runId: string) => void | Promise<void>;
   onJumpToRun?: (run: ActiveRunInfo) => void;
@@ -98,7 +96,6 @@ function LiveClock({
 export function StatusBar({
   workspace,
   timezone,
-  navLayout,
   activeRuns,
   keysConfigured,
   configuredSecretsCount,
@@ -110,7 +107,6 @@ export function StatusBar({
   onChangeTextScale,
   onResetDisplayScale,
   onSelectView,
-  onToggleNavOrientation,
   onOpenTimezoneDialog,
   onStopRun,
   onJumpToRun,
@@ -276,7 +272,7 @@ export function StatusBar({
               setAiPopoverOpen(false);
               setDisplayPopoverOpen((prev) => !prev);
             }}
-            title="Display zoom, text size & navigation layout (Ctrl/Cmd + +/-/0)"
+            title="Display zoom, text size & scale (Ctrl/Cmd + +/-/0)"
             className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
           >
             <ZoomIn className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -384,34 +380,6 @@ export function StatusBar({
                       </button>
                     );
                   })}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between border-t border-border pt-2">
-                <span className="text-[0.6875rem] text-muted-foreground">Navigation</span>
-                <div className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    variant={navLayout === "horizontal" ? "default" : "outline"}
-                    size="xs"
-                    aria-pressed={navLayout === "horizontal"}
-                    onClick={() => {
-                      if (navLayout !== "horizontal") onToggleNavOrientation();
-                    }}
-                  >
-                    Horizontal
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={navLayout === "vertical" ? "default" : "outline"}
-                    size="xs"
-                    aria-pressed={navLayout === "vertical"}
-                    onClick={() => {
-                      if (navLayout !== "vertical") onToggleNavOrientation();
-                    }}
-                  >
-                    Vertical
-                  </Button>
                 </div>
               </div>
             </div>

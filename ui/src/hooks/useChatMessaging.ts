@@ -181,7 +181,7 @@ export function useChatMessaging({
       const tenantId =
         scopeType === "queue"
           ? bootstrap?.queue_items.find((q) => q.id === scopeId)?.tenant_id ?? ""
-          : "";
+          : opts?.tenantId ?? "";
       const analyst = bootstrap?.identity?.analyst_id ?? "analyst";
       const setMessages = scopeType === "channel" ? setFreeMessages : setQueueMessages;
       const setLiveStates = scopeType === "channel" ? setFreeLiveStates : setQueueLiveStates;

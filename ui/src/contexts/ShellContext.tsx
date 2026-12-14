@@ -16,8 +16,8 @@ export interface ShellContextValue {
   bootstrap: BootstrapState;
   isAdmin: boolean;
   activeView: ViewId;
-  navLayout: "horizontal" | "vertical";
-  verticalNavOpen: boolean;
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   activeThemeId: string;
   themeControls: ReturnType<typeof useDisplayPrefs>["themeControls"];
   uiZoom: number;
@@ -36,7 +36,6 @@ export interface ShellContextValue {
   applyBootstrap: (state: BootstrapState) => void;
   handleWorkspaceRefresh: () => Promise<void>;
   handleSelectTheme: (id: string) => Promise<void>;
-  handleToggleNavOrientation: () => Promise<void>;
   handleChangeUiZoom: (zoom: number) => Promise<void>;
   handleChangeTextScale: (scale: number) => Promise<void>;
   handleResetDisplayScale: () => Promise<void>;
