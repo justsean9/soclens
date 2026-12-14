@@ -688,6 +688,7 @@ async fn live_postgres_and_gemini_swarm_e2e() {
     let state = AppState::init()
         .await
         .expect("AppState::init() against live host settings & soclens-postgres");
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(&state).await;
     assert!(
         matches!(state.storage.pool, DbPool::Postgres(_)),
         "Expected live PostgreSQL backend"
