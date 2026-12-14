@@ -388,13 +388,13 @@ mod tests {
         let err = validate_ai_task_routing_in_map(&map).unwrap_err();
         assert!(err.contains("embedding"));
 
-        let mut legacy = HashMap::new();
-        legacy.insert(
+        let mut alias_map = HashMap::new();
+        alias_map.insert(
             "ai_task_routing_json".to_string(),
             r#"{"naming_model":"nomic-embed-text"}"#.to_string(),
         );
-        let err_legacy = validate_ai_task_routing_in_map(&legacy).unwrap_err();
-        assert!(err_legacy.contains("embedding"));
+        let err_alias = validate_ai_task_routing_in_map(&alias_map).unwrap_err();
+        assert!(err_alias.contains("embedding"));
 
         let mut valid = HashMap::new();
         valid.insert(

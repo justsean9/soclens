@@ -375,13 +375,13 @@ pub fn build_sanitized_settings(
         .get("ai_task_routing")
         .is_some_and(|v| !v.trim().is_empty());
     if !has_routing {
-        if let Some(legacy_val) = eff
+        if let Some(alias_val) = eff
             .values
             .get("ai_task_routing_json")
             .filter(|v| !v.trim().is_empty())
             .cloned()
         {
-            eff.values.insert("ai_task_routing".to_string(), legacy_val);
+            eff.values.insert("ai_task_routing".to_string(), alias_val);
             if let Some(src) = eff.sources.get("ai_task_routing_json").cloned() {
                 eff.sources
                     .entry("ai_task_routing".to_string())

@@ -301,7 +301,7 @@ describe("HydratedUserPicker", () => {
       <HydratedUserPicker
         integrationId="jira"
         integrationLabel="Jira"
-        value="legacy-user"
+        value="archived-user"
         onChange={vi.fn()}
         fetcher={fetcher}
       />,
@@ -313,7 +313,7 @@ describe("HydratedUserPicker", () => {
 
     expect(container.querySelector("input[type='text']")).toBeNull();
     const trigger = screen.getByRole("combobox", { name: "Jira User" });
-    expect(trigger).toHaveTextContent("legacy-user (saved — not in current directory)");
+    expect(trigger).toHaveTextContent("archived-user (saved — not in current directory)");
     expect(trigger).not.toBeDisabled();
     expect(screen.getByText("401 Unauthorized")).toBeInTheDocument();
   });

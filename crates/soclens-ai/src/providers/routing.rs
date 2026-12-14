@@ -45,7 +45,7 @@ pub fn validate_ai_task_routing_json(raw: &str) -> Result<AiTaskRoutingConfig, S
 }
 
 /// Load `AiTaskRoutingConfig` from `admin_settings_repo` if persisted.
-/// Reads `"ai_task_routing"` first, falling back to legacy `"ai_task_routing_json"`.
+/// Reads `"ai_task_routing"` first, falling back to alias `"ai_task_routing_json"`.
 pub async fn load_admin_task_routing(pool: &DbPool) -> Option<AiTaskRoutingConfig> {
     let rows = admin_settings_repo::load_effective_admin_rows(pool, None)
         .await

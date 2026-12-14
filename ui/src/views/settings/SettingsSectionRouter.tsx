@@ -581,6 +581,7 @@ export function SettingsSectionRouter({
           />
           <PluggableSourcesSection
             providers={providers}
+            enabledIntegrations={enabledIntegrations}
             onSaveCustomProvider={onSaveCustomProvider}
             onDeleteCustomProvider={onDeleteCustomProvider}
             onStatus={onStatus}

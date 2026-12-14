@@ -51,14 +51,14 @@ fn validate_ai_task_routing_json_rejects_oversized_invalid_and_non_chat_models()
 }
 
 #[test]
-fn resolve_routing_config_prefers_ai_task_routing_over_legacy_json() {
+fn resolve_routing_config_prefers_ai_task_routing_over_alias_json() {
     let mut settings = ConnectorSettings::default();
     settings.custom_fields.insert(
         "ai_task_routing_json".into(),
-        r#"{"triage_fast_model":"legacy-model"}"#.into(),
+        r#"{"triage_fast_model":"fallback-model"}"#.into(),
     );
-    let cfg_legacy = resolve_routing_config(&settings, None);
-    assert_eq!(cfg_legacy.triage_fast_model, "legacy-model");
+    let cfg_alias = resolve_routing_config(&settings, None);
+    assert_eq!(cfg_alias.triage_fast_model, "fallback-model");
 
     settings.custom_fields.insert(
         "ai_task_routing".into(),
@@ -69,7 +69,7 @@ fn resolve_routing_config_prefers_ai_task_routing_over_legacy_json() {
 }
 
 #[tokio::test]
-async fn load_admin_task_routing_prefers_primary_and_falls_back_to_legacy() {
+async fn load_admin_task_routing_prefers_primary_and_falls_back_to_alias() {
     let dir = TempDir::new().unwrap();
     let engine = StorageEngine::connect_sqlite(&dir.path().join("routing_test.db"))
         .await
@@ -79,7 +79,7 @@ async fn load_admin_task_routing_prefers_primary_and_falls_back_to_legacy() {
         &engine.pool,
         None,
         "ai_task_routing_json",
-        r#"{"chat_tool_model":"legacy-admin-model"}"#,
+        r#"{"chat_tool_model":"fallback-admin-model"}"#,
         Some("ai"),
         Some(false),
         Some(true),
@@ -87,8 +87,8 @@ async fn load_admin_task_routing_prefers_primary_and_falls_back_to_legacy() {
     )
     .await
     .unwrap();
-    let legacy = load_admin_task_routing(&engine.pool).await.unwrap();
-    assert_eq!(legacy.chat_tool_model, "legacy-admin-model");
+    let alias_cfg = load_admin_task_routing(&engine.pool).await.unwrap();
+    assert_eq!(alias_cfg.chat_tool_model, "fallback-admin-model");
 
     admin_settings_repo::upsert_admin_controlled_setting(
         &engine.pool,
