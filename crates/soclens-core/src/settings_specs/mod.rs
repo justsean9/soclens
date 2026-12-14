@@ -44,6 +44,8 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "splunk_es_tenant_aliases"
             | "soclens_tenant_field"
             | "soclens_admin_analysts"
+            | "soclens_tier2_analysts"
+            | "swarm_max_concurrent_workers"
             | "learning_mode"
             | "max_tool_steps"
             | "kill_switch_engaged"

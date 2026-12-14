@@ -588,6 +588,8 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "splunk_es_tenant_aliases",
         "soclens_tenant_field",
         "SOCLENS_ADMIN_ANALYSTS",
+        "soclens_tier2_analysts",
+        "swarm_max_concurrent_workers",
         "learning_mode",
         "max_tool_steps",
         "kill_switch_engaged",
