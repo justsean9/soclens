@@ -448,7 +448,6 @@ const POST_ALTER_INDEX_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_swarm_board_events_mission_created ON swarm_board_events (mission_id, tenant_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_swarm_schedules_ws_tenant_enabled ON swarm_schedules (workspace_id, tenant_id, enabled)",
     "CREATE INDEX IF NOT EXISTS idx_swarm_escalations_ws_tenant_status ON swarm_escalations (workspace_id, tenant_id, status)",
-    "CREATE INDEX IF NOT EXISTS idx_embedding_vectors_tenant_kind ON embedding_vectors (tenant_id, entity_kind, model_id)",
 ];
 
 const BACKFILL_STATEMENTS: &[&str] = &[
@@ -581,6 +580,11 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
             .await?;
         }
     }
+    crate::exec_sql(
+        pool,
+        "CREATE INDEX IF NOT EXISTS idx_embedding_vectors_tenant_kind ON embedding_vectors (tenant_id, entity_kind, model_id)",
+    )
+    .await?;
 
     if !has_migration(pool, 2).await? {
         crate::exec_sql(pool, "DROP TABLE IF EXISTS osint_cache").await?;
