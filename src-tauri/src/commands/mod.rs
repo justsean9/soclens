@@ -1,5 +1,6 @@
 pub mod admin_settings;
 pub mod auth;
+pub mod auth_preferences;
 pub mod case_export;
 pub mod chat_collab;
 pub mod chat_core;

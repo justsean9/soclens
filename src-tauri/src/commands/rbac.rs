@@ -55,6 +55,7 @@ pub struct RbacContext {
     pub shared_db_mode: bool,
     pub elevated_role: Option<CallerRole>,
     pub elevated_until: Option<Instant>,
+    pub elevated_pg_session: bool,
     pub can_write_admin_settings: bool,
     /// Test-only role override (compiled only under `#[cfg(test)]`, never exposed via IPC).
     #[cfg(test)]
@@ -95,6 +96,7 @@ impl RbacContext {
             shared_db_mode,
             elevated_role: None,
             elevated_until: None,
+            elevated_pg_session: false,
             can_write_admin_settings: !shared_db_mode || db_role_is_admin,
             #[cfg(test)]
             role_override: None,
@@ -167,6 +169,7 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
 /// Resolve the caller's effective RBAC role (`Analyst < Tier2Analyst < Admin`) fail-closed.
 /// Returns `Ok(CallerRole::Analyst)` when membership is absent, and `Err` on corrupted/unavailable RBAC state.
 pub fn resolve_caller_role(state: &AppState) -> Result<CallerRole, String> {
+    crate::commands::role_elevation::clear_expired_elevation_and_revert_pg_if_needed(state);
     let rbac = state
         .rbac
         .lock()

@@ -6,7 +6,8 @@ use crate::commands::rbac::{
     authorize_analyst_or_admin, caller_role_str, redacted_audit_log, require_admin,
     resolve_caller_role, CallerRole,
 };
-use crate::state::{load_db_dsn_from_keyring_async, AppState};
+use crate::state::{load_db_dsn_from_keyring_async, AppState, RuntimeSnapshot};
+use crate::state_persistence::probe_postgres_session_identity_with_tier2;
 use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
 use soclens_secrets::{hash_role_password, verify_role_password};
@@ -14,10 +15,133 @@ use soclens_storage::role_passwords_repo::{
     disable_role_policy, get_role_policy, list_role_policies, upsert_role_policy,
     RoleElevationPolicySummary,
 };
-use soclens_storage::{audit_repo, DbPool, StorageEngine};
+use soclens_storage::{audit_repo, probe_can_write_admin_settings, DbPool, StorageEngine};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::State;
 use zeroize::Zeroizing;
+
+fn lookup_base_dsn_in_snapshot(snap: &RuntimeSnapshot) -> Option<Zeroizing<String>> {
+    snap.secrets
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("db_dsn"))
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.trim().is_empty())
+}
+
+async fn load_base_pg_dsn(state: &AppState) -> Option<Zeroizing<String>> {
+    if let Some(dsn) = load_db_dsn_from_keyring_async().await {
+        if !dsn.trim().is_empty() {
+            return Some(dsn);
+        }
+    }
+    state
+        .snapshot()
+        .ok()
+        .and_then(|snap| lookup_base_dsn_in_snapshot(&snap))
+}
+
+/// Clear expired role elevation state and, if an elevated PG session was active,
+/// asynchronously revert the storage pool to the base analyst PG connection (or SQLite).
+pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) {
+    let was_elevated_pg = {
+        let Ok(mut rbac) = state.rbac.lock() else {
+            return;
+        };
+        let expired = rbac.elevated_role.is_some()
+            && rbac
+                .elevated_until
+                .is_some_and(|until| Instant::now() >= until);
+        if !expired {
+            return;
+        }
+        rbac.elevated_role = None;
+        rbac.elevated_until = None;
+        let was_pg = std::mem::take(&mut rbac.elevated_pg_session);
+        if was_pg {
+            rbac.db_role_is_admin = false;
+            rbac.db_role_is_tier2 = false;
+            rbac.can_write_admin_settings = false;
+        }
+        was_pg
+    };
+
+    if !was_elevated_pg || !matches!(state.pool(), DbPool::Postgres(_)) {
+        return;
+    }
+
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let storage_cell = Arc::clone(&state.storage_cell);
+        let events_tx = state.events_tx.clone();
+        let rbac_arc = Arc::clone(&state.rbac);
+        let runtime_snapshot = Arc::clone(&state.runtime_snapshot);
+        let workspace_dir = state.workspace_dir.clone();
+        let app_handle = Arc::clone(&state.app_handle);
+
+        handle.spawn(async move {
+            let base_dsn = match load_db_dsn_from_keyring_async().await {
+                Some(d) if !d.trim().is_empty() => Some(d),
+                _ => runtime_snapshot
+                    .read()
+                    .ok()
+                    .and_then(|snap| lookup_base_dsn_in_snapshot(&snap)),
+            };
+            let next_engine = if let Some(dsn) = base_dsn {
+                match StorageEngine::connect_postgres_with_options(&dsn, Some(events_tx), false)
+                    .await
+                {
+                    Ok(pg) => Some(pg),
+                    Err(_) => StorageEngine::connect_sqlite_with_options(
+                        &workspace_dir.join("soclens.db"),
+                        false,
+                    )
+                    .await
+                    .ok(),
+                }
+            } else {
+                StorageEngine::connect_sqlite_with_options(&workspace_dir.join("soclens.db"), false)
+                    .await
+                    .ok()
+            };
+
+            let Some(next) = next_engine else {
+                return;
+            };
+            let old = {
+                let mut guard = storage_cell.write().unwrap_or_else(|e| e.into_inner());
+                std::mem::replace(&mut *guard, next.clone())
+            };
+            old.shutdown().await;
+
+            let is_postgres = matches!(next.pool, DbPool::Postgres(_));
+            let (db_session_user, db_role_is_admin, db_role_is_tier2, can_write) = if is_postgres {
+                let (user, is_adm, is_t2) =
+                    probe_postgres_session_identity_with_tier2(&next.pool).await;
+                let cw = probe_can_write_admin_settings(&next.pool).await;
+                (user, is_adm, is_t2, cw)
+            } else {
+                (None, false, false, true)
+            };
+
+            if let Ok(mut rbac) = rbac_arc.lock() {
+                rbac.shared_db_mode = is_postgres;
+                rbac.db_session_user = db_session_user;
+                rbac.db_role_is_admin = db_role_is_admin;
+                rbac.db_role_is_tier2 = db_role_is_tier2;
+                rbac.can_write_admin_settings = can_write;
+                rbac.elevated_role = None;
+                rbac.elevated_until = None;
+                rbac.elevated_pg_session = false;
+            }
+            if let Ok(guard) = app_handle.lock() {
+                if let Some(handle) = guard.as_ref() {
+                    let _ =
+                        tauri::Emitter::emit(handle, "auth:state_changed", serde_json::json!({}));
+                }
+            }
+        });
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoleElevationStatusPayload {
@@ -228,6 +352,7 @@ pub async fn elevate_session_role_inner(
         auth.role_rate_limiter.reset(&rate_scope);
     }
 
+    let mut swapped_pg_session = false;
     if let (Some(pg_user), Some(pg_pass)) = (
         optional_pg_username
             .as_deref()
@@ -236,9 +361,9 @@ pub async fn elevate_session_role_inner(
         optional_pg_password.as_deref().filter(|s| !s.is_empty()),
     ) {
         if matches!(state.pool(), DbPool::Postgres(_)) {
-            let base_dsn = load_db_dsn_from_keyring_async()
-                .await
-                .ok_or_else(|| "Base PostgreSQL DSN unavailable in keyring.".to_string())?;
+            let base_dsn = load_base_pg_dsn(state).await.ok_or_else(|| {
+                "Base PostgreSQL DSN unavailable in keyring or unlocked vault.".to_string()
+            })?;
             let mut parsed =
                 url::Url::parse(base_dsn.as_str()).map_err(|e| redact_secrets(&e.to_string()))?;
             parsed
@@ -256,6 +381,7 @@ pub async fn elevate_session_role_inner(
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
             state.swap_storage(pg_engine).await;
+            swapped_pg_session = true;
         }
     }
 
@@ -264,6 +390,9 @@ pub async fn elevate_session_role_inner(
         let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
         rbac.elevated_role = Some(caller_role);
         rbac.elevated_until = Some(Instant::now() + Duration::from_secs(ttl_secs));
+        if swapped_pg_session {
+            rbac.elevated_pg_session = true;
+        }
     }
 
     let _ = audit_repo::append_audit_log(
@@ -308,10 +437,30 @@ pub async fn drop_elevated_role_inner(
 ) -> Result<RoleElevationStatusPayload, String> {
     require_unlocked(state)?;
     let actor = authorize_analyst_or_admin(state, "drop_elevated_role").await?;
-    {
+    let was_elevated_pg = {
         let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
         rbac.elevated_role = None;
         rbac.elevated_until = None;
+        let was_pg = std::mem::take(&mut rbac.elevated_pg_session);
+        if was_pg {
+            rbac.db_role_is_admin = false;
+            rbac.db_role_is_tier2 = false;
+            rbac.can_write_admin_settings = false;
+        }
+        was_pg
+    };
+    if was_elevated_pg && matches!(state.pool(), DbPool::Postgres(_)) {
+        let base_dsn = load_base_pg_dsn(state).await.ok_or_else(|| {
+            "Base PostgreSQL DSN unavailable to revert elevated session.".to_string()
+        })?;
+        let pg_engine = StorageEngine::connect_postgres_with_options(
+            &base_dsn,
+            Some(state.events_tx.clone()),
+            false,
+        )
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))?;
+        state.swap_storage(pg_engine).await;
     }
     let _ = audit_repo::append_audit_log(
         &state.pool(),
