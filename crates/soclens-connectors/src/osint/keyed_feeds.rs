@@ -6,7 +6,7 @@ use super::endpoints::{
     URLSCAN_SEARCH, VT_API_BASE,
 };
 use super::{
-    execute_checked, make_hit, needs_key, not_applicable, resolve_key, scrub_secret,
+    enrich_hit, execute_checked, make_hit, needs_key, not_applicable, resolve_key, scrub_secret,
     NormalizedTarget, OsintFeedHit, TargetKind,
 };
 use crate::http_client::{encode_path_segment, validate_and_encode_path_segment};
@@ -116,11 +116,48 @@ pub(super) async fn query_virustotal(
     } else {
         "clean"
     };
-    make_hit(
-        "virustotal",
-        "ok",
-        verdict,
-        format!("Malicious: {mal}, Suspicious: {susp}, Harmless: {harm}, Reputation: {rep}"),
+    let total_engines = mal + susp + harm;
+    let score = (mal * 100 + susp * 50)
+        .checked_div(total_engines)
+        .map(|v| v.min(100) as u8);
+    let mut metrics = vec![
+        ("Malicious", mal.to_string()),
+        ("Suspicious", susp.to_string()),
+        ("Harmless", harm.to_string()),
+        ("Reputation", rep.to_string()),
+    ];
+    if let Some(asn) = val.pointer("/data/attributes/asn").and_then(Value::as_u64) {
+        metrics.push(("ASN", format!("AS{asn}")));
+    }
+    if let Some(as_owner) = val
+        .pointer("/data/attributes/as_owner")
+        .and_then(Value::as_str)
+    {
+        metrics.push(("AS Owner", as_owner.to_string()));
+    }
+    let tags: Vec<String> = val
+        .pointer("/data/attributes/tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .take(10)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    enrich_hit(
+        make_hit(
+            "virustotal",
+            "ok",
+            verdict,
+            format!("Malicious: {mal}, Suspicious: {susp}, Harmless: {harm}, Reputation: {rep}"),
+        ),
+        score,
+        metrics,
+        tags,
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -175,11 +212,40 @@ pub(super) async fn query_abuseipdb(
     } else {
         "clean"
     };
-    make_hit(
-        "abuseipdb",
-        "ok",
-        verdict,
-        format!("Abuse confidence: {score}%, Reports: {reports}, Country: {country}, ISP: {isp}"),
+    let mut metrics = vec![
+        ("Abuse Confidence", format!("{score}%")),
+        ("Total Reports", reports.to_string()),
+        ("Country", country.to_string()),
+        ("ISP", isp.to_string()),
+    ];
+    if let Some(usage) = val
+        .pointer("/data/usageType")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        metrics.push(("Usage Type", usage.to_string()));
+    }
+    if let Some(dom) = val
+        .pointer("/data/domain")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        metrics.push(("Domain", dom.to_string()));
+    }
+    enrich_hit(
+        make_hit(
+            "abuseipdb",
+            "ok",
+            verdict,
+            format!(
+                "Abuse confidence: {score}%, Reports: {reports}, Country: {country}, ISP: {isp}"
+            ),
+        ),
+        Some(score.min(100) as u8),
+        metrics,
+        vec![country.to_string()],
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -233,11 +299,39 @@ pub(super) async fn query_greynoise(
         _ if noise => "suspicious",
         _ => "info",
     };
-    make_hit(
-        "greynoise",
-        "ok",
-        verdict,
-        format!("Classification: {class}, Noise: {noise}, RIOT: {riot}, Actor: {name}"),
+    let metrics = vec![
+        ("Classification", class.to_string()),
+        ("Noise", noise.to_string()),
+        ("RIOT", riot.to_string()),
+        ("Actor", name.to_string()),
+    ];
+    let mut tags = Vec::new();
+    if noise {
+        tags.push("noise".into());
+    }
+    if riot {
+        tags.push("riot".into());
+    }
+    if name != "unknown" && !name.is_empty() {
+        tags.push(name.to_string());
+    }
+    let score = match class {
+        "malicious" => Some(80),
+        _ if noise && !riot => Some(40),
+        _ => None,
+    };
+    enrich_hit(
+        make_hit(
+            "greynoise",
+            "ok",
+            verdict,
+            format!("Classification: {class}, Noise: {noise}, RIOT: {riot}, Actor: {name}"),
+        ),
+        score,
+        metrics,
+        tags,
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -284,11 +378,32 @@ pub(super) async fn query_urlscan(
         .pointer("/results/0/page/domain")
         .and_then(Value::as_str)
         .unwrap_or("n/a");
-    make_hit(
-        "urlscan",
-        "ok",
-        "info",
-        format!("Passive urlscan matches: {total} (latest page domain: {latest_dom})"),
+    let latest_ip = val
+        .pointer("/results/0/page/ip")
+        .and_then(Value::as_str)
+        .unwrap_or("n/a");
+    let latest_country = val
+        .pointer("/results/0/page/country")
+        .and_then(Value::as_str)
+        .unwrap_or("n/a");
+    let metrics = vec![
+        ("Total Captures", total.to_string()),
+        ("Latest Domain", latest_dom.to_string()),
+        ("Latest IP", latest_ip.to_string()),
+        ("Country", latest_country.to_string()),
+    ];
+    enrich_hit(
+        make_hit(
+            "urlscan",
+            "ok",
+            "info",
+            format!("Passive urlscan matches: {total} (latest page domain: {latest_dom})"),
+        ),
+        None,
+        metrics,
+        Vec::new(),
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -357,11 +472,40 @@ pub(super) async fn query_otx(
     } else {
         "info"
     };
-    make_hit(
-        "alienvault_otx",
-        "ok",
-        verdict,
-        format!("OTX pulses: {pulses} (top pulse: {first_pulse})"),
+    let pulse_names: Vec<String> = val
+        .pointer("/pulse_info/pulses")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.get("name").and_then(Value::as_str))
+                .take(6)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let metrics = vec![
+        ("OTX Pulses", pulses.to_string()),
+        ("Top Pulse", first_pulse.to_string()),
+    ];
+    let score = if pulses >= 5 {
+        Some(75)
+    } else if pulses > 0 {
+        Some(45)
+    } else {
+        None
+    };
+    enrich_hit(
+        make_hit(
+            "alienvault_otx",
+            "ok",
+            verdict,
+            format!("OTX pulses: {pulses} (top pulse: {first_pulse})"),
+        ),
+        score,
+        metrics,
+        pulse_names,
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -419,6 +563,25 @@ pub(super) async fn query_pulsedive(
         "medium" | "low" => "suspicious",
         _ => "info",
     };
+    let score = match risk {
+        "critical" => Some(90),
+        "high" => Some(75),
+        "medium" => Some(50),
+        "low" => Some(25),
+        _ => None,
+    };
+    let metrics = vec![
+        ("Risk", risk.to_string()),
+        ("Threats", threats.to_string()),
+        ("Feeds", feeds.to_string()),
+    ];
     let msg = format!("Pulsedive risk: {risk}, Threats: {threats}, Feeds: {feeds}");
-    make_hit("pulsedive", "ok", verdict, scrub_secret(&msg, Some(&key)))
+    enrich_hit(
+        make_hit("pulsedive", "ok", verdict, scrub_secret(&msg, Some(&key))),
+        score,
+        metrics,
+        vec![format!("risk:{risk}")],
+        Some(val),
+        Some(&key),
+    )
 }

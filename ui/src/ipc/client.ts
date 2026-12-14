@@ -39,6 +39,7 @@ import type {
   KnowledgeConsolidationReport,
   LearningProposalCard,
   LiveChatState,
+  OsintFeedCatalogResponse,
   OsintLookupBundle,
   Persona,
   ProposedLearningItem,
@@ -495,6 +496,7 @@ export const soclensApi = {
     ),
   dryRunSplunkQuery: (spl: string) => ipcInvoke<Record<string, unknown>>("dry_run_splunk_query", { spl }),
   lookupIocIntel: (indicator: string) => ipcInvoke<OsintLookupBundle>("lookup_ioc_intel", { indicator }),
+  getOsintFeedCatalog: () => ipcInvoke<OsintFeedCatalogResponse>("get_osint_feed_catalog"),
   syncConnectorsNow: () => ipcInvoke<number>("sync_connectors_now"),
   syncConnectorsDetailed: () => ipcInvoke<SyncConnectorsReport>("sync_connectors_detailed"),
   hydratePamSecrets: (

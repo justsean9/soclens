@@ -1,0 +1,469 @@
+//! Authoritative OSINT feed catalog, external portal URL builder, and bounded JSON redaction.
+
+use super::{resolve_key, scrub_secret, NormalizedTarget, TargetKind};
+use crate::http_client::{encode_path_segment, validate_and_encode_path_segment};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+const MAX_JSON_DEPTH: usize = 6;
+const MAX_JSON_ARRAY_LEN: usize = 25;
+const MAX_JSON_STR_LEN: usize = 500;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OsintFeedDetailField {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OsintFeedStatus {
+    pub id: String,
+    pub display_name: String,
+    pub tier: String,
+    pub category: String,
+    pub supported_kinds: Vec<String>,
+    pub description: String,
+    pub what_it_returns: String,
+    pub enabled: bool,
+    pub configured: bool,
+    pub setting_key: Option<String>,
+    pub setting_label: Option<String>,
+    pub cache_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OsintFeedCatalogResponse {
+    pub osint_enabled: bool,
+    pub recorded_future_enabled: bool,
+    pub feeds: Vec<OsintFeedStatus>,
+}
+
+struct FeedSpec {
+    id: &'static str,
+    display_name: &'static str,
+    tier: &'static str,
+    category: &'static str,
+    supported_kinds: &'static [&'static str],
+    description: &'static str,
+    what_it_returns: &'static str,
+    key_candidates: &'static [&'static str],
+    setting_key: Option<&'static str>,
+    setting_label: Option<&'static str>,
+    cache_note: &'static str,
+}
+
+const FEED_SPECS: &[FeedSpec] = &[
+    FeedSpec {
+        id: "shodan_internetdb",
+        display_name: "Shodan InternetDB",
+        tier: "zero_key",
+        category: "Infrastructure",
+        supported_kinds: &["ipv4"],
+        description: "Fast passive port, CPE, hostname, and CVE index for public IPv4 hosts.",
+        what_it_returns: "Open ports, hostnames, CPEs, known CVEs, and service tags",
+        key_candidates: &[],
+        setting_key: None,
+        setting_label: None,
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "rdap_bgp",
+        display_name: "RIPEstat BGP / ASN",
+        tier: "zero_key",
+        category: "Infrastructure",
+        supported_kinds: &["ipv4", "ipv6"],
+        description: "Regional Internet Registry BGP routing and autonomous system ownership.",
+        what_it_returns: "Announced BGP prefix, origin ASN, organization holder, and routing status",
+        key_candidates: &[],
+        setting_key: None,
+        setting_label: None,
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "crt_sh",
+        display_name: "crt.sh CT Logs",
+        tier: "zero_key",
+        category: "Infrastructure",
+        supported_kinds: &["domain"],
+        description: "Certificate Transparency log search for domain certificates and subdomains.",
+        what_it_returns: "Certificate Transparency entries, unique subdomains/CNs, CA issuers, and issuance dates",
+        key_candidates: &[],
+        setting_key: None,
+        setting_label: None,
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "nvd_epss",
+        display_name: "NVD 2.0 + FIRST EPSS",
+        tier: "zero_key",
+        category: "Vulnerability",
+        supported_kinds: &["cve"],
+        description: "NIST NVD vulnerability metadata paired with FIRST EPSS exploitation probability.",
+        what_it_returns: "CVSS v4.0/v3.1 base score, vector, CWE, description, and 30-day EPSS exploit probability",
+        key_candidates: &["nvd_api_key"],
+        setting_key: Some("nvd_api_key"),
+        setting_label: Some("NVD API Key (optional rate boost)"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "cisa_kev",
+        display_name: "CISA KEV Catalog",
+        tier: "zero_key",
+        category: "Vulnerability",
+        supported_kinds: &["cve"],
+        description: "CISA Known Exploited Vulnerabilities catalog with mandatory remediation deadlines.",
+        what_it_returns: "Known Exploited Vulnerabilities status, vendor/product, remediation due date, and ransomware use",
+        key_candidates: &[],
+        setting_key: None,
+        setting_label: None,
+        cache_note: "6h cache",
+    },
+    FeedSpec {
+        id: "osv_dev",
+        display_name: "Google OSV.dev",
+        tier: "zero_key",
+        category: "Vulnerability",
+        supported_kinds: &["cve"],
+        description: "Open-source vulnerability database across ecosystems and advisory aliases.",
+        what_it_returns: "Open-source vulnerability advisories, affected packages/ecosystems, and GHSA aliases",
+        key_candidates: &[],
+        setting_key: None,
+        setting_label: None,
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "virustotal",
+        display_name: "VirusTotal v3",
+        tier: "api_key",
+        category: "Reputation",
+        supported_kinds: &["ipv4", "ipv6", "domain", "url", "sha256", "sha1", "md5"],
+        description: "Multi-engine AV/URL reputation verdicts and community score.",
+        what_it_returns: "Malicious, suspicious, and harmless vendor counts plus reputation score",
+        key_candidates: &["virustotal_api_key"],
+        setting_key: Some("virustotal_api_key"),
+        setting_label: Some("VirusTotal API Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "abuseipdb",
+        display_name: "AbuseIPDB v2",
+        tier: "api_key",
+        category: "Reputation",
+        supported_kinds: &["ipv4", "ipv6"],
+        description: "Crowdsourced IP abuse confidence and ISP/country attribution.",
+        what_it_returns: "Abuse confidence percentage, 90-day report volume, ISP, and country",
+        key_candidates: &["abuseipdb_api_key"],
+        setting_key: Some("abuseipdb_api_key"),
+        setting_label: Some("AbuseIPDB API Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "greynoise",
+        display_name: "GreyNoise v3",
+        tier: "api_key",
+        category: "Reputation",
+        supported_kinds: &["ipv4"],
+        description: "Distinguishes opportunistic internet scanners and benign RIOT services.",
+        what_it_returns: "Classification, internet noise flag, benign RIOT status, and actor name",
+        key_candidates: &["greynoise_api_key"],
+        setting_key: Some("greynoise_api_key"),
+        setting_label: Some("GreyNoise API Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "urlscan",
+        display_name: "urlscan.io",
+        tier: "api_key",
+        category: "Reputation",
+        supported_kinds: &["ipv4", "domain", "url", "sha256"],
+        description: "Passive search across historical urlscan.io web page captures.",
+        what_it_returns: "Historical scan hit count, latest page domain, and capture metadata",
+        key_candidates: &["urlscan_api_key"],
+        setting_key: Some("urlscan_api_key"),
+        setting_label: Some("URLScan.io API Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "alienvault_otx",
+        display_name: "AlienVault OTX",
+        tier: "api_key",
+        category: "Threat Intel",
+        supported_kinds: &["ipv4", "ipv6", "domain", "url", "sha256", "sha1", "md5", "cve"],
+        description: "Community threat pulses and adversary indicator sightings.",
+        what_it_returns: "Pulse count, top pulse names, and community threat tags",
+        key_candidates: &["alienvault_otx_api_key"],
+        setting_key: Some("alienvault_otx_api_key"),
+        setting_label: Some("AlienVault OTX API Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "pulsedive",
+        display_name: "Pulsedive",
+        tier: "api_key",
+        category: "Threat Intel",
+        supported_kinds: &["ipv4", "ipv6", "domain", "url"],
+        description: "Aggregated indicator risk scoring, threat families, and feed sightings.",
+        what_it_returns: "Risk level, linked threat count, and contributing feed count",
+        key_candidates: &["pulsedive_api_key"],
+        setting_key: Some("pulsedive_api_key"),
+        setting_label: Some("Pulsedive API Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "threatfox",
+        display_name: "abuse.ch ThreatFox",
+        tier: "api_key",
+        category: "Malware & C2",
+        supported_kinds: &["ipv4", "domain", "url", "md5", "sha256"],
+        description: "Curated IOC database tracking active malware C2 infrastructure.",
+        what_it_returns: "IOC match count, malware family, and confidence level",
+        key_candidates: &["abusech_auth_key", "threatfox_api_key"],
+        setting_key: Some("abusech_auth_key"),
+        setting_label: Some("abuse.ch Auth-Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "malwarebazaar",
+        display_name: "abuse.ch MalwareBazaar",
+        tier: "api_key",
+        category: "Malware & C2",
+        supported_kinds: &["sha256", "sha1", "md5"],
+        description: "Malware sample repository with file metadata and YARA/signature tags.",
+        what_it_returns: "Malware signature, file name, file type, and sample tags",
+        key_candidates: &["abusech_auth_key", "malwarebazaar_api_key"],
+        setting_key: Some("abusech_auth_key"),
+        setting_label: Some("abuse.ch Auth-Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "urlhaus",
+        display_name: "abuse.ch URLhaus",
+        tier: "api_key",
+        category: "Malware & C2",
+        supported_kinds: &["ipv4", "domain", "url", "md5", "sha256"],
+        description: "Active malware distribution URLs, payload hosts, and hash sightings.",
+        what_it_returns: "Malicious URL count, payload status, and threat classification",
+        key_candidates: &["abusech_auth_key", "urlhaus_api_key"],
+        setting_key: Some("abusech_auth_key"),
+        setting_label: Some("abuse.ch Auth-Key"),
+        cache_note: "Live",
+    },
+    FeedSpec {
+        id: "feodo_tracker",
+        display_name: "abuse.ch Feodo Tracker",
+        tier: "api_key",
+        category: "Malware & C2",
+        supported_kinds: &["ipv4"],
+        description: "Botnet C2 IP blocklist tracking Emotet, QakBot, Pikabot, and Dridex.",
+        what_it_returns: "Botnet malware family, C2 port, online status, and ASN",
+        key_candidates: &["abusech_auth_key", "feodo_tracker_api_key"],
+        setting_key: Some("abusech_auth_key"),
+        setting_label: Some("abuse.ch Auth-Key"),
+        cache_note: "5m cache",
+    },
+    FeedSpec {
+        id: "recorded_future",
+        display_name: "Recorded Future",
+        tier: "commercial",
+        category: "Threat Intel",
+        supported_kinds: &["ipv4", "domain", "url", "cve", "sha256", "sha1", "md5", "email"],
+        description: "Enterprise threat intelligence risk score, evidence rules, and criticality.",
+        what_it_returns: "Composite risk score (0-100), criticality level, and evidence summary",
+        key_candidates: &["rf_api_key"],
+        setting_key: Some("rf_api_key"),
+        setting_label: Some("Recorded Future API Token"),
+        cache_note: "Live",
+    },
+];
+
+pub fn build_osint_feed_catalog(
+    osint_enabled: bool,
+    rf_enabled: bool,
+    api_keys: &HashMap<String, String>,
+) -> OsintFeedCatalogResponse {
+    let feeds = FEED_SPECS
+        .iter()
+        .map(|spec| {
+            let is_rf = spec.id == "recorded_future";
+            let enabled = if is_rf { rf_enabled } else { osint_enabled };
+            let configured = if spec.tier == "zero_key" {
+                osint_enabled
+            } else {
+                resolve_key(api_keys, spec.key_candidates).is_some()
+            };
+            OsintFeedStatus {
+                id: spec.id.into(),
+                display_name: spec.display_name.into(),
+                tier: spec.tier.into(),
+                category: spec.category.into(),
+                supported_kinds: spec.supported_kinds.iter().map(|s| (*s).into()).collect(),
+                description: spec.description.into(),
+                what_it_returns: spec.what_it_returns.into(),
+                enabled,
+                configured,
+                setting_key: spec.setting_key.map(str::to_owned),
+                setting_label: spec.setting_label.map(str::to_owned),
+                cache_note: spec.cache_note.into(),
+            }
+        })
+        .collect();
+
+    OsintFeedCatalogResponse {
+        osint_enabled,
+        recorded_future_enabled: rf_enabled,
+        feeds,
+    }
+}
+
+pub(crate) fn feed_display_and_tier(feed: &str) -> (&'static str, &'static str) {
+    if let Some(spec) = FEED_SPECS.iter().find(|s| s.id == feed) {
+        return (spec.display_name, spec.tier);
+    }
+    if feed == "security_guard" {
+        return ("Security Guard", "guard");
+    }
+    ("OSINT Feed", "api_key")
+}
+
+pub(crate) fn build_external_url(feed: &str, target: &NormalizedTarget) -> Option<String> {
+    let val = target.value.trim();
+    if val.is_empty() {
+        return None;
+    }
+    match feed {
+        "shodan_internetdb" if target.kind == TargetKind::Ipv4 => {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://www.shodan.io/host/{enc}"))
+        }
+        "rdap_bgp" if target.kind.is_ip() => {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://stat.ripe.net/app/launchpad/{enc}"))
+        }
+        "crt_sh" if target.kind == TargetKind::Domain => {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://crt.sh/?q={enc}"))
+        }
+        "nvd_epss" if target.kind == TargetKind::Cve => {
+            let cve = val.to_ascii_uppercase();
+            let enc = validate_and_encode_path_segment(&cve).ok()?;
+            Some(format!("https://nvd.nist.gov/vuln/detail/{enc}"))
+        }
+        "cisa_kev" if target.kind == TargetKind::Cve => {
+            Some("https://www.cisa.gov/known-exploited-vulnerabilities-catalog".into())
+        }
+        "osv_dev" if target.kind == TargetKind::Cve => {
+            let cve = val.to_ascii_uppercase();
+            let enc = validate_and_encode_path_segment(&cve).ok()?;
+            Some(format!("https://osv.dev/vulnerability/{enc}"))
+        }
+        "virustotal" => match target.kind {
+            TargetKind::Ipv4 | TargetKind::Ipv6 => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://www.virustotal.com/gui/ip-address/{enc}"))
+            }
+            TargetKind::Domain => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://www.virustotal.com/gui/domain/{enc}"))
+            }
+            k if k.is_hash() => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://www.virustotal.com/gui/file/{enc}"))
+            }
+            TargetKind::Url => {
+                let enc = encode_path_segment(val);
+                Some(format!("https://www.virustotal.com/gui/search/{enc}"))
+            }
+            _ => None,
+        },
+        "abuseipdb" if target.kind.is_ip() => {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://www.abuseipdb.com/check/{enc}"))
+        }
+        "greynoise" if target.kind == TargetKind::Ipv4 => {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://viz.greynoise.io/ip/{enc}"))
+        }
+        "urlscan" => match target.kind {
+            TargetKind::Ipv4 | TargetKind::Domain | TargetKind::Sha256 => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://urlscan.io/search/#{enc}"))
+            }
+            TargetKind::Url => {
+                let enc = encode_path_segment(val);
+                Some(format!("https://urlscan.io/search/#{enc}"))
+            }
+            _ => None,
+        },
+        "alienvault_otx" => match target.kind {
+            TargetKind::Ipv4 | TargetKind::Ipv6 => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://otx.alienvault.com/indicator/ip/{enc}"))
+            }
+            TargetKind::Domain => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://otx.alienvault.com/indicator/domain/{enc}"))
+            }
+            TargetKind::Cve => {
+                let enc = validate_and_encode_path_segment(&val.to_ascii_uppercase()).ok()?;
+                Some(format!("https://otx.alienvault.com/indicator/cve/{enc}"))
+            }
+            k if k.is_hash() => {
+                let enc = validate_and_encode_path_segment(val).ok()?;
+                Some(format!("https://otx.alienvault.com/indicator/file/{enc}"))
+            }
+            _ => None,
+        },
+        "pulsedive"
+            if matches!(
+                target.kind,
+                TargetKind::Ipv4 | TargetKind::Ipv6 | TargetKind::Domain
+            ) =>
+        {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://pulsedive.com/indicator/?ioc={enc}"))
+        }
+        "threatfox" => Some("https://threatfox.abuse.ch/browse/".into()),
+        "malwarebazaar" if target.kind.is_hash() => {
+            let enc = validate_and_encode_path_segment(val).ok()?;
+            Some(format!("https://bazaar.abuse.ch/sample/{enc}/"))
+        }
+        "urlhaus" => Some("https://urlhaus.abuse.ch/browse/".into()),
+        "feodo_tracker" if target.kind == TargetKind::Ipv4 => {
+            Some("https://feodotracker.abuse.ch/browse/".into())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn redact_json_value(val: Value, secret: Option<&str>, depth: usize) -> Value {
+    if depth >= MAX_JSON_DEPTH {
+        return Value::String("[truncated]".into());
+    }
+    match val {
+        Value::String(s) => {
+            let scrubbed = scrub_secret(&s, secret);
+            if scrubbed.chars().count() > MAX_JSON_STR_LEN {
+                let truncated: String = scrubbed.chars().take(MAX_JSON_STR_LEN).collect();
+                Value::String(format!("{truncated}..."))
+            } else {
+                Value::String(scrubbed)
+            }
+        }
+        Value::Array(arr) => Value::Array(
+            arr.into_iter()
+                .take(MAX_JSON_ARRAY_LEN)
+                .map(|item| redact_json_value(item, secret, depth + 1))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                let clean_key = scrub_secret(&k, secret);
+                out.insert(clean_key, redact_json_value(v, secret, depth + 1));
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}

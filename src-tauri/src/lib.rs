@@ -123,6 +123,7 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::studios::export_sigma_bulk,
             $crate::commands::studios::dry_run_splunk_query,
             $crate::commands::studios::lookup_ioc_intel,
+            $crate::commands::studios::get_osint_feed_catalog,
             $crate::commands::studios::sync_connectors_now,
             $crate::commands::connectors::sync_connectors_detailed,
             $crate::commands::connectors::list_discovered_tenants,

@@ -130,6 +130,7 @@ export interface EphemeralUiState {
   sigmaTranspileResponse: SigmaTranspileResponse | null;
   osintInput: string;
   osintBundle: OsintLookupBundle | null;
+  osintHistory: OsintLookupBundle[];
   casesSearch: string;
   attackSearch: string;
   logsSearch: string;
@@ -313,6 +314,7 @@ function createDefaultEphemeralState(): EphemeralUiState {
     sigmaTranspileResponse: null,
     osintInput: "",
     osintBundle: null,
+    osintHistory: [],
     casesSearch: "",
     attackSearch: "",
     logsSearch: "",

@@ -461,6 +461,7 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ("find_similar_alerts", CommandPolicy::AnalystVerified),
         ("get_alert_threads", CommandPolicy::AnalystVerified),
         ("get_chat_tool_config", CommandPolicy::AnalystVerified),
+        ("get_osint_feed_catalog", CommandPolicy::AnalystVerified),
         ("get_grafana_dashboard", CommandPolicy::AnalystVerified),
         ("get_salesforce_case", CommandPolicy::AnalystVerified),
         ("get_swarm_mission_detail", CommandPolicy::AnalystVerified),

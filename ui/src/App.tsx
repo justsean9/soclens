@@ -988,6 +988,7 @@ export function App() {
                     queueItems={bootstrap.queue_items}
                     onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
                     onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
+                    onOpenOsintSettings={() => handleNavigate({ view: "settings", settingsSection: "integrations", integrationId: "osint" })}
                     onStatus={setStatusBanner}
                   />
                 )}

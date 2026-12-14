@@ -239,10 +239,53 @@ export interface SigmaLibraryEntry {
   yaml: string;
 }
 
+export interface OsintFeedDetailField {
+  label: string;
+  value: string;
+}
+
+export interface OsintFeedHit {
+  feed: string;
+  status: string;
+  verdict: string;
+  summary: string;
+  display_name?: string;
+  tier?: string;
+  latency_ms?: number;
+  score?: number | null;
+  metrics?: OsintFeedDetailField[];
+  tags?: string[];
+  raw_data?: unknown;
+  external_url?: string | null;
+}
+
 export interface OsintLookupBundle {
   indicator: string;
   kind: string;
-  feeds: { feed: string; status: string; verdict: string; summary: string }[];
+  feeds: OsintFeedHit[];
+  queried_at?: string;
+  duration_ms?: number;
+}
+
+export interface OsintFeedStatus {
+  id: string;
+  display_name: string;
+  tier: "zero_key" | "api_key" | "commercial" | string;
+  category: string;
+  supported_kinds: string[];
+  description: string;
+  what_it_returns: string;
+  enabled: boolean;
+  configured: boolean;
+  setting_key: string | null;
+  setting_label: string | null;
+  cache_note: string;
+}
+
+export interface OsintFeedCatalogResponse {
+  osint_enabled: boolean;
+  recorded_future_enabled: boolean;
+  feeds: OsintFeedStatus[];
 }
 
 export interface SocLearningEntry {

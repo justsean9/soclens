@@ -343,18 +343,23 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
     expect(screen.getByRole("button", { name: /Validate in Loki/i })).toBeDisabled();
   });
 
-  it("renders OSINT sample IOC chips, disabled hint, and feed readiness summary", async () => {
+  it("renders OSINT sample IOC chips, disabled Enrich button, and feed readiness summary", async () => {
     const user = userEvent.setup();
-    mockInvoke.mockResolvedValue({ settings: [] });
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_osint_feed_catalog") {
+        return { osint_enabled: true, recorded_future_enabled: false, feeds: [] };
+      }
+      return {};
+    });
     render(<OsintLookupPanel onStatus={vi.fn()} />);
 
     expect(screen.getByTestId("osint-readiness-summary")).toBeInTheDocument();
-    expect(screen.getByTestId("osint-disabled-hint")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Run 16-Feed Lookup/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Enrich/i })).toBeDisabled();
 
-    await user.click(screen.getByTestId("osint-sample-198.51.100.42"));
-    expect(screen.getByLabelText("IOC indicator")).toHaveValue("198.51.100.42");
-    expect(screen.getByRole("button", { name: /Run 16-Feed Lookup/i })).toBeEnabled();
+    const input = screen.getByLabelText("IOC indicator");
+    await user.type(input, "1.1.1.1");
+    expect(input).toHaveValue("1.1.1.1");
+    expect(screen.getByRole("button", { name: /^Enrich/i })).toBeEnabled();
   });
 
   it("extracts MITRE technique IDs from evidence, tags, entities, and title and supports Active Only filter", async () => {
@@ -434,15 +439,36 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
   it("supports OSINT multi-feed verdict filters and Clear reset", async () => {
     const user = userEvent.setup();
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "get_structured_settings") return { settings: [] };
+      if (cmd === "get_osint_feed_catalog") {
+        return {
+          osint_enabled: true,
+          recorded_future_enabled: false,
+          feeds: [
+            {
+              id: "rdap_bgp",
+              display_name: "RIPEstat BGP / ASN",
+              tier: "zero_key",
+              category: "Infrastructure",
+              supported_kinds: ["ipv4", "ipv6"],
+              description: "BGP routing",
+              what_it_returns: "Prefix and ASN",
+              enabled: true,
+              configured: true,
+              setting_key: null,
+              setting_label: null,
+              cache_note: "Live",
+            },
+          ],
+        };
+      }
       if (cmd === "lookup_ioc_intel") {
         return {
-          indicator: "198.51.100.42",
-          kind: "ip",
+          indicator: "1.1.1.1",
+          kind: "ipv4",
           feeds: [
-            { feed: "ThreatFox", status: "ok", verdict: "malicious", summary: "C2 hit" },
-            { feed: "AbuseIPDB", status: "ok", verdict: "suspicious", summary: "Reported IP" },
-            { feed: "RDAP / DNS", status: "ok", verdict: "clean", summary: "ASN 64496" },
+            { feed: "threatfox", display_name: "ThreatFox", status: "ok", verdict: "malicious", summary: "C2 hit" },
+            { feed: "abuseipdb", display_name: "AbuseIPDB v2", status: "ok", verdict: "suspicious", summary: "Reported IP" },
+            { feed: "rdap_bgp", display_name: "RIPEstat BGP / ASN", status: "ok", verdict: "clean", summary: "ASN 64496" },
           ],
         };
       }
@@ -450,22 +476,21 @@ describe("Sigma Studio IPC Contract & Analyst Tools UI", () => {
     });
 
     render(<OsintLookupPanel onStatus={vi.fn()} />);
-    await user.click(screen.getByTestId("osint-sample-198.51.100.42"));
-    await user.click(screen.getByRole("button", { name: /Run 16-Feed Lookup/i }));
+    await user.click(screen.getByTestId("osint-sample-1.1.1.1"));
 
     await waitFor(() => {
       expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
     });
 
     expect(screen.getByText("ThreatFox")).toBeInTheDocument();
-    expect(screen.getByText("RDAP / DNS")).toBeInTheDocument();
+    expect(screen.getByText("RIPEstat BGP / ASN")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Findings \(2\)/i }));
     expect(screen.getByText("ThreatFox")).toBeInTheDocument();
-    expect(screen.queryByText("RDAP / DNS")).not.toBeInTheDocument();
+    expect(screen.queryByText("RIPEstat BGP / ASN")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Clean \(1\)/i }));
-    expect(screen.getByText("RDAP / DNS")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Info & Clean \(1\)/i }));
+    expect(screen.getByText("RIPEstat BGP / ASN")).toBeInTheDocument();
     expect(screen.queryByText("ThreatFox")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^Clear$/i }));

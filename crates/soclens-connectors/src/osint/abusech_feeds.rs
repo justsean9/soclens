@@ -3,8 +3,8 @@
 
 use super::endpoints::{FEODO_BLOCKLIST, MALWAREBAZAAR_API, THREATFOX_API, URLHAUS_BASE};
 use super::{
-    execute_checked, make_hit, needs_key, not_applicable, resolve_key, NormalizedTarget,
-    OsintFeedHit, TargetKind,
+    enrich_hit, execute_checked, make_hit, needs_key, not_applicable, resolve_key,
+    NormalizedTarget, OsintFeedHit, TargetKind,
 };
 use crate::transport::{HttpJsonTransport, TransportBody, TransportRequest};
 use serde_json::{json, Value};
@@ -15,10 +15,19 @@ use std::time::{Duration, Instant};
 const FEODO_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone)]
+struct FeodoEntry {
+    malware: String,
+    port: u64,
+    status: String,
+    asn: String,
+    summary: String,
+}
+
+#[derive(Clone)]
 struct CachedFeodo {
     fetched_at: Instant,
     total: usize,
-    entries: HashMap<String, String>,
+    entries: HashMap<String, FeodoEntry>,
 }
 
 static FEODO_CACHE: LazyLock<Mutex<Option<CachedFeodo>>> = LazyLock::new(|| Mutex::new(None));
@@ -74,11 +83,28 @@ pub(super) async fn query_threatfox(
     } else {
         "suspicious"
     };
-    make_hit(
-        "threatfox",
-        "ok",
-        verdict,
-        format!("ThreatFox matches: {count}, Malware: {malware}, Confidence: {conf}%"),
+    let threat_type = val
+        .pointer("/data/0/threat_type")
+        .and_then(Value::as_str)
+        .unwrap_or("n/a");
+    let metrics = vec![
+        ("Matches", count.to_string()),
+        ("Malware", malware.to_string()),
+        ("Confidence", format!("{conf}%")),
+        ("Threat Type", threat_type.to_string()),
+    ];
+    enrich_hit(
+        make_hit(
+            "threatfox",
+            "ok",
+            verdict,
+            format!("ThreatFox matches: {count}, Malware: {malware}, Confidence: {conf}%"),
+        ),
+        Some(conf.min(100) as u8),
+        metrics,
+        vec![malware.to_string()],
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -126,11 +152,38 @@ pub(super) async fn query_malwarebazaar(
         .pointer("/data/0/file_name")
         .and_then(Value::as_str)
         .unwrap_or("n/a");
-    make_hit(
-        "malwarebazaar",
-        "ok",
-        "malicious",
-        format!("MalwareBazaar match: signature={sig}, file={fname}"),
+    let ftype = val
+        .pointer("/data/0/file_type")
+        .and_then(Value::as_str)
+        .unwrap_or("n/a");
+    let tags: Vec<String> = val
+        .pointer("/data/0/tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .take(10)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let metrics = vec![
+        ("Signature", sig.to_string()),
+        ("File Name", fname.to_string()),
+        ("File Type", ftype.to_string()),
+    ];
+    enrich_hit(
+        make_hit(
+            "malwarebazaar",
+            "ok",
+            "malicious",
+            format!("MalwareBazaar match: signature={sig}, file={fname}"),
+        ),
+        Some(90),
+        metrics,
+        tags,
+        Some(val),
+        Some(&key),
     )
 }
 
@@ -184,10 +237,24 @@ pub(super) async fn query_urlhaus(
         Some(n) => format!("URLhaus match: {n} malicious URL(s) on host (threat: {threat})"),
         None => format!("URLhaus match: status={status}, threat={threat}"),
     };
-    make_hit("urlhaus", "ok", "malicious", summary)
+    let mut metrics = vec![
+        ("Threat", threat.to_string()),
+        ("Status", status.to_string()),
+    ];
+    if let Some(n) = count {
+        metrics.push(("URL Count", n.to_string()));
+    }
+    enrich_hit(
+        make_hit("urlhaus", "ok", "malicious", summary),
+        Some(85),
+        metrics,
+        vec![threat.to_string()],
+        Some(val),
+        Some(&key),
+    )
 }
 
-fn parse_feodo_list(val: &Value) -> Option<(usize, HashMap<String, String>)> {
+fn parse_feodo_list(val: &Value) -> Option<(usize, HashMap<String, FeodoEntry>)> {
     let arr = val.as_array()?;
     let mut map = HashMap::with_capacity(arr.len());
     for item in arr {
@@ -195,12 +262,14 @@ fn parse_feodo_list(val: &Value) -> Option<(usize, HashMap<String, String>)> {
             let malware = item
                 .get("malware")
                 .and_then(Value::as_str)
-                .unwrap_or("unknown");
+                .unwrap_or("unknown")
+                .to_string();
             let port = item.get("port").and_then(Value::as_u64).unwrap_or(0);
             let status = item
                 .get("status")
                 .and_then(Value::as_str)
-                .unwrap_or("unknown");
+                .unwrap_or("unknown")
+                .to_string();
             let asn = item
                 .get("as_number")
                 .and_then(|v| {
@@ -209,15 +278,71 @@ fn parse_feodo_list(val: &Value) -> Option<(usize, HashMap<String, String>)> {
                         .or_else(|| v.as_str().map(str::to_owned))
                 })
                 .unwrap_or_else(|| "n/a".into());
+            let summary = format!(
+                "Feodo Tracker C2 match: {malware} (port {port}, status: {status}, AS{asn})"
+            );
             map.insert(
                 ip.to_string(),
-                format!(
-                    "Feodo Tracker C2 match: {malware} (port {port}, status: {status}, AS{asn})"
-                ),
+                FeodoEntry {
+                    malware,
+                    port,
+                    status,
+                    asn,
+                    summary,
+                },
             );
         }
     }
     Some((arr.len(), map))
+}
+
+fn feodo_hit_from_entry(
+    ip: &str,
+    entry: Option<&FeodoEntry>,
+    total: usize,
+    key: &str,
+) -> OsintFeedHit {
+    match entry {
+        Some(e) => {
+            let metrics = vec![
+                ("Malware", e.malware.clone()),
+                ("C2 Port", e.port.to_string()),
+                ("C2 Status", e.status.clone()),
+                ("ASN", format!("AS{}", e.asn)),
+            ];
+            let raw = json!({
+                "ip_address": ip,
+                "malware": e.malware,
+                "port": e.port,
+                "status": e.status,
+                "as_number": e.asn,
+            });
+            enrich_hit(
+                make_hit("feodo_tracker", "ok", "malicious", &e.summary),
+                Some(90),
+                metrics,
+                vec![e.malware.clone(), format!("{}/tcp", e.port)],
+                Some(raw),
+                Some(key),
+            )
+        }
+        None => enrich_hit(
+            make_hit(
+                "feodo_tracker",
+                "ok",
+                "info",
+                format!("Not listed in Feodo Tracker ({total} active C2s)"),
+            ),
+            None,
+            vec![
+                ("Status", "Not Listed".into()),
+                ("Active C2s", total.to_string()),
+            ],
+            Vec::new(),
+            None,
+            Some(key),
+        ),
+    }
 }
 
 pub(super) async fn query_feodo(
@@ -238,15 +363,12 @@ pub(super) async fn query_feodo(
                 .as_ref()
                 .filter(|c| c.fetched_at.elapsed() < FEODO_TTL)
             {
-                return match cached.entries.get(&target.value) {
-                    Some(s) => make_hit("feodo_tracker", "ok", "malicious", s),
-                    None => make_hit(
-                        "feodo_tracker",
-                        "ok",
-                        "info",
-                        format!("Not listed in Feodo Tracker ({} active C2s)", cached.total),
-                    ),
-                };
+                return feodo_hit_from_entry(
+                    &target.value,
+                    cached.entries.get(&target.value),
+                    cached.total,
+                    &key,
+                );
             }
         }
     }
@@ -271,15 +393,7 @@ pub(super) async fn query_feodo(
             "Unexpected Feodo JSON shape",
         );
     };
-    let hit = match entries.get(&target.value) {
-        Some(s) => make_hit("feodo_tracker", "ok", "malicious", s),
-        None => make_hit(
-            "feodo_tracker",
-            "ok",
-            "info",
-            format!("Not listed in Feodo Tracker ({total} active C2s)"),
-        ),
-    };
+    let hit = feodo_hit_from_entry(&target.value, entries.get(&target.value), total, &key);
     if use_cache {
         if let Ok(mut guard) = FEODO_CACHE.lock() {
             *guard = Some(CachedFeodo {

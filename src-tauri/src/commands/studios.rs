@@ -22,7 +22,8 @@ use soclens_connectors::http_client::{
     is_loopback_host, is_public_ip, validate_external_ioc_target,
 };
 use soclens_connectors::osint::{
-    lookup_ioc_across_16_feeds_with_http_options, OsintFeedHit, OsintLookupBundle,
+    build_osint_feed_catalog, lookup_ioc_across_16_feeds_with_http_options,
+    OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedHit, OsintLookupBundle,
 };
 use soclens_connectors::splunk::validate_readonly_spl;
 use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
@@ -367,7 +368,17 @@ pub async fn lookup_ioc_intel_inner(
                 status: "blocked".into(),
                 verdict: "private_ip".into(),
                 summary: reason,
+                display_name: "Security Guard".into(),
+                tier: "guard".into(),
+                latency_ms: 0,
+                score: None,
+                metrics: Vec::new(),
+                tags: Vec::new(),
+                raw_data: None,
+                external_url: None,
             }],
+            queried_at: chrono::Utc::now().to_rfc3339(),
+            duration_ms: 0,
         });
     }
 
@@ -410,6 +421,7 @@ pub async fn lookup_ioc_intel_inner(
                 _ => ("hash", first.value.as_str()),
             };
             if validate_indicator_for_external_lookup(lookup_val).is_ok() {
+                let rf_started = std::time::Instant::now();
                 if let Ok(hit) = rf
                     .lookup_entity_with_http_options(
                         etype,
@@ -419,13 +431,48 @@ pub async fn lookup_ioc_intel_inner(
                     )
                     .await
                 {
+                    let rf_latency = rf_started.elapsed().as_millis() as u64;
+                    let clamped_score = hit.risk_score.clamp(0, 100) as u8;
+                    let tok = rf.api_token.trim();
+                    let scrub_rf = |s: &str| {
+                        let out = redact_secrets(s);
+                        if tok.is_empty() {
+                            out
+                        } else {
+                            out.replace(tok, "[REDACTED]")
+                        }
+                    };
+                    let clean_crit = scrub_rf(&hit.criticality);
+                    let clean_summary = scrub_rf(&hit.summary);
+                    let rf_metrics = vec![
+                        OsintFeedDetailField {
+                            label: "Risk Score".into(),
+                            value: format!("{}/100", hit.risk_score),
+                        },
+                        OsintFeedDetailField {
+                            label: "Criticality".into(),
+                            value: clean_crit.clone(),
+                        },
+                        OsintFeedDetailField {
+                            label: "Entity Type".into(),
+                            value: etype.into(),
+                        },
+                    ];
                     bundle.feeds.insert(
                         0,
                         OsintFeedHit {
                             feed: "recorded_future".into(),
                             status: "ok".into(),
-                            verdict: hit.criticality,
-                            summary: format!("Risk Score: {} — {}", hit.risk_score, hit.summary),
+                            verdict: clean_crit.clone(),
+                            summary: format!("Risk Score: {} — {}", hit.risk_score, clean_summary),
+                            display_name: "Recorded Future".into(),
+                            tier: "commercial".into(),
+                            latency_ms: rf_latency,
+                            score: Some(clamped_score),
+                            metrics: rf_metrics,
+                            tags: vec![clean_crit],
+                            raw_data: None,
+                            external_url: None,
                         },
                     );
                 }
@@ -441,6 +488,32 @@ pub async fn lookup_ioc_intel(
     indicator: String,
 ) -> Result<OsintLookupBundle, crate::ipc_error::IpcError> {
     lookup_ioc_intel_inner(&state, indicator)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}
+
+pub async fn get_osint_feed_catalog_inner(
+    state: &AppState,
+) -> Result<OsintFeedCatalogResponse, String> {
+    let _ = resolve_verified_identity(state)?;
+    let secrets = state.effective_secrets_snapshot()?;
+    let settings = state.snapshot()?.settings.clone();
+    let osint_enabled =
+        crate::commands::connectors::is_connector_enabled("osint", &settings, &secrets);
+    let rf_enabled =
+        crate::commands::connectors::is_connector_enabled("recorded_future", &settings, &secrets);
+    Ok(build_osint_feed_catalog(
+        osint_enabled,
+        rf_enabled,
+        &secrets,
+    ))
+}
+
+#[tauri::command]
+pub async fn get_osint_feed_catalog(
+    state: State<'_, AppState>,
+) -> Result<OsintFeedCatalogResponse, crate::ipc_error::IpcError> {
+    get_osint_feed_catalog_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
 }
