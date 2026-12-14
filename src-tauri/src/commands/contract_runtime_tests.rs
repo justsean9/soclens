@@ -65,6 +65,7 @@ async fn orchestrator_enforces_ask_only_and_disabled_tools_and_sets_run_id() {
             model_override: None,
             reasoning_effort: None,
             enable_tools: false,
+            ..Default::default()
         },
     )
     .await
@@ -97,6 +98,7 @@ async fn orchestrator_enforces_ask_only_and_disabled_tools_and_sets_run_id() {
             model_override: None,
             reasoning_effort: None,
             enable_tools: true,
+            ..Default::default()
         },
     )
     .await
@@ -337,6 +339,7 @@ async fn orchestrator_ask_only_blocks_lookup_and_offline_tools() {
             model_override: Some("gpt-4o-mini".into()),
             reasoning_effort: Some("high".into()),
             enable_tools: false,
+            ..Default::default()
         },
     )
     .await

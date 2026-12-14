@@ -3,7 +3,7 @@
 use crate::commands::queue_v2;
 use crate::commands::rbac::{
     redacted_audit_log, refresh_active_db_admin_rows, refresh_and_is_caller_admin,
-    resolve_caller_rbac_role, resolve_verified_identity,
+    resolve_caller_rbac_role, resolve_caller_role, resolve_verified_identity, CallerRole,
 };
 use crate::hydration::{redact_connector_settings_with_db_rows, summarize_configured_secrets};
 use crate::state::AppState;
@@ -367,6 +367,10 @@ pub async fn send_chat_message_with_tools_inner(
 ) -> Result<ChatMessage, String> {
     let identity = resolve_verified_identity(state)?;
     ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
+    let _ = refresh_active_db_admin_rows(state).await?;
+    let caller_role = resolve_caller_role(state)?;
+    let caller_can_operate_swarm = caller_role >= CallerRole::Tier2Analyst;
+    let caller_id = identity.analyst_id.clone();
     let eff_tenant_id = if scope_type.trim().eq_ignore_ascii_case("queue") {
         let alert = queue_repo::get_queue_item(&state.storage.pool, scope_id.trim())
             .await
@@ -404,6 +408,8 @@ pub async fn send_chat_message_with_tools_inner(
             model_override,
             reasoning_effort,
             enable_tools: enable_tools.unwrap_or(true),
+            caller_can_operate_swarm,
+            caller_id,
         },
         tool_config,
     )

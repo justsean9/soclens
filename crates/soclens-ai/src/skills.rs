@@ -1,4 +1,4 @@
-use crate::orchestrator::{check_tool_allowed, ChatTurnParams};
+use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
 use crate::AiError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -29,11 +29,16 @@ async fn record_fast_path_audit(
         "skill={tool_name} tenant={} summary={} input={preview}",
         params.tenant_id, summary
     ));
+    let actor = if !params.caller_id.trim().is_empty() {
+        &params.caller_id
+    } else {
+        &params.analyst
+    };
     let _ = audit_repo::append_audit_log(
         &storage.pool,
         &ForensicAuditLog {
             id: format!("aud_{}", Uuid::new_v4().simple()),
-            actor: redact_secrets(&params.analyst),
+            actor: redact_secrets(actor),
             action: "ai_fast_path_skill".into(),
             target: redact_secrets(&format!(
                 "{}:{}:{}:{}",
@@ -287,6 +292,7 @@ pub fn build_skill_system_augmentation(cmd: &str, body: &str) -> Option<String> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_fast_path_skill(
     cmd: &str,
     body: &str,
@@ -295,7 +301,27 @@ pub async fn execute_fast_path_skill(
     effective_cfg: &ChatToolConfig,
     live: &mut LiveChatState,
     cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
 ) -> Result<Option<FastPathOutcome>, AiError> {
+    if matches!(cmd, "/swarm" | "/watch") && !params.caller_can_operate_swarm {
+        let audit_tool = if cmd == "/swarm" {
+            "swarm_mission"
+        } else {
+            "swarm_watch"
+        };
+        record_fast_path_audit(
+            storage,
+            params,
+            audit_tool,
+            body,
+            "denied",
+            "Tier-2 analyst or administrator role is required for /swarm and /watch",
+        )
+        .await;
+        return Err(AiError::PermissionDenied(format!(
+            "Tier-2 analyst or administrator role is required for `{cmd}`."
+        )));
+    }
     match cmd {
         "/sigma" => Ok(Some(
             run_sigma_skill(body, storage, params, effective_cfg, live).await,
@@ -318,7 +344,15 @@ pub async fn execute_fast_path_skill(
         "/decode" => Ok(Some(run_decode_skill(body))),
         "/help" => Ok(Some(run_help_skill(storage).await)),
         "/swarm" => Ok(Some(
-            run_swarm_skill(body, storage, params, effective_cfg, cancel_token).await?,
+            run_swarm_skill(
+                body,
+                storage,
+                params,
+                effective_cfg,
+                cancel_token,
+                kill_switch,
+            )
+            .await?,
         )),
         "/watch" => Ok(Some(run_watch_skill(body, storage, params).await)),
         _ => Ok(None),
@@ -331,6 +365,7 @@ async fn run_swarm_skill(
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
     cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
 ) -> Result<FastPathOutcome, AiError> {
     let t0 = Instant::now();
     let clean_obj = redact_secrets(objective.trim());
@@ -341,9 +376,8 @@ async fn run_swarm_skill(
             ..Default::default()
         });
     }
-    let ks = crate::orchestrator::KillSwitchController::default();
-    if params.policy.kill_switch_engaged {
-        ks.set_engaged(true);
+    if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
     }
     let cfg = crate::swarm::SwarmRunConfig {
         workspace_id: "ws_default".into(),
@@ -360,7 +394,8 @@ async fn run_swarm_skill(
         effective_cfg: effective_cfg.clone(),
         ..Default::default()
     };
-    let mission = crate::swarm::run_swarm_mission(storage, &ks, cancel_token, cfg, None).await?;
+    let mission =
+        crate::swarm::run_swarm_mission(storage, kill_switch, cancel_token, cfg, None).await?;
     let events = soclens_storage::swarm_repo::list_board_events(
         &storage.pool,
         &mission.id,

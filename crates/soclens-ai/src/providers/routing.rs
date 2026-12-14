@@ -56,6 +56,14 @@ pub fn resolve_routing_config(
     override_str("learn_model", &mut cfg.learn_model);
     override_str("verifier_report_model", &mut cfg.verifier_report_model);
     override_str("embedding_model", &mut cfg.embedding_model);
+    let has_routing_override = admin_routing.is_some()
+        || settings
+            .custom_fields
+            .get("ai_task_routing")
+            .is_some_and(|s| !s.trim().is_empty());
+    if !has_routing_override || settings.llm_bypass_proxy {
+        cfg.llm_bypass_proxy = settings.llm_bypass_proxy;
+    }
     if let Some(bp) = settings
         .custom_fields
         .get("llm_bypass_proxy")
@@ -298,4 +306,33 @@ pub fn extract_json_object(raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_routing_config_reconciles_connector_llm_bypass_proxy() {
+        let mut settings = ConnectorSettings::default();
+        assert!(!settings.llm_bypass_proxy);
+        assert!(!resolve_routing_config(&settings, None).llm_bypass_proxy);
+
+        settings.llm_bypass_proxy = true;
+        assert!(resolve_routing_config(&settings, None).llm_bypass_proxy);
+
+        // Explicit admin routing is preserved when ConnectorSettings.llm_bypass_proxy is false.
+        settings.llm_bypass_proxy = false;
+        let admin = AiTaskRoutingConfig {
+            llm_bypass_proxy: true,
+            ..Default::default()
+        };
+        assert!(resolve_routing_config(&settings, Some(&admin)).llm_bypass_proxy);
+
+        // Explicit custom_fields override takes precedence.
+        settings
+            .custom_fields
+            .insert("llm_bypass_proxy".into(), "false".into());
+        assert!(!resolve_routing_config(&settings, Some(&admin)).llm_bypass_proxy);
+    }
 }
