@@ -16,8 +16,6 @@ use soclens_core::{
 };
 use soclens_storage::{audit_repo, swarm_repo, DbPool};
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
-use url::Url;
 use uuid::Uuid;
 
 pub(crate) fn collect_runtime_secrets(state: &AppState) -> Result<HashMap<String, String>, String> {
@@ -43,36 +41,11 @@ pub(crate) fn collect_runtime_secrets(state: &AppState) -> Result<HashMap<String
     Ok(out)
 }
 
-pub(crate) fn is_local_llm_provider(settings: &ConnectorSettings) -> bool {
-    let prov = settings.llm_provider.trim().to_ascii_lowercase();
-    if prov == "ollama" || prov == "local" {
-        return true;
-    }
-    if !matches!(
-        prov.as_str(),
-        "openai" | "openai_compat" | "vllm" | "llamacpp"
-    ) {
-        return false;
-    }
-    let base = settings.llm_base_url.trim();
-    if base.is_empty() {
-        return false;
-    }
-    let Ok(parsed) = Url::parse(base) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let clean = host.trim_matches(|c| c == '[' || c == ']');
-    if clean.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    match clean.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unique_local(),
-        Err(_) => false,
-    }
+pub(crate) fn is_delegated_interactive_copilot_provider(settings: &ConnectorSettings) -> bool {
+    matches!(
+        settings.llm_provider.trim().to_ascii_lowercase().as_str(),
+        "m365_copilot" | "copilot_studio" | "copilot_directline"
+    )
 }
 
 async fn lookup_schedule_meta(
@@ -348,7 +321,7 @@ pub async fn create_swarm_schedule_inner(
             .lock()
             .map_err(|_| "Connector settings state unavailable.".to_string())?
             .clone();
-        if !is_local_llm_provider(&settings) {
+        if is_delegated_interactive_copilot_provider(&settings) {
             let _ = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
@@ -356,12 +329,12 @@ pub async fn create_swarm_schedule_inner(
                     "create_swarm_schedule",
                     "cron",
                     "denied",
-                    "Rejected standing cron schedule on non-local LLM provider",
+                    "Rejected standing cron schedule on delegated interactive Microsoft 365 Copilot provider",
                 ),
             )
             .await;
             return Err(
-                "Permission denied: standing cron schedules require a local LLM provider.".into(),
+                "Permission denied: standing cron schedules cannot use interactive delegated Microsoft 365 Copilot providers.".into(),
             );
         }
         let expr = cron_expr.as_deref().unwrap_or("").trim();

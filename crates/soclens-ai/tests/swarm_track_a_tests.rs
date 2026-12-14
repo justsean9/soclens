@@ -13,16 +13,16 @@ use soclens_ai::providers::{
     StreamDelta, StreamDeltaTx, ToolLoopPolicy,
 };
 use soclens_ai::swarm::{
-    create_cron_schedule, create_watch_schedule, run_swarm_mission, validate_cron_expression,
-    validate_watch_ttl, EvidenceLedger, SwarmRunConfig, EVIDENCE_COMPACTION_THRESHOLD_BYTES,
-    MAX_WATCH_TTL_SECS,
+    create_cron_schedule, create_watch_schedule, plan_swarm_conversation, run_swarm_mission,
+    validate_cron_expression, validate_watch_ttl, EvidenceLedger, SwarmRunConfig,
+    EVIDENCE_COMPACTION_THRESHOLD_BYTES, MAX_WATCH_TTL_SECS,
 };
 use soclens_ai::tool_exec::{build_native_tool_declarations, execute_native_tool};
 use soclens_ai::triage::{build_triage_llm_prompts, STATIC_TRIAGE_SYSTEM_PROMPT};
 use soclens_ai::AiError;
 use soclens_core::{
     AIPolicyConfig, AiTaskRoutingConfig, AlertQueueItem, AlertSource, ChatToolConfig,
-    ConnectorSettings, SocLearningEntry,
+    ConnectorSettings, SocLearningEntry, SwarmPlanMessage, SwarmRole, SwarmWorkerAssignment,
 };
 use soclens_sigma::SigmaConversionProfile;
 use soclens_storage::{audit_repo, embeddings_repo, queue_repo, swarm_repo, StorageEngine};
@@ -38,16 +38,16 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 #[tokio::test]
 async fn discovery_excludes_embedding_models_from_chat_and_exposes_catalog() {
     let catalog = partition_chat_and_embedding_models(vec![
-        "gemma-4-26B".into(),
+        "model-a".into(),
         "nomic-embed-text".into(),
         "text-embedding-3-small".into(),
-        "inkling2-mini".into(),
+        "model-reasoning".into(),
         "custom-embed-v2".into(),
-        "muse-glimmer-30b".into(),
+        "model-non-tool".into(),
     ]);
     assert_eq!(
         catalog.chat_models,
-        vec!["gemma-4-26B", "inkling2-mini", "muse-glimmer-30b"]
+        vec!["model-a", "model-reasoning", "model-non-tool"]
     );
     assert_eq!(
         catalog.embedding_models,
@@ -63,10 +63,10 @@ async fn discovery_excludes_embedding_models_from_chat_and_exposes_catalog() {
         .and(path("/v1/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "data": [
-                {"id": "gemma-4-26B"},
+                {"id": "model-a"},
                 {"id": "nomic-embed-text"},
                 {"id": "text-embedding-ada-002"},
-                {"id": "muse-glimmer-30b"}
+                {"id": "model-non-tool"}
             ]
         })))
         .mount(&server)
@@ -75,7 +75,7 @@ async fn discovery_excludes_embedding_models_from_chat_and_exposes_catalog() {
     let settings = ConnectorSettings {
         llm_provider: "openai".into(),
         llm_base_url: format!("{}/v1", server.uri()),
-        llm_model: "gemma-4-26B".into(),
+        llm_model: "model-a".into(),
         ..Default::default()
     };
     let mut secrets = HashMap::new();
@@ -96,16 +96,21 @@ async fn discovery_excludes_embedding_models_from_chat_and_exposes_catalog() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert_eq!(models, vec!["gemma-4-26B", "muse-glimmer-30b"]);
+    assert_eq!(models, vec!["model-a", "model-non-tool"]);
     assert_eq!(embeds, vec!["nomic-embed-text", "text-embedding-ada-002"]);
 }
 
 #[test]
 fn routing_clamps_max_tokens_sorts_tools_and_omits_extra_body() {
     let routing = AiTaskRoutingConfig {
-        triage_fast_model: "gemma-4-26B".into(),
-        learn_model: "inkling2-mini".into(),
-        verifier_report_model: "muse-glimmer-30b".into(),
+        triage_fast_model: "model-a".into(),
+        learn_model: "o3-mini".into(),
+        verifier_report_model: "reasoning-non-tool".into(),
+        non_tool_models: vec!["reasoning-non-tool".into()],
+        model_context_limits: HashMap::from([
+            ("reasoning-non-tool".into(), 131_072),
+            ("model-a".into(), 262_144),
+        ]),
         ..Default::default()
     };
     let settings = ConnectorSettings {
@@ -114,31 +119,32 @@ fn routing_clamps_max_tokens_sorts_tools_and_omits_extra_body() {
     };
     assert_eq!(
         resolve_task_model_with_routing(&settings, &routing, AiTaskKind::TriageFast),
-        "gemma-4-26B"
+        "model-a"
     );
     assert_eq!(
         resolve_task_model_with_routing(&settings, &routing, AiTaskKind::Learn),
-        "inkling2-mini"
+        "o3-mini"
     );
-    assert!(!supports_native_tools("muse-glimmer-30b", &routing));
-    assert!(supports_native_tools("gemma-4-26B", &routing));
-    assert!(is_reasoning_model("inkling2-mini"));
-    assert!(is_reasoning_model("muse-glimmer-30b"));
-    assert_eq!(default_target_max_tokens("inkling2-mini"), 8192);
-    assert_eq!(default_target_max_tokens("muse-glimmer-30b"), 8192);
+    assert!(!supports_native_tools("reasoning-non-tool", &routing));
+    assert!(supports_native_tools("model-a", &routing));
+    assert!(is_reasoning_model("o3-mini"));
+    assert!(is_reasoning_model("deepseek-r1"));
+    assert!(is_reasoning_model("custom-thinking-model"));
+    assert_eq!(default_target_max_tokens("o3-mini"), 8192);
+    assert_eq!(default_target_max_tokens("custom-reasoning-model"), 8192);
 
     let est = estimate_prompt_tokens("sys", "usr", &[]);
     assert!(est >= 64);
     assert_eq!(
-        clamp_max_tokens("muse-glimmer-30b", &routing, 8192, 1000),
+        clamp_max_tokens("reasoning-non-tool", &routing, 8192, 1000),
         8192
     );
     assert_eq!(
-        clamp_max_tokens("muse-glimmer-30b", &routing, 8192, 129_000),
+        clamp_max_tokens("reasoning-non-tool", &routing, 8192, 129_000),
         1048
     );
     assert_eq!(
-        clamp_max_tokens("muse-glimmer-30b", &routing, 8192, 200_000),
+        clamp_max_tokens("reasoning-non-tool", &routing, 8192, 200_000),
         256
     );
 
@@ -147,7 +153,7 @@ fn routing_clamps_max_tokens_sorts_tools_and_omits_extra_body() {
         serde_json::json!({"type": "function", "function": {"name": "a_tool", "parameters": {}}}),
     ];
     let body = build_openai_chat_request_body_with_max_tokens(
-        "gemma-4-26B",
+        "model-a",
         &[serde_json::json!({"role": "user", "content": "hi"})],
         None,
         &unsorted_tools,
@@ -161,7 +167,7 @@ fn routing_clamps_max_tokens_sorts_tools_and_omits_extra_body() {
     assert_eq!(body["tools"][1]["function"]["name"], "z_tool");
 
     let reasoning_body = build_openai_chat_request_body_with_max_tokens(
-        "muse-glimmer-30b",
+        "o3-mini",
         &[serde_json::json!({"role": "user", "content": "hi"})],
         None,
         &[],
@@ -181,7 +187,7 @@ impl Respond for FailoverResponder {
         let idx = self.calls.fetch_add(1, Ordering::SeqCst);
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
         let model = body["model"].as_str().unwrap_or("");
-        if idx == 0 && model == "gemma-4-26B" {
+        if idx == 0 && model == "model-a" {
             ResponseTemplate::new(429).set_body_string("rate limited")
         } else {
             let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"failover ok\"}}]}\n\ndata: [DONE]\n\n";
@@ -208,7 +214,7 @@ async fn openai_client_side_failover_ring_retries_429_to_fallback_model() {
         provider: "openai".into(),
         base_url: format!("{}/v1", server.uri()),
         api_key: "test-key".into(),
-        model: "gemma-4-26B".into(),
+        model: "model-a".into(),
         system_prompt: "sys".into(),
         user_prompt: "usr".into(),
         reasoning_effort: None,
@@ -219,7 +225,7 @@ async fn openai_client_side_failover_ring_retries_429_to_fallback_model() {
         tools: Vec::new(),
     };
     let routing = AiTaskRoutingConfig {
-        failover_chain: vec!["gemma-4-31B-w4a16".into()],
+        failover_chain: vec!["model-b".into()],
         ..Default::default()
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -262,10 +268,10 @@ impl Respond for MuseBridgeResponder {
             .unwrap()
             .push((model.clone(), has_tools, has_stage1));
 
-        let content = if model == "gemma-4-26B" {
+        let content = if model == "model-a" {
             "Stage 1 gathered local alert context."
         } else {
-            "Stage 2 verified synthesis from muse."
+            "Stage 2 verified synthesis from reasoning model."
         };
         let sse = format!(
             "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{content}\"}}}}]}}\n\ndata: [DONE]\n\n"
@@ -295,12 +301,15 @@ async fn muse_glimmer_two_stage_bridge_runs_tool_stage_then_reason_stage_without
     let mut settings = ConnectorSettings {
         llm_provider: "openai".into(),
         llm_base_url: format!("{}/v1", server.uri()),
-        llm_model: "muse-glimmer-30b".into(),
+        llm_model: "reasoning-non-tool".into(),
         ..Default::default()
     };
     settings
         .custom_fields
-        .insert("chat_tool_model".into(), "gemma-4-26B".into());
+        .insert("chat_tool_model".into(), "model-a".into());
+    settings
+        .custom_fields
+        .insert("non_tool_models".into(), "reasoning-non-tool".into());
     let mut secrets = HashMap::new();
     secrets.insert("openai_api_key".into(), "test-key".into());
 
@@ -338,11 +347,11 @@ async fn muse_glimmer_two_stage_bridge_runs_tool_stage_then_reason_stage_without
 
     assert!(msg
         .content
-        .contains("Stage 2 verified synthesis from muse."));
+        .contains("Stage 2 verified synthesis from reasoning model."));
     let calls = seen.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0], ("gemma-4-26B".into(), true, false));
-    assert_eq!(calls[1], ("muse-glimmer-30b".into(), false, true));
+    assert_eq!(calls[0], ("model-a".into(), true, false));
+    assert_eq!(calls[1], ("reasoning-non-tool".into(), false, true));
 }
 
 #[tokio::test]
@@ -724,7 +733,7 @@ async fn chat_launched_swarm_skill_aborts_when_shared_kill_switch_engaged() {
     let settings = ConnectorSettings {
         llm_provider: "openai".into(),
         llm_base_url: format!("{}/v1", server.uri()),
-        llm_model: "gemma-4-26B".into(),
+        llm_model: "model-a".into(),
         ..Default::default()
     };
     let secrets = HashMap::from([("openai_api_key".into(), "test-key".into())]);
@@ -760,4 +769,155 @@ async fn chat_launched_swarm_skill_aborts_when_shared_kill_switch_engaged() {
         matches!(res, Err(AiError::KillSwitchEngaged | AiError::Cancelled)),
         "expected KillSwitchEngaged or Cancelled, got: {res:?}"
     );
+}
+
+#[tokio::test]
+async fn plan_swarm_conversation_redacts_secrets_and_detects_launch_intent() {
+    let storage = StorageEngine::connect_sqlite(Path::new(":memory:"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let cancel = CancellationToken::new();
+    let cfg = SwarmRunConfig {
+        settings: ConnectorSettings {
+            llm_provider: "openai".into(),
+            llm_model: "gpt-4o".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let draft = plan_swarm_conversation(
+        &storage,
+        &ks,
+        &cancel,
+        &cfg,
+        "channel",
+        "ch_1",
+        &[SwarmPlanMessage {
+            role: "user".into(),
+            content: format!(
+                "Hunt token {}{} in Okta logs",
+                "sk-", "1234567890abcdef1234567890abcdef"
+            ),
+        }],
+        None,
+    )
+    .await
+    .expect("offline deterministic plan");
+    assert!(!draft.ready_to_launch);
+    assert!(!draft.objective.contains("sk-1234567890abcdef"));
+    assert!(!draft.recommended_workers.is_empty());
+
+    let ready = plan_swarm_conversation(
+        &storage,
+        &ks,
+        &cancel,
+        &cfg,
+        "channel",
+        "ch_1",
+        &[SwarmPlanMessage {
+            role: "user".into(),
+            content: "launch".into(),
+        }],
+        Some(&draft),
+    )
+    .await
+    .expect("launch intent plan");
+    assert!(ready.ready_to_launch);
+
+    ks.set_engaged(true);
+    let ks_res = plan_swarm_conversation(
+        &storage,
+        &ks,
+        &cancel,
+        &cfg,
+        "channel",
+        "ch_1",
+        &[SwarmPlanMessage {
+            role: "user".into(),
+            content: "go".into(),
+        }],
+        None,
+    )
+    .await;
+    assert!(matches!(ks_res, Err(AiError::KillSwitchEngaged)));
+}
+
+#[tokio::test]
+async fn run_swarm_mission_honors_multi_provider_worker_overrides_and_guidance() {
+    let server = MockServer::start().await;
+    let seen_prompts = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let seen_clone = Arc::clone(&seen_prompts);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |req: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let model = body["model"].as_str().unwrap_or("").to_string();
+            let user_msg = body["messages"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("")
+                .to_string();
+            seen_clone.lock().unwrap().push((model, user_msg));
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Worker finding ok\"}}]}\n\ndata: [DONE]\n\n";
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse)
+        })
+        .mount(&server)
+        .await;
+
+    let storage = StorageEngine::connect_sqlite(Path::new(":memory:"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let cancel = CancellationToken::new();
+    let mut settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: format!("{}/v1", server.uri()),
+        llm_model: "default-model".into(),
+        ..Default::default()
+    };
+    settings
+        .custom_fields
+        .insert("openai_base_url".into(), format!("{}/v1", server.uri()));
+    let cfg = SwarmRunConfig {
+        mission_id: "swarm_override_test".into(),
+        objective: "Investigate suspicious lateral movement".into(),
+        max_concurrent_workers: 4,
+        settings,
+        secrets: HashMap::from([("openai_api_key".into(), "test-key".into())]),
+        worker_overrides: vec![
+            SwarmWorkerAssignment {
+                role: SwarmRole::SiemHunter,
+                provider: Some("openai".into()),
+                model_id: Some("override-siem-model".into()),
+                enabled: true,
+                instruction: Some("Prioritize Kerberos 4769".into()),
+            },
+            SwarmWorkerAssignment {
+                role: SwarmRole::EdrForensics,
+                provider: None,
+                model_id: None,
+                enabled: false,
+                instruction: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mission = run_swarm_mission(&storage, &ks, &cancel, cfg, None)
+        .await
+        .expect("swarm mission with overrides");
+    assert_eq!(mission.status, "completed");
+
+    let recorded = seen_prompts.lock().unwrap().clone();
+    assert!(recorded.iter().any(|(m, prompt)| {
+        m == "override-siem-model"
+            && prompt.contains("<coordinator_guidance>")
+            && prompt.contains("Prioritize Kerberos 4769")
+            && prompt.contains("</coordinator_guidance>")
+    }));
 }

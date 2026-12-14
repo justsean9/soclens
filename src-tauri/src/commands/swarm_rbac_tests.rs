@@ -3,12 +3,12 @@ use crate::commands::rbac::{resolve_caller_role, CallerRole, TIER2_ANALYSTS_SETT
 use crate::commands::swarm::{
     create_swarm_schedule_inner, delete_swarm_schedule_inner, get_caller_rbac_role_inner,
     get_swarm_mission_detail_inner, list_swarm_escalations_inner, list_swarm_missions_inner,
-    list_swarm_schedules_inner, request_tier2_swarm_escalation_inner,
+    list_swarm_schedules_inner, plan_swarm_mission_inner, request_tier2_swarm_escalation_inner,
     run_local_model_benchmark_inner, start_swarm_mission_inner, steer_swarm_worker_inner,
     stop_swarm_mission_inner,
 };
 use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
-use soclens_core::SwarmMission;
+use soclens_core::{SwarmMission, SwarmPlanMessage, SwarmRole, SwarmWorkerAssignment};
 use soclens_storage::{admin_settings_repo, audit_repo, swarm_repo};
 
 #[tokio::test]
@@ -24,6 +24,21 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
     assert!(!role_info.can_manage_standing_cron);
     assert!(!role_info.can_manage_admin_policy);
 
+    assert!(plan_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "channel".into(),
+        "ch_1".into(),
+        vec![SwarmPlanMessage {
+            role: "user".into(),
+            content: "hunt lateral movement".into(),
+        }],
+        None,
+    )
+    .await
+    .is_err());
+
     assert!(start_swarm_mission_inner(
         &state,
         "ws_default".into(),
@@ -32,6 +47,7 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
         "global".into(),
         "hunt lateral movement".into(),
         Some(2),
+        None,
         None,
     )
     .await
@@ -84,6 +100,7 @@ async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
         .filter(|l| l.status == "denied")
         .map(|l| l.action.as_str())
         .collect();
+    assert!(denied_actions.contains(&"plan_swarm_mission"));
     assert!(denied_actions.contains(&"start_swarm_mission"));
     assert!(denied_actions.contains(&"steer_swarm_worker"));
     assert!(denied_actions.contains(&"create_swarm_schedule"));
@@ -131,6 +148,7 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
         "global".into(),
         "investigate anomalous powershell".into(),
         Some(2),
+        None,
         None,
     )
     .await
@@ -213,7 +231,7 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
         title: "Other Mission".into(),
         objective: "Other".into(),
         status: "running".into(),
-        coordinator_model: "gemma-4-31B-w4a16".into(),
+        coordinator_model: "model-a".into(),
         created_by: "other.operator".into(),
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
@@ -252,54 +270,66 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
 }
 
 #[tokio::test]
-async fn admin_cron_requires_local_provider_and_tier2_setting_resolves_role() {
+async fn admin_cron_allows_api_key_and_local_providers_and_denies_m365_copilot() {
     let ws = TestWorkspace::new("swarm_admin_cron");
     let state = ws.state().await;
     set_role(&state, CallerRole::Admin);
     set_analyst(&state, "admin.root");
 
-    // Cloud provider must be rejected for standing cron.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.llm_provider = "openai".into();
-        s.llm_base_url = "https://api.openai.com/v1".into();
+    // Delegated interactive M365 Copilot providers must be rejected for standing cron.
+    for copilot_prov in ["m365_copilot", "copilot_studio", "copilot_directline"] {
+        {
+            let mut s = state.settings.lock().unwrap();
+            s.llm_provider = copilot_prov.into();
+            s.llm_base_url = String::new();
+        }
+        assert!(
+            create_swarm_schedule_inner(
+                &state,
+                "ws_default".into(),
+                "global".into(),
+                "cron".into(),
+                "copilot cron".into(),
+                Some("0 3 * * *".into()),
+                "UTC".into(),
+                None,
+            )
+            .await
+            .is_err(),
+            "Standing cron must deny delegated interactive provider {copilot_prov}"
+        );
     }
-    assert!(create_swarm_schedule_inner(
-        &state,
-        "ws_default".into(),
-        "global".into(),
-        "cron".into(),
-        "cloud cron".into(),
-        Some("0 3 * * *".into()),
-        "UTC".into(),
-        None,
-    )
-    .await
-    .is_err());
 
-    // Local provider (ollama) succeeds for Admin.
-    {
-        let mut s = state.settings.lock().unwrap();
-        s.llm_provider = "ollama".into();
-        s.llm_base_url = "http://127.0.0.1:11434".into();
-    }
-    let cron = create_swarm_schedule_inner(
-        &state,
-        "ws_default".into(),
-        "global".into(),
-        "cron".into(),
-        "local nightly hunt".into(),
-        Some("0 3 * * *".into()),
-        "UTC".into(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(cron.kind, "cron");
-    assert_eq!(cron.approved_by.as_deref(), Some("admin.root"));
-    delete_swarm_schedule_inner(&state, "ws_default".into(), "global".into(), cron.id)
+    // API-key and local providers (openai, anthropic, gemini, ollama) succeed for Admin.
+    for (prov, base) in [
+        ("openai", "https://api.openai.com/v1"),
+        ("anthropic", "https://api.anthropic.com/v1"),
+        ("gemini", "https://generativelanguage.googleapis.com/v1beta"),
+        ("ollama", "http://127.0.0.1:11434"),
+    ] {
+        {
+            let mut s = state.settings.lock().unwrap();
+            s.llm_provider = prov.into();
+            s.llm_base_url = base.into();
+        }
+        let cron = create_swarm_schedule_inner(
+            &state,
+            "ws_default".into(),
+            "global".into(),
+            "cron".into(),
+            format!("{prov} nightly hunt"),
+            Some("0 3 * * *".into()),
+            "UTC".into(),
+            None,
+        )
         .await
-        .unwrap();
+        .unwrap_or_else(|e| panic!("Standing cron should succeed for {prov}: {e}"));
+        assert_eq!(cron.kind, "cron");
+        assert_eq!(cron.approved_by.as_deref(), Some("admin.root"));
+        delete_swarm_schedule_inner(&state, "ws_default".into(), "global".into(), cron.id)
+            .await
+            .unwrap();
+    }
 
     // Verify locked DB `soclens_tier2_analysts` resolves Tier2Analyst in shared DB mode.
     let admin_key = state.admin_key_clone();
@@ -357,6 +387,7 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
         "tenant-alpha".into(),
         "investigate alpha host".into(),
         Some(1),
+        None,
         None,
     )
     .await
@@ -472,6 +503,7 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
         "trigger unreachable provider".into(),
         Some(1),
         None,
+        None,
     )
     .await;
 
@@ -483,4 +515,87 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
             && matches!(l.status.as_str(), "failed" | "cancelled" | "ok")
             && l.detail.contains("tenant-alpha")
     }));
+}
+
+#[tokio::test]
+async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2() {
+    let ws = TestWorkspace::new("swarm_plan_overrides");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Tier2Analyst);
+    set_analyst(&state, "tier2.planner");
+
+    let draft = plan_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "channel".into(),
+        "ch_plan".into(),
+        vec![SwarmPlanMessage {
+            role: "user".into(),
+            content: "Hunt suspicious Okta logins and Kerberos anomalies".into(),
+        }],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!draft.ready_to_launch);
+    assert!(!draft.recommended_workers.is_empty());
+
+    let ready_draft = plan_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "channel".into(),
+        "ch_plan".into(),
+        vec![SwarmPlanMessage {
+            role: "user".into(),
+            content: "go".into(),
+        }],
+        Some(draft),
+    )
+    .await
+    .unwrap();
+    assert!(ready_draft.ready_to_launch);
+
+    let overrides = vec![
+        SwarmWorkerAssignment {
+            role: SwarmRole::SiemHunter,
+            provider: None,
+            model_id: Some("model-siem".into()),
+            enabled: true,
+            instruction: Some("Focus on 4624/4769".into()),
+        },
+        SwarmWorkerAssignment {
+            role: SwarmRole::EdrForensics,
+            provider: None,
+            model_id: None,
+            enabled: false,
+            instruction: None,
+        },
+    ];
+    let mission = start_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_plan".into(),
+        "global".into(),
+        ready_draft.objective,
+        Some(4),
+        Some(overrides),
+        None,
+    )
+    .await
+    .unwrap();
+    let detail =
+        get_swarm_mission_detail_inner(&state, "ws_default".into(), "global".into(), mission.id)
+            .await
+            .unwrap();
+    assert!(detail
+        .workers
+        .iter()
+        .any(|w| w.role == SwarmRole::SiemHunter && w.model_id == "model-siem"));
+    assert!(!detail
+        .workers
+        .iter()
+        .any(|w| w.role == SwarmRole::EdrForensics));
 }

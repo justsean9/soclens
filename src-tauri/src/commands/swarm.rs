@@ -13,12 +13,15 @@ pub use crate::commands::swarm_ops::{
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use soclens_ai::benchmark::BenchmarkReport;
-use soclens_ai::swarm::{run_swarm_mission, SwarmRunConfig, DEFAULT_MAX_CONCURRENT_WORKERS};
+use soclens_ai::swarm::{
+    plan_swarm_conversation, run_swarm_mission, SwarmRunConfig, DEFAULT_MAX_CONCURRENT_WORKERS,
+};
 use soclens_core::integrations::list_enabled_integration_ids;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AIPolicyConfig, ChatToolConfig, SwarmBoardEvent, SwarmEscalationRequest, SwarmEvidenceItem,
-    SwarmMission, SwarmSchedule, SwarmStreamEvent, SwarmWorkerState,
+    AIPolicyConfig, ChatToolConfig, SwarmBoardEvent, SwarmDraftPlan, SwarmEscalationRequest,
+    SwarmEvidenceItem, SwarmMission, SwarmPlanMessage, SwarmSchedule, SwarmStreamEvent,
+    SwarmWorkerAssignment, SwarmWorkerState,
 };
 use soclens_storage::{audit_repo, swarm_repo};
 use tauri::ipc::Channel;
@@ -173,6 +176,129 @@ pub async fn list_swarm_escalations(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub async fn plan_swarm_mission_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
+    scope_type: String,
+    scope_id: String,
+    messages: Vec<SwarmPlanMessage>,
+    current_draft: Option<SwarmDraftPlan>,
+) -> Result<SwarmDraftPlan, String> {
+    let (actor, _role) = require_swarm_operator(state, "plan_swarm_mission").await?;
+    let policy: AIPolicyConfig = state
+        .policy
+        .lock()
+        .map_err(|_| "AI policy state unavailable.".to_string())?
+        .clone();
+    if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
+        return Err("Global AI Kill Switch is engaged.".into());
+    }
+    let clean_ws = workspace_id.trim();
+    let clean_scope_type = scope_type.trim();
+    let clean_scope_id = scope_id.trim();
+    if clean_ws.is_empty() || clean_scope_type.is_empty() || clean_scope_id.is_empty() {
+        return Err("Workspace ID, scope type, and scope ID are required.".into());
+    }
+    let eff_tenant = if tenant_id.trim().is_empty() {
+        "global".to_string()
+    } else {
+        tenant_id.trim().to_string()
+    };
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Connector settings state unavailable.".to_string())?
+        .clone();
+    let secrets = collect_runtime_secrets(state)?;
+    let effective_cfg = ChatToolConfig {
+        disabled_tools: policy.disabled_tools.clone(),
+        ..Default::default()
+    };
+    let cfg = SwarmRunConfig {
+        workspace_id: clean_ws.to_string(),
+        tenant_id: eff_tenant.clone(),
+        scope_type: clean_scope_type.to_string(),
+        scope_id: clean_scope_id.to_string(),
+        created_by: actor.clone(),
+        settings,
+        secrets,
+        policy,
+        effective_cfg,
+        ..Default::default()
+    };
+    let cancel_token = CancellationToken::new();
+    match plan_swarm_conversation(
+        &state.storage,
+        &state.kill_switch,
+        &cancel_token,
+        &cfg,
+        clean_scope_type,
+        clean_scope_id,
+        &messages,
+        current_draft.as_ref(),
+    )
+    .await
+    {
+        Ok(plan) => {
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "plan_swarm_mission",
+                    &format!("{clean_scope_type}:{clean_scope_id}"),
+                    "ok",
+                    &format!(
+                        "Planned swarm mission on tenant '{}' (ready_to_launch={})",
+                        eff_tenant, plan.ready_to_launch
+                    ),
+                ),
+            )
+            .await;
+            Ok(plan)
+        }
+        Err(err) => {
+            let err_msg = err.to_string();
+            let _ = audit_repo::append_audit_log(
+                &state.storage.pool,
+                &redacted_audit_log(
+                    &actor,
+                    "plan_swarm_mission",
+                    &format!("{clean_scope_type}:{clean_scope_id}"),
+                    "failed",
+                    &format!("Swarm planning failed on tenant '{eff_tenant}': {err_msg}"),
+                ),
+            )
+            .await;
+            Err(err_msg)
+        }
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_swarm_mission(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    scope_type: String,
+    scope_id: String,
+    messages: Vec<SwarmPlanMessage>,
+    current_draft: Option<SwarmDraftPlan>,
+) -> Result<SwarmDraftPlan, String> {
+    plan_swarm_mission_inner(
+        &state,
+        workspace_id,
+        tenant_id,
+        scope_type,
+        scope_id,
+        messages,
+        current_draft,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn start_swarm_mission_inner(
     state: &AppState,
     workspace_id: String,
@@ -181,6 +307,7 @@ pub async fn start_swarm_mission_inner(
     tenant_id: String,
     objective: String,
     max_workers: Option<usize>,
+    worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
     event_tx: Option<mpsc::UnboundedSender<SwarmStreamEvent>>,
 ) -> Result<SwarmMission, String> {
     let (actor, _role) = require_swarm_operator(state, "start_swarm_mission").await?;
@@ -239,6 +366,7 @@ pub async fn start_swarm_mission_inner(
         secrets,
         policy,
         effective_cfg,
+        worker_overrides: worker_overrides.unwrap_or_default(),
     };
 
     let eff_tenant = cfg.tenant_id.clone();
@@ -318,6 +446,7 @@ pub async fn start_swarm_mission(
     tenant_id: String,
     objective: String,
     max_workers: Option<usize>,
+    worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
     on_event: Channel<SwarmStreamEvent>,
 ) -> Result<SwarmMission, String> {
     let (tx, mut rx) = mpsc::unbounded_channel::<SwarmStreamEvent>();
@@ -334,6 +463,7 @@ pub async fn start_swarm_mission(
         tenant_id,
         objective,
         max_workers,
+        worker_overrides,
         Some(tx),
     )
     .await;

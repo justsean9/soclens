@@ -130,30 +130,26 @@ pub fn resolve_task_model_with_routing(
     settings.llm_model.trim().to_string()
 }
 
-/// Returns `true` for reasoning models (`inkling2-mini`, `muse-glimmer-30b`, `deepseek-r1`, `o1`, `o3`, `o4`)
+/// Returns `true` for reasoning models (`o1`, `o3`, `o4`, `deepseek-r1`, `*reasoning*`, `*thinking*`)
 /// that emit `<think>`/`reasoning_content` and should not receive `response_format: json_object`.
 pub fn is_reasoning_model(model: &str) -> bool {
     let low = model.trim().to_ascii_lowercase();
     if low.is_empty() {
         return false;
     }
-    low.contains("inkling2")
-        || low.contains("muse-glimmer")
-        || low.contains("deepseek-r1")
+    low.contains("deepseek-r1")
+        || low.contains("reasoning")
+        || low.contains("thinking")
         || low.starts_with("o1")
         || low.starts_with("o3")
         || low.starts_with("o4")
 }
 
-/// Returns `false` when `model` does not support native OpenAI `tools` (e.g. `muse-glimmer-30b`
-/// or models listed in `routing.non_tool_models`).
+/// Returns `false` when `model` is explicitly listed in `routing.non_tool_models`.
 pub fn supports_native_tools(model: &str, routing: &AiTaskRoutingConfig) -> bool {
     let low = model.trim().to_ascii_lowercase();
     if low.is_empty() {
         return true;
-    }
-    if low.contains("muse-glimmer") {
-        return false;
     }
     !routing
         .non_tool_models
@@ -189,13 +185,7 @@ pub fn lookup_model_max_len(model: &str, routing: &AiTaskRoutingConfig) -> usize
             return v;
         }
     }
-    if low.contains("muse-glimmer") {
-        131_072
-    } else if low.contains("gemma-4") || low.contains("inkling2") {
-        262_144
-    } else {
-        131_072
-    }
+    131_072
 }
 
 /// Clamp `max_tokens` dynamically to `min(target_max_tokens, model_max_len - (est_input + 1024))`
