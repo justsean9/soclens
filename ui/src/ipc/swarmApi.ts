@@ -3,11 +3,15 @@ import type {
   BenchmarkReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
+  SwarmDraftPlan,
   SwarmEscalationRequest,
   SwarmMission,
   SwarmMissionDetail,
+  SwarmPlanMessage,
+  SwarmPlanResponse,
   SwarmSchedule,
   SwarmStreamEvent,
+  SwarmWorkerAssignment,
 } from "../types";
 
 export interface DevPreviewSwarmBridge {
@@ -73,6 +77,22 @@ export function createSwarmApi(
         workspaceId,
         ...(tenantId ? { tenantId } : {}),
       }),
+    planSwarmMission: (
+      workspaceId: string,
+      tenantId: string,
+      scopeType: "channel" | "queue",
+      scopeId: string,
+      messages: SwarmPlanMessage[],
+      currentDraft?: SwarmDraftPlan | null,
+    ) =>
+      ipcInvoke<SwarmPlanResponse>("plan_swarm_mission", {
+        workspaceId,
+        tenantId,
+        scopeType,
+        scopeId,
+        messages,
+        ...(currentDraft ? { currentDraft } : {}),
+      }),
     startSwarmMission: async (
       params: {
         workspaceId: string;
@@ -81,6 +101,7 @@ export function createSwarmApi(
         tenantId: string;
         objective: string;
         maxWorkers?: number;
+        workerOverrides?: SwarmWorkerAssignment[];
       },
       onEvent: (evt: SwarmStreamEvent) => void,
     ): Promise<SwarmMission> => {
@@ -95,6 +116,7 @@ export function createSwarmApi(
             tenantId: params.tenantId,
             objective: params.objective,
             ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
+            ...(params.workerOverrides ? { workerOverrides: params.workerOverrides } : {}),
           },
           (evt) => channel.onmessage(evt),
         );
@@ -106,6 +128,7 @@ export function createSwarmApi(
         tenantId: params.tenantId,
         objective: params.objective,
         ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
+        ...(params.workerOverrides ? { workerOverrides: params.workerOverrides } : {}),
         onEvent: channel,
       });
     },

@@ -30,13 +30,14 @@ import type {
   LiveChatState,
   PendingTileTarget,
   Persona,
+  SwarmKickoffContext,
   ViewId,
 } from "./types";
 
 export function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [callerRbac, setCallerRbac] = useState<CallerRbacRoleInfo | undefined>(undefined);
-  const [swarmInitialObjective] = useState<string>("");
+  const [swarmKickoffContext, setSwarmKickoffContext] = useState<SwarmKickoffContext | null>(null);
   const availableTools = useAvailableTools(
     false,
     bootstrap?.enabled_integrations,
@@ -220,6 +221,7 @@ export function App() {
     setStatusBanner,
     setChatErrors,
     setSyncRevision,
+    setSwarmKickoffContext,
     applyBootstrap,
     loadBootstrap,
     refreshFreeChat,
@@ -345,7 +347,11 @@ export function App() {
         bootstrap={bootstrap}
         isAdmin={isAdmin}
         callerRbac={callerRbac}
-        swarmInitialObjective={swarmInitialObjective}
+        swarmKickoffContext={swarmKickoffContext}
+        onEscalateToSwarm={(ctx) => {
+          setSwarmKickoffContext(ctx);
+          setActiveView("swarm");
+        }}
         onRbacUpdated={setCallerRbac}
         availableTools={availableTools}
         activeChannelId={activeChannelId}

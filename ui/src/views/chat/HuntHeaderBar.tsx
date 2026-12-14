@@ -63,6 +63,7 @@ interface HuntHeaderBarProps {
   onCollapseSteps: () => void;
   onInspectRunInLogs?: (runId?: string) => void;
   onOpenView: (v: ViewId) => void;
+  onEscalateToSwarm?: () => void;
   onOpenDispatchNotification?: () => void;
   onOpenCreateSalesforceCase?: () => void;
   onOpenExportEvidence?: () => void;
@@ -98,6 +99,7 @@ export function HuntHeaderBar({
   onCollapseSteps,
   onInspectRunInLogs,
   onOpenView,
+  onEscalateToSwarm,
   onOpenDispatchNotification,
   onOpenCreateSalesforceCase,
   onOpenExportEvidence,
@@ -326,8 +328,8 @@ export function HuntHeaderBar({
           variant="outline"
           size="xs"
           className="h-7 gap-1"
-          onClick={() => onOpenView("swarm")}
-          title="Escalate this Hunt Channel to 4x H100 Swarm"
+          onClick={() => (onEscalateToSwarm ? onEscalateToSwarm() : onOpenView("swarm"))}
+          title="Escalate this Hunt Channel to Investigation Swarm"
           data-testid="hunt-escalate-swarm"
         >
           <Sparkles className="h-3 w-3 text-cyan-bright" />

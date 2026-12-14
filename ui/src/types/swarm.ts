@@ -66,6 +66,7 @@ export interface SwarmWorkerState {
   tenant_id: string;
   role: SwarmRole;
   name: string;
+  provider?: string;
   model_id: string;
   status: string;
   task_summary: string;
@@ -77,6 +78,45 @@ export interface SwarmWorkerState {
   thinking_text?: string;
   latency_ms?: number;
   bisection_window?: string;
+}
+
+export interface SwarmPlanMessage {
+  role: "user" | "assistant" | "system";
+  content: string;
+  timestamp?: string;
+}
+
+export interface SwarmWorkerAssignment {
+  role: SwarmRole;
+  name: string;
+  provider: string;
+  model_id: string;
+  enabled: boolean;
+  task_summary: string;
+}
+
+export interface SwarmDraftPlan {
+  objective: string;
+  coordinator_provider: string;
+  coordinator_model: string;
+  enabled_integrations: string[];
+  workers: SwarmWorkerAssignment[];
+  ready_to_launch: boolean;
+  notes?: string;
+}
+
+export interface SwarmPlanResponse {
+  reply: string;
+  draft: SwarmDraftPlan;
+  should_launch?: boolean;
+}
+
+export interface SwarmKickoffContext {
+  scopeType: "channel" | "queue";
+  scopeId: string;
+  scopeLabel?: string;
+  tenantId?: string;
+  initialMessage?: string;
 }
 
 export interface SwarmBoardEvent {

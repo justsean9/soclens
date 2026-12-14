@@ -15,6 +15,7 @@ import type {
   Channel,
   ChatSendOptions,
   FocusedQueueContext,
+  SwarmKickoffContext,
   ViewId,
 } from "../types";
 
@@ -43,6 +44,7 @@ interface UseAppChatHandlersParams {
   setStatusBanner: Dispatch<SetStateAction<string>>;
   setChatErrors: Dispatch<SetStateAction<Record<string, string>>>;
   setSyncRevision: Dispatch<SetStateAction<number>>;
+  setSwarmKickoffContext?: Dispatch<SetStateAction<SwarmKickoffContext | null>>;
   applyBootstrap: (state: BootstrapState) => void;
   loadBootstrap: () => Promise<void>;
   refreshFreeChat: (channelId: string) => Promise<void>;
@@ -76,6 +78,7 @@ export function useAppChatHandlers({
   setStatusBanner,
   setChatErrors,
   setSyncRevision,
+  setSwarmKickoffContext,
   applyBootstrap,
   loadBootstrap,
   refreshFreeChat,
@@ -243,7 +246,36 @@ export function useAppChatHandlers({
     }
   }
 
+  function tryInterceptSwarmSlash(
+    prompt: string,
+    ctx: Omit<SwarmKickoffContext, "initialMessage">,
+  ): boolean {
+    const trimmed = prompt.trim();
+    if (trimmed !== "/swarm" && !trimmed.startsWith("/swarm ")) {
+      return false;
+    }
+    const initialMessage = trimmed === "/swarm" ? "" : trimmed.slice("/swarm ".length).trim();
+    setSwarmKickoffContext?.({
+      ...ctx,
+      ...(initialMessage ? { initialMessage } : {}),
+    });
+    setActiveView("swarm");
+    setVerticalNavOpen(false);
+    return true;
+  }
+
   async function handleSendFreeChat(prompt: string, opts?: ChatSendOptions) {
+    const activeChannel = bootstrap?.channels.find((c) => c.id === activeChannelId);
+    if (
+      tryInterceptSwarmSlash(prompt, {
+        scopeType: "channel",
+        scopeId: activeChannelId || "ch_general_hunt",
+        scopeLabel: activeChannel?.name || "Hunt Channel",
+        tenantId: bootstrap?.discovered_tenants?.[0]?.tenant_id ?? "acme-corp",
+      })
+    ) {
+      return;
+    }
     let targetId = activeChannelId;
     if (!targetId) {
       const created = await getHandleNewThread()();
@@ -256,6 +288,19 @@ export function useAppChatHandlers({
 
   async function handleSendQueueChat(prompt: string, opts?: ChatSendOptions) {
     if (!selectedAlert) return;
+    if (
+      tryInterceptSwarmSlash(prompt, {
+        scopeType: "queue",
+        scopeId: selectedAlert.id,
+        scopeLabel: selectedAlert.title || selectedAlert.external_id,
+        tenantId:
+          selectedAlert.tenant_id ||
+          bootstrap?.discovered_tenants?.[0]?.tenant_id ||
+          "acme-corp",
+      })
+    ) {
+      return;
+    }
     await handleSendScopedMessage("queue", selectedAlert.id, activeQueueThreadId, prompt, opts);
   }
 

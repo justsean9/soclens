@@ -24,7 +24,7 @@ export function SwarmTier1GateCard({
 }: SwarmTier1GateCardProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [reason, setReason] = useState(
-    "Suspicious multi-host encoded PowerShell beacons require Tier-2 4x H100 Swarm correlation.",
+    "Suspicious multi-host encoded PowerShell beacons require Tier-2 Investigation Swarm correlation.",
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -73,7 +73,7 @@ export function SwarmTier1GateCard({
           </div>
           <p className="max-w-2xl text-xs text-muted-foreground">
             Signed in as <code className="font-mono text-bright">{analystId}</code> (Tier-1).
-            Launching autonomous 4x H100 Swarms, steering workers, and managing schedules require
+            Launching autonomous Investigation Swarms, steering workers, and managing schedules require
             Tier-2 Analyst or Admin privileges. You have read-only access to shared mission
             Evidence Ledgers below.
           </p>

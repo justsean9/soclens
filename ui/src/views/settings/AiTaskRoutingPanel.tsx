@@ -23,13 +23,7 @@ export interface AiTaskRoutingPanelProps {
   onStatus: (msg: string) => void;
 }
 
-const DEFAULT_CHAT_MODELS = [
-  "gemma-4-26B",
-  "gemma-4-31B-w4a16",
-  "inkling2-mini",
-  "muse-glimmer-30b",
-];
-
+const ACTIVE_DEFAULT_SENTINEL = "__active_default__";
 const DEFAULT_EMBED_MODELS = ["nomic-embed-text"];
 
 function isEmbeddingModel(modelId: string, embedSet: Set<string>): boolean {
@@ -57,12 +51,12 @@ const TASK_SLOTS: Array<{
   defaultModel: string;
   isEmbedding?: boolean;
 }> = [
-  { key: "triage_fast_model", label: "Queue Triage & Closeout", defaultModel: "gemma-4-26B" },
-  { key: "chat_tool_model", label: "Dual-Chat & Tool Dispatch", defaultModel: "gemma-4-26B" },
-  { key: "reasoning_lead_model", label: "Swarm Coordinator & Deep Reasoning", defaultModel: "inkling2-mini" },
-  { key: "learn_model", label: "/learn Knowledge Synthesis", defaultModel: "gemma-4-31B-w4a16" },
-  { key: "verifier_report_model", label: "@skeptic-verifier & /report", defaultModel: "muse-glimmer-30b" },
-  { key: "naming_model", label: "Auto-Naming & Fast JSON Repair", defaultModel: "gemma-4-26B" },
+  { key: "triage_fast_model", label: "Queue Triage & Closeout", defaultModel: "" },
+  { key: "chat_tool_model", label: "Dual-Chat & Tool Dispatch", defaultModel: "" },
+  { key: "reasoning_lead_model", label: "Swarm Coordinator & Deep Reasoning", defaultModel: "" },
+  { key: "learn_model", label: "/learn Knowledge Synthesis", defaultModel: "" },
+  { key: "verifier_report_model", label: "@skeptic-verifier & /report", defaultModel: "" },
+  { key: "naming_model", label: "Auto-Naming & Fast JSON Repair", defaultModel: "" },
   { key: "embedding_model", label: "Embeddings (Semantic Rerank)", defaultModel: "nomic-embed-text", isEmbedding: true },
 ];
 
@@ -81,28 +75,28 @@ export function AiTaskRoutingPanel({
     try {
       const parsed = draft.ai_task_routing_json ? JSON.parse(draft.ai_task_routing_json) : {};
       return {
-        triage_fast_model: parsed.triage_fast_model || "gemma-4-26B",
-        chat_tool_model: parsed.chat_tool_model || "gemma-4-26B",
-        reasoning_lead_model: parsed.reasoning_lead_model || "inkling2-mini",
-        learn_model: parsed.learn_model || "gemma-4-31B-w4a16",
-        verifier_report_model: parsed.verifier_report_model || "muse-glimmer-30b",
-        naming_model: parsed.naming_model || "gemma-4-26B",
+        triage_fast_model: parsed.triage_fast_model ?? "",
+        chat_tool_model: parsed.chat_tool_model ?? "",
+        reasoning_lead_model: parsed.reasoning_lead_model ?? "",
+        learn_model: parsed.learn_model ?? "",
+        verifier_report_model: parsed.verifier_report_model ?? "",
+        naming_model: parsed.naming_model ?? "",
         embedding_model: parsed.embedding_model || "nomic-embed-text",
-        non_tool_models: Array.isArray(parsed.non_tool_models) ? parsed.non_tool_models : ["muse-glimmer-30b"],
+        non_tool_models: Array.isArray(parsed.non_tool_models) ? parsed.non_tool_models : [],
         model_context_limits: parsed.model_context_limits ?? {},
         failover_chain: Array.isArray(parsed.failover_chain) ? parsed.failover_chain : [],
         llm_bypass_proxy: parsed.llm_bypass_proxy !== false,
       };
     } catch {
       return {
-        triage_fast_model: "gemma-4-26B",
-        chat_tool_model: "gemma-4-26B",
-        reasoning_lead_model: "inkling2-mini",
-        learn_model: "gemma-4-31B-w4a16",
-        verifier_report_model: "muse-glimmer-30b",
-        naming_model: "gemma-4-26B",
+        triage_fast_model: "",
+        chat_tool_model: "",
+        reasoning_lead_model: "",
+        learn_model: "",
+        verifier_report_model: "",
+        naming_model: "",
         embedding_model: "nomic-embed-text",
-        non_tool_models: ["muse-glimmer-30b"],
+        non_tool_models: [],
         model_context_limits: {},
         failover_chain: [],
         llm_bypass_proxy: true,
@@ -112,7 +106,7 @@ export function AiTaskRoutingPanel({
 
   const { chatModels, embedModels } = useMemo(() => {
     const embedSet = new Set<string>(catalog?.embedding_models ?? DEFAULT_EMBED_MODELS);
-    const raw = new Set<string>(DEFAULT_CHAT_MODELS);
+    const raw = new Set<string>();
     for (const p of catalog?.providers ?? []) {
       for (const m of p.models ?? []) {
         if (isEmbeddingModel(m, embedSet)) {
@@ -154,7 +148,7 @@ export function AiTaskRoutingPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Cpu className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
-          <h3 className="text-sm font-bold text-bright">4x H100 Per-Task Model Routing</h3>
+          <h3 className="text-sm font-bold text-bright">AI Task &amp; Swarm Role Routing</h3>
           <Badge variant="cyan">7 Task Slots</Badge>
         </div>
 
@@ -162,16 +156,19 @@ export function AiTaskRoutingPanel({
           <Switch
             checked={routing.llm_bypass_proxy}
             onCheckedChange={(checked) => updateRouting({ llm_bypass_proxy: checked })}
-            aria-label="Bypass HTTP proxy for local LLM"
+            aria-label="Bypass HTTP proxy for local/private AI endpoints"
           />
-          <span>Bypass HTTP Proxy (`llm_bypass_proxy`)</span>
+          <span>Bypass HTTP proxy for local/private AI endpoints</span>
         </label>
       </div>
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
         {TASK_SLOTS.map((slot) => {
           const options = slot.isEmbedding ? embedModels : chatModels;
-          const value = routing[slot.key] || slot.defaultModel;
+          const rawValue = routing[slot.key] ?? slot.defaultModel;
+          const selectValue = slot.isEmbedding
+            ? (options.includes(rawValue) ? rawValue : options[0] ?? rawValue)
+            : (rawValue && options.includes(rawValue) ? rawValue : ACTIVE_DEFAULT_SENTINEL);
           return (
             <div key={slot.key} className="space-y-1">
               <label
@@ -181,13 +178,18 @@ export function AiTaskRoutingPanel({
                 {slot.label}
               </label>
               <Select
-                value={options.includes(value) ? value : options[0] ?? value}
-                onValueChange={(val) => updateRouting({ [slot.key]: val })}
+                value={selectValue}
+                onValueChange={(val) =>
+                  updateRouting({ [slot.key]: val === ACTIVE_DEFAULT_SENTINEL ? "" : val })
+                }
               >
                 <SelectTrigger id={`slot-${slot.key}`} className="h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  {!slot.isEmbedding && (
+                    <SelectItem value={ACTIVE_DEFAULT_SENTINEL}>Active Default Model</SelectItem>
+                  )}
                   {options.map((m) => (
                     <SelectItem key={m} value={m}>
                       {m}

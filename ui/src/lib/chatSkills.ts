@@ -31,10 +31,10 @@ export const DEFAULT_CHAT_SKILLS: ChatSkillDefinition[] = [
   {
     command: "/swarm",
     aliases: [],
-    label: "Launch 4x H100 Swarm",
+    label: "Launch Investigation Swarm",
     category: "soc_skills",
     arg_hint: "<mission objective>",
-    description: "Dispatch parallel 4x H100 Swarm specialists (Tier-2/Admin)",
+    description: "Open Conversational Investigation Swarm (Tier-2/Admin)",
     kind: "prompt_skill",
   },
   {

@@ -1,19 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
+import { useState } from "react";
 import { SwarmView } from "../views/SwarmView";
 import { AiTaskRoutingPanel } from "../views/settings/AiTaskRoutingPanel";
 import { HuntHeaderBar } from "../views/chat/HuntHeaderBar";
 import { QueueCopilotShell } from "../views/queue/QueueCopilotShell";
+import { useAppChatHandlers } from "../app/useAppChatHandlers";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { createMinimalBootstrap } from "./helpers/mockTauri";
 import type {
   AiModelsCatalog,
   CallerRbacRoleInfo,
+  SwarmDraftPlan,
+  SwarmKickoffContext,
   SwarmMissionDetail,
   SwarmSchedule,
   SwarmStreamEvent,
+  ViewId,
 } from "../types";
 
 const mockInvoke = vi.fn();
@@ -40,6 +45,24 @@ async function expectNoA11yViolations(container: HTMLElement) {
   ).toEqual([]);
 }
 
+const MULTI_PROVIDER_CATALOG: AiModelsCatalog = {
+  default_provider: "openai",
+  default_model: "gpt-4o",
+  provider_defaults: {
+    openai: "gpt-4o",
+    anthropic: "claude-sonnet-4",
+    gemini: "gemini-2.5-pro",
+    ollama: "llama3.3:70b",
+  },
+  embedding_models: ["nomic-embed-text"],
+  providers: [
+    { provider: "openai", ok: true, models: ["gpt-4o", "o3-mini"], base_url: "api.openai.com/v1" },
+    { provider: "anthropic", ok: true, models: ["claude-sonnet-4"], base_url: "api.anthropic.com" },
+    { provider: "gemini", ok: true, models: ["gemini-2.5-pro"], base_url: "generativelanguage.googleapis.com" },
+    { provider: "ollama", ok: true, models: ["llama3.3:70b", "nomic-embed-text"], base_url: "localhost:11434" },
+  ],
+};
+
 const SAMPLE_DETAIL: SwarmMissionDetail = {
   mission: {
     id: "m_1",
@@ -51,7 +74,7 @@ const SAMPLE_DETAIL: SwarmMissionDetail = {
     title: "Infrastructure-Wide AI Attack Sweep",
     objective: "Sweep encoded PowerShell",
     status: "completed",
-    coordinator_model: "inkling2-mini",
+    coordinator_model: "gpt-4o",
     created_by: "alice.analyst",
     created_at: "2026-12-06T14:00:00Z",
     updated_at: "2026-12-06T14:05:00Z",
@@ -64,7 +87,8 @@ const SAMPLE_DETAIL: SwarmMissionDetail = {
       tenant_id: "acme-corp",
       role: "siem_hunter",
       name: "@siem-hunter",
-      model_id: "gemma-4-26B",
+      provider: "openai",
+      model_id: "gpt-4o",
       status: "completed",
       task_summary: "Run adaptive_search",
       output_summary: "Found 3 beacons",
@@ -106,10 +130,49 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
 
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_ai_models") return MULTI_PROVIDER_CATALOG;
       if (cmd === "list_swarm_missions") return [SAMPLE_DETAIL.mission];
       if (cmd === "get_swarm_mission_detail") return SAMPLE_DETAIL;
       if (cmd === "list_swarm_escalations") return [];
       if (cmd === "list_swarm_schedules") return [] as SwarmSchedule[];
+      if (cmd === "plan_swarm_mission") {
+        const msgs = (args?.messages as Array<{ role: string; content: string }>) ?? [];
+        const last = msgs[msgs.length - 1]?.content ?? "Investigate";
+        const cur = args?.currentDraft as SwarmDraftPlan | undefined;
+        const nextDraft: SwarmDraftPlan = {
+          ...(cur ?? {
+            objective: last,
+            coordinator_provider: "openai",
+            coordinator_model: "gpt-4o",
+            enabled_integrations: ["splunk_es", "sentinel_one"],
+            workers: [
+              {
+                role: "siem_hunter",
+                name: "@siem-hunter",
+                provider: "openai",
+                model_id: "gpt-4o",
+                enabled: true,
+                task_summary: "Run adaptive_search",
+              },
+              {
+                role: "edr_forensics",
+                name: "@edr-forensics",
+                provider: "anthropic",
+                model_id: "claude-sonnet-4",
+                enabled: true,
+                task_summary: "Inspect EDR lineage",
+              },
+            ],
+            ready_to_launch: true,
+          }),
+          objective: `Refined: ${last}`,
+        };
+        return {
+          reply: `Plan updated for "${nextDraft.objective}".`,
+          draft: nextDraft,
+          should_launch: false,
+        };
+      }
       if (cmd === "request_tier2_swarm_escalation") {
         return {
           id: "esc_1",
@@ -127,7 +190,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         const ch = args?.onEvent as { onmessage?: (e: SwarmStreamEvent) => void } | undefined;
         ch?.onmessage?.({
           event: "missionStarted",
-          data: { missionId: "m_live", title: "Live Sweep", coordinatorModel: "inkling2-mini" },
+          data: { missionId: "m_live", title: "Live Sweep", coordinatorModel: "gpt-4o" },
         });
         ch?.onmessage?.({
           event: "workerSpawned",
@@ -136,7 +199,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
             workerId: "w_live_1",
             role: "siem_hunter",
             name: "@siem-hunter",
-            modelId: "gemma-4-26B",
+            modelId: "claude-sonnet-4",
           },
         });
         ch?.onmessage?.({
@@ -170,7 +233,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       if (cmd === "run_local_model_benchmark") {
         return {
           schema_version: "1.0",
-          mode: "local-h100",
+          mode: "multi-provider",
           metrics: {
             total_scenarios: 12,
             tp: 7,
@@ -218,8 +281,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       />,
     );
 
+    expect(container.textContent).not.toMatch(/H100/);
     expect(screen.getByTestId("swarm-tier1-gate")).toBeInTheDocument();
-    expect(screen.queryByTestId("swarm-launch-bar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("swarm-coordinator-chat")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("request-tier2-escalation-btn"));
     await user.click(screen.getByRole("button", { name: /Submit Escalation/i }));
@@ -231,14 +295,14 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       );
     });
 
-    await user.click(screen.getByRole("tab", { name: /Evidence Ledger/i }));
+    await user.click(screen.getByRole("tab", { name: /Evidence & Blast-Radius/i }));
     expect(await screen.findByTestId("swarm-evidence-ledger")).toBeInTheDocument();
     expect(screen.getByText("Encoded PowerShell beacon to 203.0.113.42")).toBeInTheDocument();
 
     await expectNoA11yViolations(container);
   });
 
-  it("allows Tier-2 launch, streaming, steer, /watch creation, while blocking standing Cron", async () => {
+  it("allows free-form Coordinator chat, per-worker multi-provider model picker, Approve & Launch, steer, and /watch", async () => {
     const user = userEvent.setup();
     const tier2: CallerRbacRoleInfo = {
       role: "tier2_analyst",
@@ -247,7 +311,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       canManageStandingCron: false,
       canManageAdminPolicy: false,
     };
-    render(
+    const { container } = render(
       <SwarmView
         workspaceId="ws_default"
         tenantId="acme-corp"
@@ -258,11 +322,41 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       />,
     );
 
+    expect(container.textContent).not.toMatch(/H100/);
+    expect(await screen.findByTestId("swarm-draft-plan-card")).toBeInTheDocument();
+
+    // Free-form Coordinator chat updates Draft Plan
+    await user.type(screen.getByTestId("swarm-coordinator-input"), "Hunt Cobalt Strike on WS-FIN-042");
+    await user.click(screen.getByTestId("swarm-coordinator-send"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "plan_swarm_mission",
+        expect.objectContaining({ workspaceId: "ws_default", scopeType: "channel" }),
+      );
+    });
+    expect(screen.getByTestId("swarm-draft-objective")).toHaveTextContent(
+      "Refined: Hunt Cobalt Strike on WS-FIN-042",
+    );
+
+    // Per-worker multi-provider model picker excludes embedding models and allows mixing providers
+    const siemSelect = screen.getByTestId("worker-model-select-siem_hunter") as HTMLSelectElement;
+    const optionTexts = Array.from(siemSelect.options).map((o) => o.textContent);
+    expect(optionTexts.join(" ")).not.toContain("nomic-embed-text");
+    expect(optionTexts).toEqual(
+      expect.arrayContaining(["anthropic / claude-sonnet-4", "gemini / gemini-2.5-pro", "ollama / llama3.3:70b"]),
+    );
+    await user.selectOptions(siemSelect, "anthropic::claude-sonnet-4");
+
     await user.click(screen.getByTestId("swarm-launch-btn"));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "start_swarm_mission",
-        expect.objectContaining({ workspaceId: "ws_default" }),
+        expect.objectContaining({
+          workspaceId: "ws_default",
+          workerOverrides: expect.arrayContaining([
+            expect.objectContaining({ role: "siem_hunter", provider: "anthropic", model_id: "claude-sonnet-4" }),
+          ]),
+        }),
       );
     });
     expect(await screen.findByTestId("adaptive-search-bisection-badge")).toHaveTextContent("24h -> 6h");
@@ -302,7 +396,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       canManageStandingCron: true,
       canManageAdminPolicy: true,
     };
-    render(
+    const { container } = render(
       <SwarmView
         workspaceId="ws_default"
         tenantId="acme-corp"
@@ -313,11 +407,13 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       />,
     );
 
+    expect(container.textContent).not.toMatch(/H100/);
     expect(screen.getByTestId("swarm-killswitch-status")).toHaveTextContent(/ENGAGED/i);
     expect(screen.getByTestId("swarm-launch-btn")).toBeDisabled();
 
     await user.click(screen.getByRole("tab", { name: /Scheduler/i }));
-    await user.type(screen.getByTestId("cron-prompt-input"), "Hourly local H100 sweep");
+    expect(screen.getByText(/user-delegated M365 Copilot is excluded/i)).toBeInTheDocument();
+    await user.type(screen.getByTestId("cron-prompt-input"), "Hourly multi-provider sweep");
     await user.click(screen.getByTestId("create-cron-btn"));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -327,27 +423,13 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     });
   });
 
-  it("renders AiTaskRoutingPanel with 7 slots, excludes embeddings from chat, runs benchmark, and passes axe", async () => {
+  it("renders AiTaskRoutingPanel with provider-agnostic title, Active Default Model, excludes embeddings, and passes axe", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
-    const catalog: AiModelsCatalog = {
-      default_provider: "openai",
-      default_model: "gemma-4-26B",
-      provider_defaults: { openai: "gemma-4-26B" },
-      embedding_models: ["nomic-embed-text"],
-      providers: [
-        {
-          provider: "openai",
-          ok: true,
-          models: ["gemma-4-26B", "gemma-4-31B-w4a16", "inkling2-mini", "muse-glimmer-30b", "nomic-embed-text"],
-          base_url: "localhost:4000/v1",
-        },
-      ],
-    };
 
     const { container } = render(
       <AiTaskRoutingPanel
-        catalog={catalog}
+        catalog={MULTI_PROVIDER_CATALOG}
         draft={{ soclens_tier2_analysts: "alice.analyst" }}
         allowLocked={true}
         onChange={onChange}
@@ -355,7 +437,10 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       />,
     );
 
-    expect(screen.getByTestId("ai-task-routing-panel")).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/H100/);
+    expect(screen.getByText("AI Task & Swarm Role Routing")).toBeInTheDocument();
+    expect(screen.getByLabelText("Bypass HTTP proxy for local/private AI endpoints")).toBeInTheDocument();
+    expect(screen.getAllByText("Active Default Model").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByLabelText(/Tier-2 Swarm Operators/i)).not.toBeDisabled();
 
     await user.click(screen.getByTestId("run-benchmark-btn"));
@@ -366,10 +451,77 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     await expectNoA11yViolations(container);
   });
 
-  it("exposes /swarm, /research, /watch slash skills and Escalate to Swarm in both Hunt Channels and Queue Triage", () => {
+  it("intercepts /swarm in both Hunt Chat and Queue Triage, and exposes Escalate to Swarm with context", async () => {
     const cmds = DEFAULT_CHAT_SKILLS.map((s) => s.command);
     expect(cmds).toEqual(expect.arrayContaining(["/swarm", "/research", "/watch"]));
 
+    const bootstrap = createMinimalBootstrap();
+    const alert = bootstrap.queue_items[0];
+    const { result } = renderHook(() => {
+      const [activeView, setActiveView] = useState<ViewId>("free-chat");
+      const [kickoff, setKickoff] = useState<SwarmKickoffContext | null>(null);
+      const handlers = useAppChatHandlers({
+        bootstrap,
+        activeChannelId: bootstrap.channels[0].id,
+        selectedAlert: alert,
+        activeQueueThreadId: "default",
+        focusedQueueContext: null,
+        activeChannelRef: { current: bootstrap.channels[0].id },
+        selectedAlertIdRef: { current: alert.id },
+        pendingQueueThreadIdRef: { current: null },
+        userNavigatedRef: { current: false },
+        isAdminRef: { current: true },
+        setBootstrap: vi.fn(),
+        setActiveView,
+        setSettingsSection: vi.fn(),
+        setSettingsIntegrationId: vi.fn(),
+        setToolsTab: vi.fn(),
+        setOsintIndicator: vi.fn(),
+        setNavRevision: vi.fn(),
+        setVerticalNavOpen: vi.fn(),
+        setActiveChannelId: vi.fn(),
+        setSelectedAlert: vi.fn(),
+        setActiveQueueThreadId: vi.fn(),
+        setStatusBanner: vi.fn(),
+        setChatErrors: vi.fn(),
+        setSyncRevision: vi.fn(),
+        setSwarmKickoffContext: setKickoff,
+        applyBootstrap: vi.fn(),
+        loadBootstrap: vi.fn(async () => {}),
+        refreshFreeChat: vi.fn(async () => {}),
+        refreshQueueChat: vi.fn(async () => {}),
+        refreshActiveRuns: vi.fn(async () => {}),
+        getHandleNewThread: () => async () => null,
+      });
+      return { activeView, kickoff, handlers };
+    });
+
+    await act(async () => {
+      await result.current.handlers.handleSendFreeChat("/swarm Hunt PowerShell beacons");
+    });
+    expect(result.current.activeView).toBe("swarm");
+    expect(result.current.kickoff).toEqual(
+      expect.objectContaining({
+        scopeType: "channel",
+        scopeId: bootstrap.channels[0].id,
+        initialMessage: "Hunt PowerShell beacons",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handlers.handleSendQueueChat("/swarm");
+    });
+    expect(result.current.activeView).toBe("swarm");
+    expect(result.current.kickoff).toEqual(
+      expect.objectContaining({
+        scopeType: "queue",
+        scopeId: alert.id,
+        scopeLabel: alert.title,
+      }),
+    );
+    expect(mockInvoke).not.toHaveBeenCalledWith("send_chat_message", expect.anything());
+
+    const onEscalateHunt = vi.fn();
     render(
       <HuntHeaderBar
         sidebarOpen={true}
@@ -393,11 +545,10 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         onExpandSteps={vi.fn()}
         onCollapseSteps={vi.fn()}
         onOpenView={vi.fn()}
+        onEscalateToSwarm={onEscalateHunt}
       />,
     );
     expect(screen.getByTestId("hunt-escalate-swarm")).toBeInTheDocument();
-
-    const alert = createMinimalBootstrap().queue_items[0];
 
     render(
       <QueueCopilotShell
@@ -426,8 +577,8 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         currentUserId="alice"
         killSwitchEngaged={false}
         defaultProvider="openai"
-        defaultModel="gemma-4-26B"
-        availableModels={["gemma-4-26B"]}
+        defaultModel="gpt-4o"
+        availableModels={["gpt-4o"]}
         providerStatus={{ openai: true }}
         onSelectThread={vi.fn()}
         onCreateThread={vi.fn()}

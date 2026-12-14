@@ -83,7 +83,7 @@ export function QueueCloseoutView(
     onAddAlertNote, onSelectAlert, onCloseDrawer, onSelectThread, onCreateThread,
     onDeleteThread, onSendMessage, onStopRun, onTyping, onToggleVisibility,
     onCloseout, onAssignToSelf, onPivotToHunt, onTeachFromAlert, onSynced, onStatus,
-    onOpenInTileWorkspace, onOpenView, onPivotToOsint,
+    onOpenInTileWorkspace, onOpenView, onEscalateToSwarm, onPivotToOsint,
   } = props;
 
   const providers = useMemo(() => (propProviders?.length ? propProviders : DEFAULT_BUILT_IN_PROVIDERS), [propProviders]);
@@ -885,7 +885,18 @@ export function QueueCloseoutView(
       ? (active) => { void soclensApi.updateTypingPresence("queue", copilotAlert.id, pinnedThreadId, active); }
       : onTyping,
     onSendMessage: (p, o) => sendToAlertChat(copilotAlert, o?.threadId || (isPinnedDifferent ? pinnedThreadId : activeThreadId), p, o),
-    onEscalateToSwarm: () => onOpenView("swarm"),
+    onEscalateToSwarm: (alert) => {
+      if (onEscalateToSwarm) {
+        onEscalateToSwarm({
+          scopeType: "queue",
+          scopeId: alert.id,
+          scopeLabel: alert.title || alert.external_id,
+          tenantId: alert.tenant_id,
+        });
+      } else {
+        onOpenView("swarm");
+      }
+    },
   };
 
   const handleResetFilters = () => { setActivePresetId(""); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__"); setSeverity("ALL"); setLifecycle("ALL"); setVerdictFilter("__all__"); setTimeframe("any"); };

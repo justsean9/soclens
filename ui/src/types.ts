@@ -842,6 +842,7 @@ export interface FreeChatViewProps {
   onToggleVisibility: (key: "show_thinking" | "show_tools" | "show_matched_findings", val: boolean) => void;
   onBootstrapRefresh?: () => Promise<void> | void;
   onOpenView: (v: ViewId) => void;
+  onEscalateToSwarm?: (ctx: import("./types/swarm").SwarmKickoffContext) => void;
   onPivotToOsint?: (indicator: string) => void;
   onInspectRunInLogs?: (runId?: string) => void;
 }
@@ -883,6 +884,7 @@ export interface QueueCloseoutViewProps {
   onStatus?: (msg: string) => void;
   onOpenInTileWorkspace?: (alertId: string, threadId: string, title?: string) => void;
   onOpenView: (v: ViewId) => void;
+  onEscalateToSwarm?: (ctx: import("./types/swarm").SwarmKickoffContext) => void;
   onPivotToOsint?: (indicator: string) => void;
   currentAnalystId?: string;
   providers?: ProviderDescriptor[];

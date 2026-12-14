@@ -77,7 +77,9 @@ export function SwarmWorkerGrid({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs font-bold text-bright">{w.name}</div>
-                    <div className="font-mono text-[10.5px] text-cyan-bright">{w.model_id}</div>
+                    <div className="font-mono text-[10.5px] text-cyan-bright">
+                      {w.provider ? `${w.provider} / ${w.model_id}` : w.model_id}
+                    </div>
                   </div>
                   <div className="flex flex-col items-end gap-1">
                     <Badge variant={statusVariant}>{w.status}</Badge>

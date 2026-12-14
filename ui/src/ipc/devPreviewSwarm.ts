@@ -3,13 +3,17 @@ import type {
   CallerRbacRoleInfo,
   CallerRbacRoleName,
   SwarmBoardEvent,
+  SwarmDraftPlan,
   SwarmEscalationRequest,
   SwarmEvidenceItem,
   SwarmMission,
   SwarmMissionDetail,
+  SwarmPlanMessage,
+  SwarmPlanResponse,
   SwarmRole,
   SwarmSchedule,
   SwarmStreamEvent,
+  SwarmWorkerAssignment,
   SwarmWorkerState,
 } from "../types";
 
@@ -85,9 +89,10 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       tenant_id: "acme-corp",
       role: "coordinator",
       name: "@coordinator",
-      model_id: "inkling2-mini",
+      provider: "openai",
+      model_id: "gpt-4o",
       status: "completed",
-      task_summary: "Orchestrate 4x H100 infrastructure-wide AI attack sweep",
+      task_summary: "Orchestrate multi-provider investigation swarm sweep",
       output_summary: "Confirmed Cobalt Strike staging on WS-FIN-042.example.com; 1 false-positive Okta lead rejected.",
       evidence: [seededEvidence[0]],
       started_at: now,
@@ -103,7 +108,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       tenant_id: "acme-corp",
       role: "siem_hunter",
       name: "@siem-hunter",
-      model_id: "gemma-4-26B",
+      provider: "openai",
+      model_id: "gpt-4o",
       status: "completed",
       task_summary: "Run adaptive_search SPL pivots across index=edr and index=proxy",
       output_summary: "Bisected 24h -> 6h window after timeout; isolated 3 PowerShell beacons.",
@@ -121,7 +127,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       tenant_id: "acme-corp",
       role: "edr_forensics",
       name: "@edr-forensics",
-      model_id: "gemma-4-31B-w4a16",
+      provider: "anthropic",
+      model_id: "claude-sonnet-4",
       status: "completed",
       task_summary: "Correlate SentinelOne Deep Visibility process trees",
       output_summary: "Validated winword.exe -> powershell.exe lineage on WS-FIN-042.example.com.",
@@ -138,7 +145,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       tenant_id: "acme-corp",
       role: "skeptic_verifier",
       name: "@skeptic-verifier",
-      model_id: "muse-glimmer-30b",
+      provider: "openai",
+      model_id: "o3-mini",
       status: "completed",
       task_summary: "Counter-hypothesis verification (tools=[] read-only evidence audit)",
       output_summary: "Confirmed 3 findings; disputed 198.51.100.10 Okta push as benign VPN rotation.",
@@ -162,7 +170,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       title: "Infrastructure-Wide AI Attack Sweep",
       objective: "Sweep acme-corp for encoded PowerShell C2 staging and lateral movement",
       status: "completed",
-      coordinator_model: "inkling2-mini",
+      coordinator_model: "gpt-4o",
       created_by: "analyst.demo",
       created_at: now,
       updated_at: now,
@@ -233,8 +241,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       approved_by: "admin.demo",
       workspace_id: "ws_default",
       tenant_id: "acme-corp",
-      prompt: "Standing local H100 sweep for LOLBins & anomalous Kerberos TGT requests",
       created_by: "admin.demo",
+      prompt: "Standing multi-provider sweep for LOLBins & anomalous Kerberos TGT requests",
       created_at: now,
     },
   ];
@@ -257,12 +265,19 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
   function runSimulatedMission(
     mission: SwarmMission,
     onEvent?: (evt: SwarmStreamEvent) => void,
+    workerOverrides?: SwarmWorkerAssignment[],
   ) {
     const timers: ReturnType<typeof setTimeout>[] = [];
-    const gpuSpecs: Array<{
+    const overrideMap = new Map<SwarmRole, SwarmWorkerAssignment>();
+    for (const w of workerOverrides ?? []) {
+      overrideMap.set(w.role, w);
+    }
+
+    const baseSpecs: Array<{
       id: string;
       role: SwarmRole;
       name: string;
+      provider: string;
       model: string;
       task: string;
       thinking: string;
@@ -275,10 +290,11 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         id: `${mission.id}_w1`,
         role: "coordinator",
         name: "@coordinator",
-        model: "inkling2-mini",
-        task: "Decompose objective and dispatch 4x H100 lanes",
+        provider: "openai",
+        model: "gpt-4o",
+        task: "Decompose objective and dispatch parallel specialist lanes",
         thinking: "Planning parallel SIEM, EDR, and counter-hypothesis verification...",
-        summary: "Dispatched 3 specialist workers; monitoring evidence convergence.",
+        summary: "Dispatched specialist workers; monitoring evidence convergence.",
         latency: 380,
         evidence: {
           id: `${mission.id}_ev1`,
@@ -294,7 +310,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         id: `${mission.id}_w2`,
         role: "siem_hunter",
         name: "@siem-hunter",
-        model: "gemma-4-26B",
+        provider: "openai",
+        model: "gpt-4o",
         task: "Splunk adaptive_search across recent 24h window",
         thinking: "",
         summary: "adaptive_search bisected 24h -> 6h; isolated anomalous outbound beacons.",
@@ -315,7 +332,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         id: `${mission.id}_w3`,
         role: "edr_forensics",
         name: "@edr-forensics",
-        model: "gemma-4-31B-w4a16",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
         task: "SentinelOne process lineage & child-process tree check",
         thinking: "",
         summary: "Verified parent-child spawn chain winword.exe -> powershell.exe.",
@@ -334,7 +352,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         id: `${mission.id}_w4`,
         role: "skeptic_verifier",
         name: "@skeptic-verifier",
-        model: "muse-glimmer-30b",
+        provider: "openai",
+        model: "o3-mini",
         task: "Counter-hypothesis verification (tools=[] pure reasoning)",
         thinking: "Evaluating benign automation hypotheses against process command lines...",
         summary: "Confirmed malicious staging; marked routine scanner traffic as disputed.",
@@ -351,6 +370,23 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       },
     ];
 
+    const workerSpecs = baseSpecs
+      .filter((spec) => {
+        const ov = overrideMap.get(spec.role);
+        return ov ? ov.enabled : true;
+      })
+      .map((spec) => {
+        const ov = overrideMap.get(spec.role);
+        return ov
+          ? {
+              ...spec,
+              provider: ov.provider || spec.provider,
+              model: ov.model_id || spec.model,
+              task: ov.task_summary || spec.task,
+            }
+          : spec;
+      });
+
     emitToStream(
       {
         event: "missionStarted",
@@ -363,7 +399,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       onEvent,
     );
 
-    gpuSpecs.forEach((spec, idx) => {
+    workerSpecs.forEach((spec, idx) => {
       const spawnTimer = setTimeout(() => {
         if (ctx.isKillSwitchEngaged()) {
           emitToStream(
@@ -384,6 +420,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
             tenant_id: mission.tenant_id,
             role: spec.role,
             name: spec.name,
+            provider: spec.provider,
             model_id: spec.model,
             status: "running",
             task_summary: spec.task,
@@ -470,7 +507,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
             summary:
               mission.status === "aborted"
                 ? "Mission aborted by Global AI Kill Switch"
-                : "4x H100 Swarm sweep completed with verified evidence ledger.",
+                : "Investigation Swarm sweep completed with verified evidence ledger.",
           },
         },
         onEvent,
@@ -501,6 +538,9 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       const id = `mission_${Date.now()}`;
       const ts = new Date().toISOString();
       const objective = String(args.objective ?? "Infrastructure-Wide AI Attack Sweep").trim();
+      const workerOverrides = Array.isArray(args.workerOverrides)
+        ? (args.workerOverrides as SwarmWorkerAssignment[])
+        : undefined;
       const mission: SwarmMission = {
         id,
         workspace_id: String(args.workspaceId ?? "ws_default"),
@@ -511,18 +551,96 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         title: objective.slice(0, 64) || "Swarm Mission",
         objective,
         status: "running",
-        coordinator_model: "inkling2-mini",
+        coordinator_model: "gpt-4o",
         created_by: ctx.getAnalystId(),
         created_at: ts,
         updated_at: ts,
       };
       missions.unshift(mission);
       detailsByMission.set(id, { mission, workers: [], events: [], evidence: [] });
-      runSimulatedMission(mission, onEvent);
+      runSimulatedMission(mission, onEvent, workerOverrides);
       return structuredClone(mission);
     },
     handlers: {
       get_caller_rbac_role: () => buildCallerRbacInfo(activeRole, ctx.getAnalystId()),
+      plan_swarm_mission: (a: Record<string, unknown>): SwarmPlanResponse => {
+        const messages = Array.isArray(a.messages) ? (a.messages as SwarmPlanMessage[]) : [];
+        const currentDraft = (a.currentDraft as SwarmDraftPlan | undefined) ?? null;
+        const lastUserMsg =
+          [...messages].reverse().find((m) => m.role === "user")?.content?.trim() ?? "";
+        const lower = lastUserMsg.toLowerCase();
+        const isLaunchCmd = /^(go|launch|approve|start|execute)(\s+swarm)?[.!]?$/i.test(lower);
+
+        const defaultWorkers: SwarmWorkerAssignment[] = [
+          {
+            role: "siem_hunter",
+            name: "@siem-hunter",
+            provider: "openai",
+            model_id: "gpt-4o",
+            enabled: true,
+            task_summary: "Run adaptive_search SPL pivots across SIEM logs",
+          },
+          {
+            role: "edr_forensics",
+            name: "@edr-forensics",
+            provider: "anthropic",
+            model_id: "claude-sonnet-4",
+            enabled: true,
+            task_summary: "Inspect EDR process lineage and host telemetry",
+          },
+          {
+            role: "ti_osint",
+            name: "@ti-osint",
+            provider: "gemini",
+            model_id: "gemini-2.5-pro",
+            enabled: true,
+            task_summary: "Correlate IOCs across passive OSINT feeds",
+          },
+          {
+            role: "skeptic_verifier",
+            name: "@skeptic-verifier",
+            provider: "openai",
+            model_id: "o3-mini",
+            enabled: true,
+            task_summary: "Challenge findings with counter-hypotheses (read-only)",
+          },
+        ];
+
+        const baseDraft: SwarmDraftPlan = currentDraft
+          ? {
+              ...currentDraft,
+              objective:
+                !isLaunchCmd && lastUserMsg
+                  ? `${currentDraft.objective}${currentDraft.objective ? " — " : ""}${lastUserMsg}`
+                  : currentDraft.objective,
+            }
+          : {
+              objective:
+                lastUserMsg && !isLaunchCmd
+                  ? lastUserMsg
+                  : "Correlate suspicious host, SIEM, and OSINT activity",
+              coordinator_provider: "openai",
+              coordinator_model: "gpt-4o",
+              enabled_integrations: ["splunk_es", "sentinel_one", "ti_osint"],
+              workers: defaultWorkers,
+              ready_to_launch: true,
+              notes: "You can customize any worker's provider & model below before launching.",
+            };
+
+        if (isLaunchCmd) {
+          return {
+            reply: `Launching Investigation Swarm for: "${baseDraft.objective}".`,
+            draft: { ...baseDraft, ready_to_launch: true },
+            should_launch: true,
+          };
+        }
+
+        return {
+          reply: `Updated the Swarm plan for "${baseDraft.objective}". Review the worker provider/model assignments below, refine further, or click Approve & Launch Swarm (or type "launch").`,
+          draft: baseDraft,
+          should_launch: false,
+        };
+      },
       list_swarm_missions: (a: Record<string, unknown>) => {
         const ws = String(a.workspaceId ?? "ws_default");
         const tenant = typeof a.tenantId === "string" && a.tenantId ? a.tenantId : null;
@@ -666,10 +784,10 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       },
       run_local_model_benchmark: (a: Record<string, unknown>): BenchmarkReport => {
         requireOperator("run_local_model_benchmark");
-        const modelId = typeof a.modelId === "string" && a.modelId ? a.modelId : "gemma-4-26B";
+        const modelId = typeof a.modelId === "string" && a.modelId ? a.modelId : "gpt-4o";
         return {
           schema_version: "1.0",
-          mode: `local-h100 (${modelId})`,
+          mode: `benchmark (${modelId})`,
           metrics: {
             total_scenarios: 12,
             tp: 7,

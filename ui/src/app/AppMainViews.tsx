@@ -19,6 +19,7 @@ import type {
   LiveChatState,
   PendingTileTarget,
   Persona,
+  SwarmKickoffContext,
   ToolDefinition,
   ViewId,
 } from "../types";
@@ -34,7 +35,8 @@ interface AppMainViewsProps {
   bootstrap: BootstrapState;
   isAdmin: boolean;
   callerRbac?: CallerRbacRoleInfo;
-  swarmInitialObjective?: string;
+  swarmKickoffContext?: SwarmKickoffContext | null;
+  onEscalateToSwarm?: (ctx: SwarmKickoffContext) => void;
   onRbacUpdated?: (next: CallerRbacRoleInfo) => void;
   availableTools: ToolDefinition[];
   activeChannelId: string;
@@ -150,6 +152,7 @@ export function AppMainViews(p: AppMainViewsProps) {
           onToggleVisibility={(k, v) => void p.handleToggleChatVisibility(k, v)}
           onBootstrapRefresh={p.loadBootstrap}
           onOpenView={(v) => p.handleNavigate({ view: v })}
+          onEscalateToSwarm={p.onEscalateToSwarm}
           onInspectRunInLogs={(runId) => {
             p.setLogsRunFilter(runId);
             p.handleNavigate({ view: "settings", settingsSection: "forensic_logs" });
@@ -211,6 +214,7 @@ export function AppMainViews(p: AppMainViewsProps) {
             p.setActiveView("free-chat");
           }}
           onOpenView={(v) => p.handleNavigate({ view: v })}
+          onEscalateToSwarm={p.onEscalateToSwarm}
           onPivotToOsint={(ind) => p.handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
           uiZoom={p.uiZoom}
           currentAnalystId={p.bootstrap.identity?.analyst_id ?? ""}
@@ -318,7 +322,7 @@ export function AppMainViews(p: AppMainViewsProps) {
           }
           killSwitchEngaged={p.bootstrap.policy.kill_switch_engaged}
           enabledIntegrations={p.bootstrap.enabled_integrations ?? []}
-          initialObjective={p.swarmInitialObjective}
+          kickoffContext={p.swarmKickoffContext}
           onRbacUpdated={p.onRbacUpdated}
           onStatus={p.setStatusBanner}
         />

@@ -59,6 +59,7 @@ export function FreeChatView({
   onToggleVisibility,
   onBootstrapRefresh,
   onOpenView,
+  onEscalateToSwarm,
   onInspectRunInLogs,
 }: FreeChatViewProps) {
   const fetchedTools = useAvailableTools(false);
@@ -309,6 +310,17 @@ export function FreeChatView({
           onCollapseSteps={() => setStepsExpanded(false)}
           onInspectRunInLogs={onInspectRunInLogs}
           onOpenView={onOpenView}
+          onEscalateToSwarm={
+            onEscalateToSwarm
+              ? () =>
+                  onEscalateToSwarm({
+                    scopeType: "channel",
+                    scopeId: activeThread?.id ?? (activeThreadId || "ch_general_hunt"),
+                    scopeLabel: activeThread?.name || "Hunt Channel",
+                    tenantId: discoveredTenants?.[0]?.tenant_id ?? "acme-corp",
+                  })
+              : undefined
+          }
           onOpenDispatchNotification={canNotifyFromHunt ? () => setHuntNotifyOpen(true) : undefined}
           onOpenCreateSalesforceCase={canCreateSfFromHunt ? () => setHuntSfOpen(true) : undefined}
           onOpenExportEvidence={() => setHuntExportOpen(true)}

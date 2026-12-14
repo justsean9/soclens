@@ -392,7 +392,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
                 variant="outline"
                 className="h-5 px-1.5 text-[10px]"
                 onClick={() => props.onEscalateToSwarm?.(alert)}
-                title="Escalate alert to 4x H100 Swarm"
+                title="Escalate alert to Investigation Swarm"
                 data-testid="queue-escalate-swarm"
               >
                 <Sparkles className="h-2.5 w-2.5 text-cyan-bright" />

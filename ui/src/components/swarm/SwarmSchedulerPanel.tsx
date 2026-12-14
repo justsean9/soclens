@@ -158,13 +158,16 @@ export function SwarmSchedulerPanel({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <CalendarClock className="h-4 w-4 text-purple" aria-hidden="true" />
-              <h3 className="text-xs font-bold text-bright">Standing 5-Field Cron Hunt (Local H100 Only)</h3>
+              <h3 className="text-xs font-bold text-bright">Standing 5-Field Cron Hunt</h3>
             </div>
             <Badge variant={rbac.canManageStandingCron ? "ok" : "warn"} className="gap-1">
               {!rbac.canManageStandingCron && <Lock className="h-3 w-3" aria-hidden="true" />}
               {rbac.canManageStandingCron ? "Admin Enabled" : "Admin Only"}
             </Badge>
           </div>
+          <p className="text-[11px] text-muted-foreground">
+            Any configured API-key or local AI provider is supported for Standing Cron; user-delegated M365 Copilot is excluded.
+          </p>
           <form onSubmit={(e) => void handleCreateCron(e)} className="space-y-2.5">
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-muted-foreground">Standing Hunt Prompt</span>
@@ -172,7 +175,7 @@ export function SwarmSchedulerPanel({
                 value={cronPrompt}
                 onChange={(e) => setCronPrompt(e.target.value)}
                 disabled={!rbac.canManageStandingCron}
-                placeholder="e.g. Hourly local H100 sweep for encoded PowerShell"
+                placeholder="e.g. Hourly multi-provider sweep for encoded PowerShell"
                 className="h-8 text-xs"
                 data-testid="cron-prompt-input"
               />
