@@ -1,3 +1,4 @@
+use super::swarm::AiTaskRoutingConfig;
 use super::{AlertQueueItem, Channel, ChatGroup, WorkspaceProfile};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -241,6 +242,10 @@ pub struct ConnectorSettings {
     pub pam_mount: String,
     #[serde(default)]
     pub custom_fields: HashMap<String, String>,
+    #[serde(default)]
+    pub ai_task_routing: AiTaskRoutingConfig,
+    #[serde(default)]
+    pub llm_bypass_proxy: bool,
 }
 
 impl Default for ConnectorSettings {
@@ -262,6 +267,8 @@ impl Default for ConnectorSettings {
             pam_url: String::new(),
             pam_mount: String::new(),
             custom_fields: HashMap::new(),
+            ai_task_routing: AiTaskRoutingConfig::default(),
+            llm_bypass_proxy: false,
         }
     }
 }
