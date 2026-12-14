@@ -31,7 +31,9 @@ export function ToolsView({
 }: ToolsViewProps) {
   const [tab, setTab] = useState<ToolsTabId>(() => initialTab ?? loadWorkspaceUiState().tools.activeTab);
   const mountedRef = useRef(false);
-  const scrollBind = usePersistentScroll("tools-view");
+  const sigmaScroll = usePersistentScroll("tools-view-sigma");
+  const osintScroll = usePersistentScroll("tools-view-osint");
+  const attackScroll = usePersistentScroll("tools-view-attack");
 
   useEffect(() => {
     if (initialTab !== undefined) setTab(initialTab);
@@ -50,13 +52,13 @@ export function ToolsView({
       className="flex h-full min-h-0 flex-col bg-background p-4"
       data-testid="tools-view"
     >
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-col">
+      <div className="flex h-full min-h-0 w-full flex-col">
         <Tabs
           value={tab}
           onValueChange={(v) => setTab(v as ToolsTabId)}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <div className="shrink-0 space-y-2.5 border-b border-border/50 pb-3">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/50 pb-3">
             <div>
               <h2 className="text-sm font-bold text-bright">Analyst Tools</h2>
               <p className="text-xs text-muted-foreground">
@@ -88,18 +90,18 @@ export function ToolsView({
 
           <TabsContent
             value="sigma"
-            ref={scrollBind.ref}
-            onScroll={scrollBind.onScroll}
-            className="mt-3 min-h-0 flex-1 overflow-y-auto"
+            ref={sigmaScroll.ref}
+            onScroll={sigmaScroll.onScroll}
+            className="mt-3 flex min-h-0 flex-1 flex-col overflow-y-auto data-[state=inactive]:hidden"
           >
             <SigmaStudioWorkbench onStatus={onStatus} />
           </TabsContent>
 
           <TabsContent
             value="osint"
-            ref={scrollBind.ref}
-            onScroll={scrollBind.onScroll}
-            className="mt-3 min-h-0 flex-1 overflow-y-auto"
+            ref={osintScroll.ref}
+            onScroll={osintScroll.onScroll}
+            className="mt-3 flex min-h-0 flex-1 flex-col overflow-y-auto data-[state=inactive]:hidden"
           >
             <OsintLookupPanel
               initialIndicator={initialIndicator}
@@ -108,15 +110,18 @@ export function ToolsView({
             />
           </TabsContent>
 
-          <TabsContent value="cases" className="mt-3 flex min-h-0 flex-1 flex-col">
+          <TabsContent
+            value="cases"
+            className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+          >
             <CasesTicketsPanel onStatus={onStatus} />
           </TabsContent>
 
           <TabsContent
             value="attack"
-            ref={scrollBind.ref}
-            onScroll={scrollBind.onScroll}
-            className="mt-3 min-h-0 flex-1 overflow-y-auto"
+            ref={attackScroll.ref}
+            onScroll={attackScroll.onScroll}
+            className="mt-3 flex min-h-0 flex-1 flex-col overflow-y-auto data-[state=inactive]:hidden"
           >
             <MitreAttackHeatmapPanel
               queueItems={queueItems}

@@ -683,7 +683,39 @@ function installDevPreviewIpc(): void {
     export_sigma_bulk: () => ({ total_rules: 1, exported_rules: 1, generated_files: [] }),
     dry_run_splunk_query: () => ({ ok: true, rows: 3 }),
     ...buildSigmaStudioDevPreviewHandlers(),
-    lookup_ioc_intel: (a) => ({ indicator: String(a.indicator ?? ""), kind: "ip", feeds: [] }),
+    lookup_ioc_intel: (a) => {
+      const indicator = String(a.indicator ?? "").trim();
+      const lower = indicator.toLowerCase();
+      const kind = /^cve-\d{4}-\d+$/i.test(indicator)
+        ? "cve"
+        : /^https?:\/\//i.test(indicator)
+          ? "url"
+          : /^[a-f0-9]{32,64}$/i.test(indicator)
+            ? "hash"
+            : /^\d{1,3}(\.\d{1,3}){3}$/.test(indicator)
+              ? "ip"
+              : "domain";
+      const isMaliciousSample = lower === "198.51.100.42" || lower === "malicious.example.com" || lower === "cve-2024-3094";
+      const feeds = [
+        { feed: "URLhaus", status: "ok", verdict: isMaliciousSample && kind !== "cve" ? "malicious" : "clean", summary: isMaliciousSample ? `Matched recent payload delivery sightings for ${indicator}.` : `No active URLhaus entries for ${indicator}.` },
+        { feed: "ThreatFox", status: "ok", verdict: isMaliciousSample ? "malicious" : "clean", summary: isMaliciousSample ? `Tagged as C2 infrastructure (confidence 90%) for ${indicator}.` : `0 IOC matches in ThreatFox.` },
+        { feed: "Feodo Tracker", status: "ok", verdict: kind === "ip" && isMaliciousSample ? "suspicious" : "clean", summary: kind === "ip" && isMaliciousSample ? `Historical botnet C2 sighting observed in preview dataset.` : `Not listed in active Feodo Tracker blocklist.` },
+        { feed: "SSLBL", status: "ok", verdict: "clean", summary: `No blacklisted TLS certificates associated with ${indicator}.` },
+        { feed: "MalwareBazaar", status: "ok", verdict: kind === "hash" ? "suspicious" : "clean", summary: kind === "hash" ? `Sample metadata indexed in MalwareBazaar.` : `No file hash payload matches.` },
+        { feed: "CISA KEV", status: "ok", verdict: kind === "cve" && isMaliciousSample ? "malicious" : "clean", summary: kind === "cve" && isMaliciousSample ? `Listed in CISA Known Exploited Vulnerabilities catalog.` : `Not present in CISA KEV catalog.` },
+        { feed: "CIRCL CVE", status: "ok", verdict: kind === "cve" ? "suspicious" : "clean", summary: kind === "cve" ? `CVSS v3.1 score 10.0 Critical — upstream backdoor advisory.` : `Applicable to CVE indicators only.` },
+        { feed: "RDAP / DNS", status: "ok", verdict: "clean", summary: `ASN 64496 (RFC 5737 / Example Registry) · DNSSEC unsigned.` },
+        { feed: "VirusTotal", status: "ok", verdict: isMaliciousSample ? "malicious" : "clean", summary: isMaliciousSample ? `14/92 security vendors flagged ${indicator} as malicious.` : `0/92 vendors flagged ${indicator}.` },
+        { feed: "AbuseIPDB", status: "ok", verdict: kind === "ip" && isMaliciousSample ? "suspicious" : "clean", summary: kind === "ip" && isMaliciousSample ? `Abuse confidence score: 68% across 19 reports.` : `Abuse confidence score: 0%.` },
+        { feed: "GreyNoise", status: "ok", verdict: "clean", summary: `Not observed in GreyNoise internet background scanner dataset.` },
+        { feed: "Shodan", status: "ok", verdict: "clean", summary: `Open ports: 443/tcp (TLS 1.3) in preview snapshot.` },
+        { feed: "OTX AlienVault", status: "ok", verdict: isMaliciousSample ? "suspicious" : "clean", summary: isMaliciousSample ? `Referenced in 3 community threat pulses.` : `0 threat pulses found.` },
+        { feed: "Pulsedive", status: "ok", verdict: "clean", summary: `Risk assessment: low in passive preview cache.` },
+        { feed: "SecurityTrails", status: "unconfigured", verdict: "unavailable", summary: `API key not configured in Settings → Integrations → OSINT.` },
+        { feed: "Recorded Future", status: "ok", verdict: isMaliciousSample ? "malicious" : "clean", summary: isMaliciousSample ? `Risk score 84/100 — high-confidence C2 / exploit indicator.` : `Risk score 5/100 — no elevated risk rules triggered.` },
+      ];
+      return { indicator, kind, feeds };
+    },
     sync_connectors_now: () => 0,
     sync_connectors_detailed: () => ({ total_synced: 0, tenants_discovered: discoveredTenants.length, sources: [] }),
     list_discovered_tenants: () => discoveredTenants,

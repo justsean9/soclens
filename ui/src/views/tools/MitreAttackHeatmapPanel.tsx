@@ -5,7 +5,7 @@ import {
   saveWorkspaceUiStatePatch,
   updateEphemeralUiState,
 } from "../../lib/workspaceUiState";
-import { AlertTriangle, Grid3X3, Search, ShieldCheck, Sparkles } from "lucide-react";
+import { AlertTriangle, Grid3X3, Search, ShieldCheck, Sparkles, X } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -86,21 +86,38 @@ export function MitreAttackHeatmapPanel({
   }
 
   const visibleColumns = useMemo(() => {
-    return MITRE_ENTERPRISE_MATRIX.filter((col) => {
-      if (!activeOnly) return true;
-      return col.techniques.some((t) => {
-        const cell = heatmap.cellsById[t.id];
-        return Boolean(cell && (cell.alertHits.length > 0 || cell.sigmaRules.length > 0));
+    return MITRE_ENTERPRISE_MATRIX.map((col) => {
+      const techniques = col.techniques.filter((t) => {
+        if (activeOnly) {
+          const cell = heatmap.cellsById[t.id];
+          if (!cell || (cell.alertHits.length === 0 && cell.sigmaRules.length === 0)) {
+            return false;
+          }
+        }
+        if (q) {
+          return t.id.toLowerCase().includes(q) || t.name.toLowerCase().includes(q);
+        }
+        return true;
       });
+      return { ...col, filteredTechniques: techniques };
+    }).filter((col) => {
+      if (q) return col.filteredTechniques.length > 0;
+      if (activeOnly) return col.filteredTechniques.length > 0;
+      return true;
     });
-  }, [activeOnly, heatmap.cellsById]);
+  }, [activeOnly, heatmap.cellsById, q]);
+
+  const gridColsClass =
+    visibleColumns.length >= 5
+      ? "grid flex-1 grid-flow-col auto-cols-[minmax(122px,1fr)] gap-1.5 xl:gap-2"
+      : "grid flex-1 grid-flow-col auto-cols-[minmax(200px,340px)] gap-2";
 
   return (
-    <div className="space-y-4" data-testid="mitre-attack-heatmap-panel">
-      <Card className="p-3">
+    <div className="flex min-h-full flex-1 flex-col gap-3" data-testid="mitre-attack-heatmap-panel">
+      <Card className="shrink-0 space-y-2 p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Grid3X3 className="h-4 w-4 text-cyan-bright" />
+            <Grid3X3 className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
             <span className="text-xs font-semibold text-bright">
               MITRE ATT&amp;CK® Enterprise Coverage &amp; Activity Heatmap
             </span>
@@ -134,45 +151,82 @@ export function MitreAttackHeatmapPanel({
               Active / Covered Only
             </Button>
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-dim" />
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-dim" aria-hidden="true" />
               <Input
+                aria-label="Filter MITRE techniques"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Filter T-ID or technique..."
-                className="h-8 w-48 pl-8 text-xs"
+                className="h-8 w-52 pl-8 pr-7 text-xs xl:w-64"
               />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear technique filter"
+                  onClick={() => setQuery("")}
+                  className="absolute right-2 top-2 text-dim hover:text-bright"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/40 pt-2 text-[0.6875rem] text-muted-foreground"
+          data-testid="mitre-legend"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-destructive bg-destructive/20" aria-hidden="true" />
+            Active Gap (Observed, No Sigma)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-cyan bg-cyan/20" aria-hidden="true" />
+            Covered &amp; Active (Observed + Sigma)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-ok/70 bg-ok/15" aria-hidden="true" />
+            Sigma Covered
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm border border-border/75 bg-card/80" aria-hidden="true" />
+            Unobserved
+          </span>
         </div>
       </Card>
 
       <div
-        className="overflow-x-auto rounded-lg border border-border/60 bg-surface p-3"
+        className="flex min-h-[340px] flex-1 flex-col overflow-x-auto rounded-lg border border-border/60 bg-surface p-3"
         style={{ scrollSnapType: "x proximity" }}
+        data-testid="mitre-matrix-grid-container"
       >
         {visibleColumns.length === 0 ? (
-          <div className="py-8 text-center text-xs text-muted-foreground">
-            No tactics have active alerts or Sigma rule coverage yet.
+          <div className="flex flex-1 items-center justify-center py-8 text-center text-xs text-muted-foreground">
+            {q
+              ? `No techniques match "${query.trim()}".`
+              : "No tactics have active alerts or Sigma rule coverage yet."}
           </div>
         ) : (
-          <div className="grid grid-flow-col auto-cols-[minmax(148px,1fr)] gap-2">
+          <div className={gridColsClass}>
             {visibleColumns.map((col) => (
-              <div key={col.id} className="min-w-[148px] snap-start space-y-1.5">
+              <div
+                key={col.id}
+                className="flex min-w-0 snap-start flex-col rounded-md border border-border/40 bg-deep/50 p-1.5"
+              >
                 <div
-                  title={col.name}
-                  className="whitespace-nowrap rounded border border-border/50 bg-bar px-2 py-1 text-center text-[10px] font-bold uppercase tracking-tight text-bright"
+                  title={`${col.id} · ${col.name}`}
+                  className="mb-1.5 rounded border border-border/50 bg-bar px-1.5 py-1 text-center"
                 >
-                  {col.name}
+                  <div className="truncate text-[0.65625rem] font-bold uppercase tracking-tight text-bright">
+                    {col.name}
+                  </div>
+                  <div className="font-mono text-[0.59375rem] text-dim">
+                    {col.id} · {col.filteredTechniques.length}
+                  </div>
                 </div>
-              <div className="space-y-1">
-                {col.techniques
-                  .filter(
-                    (t) =>
-                      !q ||
-                      t.id.toLowerCase().includes(q) ||
-                      t.name.toLowerCase().includes(q),
-                  )
-                  .map((t) => {
+                <div className="flex flex-1 flex-col gap-1.5">
+                  {col.filteredTechniques.map((t) => {
                     const cell = heatmap.cellsById[t.id];
                     const isSelected = selectedId === t.id;
                     return (
@@ -181,18 +235,18 @@ export function MitreAttackHeatmapPanel({
                         type="button"
                         onClick={() => setSelectedId(t.id)}
                         data-testid={`mitre-cell-${t.id}`}
-                        className={`w-full rounded border px-1.5 py-1 text-left transition-colors ${cellToneClass(cell)} ${
+                        className={`w-full rounded border px-2 py-1.5 text-left transition-colors ${cellToneClass(cell)} ${
                           isSelected ? "ring-2 ring-accent-brand" : ""
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1 font-mono text-[0.59375rem]">
+                        <div className="flex items-center justify-between gap-1 font-mono text-[0.625rem]">
                           <span>{t.id}</span>
                           <span>
                             {cell.alertHits.length > 0 ? `${cell.alertHits.length}A` : ""}
                             {cell.sigmaRules.length > 0 ? ` ${cell.sigmaRules.length}S` : ""}
                           </span>
                         </div>
-                        <div className="truncate text-[0.625rem]">{t.name}</div>
+                        <div className="mt-0.5 line-clamp-2 text-[0.6875rem] leading-snug">{t.name}</div>
                       </button>
                     );
                   })}
@@ -204,7 +258,7 @@ export function MitreAttackHeatmapPanel({
       </div>
 
       {selectedCell && (
-        <Card className="space-y-2 p-3.5" data-testid="mitre-technique-inspector">
+        <Card className="shrink-0 space-y-2.5 p-3.5 xl:p-4" data-testid="mitre-technique-inspector">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="cyan" className="font-mono text-[0.625rem]">
@@ -240,42 +294,46 @@ export function MitreAttackHeatmapPanel({
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-2">
+            <div className="space-y-1.5">
               <div className="font-semibold text-muted-foreground">
                 Matching Queue Alerts ({selectedCell.alertHits.length})
               </div>
-              {selectedCell.alertHits.length === 0 ? (
-                <div className="text-[0.6875rem] text-dim">No active alerts observed.</div>
-              ) : (
-                selectedCell.alertHits.slice(0, 6).map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => onOpenAlert?.(a.id)}
-                    className="block w-full truncate rounded border border-border/40 bg-deep px-2 py-1 text-left text-[0.6875rem] hover:bg-hover"
-                  >
-                    [{a.severity}] {a.title}
-                  </button>
-                ))
-              )}
+              <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                {selectedCell.alertHits.length === 0 ? (
+                  <div className="text-[0.6875rem] text-dim">No active alerts observed.</div>
+                ) : (
+                  selectedCell.alertHits.slice(0, 12).map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => onOpenAlert?.(a.id)}
+                      className="block w-full truncate rounded border border-border/40 bg-deep px-2 py-1 text-left text-[0.6875rem] hover:bg-hover"
+                    >
+                      [{a.severity}] {a.title}
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="font-semibold text-muted-foreground">
                 Matching Sigma Rules ({selectedCell.sigmaRules.length})
               </div>
-              {selectedCell.sigmaRules.length === 0 ? (
-                <div className="text-[0.6875rem] text-dim">No local Sigma rules mapped.</div>
-              ) : (
-                selectedCell.sigmaRules.slice(0, 6).map((r) => (
-                  <div
-                    key={r.id}
-                    className="truncate rounded border border-border/40 bg-deep px-2 py-1 text-[0.6875rem]"
-                  >
-                    {r.title}
-                  </div>
-                ))
-              )}
+              <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                {selectedCell.sigmaRules.length === 0 ? (
+                  <div className="text-[0.6875rem] text-dim">No local Sigma rules mapped.</div>
+                ) : (
+                  selectedCell.sigmaRules.slice(0, 12).map((r) => (
+                    <div
+                      key={r.id}
+                      className="truncate rounded border border-border/40 bg-deep px-2 py-1 text-[0.6875rem]"
+                    >
+                      {r.title}
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </div>
         </Card>
