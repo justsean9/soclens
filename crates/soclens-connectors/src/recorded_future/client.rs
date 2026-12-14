@@ -253,23 +253,7 @@ impl RecordedFutureConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let json = self.finish_rf_json(res).await?;
-        Ok(RfEnrichment {
-            entity: value.to_string(),
-            risk_score: json
-                .pointer("/data/risk/score")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
-            criticality: json
-                .pointer("/data/risk/criticalityLabel")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unusual")
-                .to_string(),
-            summary: json
-                .pointer("/data/risk/riskString")
-                .and_then(|v| v.as_str())
-                .unwrap_or("No risk string")
-                .to_string(),
-        })
+        Ok(parse_rf_enrichment_json(value, &json, &self.api_token))
     }
 
     pub async fn update_alert_status(
@@ -501,5 +485,63 @@ impl RecordedFutureConnector {
             }
             .into(),
         })
+    }
+}
+
+pub(crate) fn parse_rf_enrichment_json(
+    value: &str,
+    json: &serde_json::Value,
+    api_token: &str,
+) -> RfEnrichment {
+    let tok = api_token.trim();
+    let tok_opt = (!tok.is_empty()).then_some(tok);
+    let raw_crit = json
+        .pointer("/data/risk/criticalityLabel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unusual");
+    let raw_summary = json
+        .pointer("/data/risk/riskString")
+        .and_then(|v| v.as_str())
+        .unwrap_or("No risk string");
+    RfEnrichment {
+        entity: crate::osint::redact_indicator_for_display(value),
+        risk_score: json
+            .pointer("/data/risk/score")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        criticality: crate::osint::truncate_chars(
+            &crate::osint::scrub_secret(raw_crit, tok_opt),
+            80,
+        ),
+        summary: crate::osint::truncate_chars(
+            &crate::osint::scrub_secret(raw_summary, tok_opt),
+            500,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod rf_enrichment_security_tests {
+    use super::*;
+
+    #[test]
+    fn parse_rf_enrichment_json_scrubs_opaque_token_and_bounds_fields() {
+        let tok = "rf-opaque-200-canary+val/9=1";
+        let json = serde_json::json!({
+            "data": {
+                "risk": {
+                    "score": 88,
+                    "criticalityLabel": format!("High-{tok}-{}", "X".repeat(200)),
+                    "riskString": format!("Echo {tok} and rf-opaque-200-canary%2bval%2f9%3d1 {}", "Y".repeat(900))
+                }
+            }
+        });
+        let res = parse_rf_enrichment_json("1.1.1.1", &json, tok);
+        assert_eq!(res.risk_score, 88);
+        assert!(res.criticality.chars().count() <= 83);
+        assert!(res.summary.chars().count() <= 503);
+        assert!(!res.criticality.contains(tok));
+        assert!(!res.summary.contains(tok));
+        assert!(!res.summary.contains("rf-opaque-200-canary%2bval%2f9%3d1"));
     }
 }

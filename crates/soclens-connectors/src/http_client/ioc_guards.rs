@@ -1,5 +1,7 @@
 use super::url_guards::{extract_raw_url_authority_host, validate_canonical_parsed_ipv4};
-use super::{is_disallowed_metadata_domain, is_disallowed_metadata_ip};
+use super::{
+    contains_forbidden_invisible_char, is_disallowed_metadata_domain, is_disallowed_metadata_ip,
+};
 use crate::ConnectorError;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
@@ -154,19 +156,13 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
         return Ok(());
     }
     match Host::parse(bare) {
-        Ok(Host::Ipv4(v4)) => {
-            if !is_public_ip(IpAddr::V4(v4)) {
-                return Err(ConnectorError::GuardBlocked(
-                    "Blocked outbound enrichment for non-public IPv4 address.".into(),
-                ));
-            }
-        }
-        Ok(Host::Ipv6(v6)) => {
-            if !is_public_ip(IpAddr::V6(v6)) {
-                return Err(ConnectorError::GuardBlocked(
-                    "Blocked outbound enrichment for non-public IPv6 address.".into(),
-                ));
-            }
+        Ok(Host::Ipv4(_)) | Ok(Host::Ipv6(_)) => {
+            // Canonical public IPv4/IPv6 already succeeded in `bare.parse::<IpAddr>()` above;
+            // any IP parsed only via Host::parse is non-canonical/obfuscated (e.g. IDNA-dot or
+            // fullwidth octal/shorthand notation) and must fail closed.
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked outbound enrichment for non-canonical or obfuscated IP address.".into(),
+            ));
         }
         Ok(Host::Domain(dom)) => {
             let norm = dom.trim_end_matches('.').to_ascii_lowercase();
@@ -207,6 +203,12 @@ fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
     validate_external_host_target(raw_host)?;
     let parsed = Url::parse(trimmed)
         .map_err(|_| ConnectorError::GuardBlocked("Blocked malformed URL indicator.".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Blocked unsupported URL scheme '{}' for external OSINT enrichment.",
+            parsed.scheme()
+        )));
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(ConnectorError::GuardBlocked(
             "Blocked URL indicator containing embedded credentials.".into(),
@@ -307,10 +309,17 @@ fn has_disallowed_scheme_without_authority(trimmed: &str) -> bool {
     )
 }
 
-/// Fail-closed validation scanning every whitespace-delimited `scheme://...` token in arbitrary text
-/// so multi-word payloads containing non-HTTP credentialed URLs (e.g. `Alert ftp://u:p@host`)
-/// cannot slip past single-token checks and leak credentials via sub-token extraction.
+/// Fail-closed validation scanning every whitespace-delimited token in arbitrary text so
+/// multi-word payloads containing URLs, non-HTTP schemes, or colon-separated credentials
+/// (e.g. `Alert ftp://u:p@host`, `Alert alice:pw@example.com`, `ftp:u:p@host`) cannot slip
+/// past single-token checks and leak credentials via sub-token extraction.
 pub fn validate_scheme_tokens_in_text(text: &str) -> Result<(), ConnectorError> {
+    if contains_forbidden_invisible_char(text) {
+        return Err(ConnectorError::GuardBlocked(
+            "External indicator cannot contain invisible Unicode or BiDi override characters."
+                .into(),
+        ));
+    }
     for raw_tok in text.split_whitespace() {
         let tok = raw_tok.trim_matches(|c| {
             matches!(
@@ -320,6 +329,13 @@ pub fn validate_scheme_tokens_in_text(text: &str) -> Result<(), ConnectorError> 
         });
         if tok.contains("://") {
             validate_external_url_target(tok)?;
+        } else if has_disallowed_scheme_without_authority(tok) {
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked malformed URL indicator missing `://` authority.".into(),
+            ));
+        } else if let Some((local, domain)) = tok.rsplit_once('@') {
+            validate_email_local_part(local)?;
+            validate_external_host_target(domain)?;
         }
     }
     Ok(())
@@ -334,9 +350,13 @@ pub fn validate_external_ioc_target(
     expected_kind: Option<&str>,
 ) -> Result<(), ConnectorError> {
     let trimmed = indicator.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || contains_forbidden_invisible_char(trimmed)
+    {
         return Err(ConnectorError::GuardBlocked(
-            "External indicator cannot be empty or contain control characters.".into(),
+            "External indicator cannot be empty or contain control or invisible Unicode characters."
+                .into(),
         ));
     }
     let kind_lower = expected_kind.map(|k| k.trim().to_ascii_lowercase());

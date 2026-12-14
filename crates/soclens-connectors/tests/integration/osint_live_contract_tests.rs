@@ -879,7 +879,26 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     let email_kind_url = format!("{}://{pair}@example.com", "https");
 
     let ws_mock = MockJsonTransport::new();
-    for raw in [&ws_ftp_dom, &ws_ftp_ip, &defanged_cred, &defanged_hxxps] {
+    let multi_colon_email = format!("Alert {colon_email}");
+    let multi_schemeless_ftp = format!("Alert {schemeless_ftp}");
+    let bracketed_cred = format!("https[://]{pair}@example.com/login");
+    let parens_cred = format!("https(://){pair}@example.com/login");
+    let schemeless_sep_cred = format!("://{pair}@example.com/login");
+    let query_url_cred = format!("{pair}@example.com?next=https://ok.example");
+    for raw in [
+        &ws_ftp_dom,
+        &ws_ftp_ip,
+        &defanged_cred,
+        &defanged_hxxps,
+        &colon_email,
+        &schemeless_ftp,
+        &multi_colon_email,
+        &multi_schemeless_ftp,
+        &bracketed_cred,
+        &parens_cred,
+        &schemeless_sep_cred,
+        &query_url_cred,
+    ] {
         let res = lookup_ioc_across_16_feeds_with_transport(raw, &keys, &ws_mock).await;
         assert!(
             res.feeds.iter().all(|f| f.status == "blocked"),
@@ -900,6 +919,12 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
 
     let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
     let fullwidth_local = format!("foo.{}ocal", '\u{FF4C}');
+    let idna_octal = format!("010{}0{}0{}1", '\u{3002}', '\u{3002}', '\u{3002}');
+    let fullwidth_octal = format!(
+        "{}{}{}.{}.{}.{}",
+        '\u{FF10}', '\u{FF11}', '\u{FF10}', '\u{FF10}', '\u{FF10}', '\u{FF11}'
+    );
+    let fullwidth_short = format!("{}.{}", '\u{FF11}', '\u{FF11}');
     for bad in [
         "https://.intranet/admin",
         ".intranet",
@@ -909,6 +934,11 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         "alice@metadata.google.%69nternal",
         fullwidth_meta.as_str(),
         fullwidth_local.as_str(),
+        idna_octal.as_str(),
+        fullwidth_octal.as_str(),
+        fullwidth_short.as_str(),
+        "file://example.com/etc/passwd",
+        "postgres://example.com/db",
         colon_email.as_str(),
         schemeless_ftp.as_str(),
     ] {

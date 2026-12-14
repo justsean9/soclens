@@ -258,6 +258,46 @@ impl OsintLookupBundle {
     }
 }
 
+fn redact_credential_token(tok: &str) -> Option<String> {
+    let stripped = tok.trim_matches(|c| {
+        matches!(
+            c,
+            '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+        )
+    });
+    if stripped.is_empty() {
+        return None;
+    }
+    if stripped.contains("://") {
+        if let Ok(mut parsed) = url::Url::parse(stripped) {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("[REDACTED]");
+                let _ = parsed.set_password(None);
+                return Some(parsed.to_string());
+            }
+        }
+        if let Some(sep_idx) = stripped.find("://") {
+            let after_sep = &stripped[sep_idx + 3..];
+            let auth_end = after_sep.find(['/', '?', '#']).unwrap_or(after_sep.len());
+            let authority = &after_sep[..auth_end];
+            if let Some((_, host_part)) = authority.rsplit_once('@') {
+                let prefix = &stripped[..sep_idx + 3];
+                let rest = &after_sep[auth_end..];
+                return Some(format!("{prefix}[REDACTED]@{host_part}{rest}"));
+            }
+        }
+    }
+    let head_end = stripped.find(['/', '?', '#']).unwrap_or(stripped.len());
+    let head = &stripped[..head_end];
+    if let Some((local, domain)) = head.rsplit_once('@') {
+        if local.contains(':') {
+            let rest = &stripped[head_end..];
+            return Some(format!("[REDACTED]@{domain}{rest}"));
+        }
+    }
+    None
+}
+
 pub fn redact_indicator_for_display(raw: &str) -> String {
     let refanged = refang_text(raw);
     let trimmed = refanged.trim();
@@ -267,30 +307,12 @@ pub fn redact_indicator_for_display(raw: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut modified = false;
     for tok in trimmed.split_whitespace() {
-        let stripped = tok.trim_matches(|c| {
-            matches!(
-                c,
-                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
-            )
-        });
-        if stripped.contains("://") {
-            if let Ok(mut parsed) = url::Url::parse(stripped) {
-                if !parsed.username().is_empty() || parsed.password().is_some() {
-                    let _ = parsed.set_username("[REDACTED]");
-                    let _ = parsed.set_password(None);
-                    parts.push(parsed.to_string());
-                    modified = true;
-                    continue;
-                }
-            }
-        } else if let Some((local, domain)) = stripped.rsplit_once('@') {
-            if local.contains(':') {
-                parts.push(format!("[REDACTED]@{domain}"));
-                modified = true;
-                continue;
-            }
+        if let Some(redacted) = redact_credential_token(tok) {
+            parts.push(redacted);
+            modified = true;
+        } else {
+            parts.push(tok.to_string());
         }
-        parts.push(tok.to_string());
     }
     let candidate = if modified {
         parts.join(" ")

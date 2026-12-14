@@ -495,25 +495,45 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
         );
     }
 
-    // H-2: unified_research_target must scrub defanged [:]// credentials from summary, JSON, and findings
+    // H-1 & H-2: unified_research_target and osint_lookup_ioc must block & scrub
+    // defanged [:]//, bracketed [://], and colon-separated credential strings
     let defang_pw = "UnifiedDefangSecret987654";
-    let defang_url = format!("https[:]//alice:{defang_pw}@example.com/login");
-    let unified_out = execute_native_tool(
-        &engine,
-        &ks,
-        &params,
-        &cfg,
-        "unified_research_target",
-        &json!({ "indicator": defang_url }),
-    )
-    .await;
-    let unified_json = serde_json::to_string(&unified_out.result_json).unwrap();
-    assert!(!unified_out.summary.contains(defang_pw));
-    assert!(!unified_json.contains(defang_pw));
-    assert!(unified_out
-        .matched_findings
-        .iter()
-        .all(|f| !f.contains(defang_pw)));
+    for bad_cred in [
+        format!("https[:]//alice:{defang_pw}@example.com/login"),
+        format!("alice:{defang_pw}@example.com"),
+        format!("Alert ftp:alice:{defang_pw}@example.com"),
+    ] {
+        let osint_cred_out = execute_native_tool(
+            &engine,
+            &ks,
+            &params,
+            &cfg,
+            "osint_lookup_ioc",
+            &json!({ "indicator": bad_cred }),
+        )
+        .await;
+        assert_eq!(osint_cred_out.status, "blocked");
+        let osint_cred_json = serde_json::to_string(&osint_cred_out.result_json).unwrap();
+        assert!(!osint_cred_out.summary.contains(defang_pw));
+        assert!(!osint_cred_json.contains(defang_pw));
+
+        let unified_out = execute_native_tool(
+            &engine,
+            &ks,
+            &params,
+            &cfg,
+            "unified_research_target",
+            &json!({ "indicator": bad_cred }),
+        )
+        .await;
+        let unified_json = serde_json::to_string(&unified_out.result_json).unwrap();
+        assert!(!unified_out.summary.contains(defang_pw));
+        assert!(!unified_json.contains(defang_pw));
+        assert!(unified_out
+            .matched_findings
+            .iter()
+            .all(|f| !f.contains(defang_pw)));
+    }
 }
 
 #[test]
@@ -553,11 +573,13 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
     let secret = ["sk-proj-", "FastPathAuditSecret987654"].concat();
     let defang_pw = "FastPathCredSecret987654";
     let defang_ioc_prompt = format!("/ioc https[:]//alice:{defang_pw}@example.com/login");
+    let colon_ioc_prompt = format!("/ioc alice:{defang_pw}@example.com");
 
     for prompt in [
         format!("/spl index=main token={secret} | delete"),
         "/ioc 10.0.0.1".to_string(),
         defang_ioc_prompt,
+        colon_ioc_prompt,
         "/sigma".to_string(),
     ] {
         let mut p = turn_params("channel", "ch_general_hunt", "tenant-alpha", &prompt);

@@ -398,6 +398,38 @@ describe("OSINT Enrichment Workbench", () => {
     await waitFor(() => {
       expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
     });
+    expect(screen.queryByRole("button", { name: /Hunt in AI Chat/i })).not.toBeInTheDocument();
+
+    // All-blocked bundle with non-'blocked' kind (e.g. ipv4) also hides Hunt in AI Chat button
+    cleanup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_osint_feed_catalog") return SAMPLE_CATALOG;
+      if (cmd === "lookup_ioc_intel") {
+        return {
+          indicator: "10.0.0.6",
+          kind: "ipv4",
+          feeds: [
+            {
+              feed: "shodan_internetdb",
+              display_name: "Shodan InternetDB",
+              tier: "zero_key",
+              status: "blocked",
+              verdict: "private_ip",
+              summary: "Blocked outbound OSINT lookup.",
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    render(<OsintLookupPanel onPivotToHunt={vi.fn()} onStatus={vi.fn()} />);
+    const inputAllBlocked = screen.getByLabelText("IOC indicator");
+    await user.type(inputAllBlocked, "10.0.0.6{Enter}");
+    await waitFor(() => {
+      expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Hunt in AI Chat/i })).not.toBeInTheDocument();
+
     // Unknown kind bundle also hides Hunt in AI Chat button
     cleanup();
     mockInvoke.mockImplementation(async (cmd: string) => {

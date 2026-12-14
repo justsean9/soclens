@@ -1,7 +1,9 @@
 //! Authoritative OSINT feed catalog, external portal URL builder, and bounded JSON redaction.
 
 use super::{resolve_key, scrub_secret, truncate_chars, NormalizedTarget, TargetKind};
-use crate::http_client::{encode_path_segment, validate_and_encode_path_segment};
+use crate::http_client::{
+    contains_forbidden_invisible_char, encode_path_segment, validate_and_encode_path_segment,
+};
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -385,9 +387,12 @@ pub fn validate_osint_external_url(raw_url: &str) -> Result<String, ConnectorErr
             "Blocked empty or oversized OSINT portal URL.".into(),
         ));
     }
-    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || contains_forbidden_invisible_char(trimmed)
+    {
         return Err(ConnectorError::GuardBlocked(
-            "Blocked OSINT portal URL containing control or whitespace characters.".into(),
+            "Blocked OSINT portal URL containing control, invisible Unicode, or whitespace characters."
+                .into(),
         ));
     }
     let parsed = Url::parse(trimmed)

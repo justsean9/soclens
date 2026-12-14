@@ -3,7 +3,7 @@
 use crate::commands::queue_event_link::launch_verified_browser_url;
 use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::state::AppState;
-use soclens_connectors::osint::validate_osint_external_url;
+use soclens_connectors::osint::{redact_indicator_for_display, validate_osint_external_url};
 use soclens_core::redaction::redact_secrets;
 use soclens_storage::audit_repo;
 use tauri::State;
@@ -21,12 +21,16 @@ where
         Ok(u) => u,
         Err(err) => {
             let reason = redact_secrets(&err.to_string());
+            let safe_target: String = redact_indicator_for_display(&url)
+                .chars()
+                .take(240)
+                .collect();
             if let Err(audit_err) = audit_repo::append_audit_log(
                 &state.storage.pool,
                 &redacted_audit_log(
                     &actor,
                     "osint_external_url_blocked",
-                    &url,
+                    &safe_target,
                     "denied",
                     &reason,
                 ),

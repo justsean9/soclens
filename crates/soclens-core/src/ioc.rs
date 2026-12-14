@@ -50,17 +50,20 @@ pub struct ExtractedIoc {
     pub kind: IocKind,
 }
 
-/// Refang common SOC defang notations (`hxxps://`, `[.]`, `(.)`, `[@]`).
+static HXXPS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)hxxps://").unwrap());
+static HXXP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)hxxp://").unwrap());
+
+/// Refang common SOC defang notations (`hxxps://`, `[.]`, `(.)`, `[:]`, `[://]`, `(://)`, `[@]`).
 pub fn refang_text(input: &str) -> String {
-    input
-        .replace("hxxps://", "https://")
-        .replace("hxxp://", "http://")
-        .replace("HXXPS://", "https://")
-        .replace("HXXP://", "http://")
+    let normalized = input
+        .replace("[://]", "://")
+        .replace("(://)", "://")
+        .replace("[:]", ":")
         .replace("[.]", ".")
         .replace("(.)", ".")
-        .replace("[:]", ":")
-        .replace("[@]", "@")
+        .replace("[@]", "@");
+    let step1 = HXXPS_RE.replace_all(&normalized, "https://");
+    HXXP_RE.replace_all(&step1, "http://").into_owned()
 }
 
 /// Defang a domain or URL safely for analyst notes & Slack/Discord sharing.
@@ -112,6 +115,25 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
             .any(|&(s, e)| m.start() >= s && m.end() <= e)
         {
             continue;
+        }
+        // Never peel a password off `user:pass@host` or path-prefixed credential strings.
+        if m.start() > 0 {
+            let prev = text.as_bytes()[m.start() - 1];
+            if matches!(prev, b':' | b'/' | b'\\' | b'@') {
+                continue;
+            }
+        }
+        let tok_start = text[..m.start()]
+            .rfind(char::is_whitespace)
+            .map_or(0, |idx| idx + 1);
+        let tok_end = text[m.end()..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |off| m.end() + off);
+        let enclosing_tok = &text[tok_start..tok_end];
+        if let Some((before_at, _)) = enclosing_tok.rsplit_once('@') {
+            if before_at.contains(':') {
+                continue;
+            }
         }
         let v = m.as_str().to_lowercase();
         if let Some((_, tld)) = v.rsplit_once('.') {

@@ -59,11 +59,15 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
     let cred_pair = format!("analyst:{cred_canary}");
     let cred_portal_url =
         join_cred_url("https", &cred_pair, &format!("{allowed_host}/host/1.1.1.1"));
+    let defanged_portal_cred = format!("https[:]//{cred_pair}@{allowed_host}/host/1.1.1.1");
+    let colon_portal_cred = format!("{cred_pair}@{allowed_host}/host/1.1.1.1");
     let blocked_portal_urls = [
         "javascript:alert(1)".to_string(),
         format!("http://{allowed_host}/host/1.1.1.1"),
         "https://evil.example.com/phish".to_string(),
         cred_portal_url,
+        defanged_portal_cred,
+        colon_portal_cred,
         format!("https://{allowed_host}:8443/host/1.1.1.1"),
         "https://127.0.0.1/internal".to_string(),
     ];
@@ -108,7 +112,12 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
     let defanged_cred = format!("https[:]//{alice_pair}@example.com/login");
     let defanged_hxxps = format!("hxxps[:]//{alice_pair}@example[.]com/login");
     let colon_email = format!("{alice_pair}@example.com");
+    let multi_colon_email = format!("Alert {colon_email}");
+    let multi_ftp_colon = format!("Alert ftp:{colon_email}");
+    let bracketed_cred = format!("https[://]{alice_pair}@example.com/login");
+    let query_url_cred = format!("{alice_pair}@example.com?next=https://ok.example");
     let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
+    let idna_octal = format!("010{}0{}0{}1", '\u{3002}', '\u{3002}', '\u{3002}');
     for blocked in [
         upper_cred_domain,
         upper_cred_ip,
@@ -119,11 +128,16 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
         defanged_cred,
         defanged_hxxps,
         colon_email,
+        multi_colon_email,
+        multi_ftp_colon,
+        bracketed_cred,
+        query_url_cred,
         "https://intranet/admin".to_string(),
         "https://.intranet/admin".to_string(),
         ".intranet".to_string(),
         "metadata.google.%69nternal".to_string(),
         fullwidth_meta,
+        idna_octal,
         "prod-db-01".to_string(),
     ] {
         let bundle = lookup_ioc_intel_inner(&state, blocked.clone())
