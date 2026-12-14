@@ -78,6 +78,68 @@ pub fn defang_indicator(input: &str) -> String {
         .replace('.', "[.]")
 }
 
+fn is_credentialed_token(raw_tok: &str) -> bool {
+    let tok = raw_tok.trim_matches(|c| {
+        matches!(
+            c,
+            '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+        )
+    });
+    if tok.is_empty() {
+        return false;
+    }
+    if let Some((_, after_sep)) = tok.split_once("://") {
+        let auth_end = after_sep
+            .find(['/', '\\', '?', '#'])
+            .unwrap_or(after_sep.len());
+        let authority = &after_sep[..auth_end];
+        if authority.contains('@') || authority.to_ascii_lowercase().contains("%40") {
+            return true;
+        }
+        return crate::redaction::redact_secrets(tok) != tok;
+    }
+    let lc = tok.to_ascii_lowercase();
+    let at_pos = tok.rfind('@').or_else(|| lc.rfind("%40"));
+    if let Some(pos) = at_pos {
+        let before_at = &tok[..pos];
+        let before_lc = before_at.to_ascii_lowercase();
+        if before_at
+            .chars()
+            .any(|c| matches!(c, ':' | '/' | '\\' | '@'))
+            || before_lc.contains("%3a")
+            || before_lc.contains("%2f")
+            || before_lc.contains("%5c")
+            || before_lc.contains("%40")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_excluded_cred_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut in_tok = false;
+    let mut start = 0;
+    for (idx, c) in text.char_indices() {
+        if c.is_whitespace() {
+            if in_tok {
+                if is_credentialed_token(&text[start..idx]) {
+                    spans.push((start, idx));
+                }
+                in_tok = false;
+            }
+        } else if !in_tok {
+            start = idx;
+            in_tok = true;
+        }
+    }
+    if in_tok && is_credentialed_token(&text[start..]) {
+        spans.push((start, text.len()));
+    }
+    spans
+}
+
 /// Extract unique, classified IOCs from arbitrary text.
 pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
     let text = refang_text(raw);
@@ -86,7 +148,7 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
     let mut url_spans: Vec<(usize, usize)> = Vec::new();
     let mut non_http_url_spans: Vec<(usize, usize)> = Vec::new();
     let mut email_spans: Vec<(usize, usize)> = Vec::new();
-    let mut excluded_cred_spans: Vec<(usize, usize)> = Vec::new();
+    let excluded_cred_spans = collect_excluded_cred_spans(&text);
 
     for m in ANY_SCHEME_URL_RE.find_iter(&text) {
         let s = m.as_str();
@@ -103,6 +165,12 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
 
     for m in URL_RE.find_iter(&text) {
         url_spans.push((m.start(), m.end()));
+        if excluded_cred_spans
+            .iter()
+            .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        {
+            continue;
+        }
         let v = m
             .as_str()
             .trim_end_matches([',', '.', ';', ')'])
@@ -118,37 +186,16 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         if url_spans
             .iter()
             .any(|&(s, e)| m.start() >= s && m.end() <= e)
+            || excluded_cred_spans
+                .iter()
+                .any(|&(s, e)| m.start() >= s && m.end() <= e)
         {
             continue;
         }
         // Never peel a password off `user:pass@host` or path-prefixed credential strings.
-        let tok_start = text[..m.start()]
-            .char_indices()
-            .rev()
-            .find(|(_, c)| c.is_whitespace())
-            .map_or(0, |(idx, c)| idx + c.len_utf8());
-        let tok_end = text[m.end()..]
-            .find(char::is_whitespace)
-            .map_or(text.len(), |off| m.end() + off);
         if m.start() > 0 {
             let prev = text.as_bytes()[m.start() - 1];
             if matches!(prev, b':' | b'/' | b'\\' | b'@') {
-                excluded_cred_spans.push((tok_start, tok_end));
-                continue;
-            }
-        }
-        let enclosing_tok = &text[tok_start..tok_end];
-        if let Some((before_at, _)) = enclosing_tok.rsplit_once('@') {
-            let before_lc = before_at.to_ascii_lowercase();
-            if before_at
-                .chars()
-                .any(|c| matches!(c, ':' | '/' | '\\' | '@'))
-                || before_lc.contains("%3a")
-                || before_lc.contains("%2f")
-                || before_lc.contains("%5c")
-                || before_lc.contains("%40")
-            {
-                excluded_cred_spans.push((tok_start, tok_end));
                 continue;
             }
         }
@@ -206,6 +253,9 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         if non_http_url_spans
             .iter()
             .any(|&(s, e)| m.start() >= s && m.end() <= e)
+            || excluded_cred_spans
+                .iter()
+                .any(|&(s, e)| m.start() >= s && m.end() <= e)
         {
             continue;
         }
@@ -325,6 +375,12 @@ mod tests {
             format!("Alert alice%3A{cred_pw}@example.com"),
             format!("Alert https%3A%2F%2Falice%3A{cred_pw}@example.com"),
             format!("Alert alice:{cred_pw}.example@host.example"),
+            format!("{}://alice:{cred_pw}.example@host.example/login", "https"),
+            format!("Alert alice:{cred_pw}.example@1.1.1.1"),
+            format!("Alert alice:{cred_pw}.example!@host.example"),
+            format!("Alert alice:{cred_pw}.example@b\u{00FC}cher.example"),
+            format!("Alert alice:{cred_pw}.example%40host.example"),
+            format!("Alert alice:{cred_pw}.example@localhost"),
         ] {
             let iocs = extract_iocs(&bad);
             assert!(
@@ -334,5 +390,9 @@ mod tests {
                 "must never extract credential from `{bad}`: {iocs:?}"
             );
         }
+        // Normal URL with email in query string is NOT excluded.
+        let benign = extract_iocs("https://example.com/login?email=bob@example.com");
+        assert!(benign.iter().any(|i| i.kind == IocKind::Url
+            && i.value == "https://example.com/login?email=bob@example.com"));
     }
 }

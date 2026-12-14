@@ -734,6 +734,12 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         defang_pw,
     ]
     .concat();
+    // M-3: After execute_dual_chat_turn redacts these prompts, they become `?api_key=[REDACTED]`
+    // and `#access_token=[REDACTED]`, exercising the `[REDACTED` placeholder zero-egress guard directly.
+    let redacted_query_prompt =
+        format!("/ioc https://phish.example.com/reset?api_key=sk-proj-{defang_pw}");
+    let redacted_frag_prompt =
+        format!("/ioc https://app.example.com/callback#access_token={defang_pw}");
 
     for prompt in [
         format!("/spl index=main token={secret} | delete"),
@@ -743,6 +749,8 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         zwsp_ioc_prompt,
         idn_semi_prompt,
         defang_slack_prompt,
+        redacted_query_prompt,
+        redacted_frag_prompt,
         "/sigma".to_string(),
     ] {
         let mut p = turn_params("channel", "ch_general_hunt", "tenant-alpha", &prompt);

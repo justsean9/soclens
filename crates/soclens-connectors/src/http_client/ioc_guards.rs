@@ -224,22 +224,58 @@ fn lossy_percent_decode_once(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn has_nested_credentialed_url(raw: &str) -> bool {
+    let mut search_from = 0;
+    while let Some(rel) = raw[search_from..].find("://") {
+        let sep = search_from + rel;
+        let bytes = raw.as_bytes();
+        let mut scheme_start = sep;
+        while scheme_start > search_from
+            && (bytes[scheme_start - 1].is_ascii_alphanumeric()
+                || matches!(bytes[scheme_start - 1], b'+' | b'-' | b'.'))
+        {
+            scheme_start -= 1;
+        }
+        while scheme_start < sep && !bytes[scheme_start].is_ascii_alphabetic() {
+            scheme_start += 1;
+        }
+        if scheme_start < sep {
+            let tail = &raw[scheme_start..];
+            let url_end = tail
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+                .unwrap_or(tail.len());
+            if let Ok(parsed) = Url::parse(&tail[..url_end]) {
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    return true;
+                }
+            }
+        }
+        search_from = sep + 3;
+    }
+    false
+}
+
 fn contains_embedded_secret(input: &str) -> bool {
     // Reject already-redacted placeholders (e.g. `[REDACTED]@example.com`, `[REDACTED_SLACK_WEBHOOK]`)
-    // so redacted chat prompts never strip the placeholder and leak surrounding hostnames to OSINT.
-    if input.contains("[REDACTED") {
+    // case-insensitively so redacted chat prompts never leak surrounding hosts/URLs to OSINT.
+    if input.to_ascii_uppercase().contains("[REDACTED") {
         return true;
     }
-    if soclens_core::redaction::redact_secrets(input) != input {
+    if soclens_core::redaction::redact_secrets(input) != input || has_nested_credentialed_url(input)
+    {
         return true;
     }
     let refanged = soclens_core::ioc::refang_text(input);
-    if soclens_core::redaction::redact_secrets(&refanged) != refanged {
+    if soclens_core::redaction::redact_secrets(&refanged) != refanged
+        || has_nested_credentialed_url(&refanged)
+    {
         return true;
     }
     if refanged.contains('%') {
         let decoded = lossy_percent_decode_once(&refanged);
-        if soclens_core::redaction::redact_secrets(&decoded) != decoded {
+        if soclens_core::redaction::redact_secrets(&decoded) != decoded
+            || has_nested_credentialed_url(&decoded)
+        {
             return true;
         }
     }
@@ -282,6 +318,15 @@ fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(ConnectorError::GuardBlocked(
             "Blocked URL indicator containing embedded credentials.".into(),
+        ));
+    }
+    // Re-run secret/webhook/credential detection on the WHATWG-normalized URL so backslash
+    // paths (`\`), dot-segments (`/./`, `/../`), and UTS #46 / IDNA fullwidth host mappings
+    // cannot bypass raw-string secret detection.
+    if contains_embedded_secret(parsed.as_str()) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound enrichment for normalized URL containing embedded credentials or secrets."
+                .into(),
         ));
     }
     match parsed.host() {

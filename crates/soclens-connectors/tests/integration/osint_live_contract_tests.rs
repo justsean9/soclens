@@ -946,6 +946,46 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     let spoof_redacted = format!("https://ok.example/?u=alice:{secret_pw}:[REDACTED]@evil.example");
     let non_ascii_user = format!("https://ok.example/?u=\u{00FC}:{secret_pw}@evil.example");
     let ipv4_mapped_v6 = format!("https://ok.example/?u=alice:{secret_pw}@[::ffff:10.0.0.1]");
+    let empty_user_query = format!("https://ok.example/?u=:{secret_pw}@evil.example");
+    let subdelim_user_query = format!("https://ok.example/?u=alice!:{secret_pw}@evil.example");
+    let empty_user_alert = format!("Alert :{secret_pw}@example.com");
+    let dot_tok_semi = format!(
+        "https://ok.example/?next={}://tok.v1;{secret_pw}@evil.example",
+        "https"
+    );
+    let amp_path_tok = format!(
+        "https://ok.example/?next={}://{secret_pw}&a=1@evil.example/login",
+        "https"
+    );
+    let slack_bs = [
+        "https://hooks.",
+        "slack",
+        ".com\\services\\T12345678\\B12345678\\",
+        secret_pw,
+    ]
+    .concat();
+    let slack_dotseg = [
+        "https://hooks.",
+        "slack",
+        ".com/x/../services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let slack_fullwidth = [
+        "https://hooks.sl\u{FF41}",
+        "ck",
+        ".com/services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let slack_vs_supp = [
+        "https://hooks.sl\u{E0100}",
+        "ack",
+        ".com/services/T12345678/B12345678/",
+        secret_pw,
+    ]
+    .concat();
+    let spoof_pct2f_redacted = format!("alice:{secret_pw}:%2f%2f[REDACTED]@evil.example");
     let pct_email_cred = format!("alice%3A{secret_pw}@example.com");
     let nbsp_cred = format!("Alert\u{00A0}{pair}@example.com");
     for raw in [
@@ -988,8 +1028,18 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         &bare_tok_semi,
         &bare_tok_pct26,
         &spoof_redacted,
+        &spoof_pct2f_redacted,
         &non_ascii_user,
         &ipv4_mapped_v6,
+        &empty_user_query,
+        &subdelim_user_query,
+        &empty_user_alert,
+        &dot_tok_semi,
+        &amp_path_tok,
+        &slack_bs,
+        &slack_dotseg,
+        &slack_fullwidth,
+        &slack_vs_supp,
         &pct_email_cred,
         &nbsp_cred,
     ] {
@@ -1084,6 +1134,25 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
     assert!(validate_external_ioc_target("[1.1.1.1]", Some("ip")).is_err());
     assert!(validate_external_ioc_target("[[1.1.1.1]]", Some("ip")).is_err());
     assert!(validate_external_ioc_target("[2001:4860:4860::8888]", Some("ip")).is_ok());
+
+    // M-3: Direct mutation-killing tests for case-insensitive `[REDACTED` placeholder blocking
+    // on otherwise-valid public URLs (relies solely on the `[REDACTED` guard).
+    for placeholder_url in [
+        "https://example.com/?api_key=[REDACTED]",
+        "https://example.com/?api_key=[redacted]",
+        "https://example.com/callback#access_token=[REDACTED]",
+    ] {
+        assert!(
+            validate_external_ioc_target(placeholder_url, Some("url")).is_err(),
+            "redacted placeholder URL `{placeholder_url}` must fail closed"
+        );
+        let res = lookup_ioc_across_16_feeds_with_transport(placeholder_url, &keys, &ws_mock).await;
+        assert!(
+            res.feeds.iter().all(|f| f.status == "blocked"),
+            "all 16 feeds must block redacted placeholder URL `{placeholder_url}`"
+        );
+    }
+    assert!(ws_mock.recorded_requests().is_empty());
 
     // H-4: Explicit hash / cve / vulnerability kinds enforce canonical format
     for (bad_val, kind) in [

@@ -20,35 +20,42 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         (
             Regex::new(
-                r"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))hooks(?:\.|\[\.\]|\(\.\))slack(?:-gov)?(?:\.|\[\.\]|\(\.\))com\.?(?::\d+)?/(?:services|workflows)/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9_\-]{8,}",
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))hooks(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})slack(?:-gov)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d+)?[/\\](?:[^\s"'<>]*[/\\])?(?:services|workflows)[/\\][A-Za-z0-9]+[/\\][A-Za-z0-9]+[/\\][A-Za-z0-9_\-]{8,}"#,
             )
             .unwrap(),
             "[REDACTED_SLACK_WEBHOOK]",
         ),
         (
             Regex::new(
-                r"(?i)https?%3a%2f%2fhooks\.slack(?:-gov)?\.com(?:\.?(?:%3a\d+)?)?%2f(?:services|workflows)%2f[A-Za-z0-9]+%2f[A-Za-z0-9]+%2f[A-Za-z0-9_\-]{8,}",
+                r#"(?i)https?%3a%2f%2fhooks\.slack(?:-gov)?\.com(?:\.?(?:%3a\d+)?)?%2f(?:[^\s"'<>&]*%2f)?(?:services|workflows)%2f[A-Za-z0-9]+%2f[A-Za-z0-9]+%2f[A-Za-z0-9_\-]{8,}"#,
             )
             .unwrap(),
             "[REDACTED_SLACK_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()]+\.?webhook(?:\.|\[\.\]|\(\.\))office(?:365)?(?:\.|\[\.\]|\(\.\))com\.?(?::\d+)?/webhookb2/[^\s"'<>]+"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?webhook(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})office(?:365)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d+)?[/\\](?:[^\s"'<>]*[/\\])?webhookb2[/\\][^\s"'<>]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+%2e?\.?webhook\.office(?:365)?\.com(?:\.?(?:%3a\d+)?)?%2fwebhookb2%2f[^\s"'<>&]+"#,
+                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+%2e?\.?webhook\.office(?:365)?\.com(?:\.?(?:%3a\d+)?)?%2f(?:[^\s"'<>&]*%2f)?webhookb2%2f[^\s"'<>&]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()]+\.?(?:logic(?:\.|\[\.\]|\(\.\))azure(?:\.|\[\.\]|\(\.\))com|api(?:\.|\[\.\]|\(\.\))powerplatform(?:\.|\[\.\]|\(\.\))com)\.?(?::\d+)?/[^\s"'<>]*triggers/[^\s"'<>]+"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?(?:logic(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})azure(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com|api(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})powerplatform(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com)\.?(?::\d+)?[/\\][^\s"'<>]*triggers[/\\][^\s"'<>]+"#,
+            )
+            .unwrap(),
+            "[REDACTED_TEAMS_WEBHOOK]",
+        ),
+        (
+            Regex::new(
+                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)(?:\.?(?:%3a\d+)?)?%2f[^\s"'<>&]*triggers%2f[^\s"'<>&]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
@@ -88,14 +95,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         (
             Regex::new(
-                r#"(?i)([?&#](?:api_?key|key|access_?token|refresh_?token|auth_?token|id_?token|token|sig|client_?secret|secret_?key|private_?key|password|passwd)=)[^&#\s"'<>]{12,}"#,
-            )
-            .unwrap(),
-            "$1[REDACTED]",
-        ),
-        (
-            Regex::new(
-                r#"(?i)((?:%3f|%26|%23)(?:api_?key|key|access_?token|refresh_?token|auth_?token|id_?token|token|sig|client_?secret|secret_?key|private_?key|password|passwd)%3d)[^\s"'<>&#]{12,}"#,
+                r#"(?i)((?:[?&#;]|%3f|%26|%23)(?:api_?key|key|access_?token|refresh_?token|auth_?token|id_?token|token|sig|client_?secret|secret_?key|private_?key|password|passwd)(?:=|%3d))[^\s"'<>&#]{12,}"#,
             )
             .unwrap(),
             "$1[REDACTED]",
@@ -173,17 +173,38 @@ fn redact_secrets_direct(input: &str) -> String {
     credentials::redact_embedded_credentials(&url_redacted)
 }
 
+fn needs_unicode_evasion_normalization(ch: char) -> bool {
+    credentials::is_forbidden_invisible_char(ch)
+        || matches!(ch, '\u{FF01}'..='\u{FF5E}' | '\u{3002}' | '\u{FF61}')
+}
+
+fn normalize_for_secret_probe(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if credentials::is_forbidden_invisible_char(ch) {
+            continue;
+        }
+        match ch {
+            '\u{FF01}'..='\u{FF5E}' => {
+                if let Some(ascii) = char::from_u32((ch as u32) - 0xFEE0) {
+                    out.push(ascii);
+                }
+            }
+            '\u{3002}' | '\u{FF61}' => out.push('.'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Redact API keys, Bearer/Basic/SSWS/ApiKey/JWT tokens, Slack/Teams webhooks, Tenable X-ApiKeys,
 /// private keys, JSON secret pairs, and embedded URI credentials (`user:pass@` and `token@`).
 pub fn redact_secrets(input: &str) -> String {
-    if input.chars().any(credentials::is_forbidden_invisible_char) {
-        let stripped: String = input
-            .chars()
-            .filter(|&c| !credentials::is_forbidden_invisible_char(c))
-            .collect();
-        let redacted_stripped = redact_secrets_direct(&stripped);
-        if redacted_stripped != stripped {
-            return redacted_stripped;
+    if input.chars().any(needs_unicode_evasion_normalization) {
+        let normalized = normalize_for_secret_probe(input);
+        let redacted_norm = redact_secrets_direct(&normalized);
+        if redacted_norm != normalized {
+            return redacted_norm;
         }
     }
     redact_secrets_direct(input)

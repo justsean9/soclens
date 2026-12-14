@@ -603,12 +603,69 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         format!("{}://tok;{pw}@example.com/login", "https"),
         format!("{}://tok,{pw}@example.com/login", "https"),
         format!("//tok&{pw}@example.com/login"),
-        // `:[REDACTED]` suffix spoofing, non-ASCII usernames, and IPv4-mapped IPv6 hosts
+        // `:[REDACTED]` & `:%2f%2f[REDACTED]` suffix spoofing, non-ASCII / sub-delim / empty usernames, and IPv4-mapped IPv6 hosts
         format!("https://ok.example/?u=alice:{pw}:[REDACTED]@evil.example"),
         format!("https:/alice:{pw}:[REDACTED]@example.com/login"),
         format!("https://ok.example/?next=https%3A%2F%2Falice%3A{pw}%3A[REDACTED]%40evil.example"),
+        format!("alice:{pw}:%2f%2f[REDACTED]@evil.example"),
+        format!("{pw}:%2f%2f[REDACTED]@evil.example"),
         format!("https://ok.example/?u=\u{00FC}:{pw}@evil.example"),
         format!("https://ok.example/?u=alice:{pw}@[::ffff:10.0.0.1]"),
+        format!("https://ok.example/?u=:{pw}@evil.example"),
+        format!("https://ok.example/?u=alice!:{pw}@evil.example"),
+        format!("https://ok.example/?u=svc$1:{pw}@evil.example"),
+        format!("Alert :{pw}@example.com"),
+        // Dot-containing bare-token URLs with `;`/`,` and query `&k=v@host/path`
+        format!("{}://tok.v1;{pw}@evil.example", "https"),
+        format!(r#"{{"url":"{}://tok.example;{pw}@evil.example"}}"#, "https"),
+        format!(
+            "https://ok.example/?next={}://tok.v1;{pw}@evil.example",
+            "https"
+        ),
+        format!(
+            "https://ok.example/?next={}://{pw}&a=1@evil.example/login",
+            "https"
+        ),
+        // WHATWG backslash, dot-segment, IDNA dot, and UTS #46 Variation Selector Supplement webhooks + mixed query encoding
+        [
+            "https://hooks.",
+            "slack",
+            ".com\\services\\T12345678\\B12345678\\",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            ".com/./services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            ".com/x/../services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.",
+            "slack",
+            "\u{3002}com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://hooks.sl\u{E0100}",
+            "ack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        format!("https://ok.example/?u=alice:{pw}@\u{E0100}evil.example"),
+        format!("https:\u{E0100}//{pw}@example.com/login"),
+        format!("https://ok.example/reset?api_key%3D{pw}"),
+        format!("https://ok.example/reset;api_key={pw}"),
     ];
     for c in &cases {
         let out = redact_secrets(c);

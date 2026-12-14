@@ -518,7 +518,7 @@ export const ALLOWED_OSINT_PORTAL_HOSTS = new Set<string>([
 
 const MAX_EXTERNAL_URL_LEN = 2048;
 const FORBIDDEN_INVISIBLE_UNICODE_RE =
-  /[\u00AD\u034F\u061C\u1806\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]|[\u{E0000}-\u{E007F}]/u;
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u1806\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8]|[\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
 
 export function isSafeExternalHttpsUrl(raw?: string | null): raw is string {
   if (!raw || typeof raw !== "string") return false;
@@ -550,10 +550,10 @@ export function isSafePivotTag(tag: string): boolean {
 export function stripInvisibleUnicode(raw: string): string {
   return raw
     .replace(
-      /[\u00AD\u034F\u061C\u1806\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu,
+      /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u1806\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8]/gu,
       "",
     )
-    .replace(/[\u{E0000}-\u{E007F}]/gu, "");
+    .replace(/[\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "");
 }
 
 export function escapeMarkdownInline(raw: string): string {

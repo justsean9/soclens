@@ -291,14 +291,52 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         "123456",
     ]
     .concat();
+    let slack_bs = [
+        "https://hooks.",
+        "slack",
+        ".com\\services\\T12345678\\B12345678\\SecretWebhookToken9999",
+    ]
+    .concat();
+    let slack_dotseg = [
+        "https://hooks.",
+        "slack",
+        ".com/x/../services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let slack_fullwidth = [
+        "https://hooks.sl\u{FF41}",
+        "ck",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let slack_vs_supp = [
+        "https://hooks.sl\u{E0100}",
+        "ack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let dot_tok_semi = [
+        "https://ok.example/?next=https",
+        "://tok.v1;Secret987654@evil.example",
+    ]
+    .concat();
+    let empty_user_query = "https://ok.example/?u=:Secret987654@evil.example".to_string();
+    let placeholder_url = "https://example.com/?api_key=[REDACTED]".to_string();
     for blocked_url in [
         "https:010.0.0.1#://8.0.0.1".to_string(),
         slack_hook,
         soft_hyphen_slack,
         slack_443,
+        slack_bs,
+        slack_dotseg,
+        slack_fullwidth,
+        slack_vs_supp,
         query_secret_url,
         oauth_frag_url,
         pct_nested_url,
+        dot_tok_semi,
+        empty_user_query,
+        placeholder_url,
     ] {
         assert!(
             matches!(

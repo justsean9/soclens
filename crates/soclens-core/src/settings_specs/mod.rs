@@ -410,11 +410,16 @@ fn starts_with_pct_query_param_key(after_pct_amp: &str) -> bool {
         && bytes[i + 2].eq_ignore_ascii_case(&b'd')
 }
 
-fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool, in_query: bool) -> usize {
+fn find_auth_end(
+    after_scheme: &str,
+    percent_encoded_scheme: bool,
+    in_query: bool,
+    quoted: bool,
+) -> usize {
     let bytes = after_scheme.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if matches!(bytes[i], b'/' | b'?' | b'#') {
+        if matches!(bytes[i], b'/' | b'\\' | b'?' | b'#') {
             return i;
         }
         if (percent_encoded_scheme || in_query)
@@ -427,6 +432,8 @@ fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool, in_query: boo
             && crate::redaction::credentials::is_host_list_email_boundary(
                 &after_scheme[..i],
                 &after_scheme[i + 1..],
+                in_query,
+                quoted,
             )
         {
             return i;
@@ -488,10 +495,15 @@ fn find_next_scheme_start(slice: &str) -> Option<usize> {
     None
 }
 
-fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool, in_query: bool) -> String {
+fn scrub_single_scheme_url(
+    url: &str,
+    preserve_redacted_user: bool,
+    in_query: bool,
+    quoted: bool,
+) -> String {
     if let Some((scheme_pos, sep_len)) = find_scheme_sep(url) {
         let after_scheme = &url[scheme_pos + sep_len..];
-        let auth_end = find_auth_end(after_scheme, sep_len == 9, in_query);
+        let auth_end = find_auth_end(after_scheme, sep_len == 9, in_query, quoted);
         let authority = &after_scheme[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
             let userinfo = &authority[..at_pos];
@@ -551,11 +563,17 @@ fn redact_urls_in_text_inner(raw: &str, preserve_redacted_user: bool) -> String 
             .rev()
             .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '{' | '}'))
             .any(|c| c == '?');
+        let quoted = raw[..scheme_start]
+            .chars()
+            .rev()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '<' | '>' | '{' | '}' | ','))
+            .any(|c| matches!(c, '"' | '\''));
         out.push_str(&raw[cursor..scheme_start]);
         out.push_str(&scrub_single_scheme_url(
             &raw[scheme_start..url_end],
             preserve_redacted_user,
             in_query,
+            quoted,
         ));
         cursor = url_end;
     }
