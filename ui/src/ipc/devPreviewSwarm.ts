@@ -350,6 +350,26 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       },
       {
         id: `${mission.id}_w4`,
+        role: "ti_osint",
+        name: "@ti-osint",
+        provider: "gemini",
+        model: "gemini-2.5-pro",
+        task: "Correlate IOCs across passive OSINT threat intelligence feeds",
+        thinking: "",
+        summary: "Correlated 203.0.113.42 across passive OSINT feeds for C2 staging.",
+        latency: 610,
+        evidence: {
+          id: `${mission.id}_ev4`,
+          source: "ti_osint",
+          summary: "Passive OSINT: 203.0.113.42 flagged for Cobalt Strike staging",
+          entities: ["203.0.113.42"],
+          confidence: 0.88,
+          observed_at: new Date().toISOString(),
+          verdict: "confirmed",
+        },
+      },
+      {
+        id: `${mission.id}_w5`,
         role: "skeptic_verifier",
         name: "@skeptic-verifier",
         provider: "openai",
@@ -359,7 +379,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         summary: "Confirmed malicious staging; marked routine scanner traffic as disputed.",
         latency: 890,
         evidence: {
-          id: `${mission.id}_ev4`,
+          id: `${mission.id}_ev5`,
           source: "skeptic_verifier",
           summary: "Counter-hypothesis rejected benign macro claim; confidence 0.92.",
           entities: ["203.0.113.42", "j.doe"],
@@ -373,7 +393,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
     const workerSpecs = baseSpecs
       .filter((spec) => {
         const ov = overrideMap.get(spec.role);
-        return ov ? ov.enabled : true;
+        return ov ? ov.enabled !== false : true;
       })
       .map((spec) => {
         const ov = overrideMap.get(spec.role);
@@ -441,6 +461,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
               workerId: spec.id,
               role: spec.role,
               name: spec.name,
+              provider: spec.provider,
               modelId: spec.model,
             },
           },
@@ -481,6 +502,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
                 workerId: spec.id,
                 status: "completed",
                 summary: spec.summary,
+                provider: spec.provider,
+                modelId: spec.model,
                 thinkingDelta: spec.thinking || undefined,
                 latencyMs: spec.latency,
                 bisectionWindow: spec.bisection,
@@ -517,6 +540,41 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
     activeTimers.set(mission.id, timers);
   }
 
+  function startWithChannel(
+    args: Record<string, unknown>,
+    onEvent?: (evt: SwarmStreamEvent) => void,
+  ): SwarmMission {
+    requireOperator("start_swarm_mission");
+    if (ctx.isKillSwitchEngaged()) {
+      throw new Error("Global AI Kill Switch is engaged. Disengage before launching a swarm.");
+    }
+    const id = `mission_${Date.now()}`;
+    const ts = new Date().toISOString();
+    const objective = String(args.objective ?? "Infrastructure-Wide AI Attack Sweep").trim();
+    const workerOverrides = Array.isArray(args.workerOverrides)
+      ? (args.workerOverrides as SwarmWorkerAssignment[])
+      : undefined;
+    const mission: SwarmMission = {
+      id,
+      workspace_id: String(args.workspaceId ?? "ws_default"),
+      tenant_id: String(args.tenantId ?? "acme-corp"),
+      scope_type: String(args.scopeType ?? "channel"),
+      scope_id: String(args.scopeId ?? "ch_general_hunt"),
+      sub_id: "default",
+      title: objective.slice(0, 64) || "Swarm Mission",
+      objective,
+      status: "running",
+      coordinator_model: "gpt-4o",
+      created_by: ctx.getAnalystId(),
+      created_at: ts,
+      updated_at: ts,
+    };
+    missions.unshift(mission);
+    detailsByMission.set(id, { mission, workers: [], events: [], evidence: [] });
+    runSimulatedMission(mission, onEvent, workerOverrides);
+    return structuredClone(mission);
+  }
+
   return {
     getRole: () => activeRole,
     setRole: (role: CallerRbacRoleName) => {
@@ -527,41 +585,12 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       STREAM_LISTENERS.add(fn);
       return () => STREAM_LISTENERS.delete(fn);
     },
-    startWithChannel: (
-      args: Record<string, unknown>,
-      onEvent?: (evt: SwarmStreamEvent) => void,
-    ): SwarmMission => {
-      requireOperator("start_swarm_mission");
-      if (ctx.isKillSwitchEngaged()) {
-        throw new Error("Global AI Kill Switch is engaged. Disengage before launching a swarm.");
-      }
-      const id = `mission_${Date.now()}`;
-      const ts = new Date().toISOString();
-      const objective = String(args.objective ?? "Infrastructure-Wide AI Attack Sweep").trim();
-      const workerOverrides = Array.isArray(args.workerOverrides)
-        ? (args.workerOverrides as SwarmWorkerAssignment[])
-        : undefined;
-      const mission: SwarmMission = {
-        id,
-        workspace_id: String(args.workspaceId ?? "ws_default"),
-        tenant_id: String(args.tenantId ?? "acme-corp"),
-        scope_type: String(args.scopeType ?? "channel"),
-        scope_id: String(args.scopeId ?? "ch_general_hunt"),
-        sub_id: "default",
-        title: objective.slice(0, 64) || "Swarm Mission",
-        objective,
-        status: "running",
-        coordinator_model: "gpt-4o",
-        created_by: ctx.getAnalystId(),
-        created_at: ts,
-        updated_at: ts,
-      };
-      missions.unshift(mission);
-      detailsByMission.set(id, { mission, workers: [], events: [], evidence: [] });
-      runSimulatedMission(mission, onEvent, workerOverrides);
-      return structuredClone(mission);
-    },
+    startWithChannel,
     handlers: {
+      start_swarm_mission: (a: Record<string, unknown>) => {
+        const ch = a.onEvent as { onmessage?: (evt: SwarmStreamEvent) => void } | undefined;
+        return startWithChannel(a, (evt: SwarmStreamEvent) => ch?.onmessage?.(evt));
+      },
       get_caller_rbac_role: () => buildCallerRbacInfo(activeRole, ctx.getAnalystId()),
       plan_swarm_mission: (a: Record<string, unknown>): SwarmPlanResponse => {
         const messages = Array.isArray(a.messages) ? (a.messages as SwarmPlanMessage[]) : [];

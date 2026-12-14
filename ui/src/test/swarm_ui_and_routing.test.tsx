@@ -8,6 +8,7 @@ import { AiTaskRoutingPanel } from "../views/settings/AiTaskRoutingPanel";
 import { HuntHeaderBar } from "../views/chat/HuntHeaderBar";
 import { QueueCopilotShell } from "../views/queue/QueueCopilotShell";
 import { useAppChatHandlers } from "../app/useAppChatHandlers";
+import { createDevPreviewSwarmState } from "../ipc/devPreviewSwarm";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { createMinimalBootstrap } from "./helpers/mockTauri";
 import type {
@@ -519,6 +520,44 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         scopeLabel: alert.title,
       }),
     );
+
+    // Scoped message paths used by FreeChatView (Hunt Chat) & QueueCloseoutView (Queue Triage)
+    await act(async () => {
+      result.current.handlers.handleNavigate({ view: "free-chat" });
+    });
+    await act(async () => {
+      await result.current.handlers.handleSendScopedMessage(
+        "channel",
+        bootstrap.channels[0].id,
+        "default",
+        "/swarm check PowerShell beacons",
+      );
+    });
+    expect(result.current.activeView).toBe("swarm");
+    expect(result.current.kickoff).toEqual(
+      expect.objectContaining({
+        scopeType: "channel",
+        scopeId: bootstrap.channels[0].id,
+        initialMessage: "check PowerShell beacons",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handlers.handleSendScopedMessage(
+        "queue",
+        alert.id,
+        "default",
+        "/swarm triage lateral movement",
+      );
+    });
+    expect(result.current.activeView).toBe("swarm");
+    expect(result.current.kickoff).toEqual(
+      expect.objectContaining({
+        scopeType: "queue",
+        scopeId: alert.id,
+        initialMessage: "triage lateral movement",
+      }),
+    );
     expect(mockInvoke).not.toHaveBeenCalledWith("send_chat_message", expect.anything());
 
     const onEscalateHunt = vi.fn();
@@ -587,5 +626,90 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       />,
     );
     expect(screen.getByTestId("queue-escalate-swarm")).toBeInTheDocument();
+  });
+
+  it("propagates workerOverrides provider/model_id and enabled filter in devPreviewSwarm start_swarm_mission", async () => {
+    const swarm = createDevPreviewSwarmState({
+      getAnalystId: () => "admin.user",
+      isKillSwitchEngaged: () => false,
+    });
+    const events: SwarmStreamEvent[] = [];
+    const mission = swarm.startWithChannel(
+      {
+        workspaceId: "ws_default",
+        tenantId: "acme-corp",
+        scopeType: "channel",
+        scopeId: "ch_general_hunt",
+        objective: "Check PowerShell beacons",
+        workerOverrides: [
+          {
+            role: "siem_hunter",
+            name: "@siem-hunter",
+            provider: "ollama",
+            model_id: "llama3.3:70b",
+            enabled: true,
+            task_summary: "Run local SPL hunt",
+          },
+          {
+            role: "edr_forensics",
+            name: "@edr-forensics",
+            provider: "anthropic",
+            model_id: "claude-sonnet-4",
+            enabled: false,
+            task_summary: "Disabled",
+          },
+        ],
+      },
+      (evt) => events.push(evt),
+    );
+
+    await waitFor(
+      () => {
+        expect(events.some((e) => e.event === "missionCompleted")).toBe(true);
+      },
+      { timeout: 1500 },
+    );
+
+    const spawnedSiem = events.find(
+      (e) => e.event === "workerSpawned" && e.data.role === "siem_hunter",
+    );
+    expect(spawnedSiem).toEqual(
+      expect.objectContaining({
+        event: "workerSpawned",
+        data: expect.objectContaining({
+          provider: "ollama",
+          modelId: "llama3.3:70b",
+        }),
+      }),
+    );
+
+    const progressSiem = events.find(
+      (e) =>
+        e.event === "workerProgress" &&
+        e.data.workerId === `${mission.id}_w2`,
+    );
+    expect(progressSiem).toEqual(
+      expect.objectContaining({
+        event: "workerProgress",
+        data: expect.objectContaining({
+          provider: "ollama",
+          modelId: "llama3.3:70b",
+        }),
+      }),
+    );
+
+    const detail = swarm.handlers.get_swarm_mission_detail({
+      workspaceId: "ws_default",
+      tenantId: "acme-corp",
+      missionId: mission.id,
+    });
+    expect(detail.workers.some((w) => w.role === "edr_forensics")).toBe(false);
+    const siemWorker = detail.workers.find((w) => w.role === "siem_hunter");
+    expect(siemWorker).toEqual(
+      expect.objectContaining({
+        provider: "ollama",
+        model_id: "llama3.3:70b",
+      }),
+    );
   });
 });

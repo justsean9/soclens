@@ -61,6 +61,8 @@ export function useSwarmMissionState({
 
   const [missions, setMissions] = useState<SwarmMission[]>([]);
   const [activeMissionId, setActiveMissionId] = useState<string>("");
+  const activeMissionIdRef = useRef(activeMissionId);
+  activeMissionIdRef.current = activeMissionId;
   const [workers, setWorkers] = useState<SwarmWorkerState[]>([]);
   const [evidence, setEvidence] = useState<SwarmEvidenceItem[]>([]);
   const [escalations, setEscalations] = useState<SwarmEscalationRequest[]>([]);
@@ -82,7 +84,7 @@ export function useSwarmMissionState({
     };
   }, []);
 
-  async function refreshAll() {
+  async function refreshAll(preferredMissionId?: string) {
     try {
       const [mList, eList, sList] = await Promise.all([
         soclensApi.listSwarmMissions(workspaceId, effectiveTenant || undefined),
@@ -94,7 +96,7 @@ export function useSwarmMissionState({
       setEscalations(Array.isArray(eList) ? eList : []);
       setSchedules(Array.isArray(sList) ? sList : []);
 
-      const targetId = activeMissionId || safeMissions[0]?.id;
+      const targetId = preferredMissionId || activeMissionIdRef.current || safeMissions[0]?.id;
       if (targetId) {
         setActiveMissionId(targetId);
         const detail = await soclensApi.getSwarmMissionDetail(
@@ -136,6 +138,7 @@ export function useSwarmMissionState({
             tenant_id: effectiveTenant,
             role: d.role,
             name: d.name,
+            provider: d.provider ?? draft.workers.find((w) => w.role === d.role)?.provider,
             model_id: d.modelId,
             status: "running",
             task_summary: `Running on ${d.modelId}`,
@@ -154,6 +157,8 @@ export function useSwarmMissionState({
             ? {
                 ...w,
                 status: d.status,
+                provider: d.provider ?? w.provider,
+                model_id: d.modelId ?? w.model_id,
                 output_summary: d.summary,
                 thinking_text: d.thinkingDelta ?? w.thinking_text,
                 latency_ms: d.latencyMs ?? w.latency_ms,
@@ -170,7 +175,7 @@ export function useSwarmMissionState({
     } else if (evt.event === "missionCompleted") {
       setIsRunning(false);
       announce(`Swarm mission ${evt.data.status}: ${evt.data.summary}`);
-      void refreshAll();
+      void refreshAll(evt.data.missionId);
     } else if (evt.event === "missionError") {
       setIsRunning(false);
       announce(`Swarm error: ${evt.data.error}`);

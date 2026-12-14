@@ -204,6 +204,34 @@ export function useAppChatHandlers({
     opts?: ChatSendOptions,
   ) {
     if (!scopeId) return;
+    if (scopeType === "channel") {
+      const ch = bootstrap?.channels.find((c) => c.id === scopeId);
+      if (
+        tryInterceptSwarmSlash(prompt, {
+          scopeType: "channel",
+          scopeId,
+          scopeLabel: ch?.name || "Hunt Channel",
+          tenantId: bootstrap?.discovered_tenants?.[0]?.tenant_id ?? "acme-corp",
+        })
+      ) {
+        return;
+      }
+    } else {
+      const alert = bootstrap?.queue_items.find((q) => q.id === scopeId);
+      if (
+        tryInterceptSwarmSlash(prompt, {
+          scopeType: "queue",
+          scopeId,
+          scopeLabel: alert?.title || alert?.external_id || scopeId,
+          tenantId:
+            alert?.tenant_id ||
+            bootstrap?.discovered_tenants?.[0]?.tenant_id ||
+            "acme-corp",
+        })
+      ) {
+        return;
+      }
+    }
     const errKey = `${scopeType}:${scopeId}:${subId}`;
     setChatErrors((prev) => {
       if (!(errKey in prev)) return prev;

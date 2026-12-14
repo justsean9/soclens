@@ -184,6 +184,7 @@ export type SwarmStreamEvent =
         workerId: string;
         role: SwarmRole;
         name: string;
+        provider?: string;
         modelId: string;
       };
     }
@@ -194,6 +195,8 @@ export type SwarmStreamEvent =
         workerId: string;
         status: string;
         summary: string;
+        provider?: string;
+        modelId?: string;
         thinkingDelta?: string;
         latencyMs?: number;
         bisectionWindow?: string;
