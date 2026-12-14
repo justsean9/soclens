@@ -473,6 +473,47 @@ async fn blocks_private_and_obfuscated_indicators_in_osint_and_rf_tools() {
             "osint_lookup_ioc must block {indicator}"
         );
     }
+
+    // H-4: Explicit hash/vulnerability entity_type cannot bypass private-IP/dotless-host blocking
+    for (bad_ind, etype) in [
+        ("10.0.0.1", "hash"),
+        ("prod-db-01", "vulnerability"),
+        ("https://.intranet/admin", "url"),
+    ] {
+        let rf_out = execute_native_tool(
+            &engine,
+            &ks,
+            &params,
+            &cfg,
+            "rf_lookup_ioc_or_cve",
+            &json!({ "indicator": bad_ind, "entity_type": etype }),
+        )
+        .await;
+        assert_eq!(
+            rf_out.status, "blocked",
+            "rf_lookup_ioc_or_cve must block ({bad_ind}, {etype})"
+        );
+    }
+
+    // H-2: unified_research_target must scrub defanged [:]// credentials from summary, JSON, and findings
+    let defang_pw = "UnifiedDefangSecret987654";
+    let defang_url = format!("https[:]//alice:{defang_pw}@example.com/login");
+    let unified_out = execute_native_tool(
+        &engine,
+        &ks,
+        &params,
+        &cfg,
+        "unified_research_target",
+        &json!({ "indicator": defang_url }),
+    )
+    .await;
+    let unified_json = serde_json::to_string(&unified_out.result_json).unwrap();
+    assert!(!unified_out.summary.contains(defang_pw));
+    assert!(!unified_json.contains(defang_pw));
+    assert!(unified_out
+        .matched_findings
+        .iter()
+        .all(|f| !f.contains(defang_pw)));
 }
 
 #[test]
@@ -510,15 +551,23 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         .unwrap();
     let ks = KillSwitchController::default();
     let secret = ["sk-proj-", "FastPathAuditSecret987654"].concat();
+    let defang_pw = "FastPathCredSecret987654";
+    let defang_ioc_prompt = format!("/ioc https[:]//alice:{defang_pw}@example.com/login");
 
     for prompt in [
         format!("/spl index=main token={secret} | delete"),
         "/ioc 10.0.0.1".to_string(),
+        defang_ioc_prompt,
         "/sigma".to_string(),
     ] {
         let mut p = turn_params("channel", "ch_general_hunt", "tenant-alpha", &prompt);
         p.settings.llm_provider.clear();
-        let _ = execute_dual_chat_turn(&engine, &ks, p).await.unwrap();
+        let turn = execute_dual_chat_turn(&engine, &ks, p).await.unwrap();
+        let turn_json = serde_json::to_string(&turn).unwrap();
+        assert!(
+            !turn_json.contains(defang_pw),
+            "defanged credential leaked into /ioc fast-path ChatMessage: {turn_json}"
+        );
     }
 
     let logs = audit_repo::list_audit_logs(&engine.pool, 50).await.unwrap();
@@ -527,8 +576,8 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         .filter(|l| l.action == "ai_fast_path_skill")
         .collect();
     assert!(
-        skill_logs.len() >= 3,
-        "expected audit entries for /spl, /ioc, and /sigma; got {}",
+        skill_logs.len() >= 4,
+        "expected audit entries for /spl, /ioc (2x), and /sigma; got {}",
         skill_logs.len()
     );
     assert!(skill_logs
@@ -542,5 +591,11 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         .any(|l| l.target.ends_with(":sigma_convert_rule") && l.status == "ok"));
     for log in skill_logs {
         assert!(!log.detail.contains(&secret));
+        assert!(
+            !log.detail.contains(defang_pw) && !log.target.contains(defang_pw),
+            "defanged credential leaked into fast-path audit log: target={} detail={}",
+            log.target,
+            log.detail
+        );
     }
 }

@@ -13,6 +13,8 @@ static CVE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bCVE-\d{4}-\d{4,7}\b").unwrap());
 static URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s"'<>]+"#).unwrap());
+static ANY_SCHEME_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]+"#).unwrap());
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"\b[a-zA-Z0-9._%+-]+@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}\b",
@@ -75,7 +77,21 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut url_spans: Vec<(usize, usize)> = Vec::new();
+    let mut non_http_url_spans: Vec<(usize, usize)> = Vec::new();
     let mut email_spans: Vec<(usize, usize)> = Vec::new();
+
+    for m in ANY_SCHEME_URL_RE.find_iter(&text) {
+        let s = m.as_str();
+        let is_http = s
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || s.get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+        url_spans.push((m.start(), m.end()));
+        if !is_http {
+            non_http_url_spans.push((m.start(), m.end()));
+        }
+    }
 
     for m in URL_RE.find_iter(&text) {
         url_spans.push((m.start(), m.end()));
@@ -148,6 +164,12 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         }
     }
     for m in IPV4_RE.find_iter(&text) {
+        if non_http_url_spans
+            .iter()
+            .any(|&(s, e)| m.start() >= s && m.end() <= e)
+        {
+            continue;
+        }
         let v = m.as_str().to_string();
         if seen.insert(("ip", v.clone())) {
             out.push(ExtractedIoc {
@@ -160,6 +182,9 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
         if email_spans
             .iter()
             .any(|&(s, e)| m.start() >= s && m.end() <= e)
+            || non_http_url_spans
+                .iter()
+                .any(|&(s, e)| m.start() >= s && m.end() <= e)
         {
             continue;
         }

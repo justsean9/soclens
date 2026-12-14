@@ -353,8 +353,19 @@ pub(crate) fn feed_display_and_tier(feed: &str) -> (&'static str, &'static str) 
 }
 
 pub fn filter_osint_secrets(api_keys: &HashMap<String, String>) -> HashMap<String, String> {
+    filter_secrets_by_pred(api_keys, |_| true)
+}
+
+pub fn filter_osint_16_feed_secrets(api_keys: &HashMap<String, String>) -> HashMap<String, String> {
+    filter_secrets_by_pred(api_keys, |spec| spec.id != "recorded_future")
+}
+
+fn filter_secrets_by_pred(
+    api_keys: &HashMap<String, String>,
+    include_spec: impl Fn(&FeedSpec) -> bool,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for spec in FEED_SPECS {
+    for spec in FEED_SPECS.iter().filter(|s| include_spec(s)) {
         for &candidate in spec.key_candidates {
             if let Some((_, val)) = api_keys
                 .iter()

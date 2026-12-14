@@ -6,7 +6,9 @@ use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
-use soclens_connectors::osint::lookup_ioc_across_16_feeds_with_http_options;
+use soclens_connectors::osint::{
+    lookup_ioc_across_16_feeds_with_http_options, redact_indicator_for_display,
+};
 use soclens_core::integrations::is_integration_enabled_for_ai;
 use soclens_core::ioc::refang_text;
 use soclens_core::redaction::redact_secrets;
@@ -110,22 +112,27 @@ pub(crate) async fn execute_local_or_unified_tool(
                 })
             })
             .collect::<Vec<_>>();
+            let safe_ind = redact_indicator_for_display(&ind);
             ToolExecutionOutput {
                 summary: format!(
                     "Unified research for {} ({} queue matches, {} learnings)",
-                    ind,
+                    safe_ind,
                     q_items.len(),
                     learnings.len()
                 ),
                 result_json: json!({
-                    "indicator": ind,
+                    "indicator": safe_ind,
                     "osint": bundle_val,
                     "recorded_future": rf,
                     "local_queue_matches": q_items,
                     "tenant_knowledge": learnings,
                 }),
                 status: "ok".into(),
-                matched_findings: if ind.is_empty() { vec![] } else { vec![ind] },
+                matched_findings: if safe_ind.is_empty() {
+                    vec![]
+                } else {
+                    vec![safe_ind]
+                },
                 sigma_card: None,
             }
         }

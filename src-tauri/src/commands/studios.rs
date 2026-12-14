@@ -19,12 +19,12 @@ use crate::state::AppState;
 use soclens_ai::copilot::{start_device_code_flow_with_http_options, DeviceCodePrompt};
 use soclens_ai::providers::{can_attach_provider_key, discover_ai_models};
 use soclens_connectors::http_client::{
-    is_loopback_host, is_public_ip, validate_external_ioc_target,
+    is_loopback_host, is_public_ip, validate_external_ioc_target, validate_scheme_tokens_in_text,
 };
 use soclens_connectors::osint::{
-    build_osint_feed_catalog, build_recorded_future_hit, filter_osint_secrets,
-    lookup_ioc_across_16_feeds_with_http_options, redact_indicator_for_display,
-    OsintFeedCatalogResponse, OsintFeedHit, OsintLookupBundle,
+    build_osint_feed_catalog, build_recorded_future_hit, filter_osint_16_feed_secrets,
+    filter_osint_secrets, lookup_ioc_across_16_feeds_with_http_options,
+    redact_indicator_for_display, OsintFeedCatalogResponse, OsintFeedHit, OsintLookupBundle,
 };
 use soclens_connectors::splunk::validate_readonly_spl;
 use soclens_core::ioc::{extract_iocs, refang_text, IocKind};
@@ -287,6 +287,7 @@ pub(crate) fn validate_indicator_for_external_lookup(raw_indicator: &str) -> Res
     }
     let refanged = refang_text(trimmed);
     let candidate = refanged.trim();
+    validate_scheme_tokens_in_text(candidate).map_err(|e| e.to_string())?;
     let extracted = extract_iocs(candidate);
 
     if !candidate.contains(char::is_whitespace) {
@@ -347,12 +348,13 @@ pub async fn lookup_ioc_intel_inner(
 ) -> Result<OsintLookupBundle, String> {
     let actor = resolve_verified_identity(state)?.analyst_id;
     if let Err(reason) = validate_indicator_for_external_lookup(&indicator) {
+        let safe_indicator = redact_indicator_for_display(&indicator);
         if let Err(err) = audit_repo::append_audit_log(
             &state.storage.pool,
             &redacted_audit_log(
                 &actor,
                 "osint_lookup_blocked",
-                &indicator,
+                &safe_indicator,
                 "blocked",
                 &reason,
             ),
@@ -362,7 +364,7 @@ pub async fn lookup_ioc_intel_inner(
             eprintln!("[soclens] Forensic audit write failed: {err}");
         }
         return Ok(OsintLookupBundle {
-            indicator: redact_indicator_for_display(&indicator),
+            indicator: safe_indicator,
             kind: "blocked".into(),
             feeds: vec![OsintFeedHit {
                 feed: "security_guard".into(),
@@ -392,10 +394,11 @@ pub async fn lookup_ioc_intel_inner(
         );
     }
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
+    let osint_16_secrets = filter_osint_16_feed_secrets(&secrets);
     let osint_secrets = filter_osint_secrets(&secrets);
     let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
         &indicator,
-        &osint_secrets,
+        &osint_16_secrets,
         ca_bundle.as_deref(),
         https_proxy.as_deref(),
     )

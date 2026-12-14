@@ -781,6 +781,19 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
                 serde_json::json!({ "total": 1, "results": [] }).to_string(),
             ));
         }
+        if req.url.starts_with(endpoints::VT_API_BASE) {
+            return Ok(TransportResponse::new(
+                200,
+                serde_json::json!({
+                    "data": {
+                        "attributes": {
+                            "last_analysis_stats": { "malicious": 2, "suspicious": 0, "harmless": 50 }
+                        }
+                    }
+                })
+                .to_string(),
+            ));
+        }
         if req.url.starts_with(endpoints::PULSEDIVE_INDICATOR) {
             return Ok(TransportResponse::new(
                 200,
@@ -790,6 +803,7 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         Ok(TransportResponse::new(404, "{}"))
     });
     let keys = HashMap::from([
+        ("virustotal_api_key".into(), "vt-key-1".into()),
         ("urlscan_api_key".into(), "us-key-1".into()),
         ("pulsedive_api_key".into(), "pd-canary-tok".into()),
     ]);
@@ -799,15 +813,17 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         &mock,
     )
     .await;
-    let us_hit = find_hit(&url_res.feeds, "urlscan");
-    let ext_url = us_hit
-        .external_url
-        .as_deref()
-        .expect("urlscan external_url present");
-    assert!(
-        !ext_url.contains("querysecret9876543210") && !ext_url.contains("fragtoken"),
-        "URL query/fragment secret leaked into external_url: {ext_url}"
-    );
+    for feed_id in ["urlscan", "virustotal"] {
+        let hit = find_hit(&url_res.feeds, feed_id);
+        let ext_url = hit
+            .external_url
+            .as_deref()
+            .unwrap_or_else(|| panic!("{feed_id} external_url must be present"));
+        assert!(
+            !ext_url.contains("querysecret9876543210") && !ext_url.contains("fragtoken"),
+            "{feed_id} leaked URL query/fragment secret into external_url: {ext_url}"
+        );
+    }
     let ip_res = lookup_ioc_across_16_feeds_with_transport("1.1.1.1", &keys, &mock).await;
     let pd_hit = find_hit(&ip_res.feeds, "pulsedive");
     assert!(
@@ -842,4 +858,102 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         );
     }
     assert!(zero_mock.recorded_requests().is_empty());
+
+    // 5. H-1, H-2, H-3, H-4, M-1, L-2 adversarial bypass regressions:
+    //    - whitespace-wrapped non-HTTP credentialed URLs
+    //    - defanged [:]// credentialed URLs redacted in indicator
+    //    - leading-dot / percent-encoded / fullwidth IDNA internal/metadata hosts
+    //    - explicit hash/cve/vulnerability strict format checks
+    //    - colon-separated credential email/scheme-less fallbacks
+    //    - filter_osint_16_feed_secrets excludes rf_token/rf_api_token
+    use soclens_connectors::osint::{filter_osint_16_feed_secrets, redact_indicator_for_display};
+
+    let secret_pw = "SuperSecret987654";
+    let pair = format!("alice:{secret_pw}");
+    let ws_ftp_dom = format!("Alert {}://{pair}@example.com/file", "ftp");
+    let ws_ftp_ip = format!("Alert {}://{pair}@1.1.1.1/file", "ftp");
+    let defanged_cred = format!("https[:]//{pair}@example.com/login");
+    let defanged_hxxps = format!("hxxps[:]//{pair}@example[.]com/login");
+    let colon_email = format!("{pair}@example.com");
+    let schemeless_ftp = format!("ftp:{pair}@example.com");
+    let email_kind_url = format!("{}://{pair}@example.com", "https");
+
+    let ws_mock = MockJsonTransport::new();
+    for raw in [&ws_ftp_dom, &ws_ftp_ip, &defanged_cred, &defanged_hxxps] {
+        let res = lookup_ioc_across_16_feeds_with_transport(raw, &keys, &ws_mock).await;
+        assert!(
+            res.feeds.iter().all(|f| f.status == "blocked"),
+            "expected all feeds blocked for `{raw}`"
+        );
+        assert!(
+            !res.indicator.contains(secret_pw),
+            "password leaked in bundle.indicator for `{raw}`: {}",
+            res.indicator
+        );
+        let disp = redact_indicator_for_display(raw);
+        assert!(
+            !disp.contains(secret_pw),
+            "password leaked in redact_indicator_for_display for `{raw}`: {disp}"
+        );
+    }
+    assert!(ws_mock.recorded_requests().is_empty());
+
+    let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
+    let fullwidth_local = format!("foo.{}ocal", '\u{FF4C}');
+    for bad in [
+        "https://.intranet/admin",
+        ".intranet",
+        "..prod-db-01",
+        "metadata.google.%69nternal",
+        "foo.%6cocal",
+        "alice@metadata.google.%69nternal",
+        fullwidth_meta.as_str(),
+        fullwidth_local.as_str(),
+        colon_email.as_str(),
+        schemeless_ftp.as_str(),
+    ] {
+        assert!(
+            validate_external_ioc_target(bad, None).is_err(),
+            "expected validate_external_ioc_target(None) to block `{bad}`"
+        );
+    }
+    assert!(validate_external_ioc_target(&email_kind_url, Some("email")).is_err());
+    assert!(validate_external_ioc_target(&colon_email, Some("email")).is_err());
+
+    // H-4: Explicit hash / cve / vulnerability kinds enforce canonical format
+    for (bad_val, kind) in [
+        ("10.0.0.1", "hash"),
+        ("10.0.0.1", "sha256"),
+        ("prod-db-01", "vulnerability"),
+        ("not-a-cve", "cve"),
+        ("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "md5"),
+    ] {
+        assert!(
+            validate_external_ioc_target(bad_val, Some(kind)).is_err(),
+            "expected validate_external_ioc_target({bad_val}, Some({kind})) to fail closed"
+        );
+    }
+    assert!(validate_external_ioc_target("CVE-2024-3094", Some("vulnerability")).is_ok());
+    assert!(validate_external_ioc_target("d41d8cd98f00b204e9800998ecf8427e", Some("md5")).is_ok());
+    assert!(validate_external_ioc_target(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        Some("hash"),
+    )
+    .is_ok());
+
+    // L-2: filter_osint_16_feed_secrets excludes RF and non-OSINT secrets
+    let mixed = HashMap::from([
+        ("rf_token".into(), "rf-tok".into()),
+        ("rf_api_token".into(), "rf-api-tok".into()),
+        ("splunk_token".into(), "sp-tok".into()),
+        ("VIRUSTOTAL_API_KEY".into(), "vt-tok".into()),
+    ]);
+    let only_16 = filter_osint_16_feed_secrets(&mixed);
+    assert!(!only_16.contains_key("rf_token"));
+    assert!(!only_16.contains_key("rf_api_token"));
+    assert!(!only_16.contains_key("splunk_token"));
+    assert_eq!(
+        only_16.get("virustotal_api_key").map(String::as_str),
+        Some("vt-tok")
+    );
 }

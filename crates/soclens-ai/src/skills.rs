@@ -24,7 +24,10 @@ async fn record_fast_path_audit(
     status: &str,
     summary: &str,
 ) {
-    let preview: String = redact_secrets(raw_input.trim()).chars().take(240).collect();
+    let preview: String = soclens_connectors::osint::redact_indicator_for_display(raw_input)
+        .chars()
+        .take(240)
+        .collect();
     let detail = redact_secrets(&format!(
         "skill={tool_name} tenant={} summary={} input={preview}",
         params.tenant_id, summary
@@ -652,7 +655,10 @@ async fn run_ioc_skill(
     }
 
     let t0 = Instant::now();
-    out.thinking = redact_secrets(&format!("Querying 16 passive OSINT feeds for {target}..."));
+    let safe_target = soclens_connectors::osint::redact_indicator_for_display(target);
+    out.thinking = redact_secrets(&format!(
+        "Querying 16 passive OSINT feeds for {safe_target}..."
+    ));
     let ca_bundle = params
         .settings
         .custom_fields
@@ -669,7 +675,7 @@ async fn run_ioc_skill(
         .get("https_proxy")
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
-    let osint_keys = soclens_connectors::osint::filter_osint_secrets(&params.secrets);
+    let osint_keys = soclens_connectors::osint::filter_osint_16_feed_secrets(&params.secrets);
     let bundle =
         lookup_ioc_across_16_feeds_with_http_options(target, &osint_keys, ca_bundle, https_proxy)
             .await;
@@ -693,7 +699,7 @@ async fn run_ioc_skill(
             storage,
             params,
             "osint_lookup_ioc",
-            target,
+            &safe_target,
             "blocked",
             &reason,
         )
@@ -735,7 +741,7 @@ async fn run_ioc_skill(
         storage,
         params,
         "osint_lookup_ioc",
-        target,
+        &safe_target,
         status_str,
         &summary,
     )

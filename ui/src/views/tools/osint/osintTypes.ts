@@ -61,7 +61,7 @@ export interface QueueIocCandidate {
   alertId: string;
 }
 
-const URL_SCHEME_RE = /^(?:h(?:xx|tt)ps?):\/\//i;
+const URL_SCHEME_RE = /^(?:h(?:xx|tt)ps?|[a-z][a-z0-9+.-]*):\/\//i;
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const CVE_RE = /\bCVE-\d{4}-\d{4,7}\b/gi;
 
@@ -190,6 +190,9 @@ export function isPrivateOrInternalHost(host: string, requireDot = false): strin
     }
     return null;
   }
+  if (low.startsWith(".") || low.includes("..")) {
+    return "Malformed or leading-dot hostnames are blocked from outbound OSINT egress.";
+  }
   if (requireDot && !low.includes(".")) {
     return "Single-label internal hostnames are blocked from outbound OSINT egress.";
   }
@@ -260,9 +263,17 @@ export function detectIndicatorKind(raw: string): DetectedIndicatorInfo {
       blockReason: blockReason ?? undefined,
     };
   }
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+  if (/^[^\s@]*:[^\s@]*@/.test(normalized)) {
+    return {
+      kind: "unknown",
+      normalized,
+      isBlockedPrivate: true,
+      blockReason: "Indicators containing embedded credentials are blocked from outbound OSINT egress.",
+    };
+  }
+  if (/^[^\s@:/\\]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     const domain = normalized.split("@")[1] ?? "";
-    const blockReason = isPrivateOrInternalHost(domain);
+    const blockReason = isPrivateOrInternalHost(domain, true);
     return {
       kind: "email",
       normalized: normalized.toLowerCase(),
@@ -271,7 +282,7 @@ export function detectIndicatorKind(raw: string): DetectedIndicatorInfo {
     };
   }
   if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(normalized)) {
-    const blockReason = isPrivateOrInternalHost(normalized);
+    const blockReason = isPrivateOrInternalHost(normalized, true);
     return {
       kind: "domain",
       normalized: normalized.toLowerCase(),
@@ -361,7 +372,9 @@ export function computeCompositeVerdict(bundle: OsintLookupBundle): CompositeVer
     return (b.score ?? -1) - (a.score ?? -1);
   });
 
-  if (bundle.kind === "blocked") {
+  const allBlocked =
+    bundle.feeds.length > 0 && bundle.feeds.every((f) => f.status.toLowerCase() === "blocked");
+  if (bundle.kind === "blocked" || allBlocked) {
     return { level: "blocked", label: "Blocked by SSRF Guard", maxScore, counts, activeHits, hiddenHits };
   }
   if (counts.malicious > 0) {
@@ -517,8 +530,24 @@ export function isSafeExternalHttpsUrl(raw?: string | null): raw is string {
   }
 }
 
-export function escapeMarkdownInline(raw: string): string {
+export function isSafePivotTag(tag: string): boolean {
+  const trimmed = tag.trim();
+  if (!trimmed) return false;
+  if (/^CVE-\d{4}-\d{4,7}$/i.test(trimmed)) return true;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(trimmed)) {
+    return !trimmed.startsWith(".") && !trimmed.includes("..") && !isPrivateOrInternalHost(trimmed, true);
+  }
+  return false;
+}
+
+export function stripInvisibleUnicode(raw: string): string {
   return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "");
+}
+
+export function escapeMarkdownInline(raw: string): string {
+  return stripInvisibleUnicode(raw)
     .replace(/[\r\n]+/g, " ")
     .replace(/https?:\/\//gi, (m) => (m.toLowerCase().startsWith("https") ? "hxxps://" : "hxxp://"))
     .replace(/([`|\\])/g, "\\$1")

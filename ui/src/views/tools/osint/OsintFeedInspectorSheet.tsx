@@ -20,7 +20,7 @@ import {
 import { soclensApi } from "../../../ipc/client";
 import { copyTextSafely } from "../../../lib/clipboard";
 import type { OsintFeedHit } from "../../../types";
-import { classifyHitBucket, isSafeExternalHttpsUrl } from "./osintTypes";
+import { classifyHitBucket, isSafeExternalHttpsUrl, isSafePivotTag } from "./osintTypes";
 
 interface OsintFeedInspectorSheetProps {
   hit: OsintFeedHit | null;
@@ -148,9 +148,7 @@ export function OsintFeedInspectorSheet({
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {hit.tags.map((tag, idx) => {
-                    const isPivotable =
-                      /^CVE-\d{4}-\d{4,7}$/i.test(tag) ||
-                      /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(tag);
+                    const isPivotable = isSafePivotTag(tag);
                     return isPivotable ? (
                       <button
                         key={`${tag}-${idx}`}

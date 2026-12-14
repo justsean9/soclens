@@ -60,22 +60,27 @@ impl RecordedFutureConnector {
         Ok((client, base))
     }
 
-    async fn finish_rf_json(res: reqwest::Response) -> Result<serde_json::Value, ConnectorError> {
+    async fn finish_rf_json(
+        &self,
+        res: reqwest::Response,
+    ) -> Result<serde_json::Value, ConnectorError> {
         let status = res.status().as_u16();
         crate::http_client::ensure_no_redirect_status(status, "Recorded Future")?;
         if status >= 400 {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
+            let tok = self.api_token.trim();
             return Err(ConnectorError::Upstream {
                 status,
-                detail: redact_secrets(&detail),
+                detail: crate::osint::scrub_secret(&detail, (!tok.is_empty()).then_some(tok)),
             });
         }
         read_bounded_json(res, MAX_PAYLOAD_BYTES).await
     }
 
     async fn finish_rf_mutation_response(
+        &self,
         res: reqwest::Response,
         is_playbook: bool,
     ) -> Result<(), ConnectorError> {
@@ -85,9 +90,10 @@ impl RecordedFutureConnector {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
+            let tok = self.api_token.trim();
             return Err(ConnectorError::Upstream {
                 status: code,
-                detail: redact_secrets(&detail),
+                detail: crate::osint::scrub_secret(&detail, (!tok.is_empty()).then_some(tok)),
             });
         }
         let body = read_bounded_text(res, MAX_PAYLOAD_BYTES).await?;
@@ -142,9 +148,9 @@ impl RecordedFutureConnector {
             if fb_status < 400 {
                 return Ok(format!("Recorded Future v2 API connected ({base})"));
             }
-            let _ = Self::finish_rf_json(fb).await?;
+            let _ = self.finish_rf_json(fb).await?;
         }
-        let _ = Self::finish_rf_json(res).await?;
+        let _ = self.finish_rf_json(res).await?;
         Ok(format!("Recorded Future API connected ({base})"))
     }
 
@@ -171,7 +177,7 @@ impl RecordedFutureConnector {
             .send()
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let json = Self::finish_rf_json(res).await?;
+        let json = self.finish_rf_json(res).await?;
         let rows = json
             .pointer("/data/results")
             .or_else(|| json.get("data"))
@@ -208,7 +214,7 @@ impl RecordedFutureConnector {
             .send()
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let json = Self::finish_rf_json(res).await?;
+        let json = self.finish_rf_json(res).await?;
         let rows = json
             .get("data")
             .and_then(|v| v.as_array())
@@ -246,7 +252,7 @@ impl RecordedFutureConnector {
             .send()
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let json = Self::finish_rf_json(res).await?;
+        let json = self.finish_rf_json(res).await?;
         Ok(RfEnrichment {
             entity: value.to_string(),
             risk_score: json
@@ -350,7 +356,7 @@ impl RecordedFutureConnector {
                 .await
         }
         .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        Self::finish_rf_mutation_response(res, is_playbook).await?;
+        self.finish_rf_mutation_response(res, is_playbook).await?;
         let eff_st = if is_playbook {
             map_rf_playbook_status(status)
         } else {
@@ -400,7 +406,7 @@ impl RecordedFutureConnector {
                 .await
         }
         .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        Self::finish_rf_mutation_response(res, is_playbook).await?;
+        self.finish_rf_mutation_response(res, is_playbook).await?;
         Ok(CloseoutWritebackResult {
             synced: true,
             message: format!("Assigned Recorded Future alert to '{clean_assignee}'."),
@@ -429,7 +435,7 @@ impl RecordedFutureConnector {
             .send()
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let json = Self::finish_rf_json(res).await?;
+        let json = self.finish_rf_json(res).await?;
         let data = json.get("data").unwrap_or(&json);
         Ok(if is_playbook {
             parse_rf_playbook_notes(data)
@@ -470,7 +476,7 @@ impl RecordedFutureConnector {
                 .await
         }
         .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
-        let json = Self::finish_rf_json(res).await?;
+        let json = self.finish_rf_json(res).await?;
         if is_playbook {
             validate_rf_playbook_response(&json)?;
         } else {

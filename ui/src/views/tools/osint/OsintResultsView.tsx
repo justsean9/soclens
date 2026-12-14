@@ -25,6 +25,7 @@ import {
   formatHuntPrompt,
   formatTriageMarkdown,
   isSafeExternalHttpsUrl,
+  isSafePivotTag,
   type HitBucket,
   type ResultsFilter,
 } from "./osintTypes";
@@ -357,9 +358,7 @@ export function OsintResultsView({
                     {tags.length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         {tags.slice(0, 5).map((tag, idx) => {
-                          const canPivot =
-                            /^CVE-\d{4}-\d{4,7}$/i.test(tag) ||
-                            /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(tag);
+                          const canPivot = isSafePivotTag(tag);
                           return canPivot ? (
                             <button
                               key={`${tag}-${idx}`}

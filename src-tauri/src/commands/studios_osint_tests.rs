@@ -89,37 +89,41 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
     assert_eq!(ok_url, allowed_portal_url);
     assert_eq!(launched.as_deref(), Some(allowed_portal_url.as_str()));
 
-    let url_logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
-        .await
-        .unwrap();
-    assert!(url_logs
-        .iter()
-        .any(|l| l.action == "osint_external_url_blocked"));
-    assert!(url_logs
-        .iter()
-        .any(|l| l.action == "osint_external_url_opened" && l.status == "ok"));
-    for log in &url_logs {
-        assert!(
-            !log.target.contains(cred_canary) && !log.detail.contains(cred_canary),
-            "embedded URL credential leaked into audit log: target={} detail={}",
-            log.target,
-            log.detail
-        );
-    }
-
-    // 3. Uppercase credentialed URLs, non-HTTP credentialed URLs, and dotless internal hosts fail closed
-    //    with zero egress and never leak credentials into bundle.indicator.
+    // 3. Uppercase/non-HTTP/defanged/whitespace-wrapped credentialed URLs, colon-separated
+    //    credentials, leading-dot/IDNA/dotless internal hosts all fail closed with zero egress
+    //    and never leak credentials into bundle.indicator or persisted forensic audit logs.
     let alice_pair = format!("alice:{cred_canary}");
     let upper_cred_domain = join_cred_url("HTTPS", &alice_pair, "example.com/login");
     let upper_cred_ip = join_cred_url("HTTPS", &alice_pair, "1.1.1.1/login");
     let ftp_cred = join_cred_url("ftp", &alice_pair, "example.com/file");
     let user_only_cred = join_cred_url("https", cred_canary, "example.com/login");
+    let ws_ftp_domain = format!(
+        "Alert {}",
+        join_cred_url("ftp", &alice_pair, "example.com/file")
+    );
+    let ws_ftp_ip = format!(
+        "Alert {}",
+        join_cred_url("ftp", &alice_pair, "1.1.1.1/file")
+    );
+    let defanged_cred = format!("https[:]//{alice_pair}@example.com/login");
+    let defanged_hxxps = format!("hxxps[:]//{alice_pair}@example[.]com/login");
+    let colon_email = format!("{alice_pair}@example.com");
+    let fullwidth_meta = format!("metadata.google.{}nternal", '\u{FF49}');
     for blocked in [
         upper_cred_domain,
         upper_cred_ip,
         ftp_cred,
         user_only_cred,
+        ws_ftp_domain,
+        ws_ftp_ip,
+        defanged_cred,
+        defanged_hxxps,
+        colon_email,
         "https://intranet/admin".to_string(),
+        "https://.intranet/admin".to_string(),
+        ".intranet".to_string(),
+        "metadata.google.%69nternal".to_string(),
+        fullwidth_meta,
         "prod-db-01".to_string(),
     ] {
         let bundle = lookup_ioc_intel_inner(&state, blocked.clone())
@@ -134,6 +138,28 @@ async fn osint_catalog_and_external_url_enforce_identity_allowlist_and_redacted_
             !bundle.indicator.contains(cred_canary),
             "credential canary leaked into bundle.indicator for `{blocked}`: {}",
             bundle.indicator
+        );
+    }
+
+    // Verify ALL persisted audit logs (both osint_external_url_* and osint_lookup_blocked)
+    // exist and contain zero raw credential canary leaks.
+    let all_logs = audit_repo::list_audit_logs(&state.storage.pool, 100)
+        .await
+        .unwrap();
+    assert!(all_logs
+        .iter()
+        .any(|l| l.action == "osint_external_url_blocked"));
+    assert!(all_logs
+        .iter()
+        .any(|l| l.action == "osint_external_url_opened" && l.status == "ok"));
+    assert!(all_logs.iter().any(|l| l.action == "osint_lookup_blocked"));
+    for log in &all_logs {
+        assert!(
+            !log.target.contains(cred_canary) && !log.detail.contains(cred_canary),
+            "embedded URL credential leaked into audit log [{}]: target={} detail={}",
+            log.action,
+            log.target,
+            log.detail
         );
     }
 

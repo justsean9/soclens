@@ -7,11 +7,14 @@ mod free_feeds;
 mod keyed_feeds;
 
 pub use catalog::{
-    build_osint_feed_catalog, filter_osint_secrets, validate_osint_external_url,
-    OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedStatus, ALLOWED_OSINT_PORTAL_HOSTS,
+    build_osint_feed_catalog, filter_osint_16_feed_secrets, filter_osint_secrets,
+    validate_osint_external_url, OsintFeedCatalogResponse, OsintFeedDetailField, OsintFeedStatus,
+    ALLOWED_OSINT_PORTAL_HOSTS,
 };
 
-use crate::http_client::{encode_path_segment, validate_external_ioc_target};
+use crate::http_client::{
+    encode_path_segment, validate_external_ioc_target, validate_scheme_tokens_in_text,
+};
 use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportRequest, TransportResponse};
 use crate::ConnectorError;
 use futures::future::join_all;
@@ -256,15 +259,45 @@ impl OsintLookupBundle {
 }
 
 pub fn redact_indicator_for_display(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Ok(mut parsed) = url::Url::parse(trimmed) {
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            let _ = parsed.set_username("[REDACTED]");
-            let _ = parsed.set_password(None);
-            return redact_secrets(parsed.as_str());
-        }
+    let refanged = refang_text(raw);
+    let trimmed = refanged.trim();
+    if trimmed.is_empty() {
+        return String::new();
     }
-    redact_secrets(trimmed)
+    let mut parts: Vec<String> = Vec::new();
+    let mut modified = false;
+    for tok in trimmed.split_whitespace() {
+        let stripped = tok.trim_matches(|c| {
+            matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+            )
+        });
+        if stripped.contains("://") {
+            if let Ok(mut parsed) = url::Url::parse(stripped) {
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    let _ = parsed.set_username("[REDACTED]");
+                    let _ = parsed.set_password(None);
+                    parts.push(parsed.to_string());
+                    modified = true;
+                    continue;
+                }
+            }
+        } else if let Some((local, domain)) = stripped.rsplit_once('@') {
+            if local.contains(':') {
+                parts.push(format!("[REDACTED]@{domain}"));
+                modified = true;
+                continue;
+            }
+        }
+        parts.push(tok.to_string());
+    }
+    let candidate = if modified {
+        parts.join(" ")
+    } else {
+        trimmed.to_string()
+    };
+    redact_secrets(&candidate)
 }
 
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -492,11 +525,7 @@ async fn lookup_inner(
     let target = classify_indicator(raw_indicator);
     let expected_kind = (target.kind != TargetKind::Unknown).then_some(target.kind_str.as_str());
     let refanged_raw = refang_text(raw_indicator).trim().to_string();
-    let raw_guard = if !refanged_raw.contains(char::is_whitespace) && refanged_raw.contains("://") {
-        validate_external_ioc_target(&refanged_raw, Some("url"))
-    } else {
-        Ok(())
-    };
+    let raw_guard = validate_scheme_tokens_in_text(&refanged_raw);
     if let Err(err) =
         raw_guard.and_then(|()| validate_external_ioc_target(&target.value, expected_kind))
     {
@@ -506,7 +535,7 @@ async fn lookup_inner(
             .map(|&feed| make_hit(feed, "blocked", "private_ip", &reason))
             .collect();
         return OsintLookupBundle {
-            indicator: redact_indicator_for_display(&target.value),
+            indicator: redact_indicator_for_display(raw_indicator),
             kind: target.kind_str,
             feeds,
             queried_at,

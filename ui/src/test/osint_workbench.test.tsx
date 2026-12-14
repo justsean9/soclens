@@ -7,12 +7,15 @@ import type { AlertQueueItem } from "../types";
 import { OsintLookupPanel } from "../views/tools/OsintLookupPanel";
 import {
   ALLOWED_OSINT_PORTAL_HOSTS,
+  computeCompositeVerdict,
   detectIndicatorKind,
   extractSynthesizedContext,
   formatHuntPrompt,
   formatTriageMarkdown,
   isPrivateOrInternalHost,
   isSafeExternalHttpsUrl,
+  isSafePivotTag,
+  stripInvisibleUnicode,
 } from "../views/tools/osint/osintTypes";
 
 const mockInvoke = vi.fn();
@@ -241,6 +244,23 @@ describe("OSINT Enrichment Workbench", () => {
         expect.objectContaining({ url: validVulnUrl }),
       );
     });
+
+    // Inspector sheet also gates portal button via allowlist and routes through audited IPC
+    await user.click(within(kevCard).getByRole("button", { name: /Inspect/i }));
+    expect(await screen.findByText(/Structured telemetry fields/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open Provider Portal/i })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(within(nvdCard).getByRole("button", { name: /Inspect/i }));
+    const sheetPortalBtn = await screen.findByRole("button", { name: /Open Provider Portal/i });
+    expect(container.querySelectorAll('a[target="_blank"]').length).toBe(0);
+    await user.click(sheetPortalBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "open_osint_external_url",
+        expect.objectContaining({ url: validVulnUrl }),
+      );
+    });
   });
 
   it("never blocks public fc*/fd* domains while blocking obfuscated/mapped private hosts & credentialed URLs", () => {
@@ -281,10 +301,38 @@ describe("OSINT Enrichment Workbench", () => {
       "https://010.0.0.1/admin",
       "https://1.1/a",
       "https://intranet/admin",
+      "https://.intranet/admin",
       "hxxps[:]//10[.]0[.]0[.]1/admin",
+      ["ftp://", "alice", ":", "tok", "@example.com/file"].join(""),
+      ["alice", ":", "tok", "@example.com"].join(""),
     ]) {
       expect(detectIndicatorKind(blockedUrl).isBlockedPrivate).toBe(true);
     }
+    expect(isPrivateOrInternalHost(".intranet", true)).not.toBeNull();
+    expect(isPrivateOrInternalHost("..prod", true)).not.toBeNull();
+    expect(isSafePivotTag("metadata.google.internal")).toBe(false);
+    expect(isSafePivotTag("host.local")).toBe(false);
+    expect(isSafePivotTag(".intranet")).toBe(false);
+    expect(isSafePivotTag("..intranet")).toBe(false);
+    expect(isSafePivotTag("CVE-2024-3094")).toBe(true);
+    expect(isSafePivotTag("fdesk.example.com")).toBe(true);
+
+    // Strip BiDi overrides and invisible Unicode in prompt & Markdown helpers
+    const bidi = String.fromCodePoint(0x202e);
+    const zwsp = String.fromCodePoint(0x200b);
+    const tagChar = String.fromCodePoint(0xe0001);
+    expect(stripInvisibleUnicode(`a${bidi}b${zwsp}c${tagChar}d`)).toBe("abcd");
+
+    // All-blocked bundle with non-'blocked' kind still computes level='blocked'
+    const allBlockedIpv4 = computeCompositeVerdict({
+      indicator: "10.0.0.5",
+      kind: "ipv4",
+      feeds: [
+        { feed: "shodan_internetdb", status: "blocked", verdict: "private_ip", summary: "Blocked" },
+        { feed: "rdap_bgp", status: "blocked", verdict: "private_ip", summary: "Blocked" },
+      ],
+    });
+    expect(allBlockedIpv4.level).toBe("blocked");
 
     const credIoc = ["https://", "alice", ":", "tok", "@example.com/login"].join("");
     const credUrl = detectIndicatorKind(credIoc);
@@ -347,6 +395,34 @@ describe("OSINT Enrichment Workbench", () => {
     render(<OsintLookupPanel onPivotToHunt={vi.fn()} onStatus={vi.fn()} />);
     const input = screen.getByLabelText("IOC indicator");
     await user.type(input, "10.0.0.5{Enter}");
+    await waitFor(() => {
+      expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
+    });
+    // Unknown kind bundle also hides Hunt in AI Chat button
+    cleanup();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_osint_feed_catalog") return SAMPLE_CATALOG;
+      if (cmd === "lookup_ioc_intel") {
+        return {
+          indicator: "unclassified-token",
+          kind: "unknown",
+          feeds: [
+            {
+              feed: "shodan_internetdb",
+              display_name: "Shodan InternetDB",
+              tier: "zero_key",
+              status: "not_applicable",
+              verdict: "info",
+              summary: "Not applicable",
+            },
+          ],
+        };
+      }
+      return {};
+    });
+    render(<OsintLookupPanel onPivotToHunt={vi.fn()} onStatus={vi.fn()} />);
+    const input2 = screen.getByLabelText("IOC indicator");
+    await user.type(input2, "unclassified-token{Enter}");
     await waitFor(() => {
       expect(screen.getByTestId("osint-results-section")).toBeInTheDocument();
     });

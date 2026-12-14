@@ -6,33 +6,9 @@ use soclens_connectors::transport::ReqwestTransport;
 use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
 
-pub(crate) const OSINT_SECRET_KEYS: &[&str] = &[
-    "virustotal_api_key",
-    "abuseipdb_api_key",
-    "greynoise_api_key",
-    "urlscan_api_key",
-    "alienvault_otx_api_key",
-    "pulsedive_api_key",
-    "nvd_api_key",
-    "abusech_auth_key",
-    "threatfox_api_key",
-    "malwarebazaar_api_key",
-    "urlhaus_api_key",
-    "feodo_tracker_api_key",
-];
-
-/// Extract least-privilege OSINT API keys (including `abusech_auth_key`) from `params.secrets`.
+/// Extract least-privilege 16-feed OSINT API keys (case-insensitive, excluding RF/DB/LLM secrets).
 pub(crate) fn osint_api_keys(params: &ChatTurnParams) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for &key in OSINT_SECRET_KEYS {
-        if let Some(val) = params.secrets.get(key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                out.insert(key.to_string(), trimmed.to_string());
-            }
-        }
-    }
-    out
+    soclens_connectors::osint::filter_osint_16_feed_secrets(&params.secrets)
 }
 
 pub(crate) fn setting_str(params: &ChatTurnParams, key: &str) -> String {

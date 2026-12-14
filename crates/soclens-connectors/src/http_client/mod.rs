@@ -13,7 +13,7 @@ pub use io_helpers::{
     is_retryable_connector_error, read_bounded_json, read_bounded_text, sleep_retry_backoff,
     validate_and_encode_path_segment,
 };
-pub use ioc_guards::{is_public_ip, validate_external_ioc_target};
+pub use ioc_guards::{is_public_ip, validate_external_ioc_target, validate_scheme_tokens_in_text};
 pub(crate) use url_guards::{
     extract_raw_url_authority_host, has_explicit_http_scheme_authority,
     is_obfuscated_ipv4_url_host, validate_canonical_parsed_ipv4,

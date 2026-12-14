@@ -106,39 +106,51 @@ pub(super) fn has_leading_zero_numeric_label(host: &str) -> bool {
     }) || labels.len() < 4
 }
 
-fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
-    let lower = raw_host.trim().to_ascii_lowercase();
-    let bare = lower
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
-    if bare.is_empty() {
+fn check_host_blocklists(norm: &str) -> Result<(), ConnectorError> {
+    if norm.is_empty() {
         return Err(ConnectorError::GuardBlocked(
             "External indicator host cannot be empty.".into(),
         ));
     }
-    if bare == "localhost"
-        || bare.ends_with(".localhost")
-        || bare.ends_with(".local")
-        || bare.ends_with(".internal")
-        || bare.ends_with(".home.arpa")
-        || is_disallowed_metadata_domain(bare)
+    if norm == "localhost"
+        || norm.ends_with(".localhost")
+        || norm.ends_with(".local")
+        || norm.ends_with(".internal")
+        || norm.ends_with(".home.arpa")
+        || is_disallowed_metadata_domain(norm)
     {
         return Err(ConnectorError::GuardBlocked(
             "Blocked outbound enrichment for local or metadata host.".into(),
         ));
     }
-    if has_leading_zero_numeric_label(bare) {
+    if has_leading_zero_numeric_label(norm) {
         return Err(ConnectorError::GuardBlocked(
             "Blocked outbound enrichment for obfuscated/non-canonical numeric IP.".into(),
         ));
     }
-    if let Ok(ip) = bare.parse::<IpAddr>() {
+    if let Ok(ip) = norm.parse::<IpAddr>() {
         if !is_public_ip(ip) {
             return Err(ConnectorError::GuardBlocked(
                 "Blocked outbound enrichment for non-public IP address.".into(),
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
+    if raw_host.contains('%') {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked obfuscated or percent-encoded host indicator.".into(),
+        ));
+    }
+    let lower = raw_host.trim().to_ascii_lowercase();
+    let bare = lower
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    check_host_blocklists(bare)?;
+    if bare.parse::<IpAddr>().is_ok() {
         return Ok(());
     }
     match Host::parse(bare) {
@@ -157,11 +169,18 @@ fn validate_external_host_target(raw_host: &str) -> Result<(), ConnectorError> {
             }
         }
         Ok(Host::Domain(dom)) => {
-            if !dom.contains('.') {
+            let norm = dom.trim_end_matches('.').to_ascii_lowercase();
+            if norm.is_empty()
+                || norm.starts_with('.')
+                || norm.contains("..")
+                || !norm.contains('.')
+            {
                 return Err(ConnectorError::GuardBlocked(
-                    "Blocked outbound enrichment for single-label internal hostname.".into(),
+                    "Blocked outbound enrichment for malformed or single-label internal hostname."
+                        .into(),
                 ));
             }
+            check_host_blocklists(&norm)?;
         }
         Err(_) => {
             return Err(ConnectorError::GuardBlocked(
@@ -218,29 +237,92 @@ fn validate_external_url_target(trimmed: &str) -> Result<(), ConnectorError> {
     }
 }
 
-fn is_canonical_hash_or_cve(trimmed: &str) -> bool {
-    let len = trimmed.len();
-    if matches!(len, 32 | 40 | 64) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return true;
-    }
-    if let Some(rest) = trimmed
-        .strip_prefix("CVE-")
-        .or_else(|| trimmed.strip_prefix("cve-"))
-        .or_else(|| {
-            trimmed
-                .get(..4)
-                .filter(|p| p.eq_ignore_ascii_case("cve-"))
-                .and_then(|_| trimmed.get(4..))
-        })
-    {
-        if let Some((year, num)) = rest.split_once('-') {
-            return year.len() == 4
-                && year.bytes().all(|b| b.is_ascii_digit())
-                && (4..=7).contains(&num.len())
-                && num.bytes().all(|b| b.is_ascii_digit());
-        }
+fn is_canonical_hex(trimmed: &str, len: usize) -> bool {
+    trimmed.len() == len && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_canonical_cve(trimmed: &str) -> bool {
+    let Some(rest) = trimmed
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("cve-"))
+        .and_then(|_| trimmed.get(4..))
+    else {
+        return false;
+    };
+    if let Some((year, num)) = rest.split_once('-') {
+        return year.len() == 4
+            && year.bytes().all(|b| b.is_ascii_digit())
+            && (4..=7).contains(&num.len())
+            && num.bytes().all(|b| b.is_ascii_digit());
     }
     false
+}
+
+fn is_canonical_hash_or_cve(trimmed: &str) -> bool {
+    matches!(trimmed.len(), 32 | 40 | 64) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        || is_canonical_cve(trimmed)
+}
+
+fn validate_email_local_part(local: &str) -> Result<(), ConnectorError> {
+    if local.is_empty()
+        || local
+            .chars()
+            .any(|c| matches!(c, ':' | '/' | '\\' | '@') || c.is_whitespace() || c.is_control())
+    {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked malformed or credentialed email/userinfo indicator.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn has_disallowed_scheme_without_authority(trimmed: &str) -> bool {
+    if trimmed.contains("://") {
+        return false;
+    }
+    let Some((scheme, _)) = trimmed.split_once(':') else {
+        return false;
+    };
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http"
+            | "https"
+            | "ftp"
+            | "ftps"
+            | "file"
+            | "javascript"
+            | "data"
+            | "ssh"
+            | "sftp"
+            | "postgres"
+            | "postgresql"
+            | "mysql"
+            | "redis"
+            | "rediss"
+            | "ldap"
+            | "ldaps"
+            | "mailto"
+            | "smb"
+            | "telnet"
+    )
+}
+
+/// Fail-closed validation scanning every whitespace-delimited `scheme://...` token in arbitrary text
+/// so multi-word payloads containing non-HTTP credentialed URLs (e.g. `Alert ftp://u:p@host`)
+/// cannot slip past single-token checks and leak credentials via sub-token extraction.
+pub fn validate_scheme_tokens_in_text(text: &str) -> Result<(), ConnectorError> {
+    for raw_tok in text.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c| {
+            matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+            )
+        });
+        if tok.contains("://") {
+            validate_external_url_target(tok)?;
+        }
+    }
+    Ok(())
 }
 
 /// Fail-closed validation preventing non-public IPs, obfuscated IPv4 notations
@@ -259,7 +341,54 @@ pub fn validate_external_ioc_target(
     }
     let kind_lower = expected_kind.map(|k| k.trim().to_ascii_lowercase());
     match kind_lower.as_deref() {
-        Some("hash" | "sha256" | "sha1" | "md5" | "cve" | "vulnerability") => Ok(()),
+        Some("sha256") => {
+            if is_canonical_hex(trimmed, 64) {
+                Ok(())
+            } else {
+                Err(ConnectorError::GuardBlocked(
+                    "Blocked non-canonical SHA-256 hash indicator.".into(),
+                ))
+            }
+        }
+        Some("sha1") => {
+            if is_canonical_hex(trimmed, 40) {
+                Ok(())
+            } else {
+                Err(ConnectorError::GuardBlocked(
+                    "Blocked non-canonical SHA-1 hash indicator.".into(),
+                ))
+            }
+        }
+        Some("md5") => {
+            if is_canonical_hex(trimmed, 32) {
+                Ok(())
+            } else {
+                Err(ConnectorError::GuardBlocked(
+                    "Blocked non-canonical MD5 hash indicator.".into(),
+                ))
+            }
+        }
+        Some("hash") => {
+            if is_canonical_hex(trimmed, 32)
+                || is_canonical_hex(trimmed, 40)
+                || is_canonical_hex(trimmed, 64)
+            {
+                Ok(())
+            } else {
+                Err(ConnectorError::GuardBlocked(
+                    "Blocked non-canonical hash indicator.".into(),
+                ))
+            }
+        }
+        Some("cve" | "vulnerability") => {
+            if is_canonical_cve(trimmed) {
+                Ok(())
+            } else {
+                Err(ConnectorError::GuardBlocked(
+                    "Blocked non-canonical CVE/vulnerability indicator.".into(),
+                ))
+            }
+        }
         Some("ip" | "ipv4" | "ipv6") => {
             if has_leading_zero_numeric_label(trimmed) {
                 return Err(ConnectorError::GuardBlocked(
@@ -280,21 +409,15 @@ pub fn validate_external_ioc_target(
             Ok(())
         }
         Some("email") => {
-            let (_, domain) = trimmed.rsplit_once('@').ok_or_else(|| {
+            let (local, domain) = trimmed.rsplit_once('@').ok_or_else(|| {
                 ConnectorError::GuardBlocked("Blocked malformed email indicator.".into())
             })?;
+            validate_email_local_part(local)?;
             validate_external_host_target(domain)
         }
         Some("url") => validate_external_url_target(trimmed),
         _ => {
-            let has_scheme_without_authority = !trimmed.contains("://")
-                && (trimmed
-                    .get(..5)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("http:"))
-                    || trimmed
-                        .get(..6)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("https:")));
-            if has_scheme_without_authority {
+            if has_disallowed_scheme_without_authority(trimmed) {
                 return Err(ConnectorError::GuardBlocked(
                     "Blocked malformed URL indicator missing `://` authority.".into(),
                 ));
@@ -302,7 +425,8 @@ pub fn validate_external_ioc_target(
             if trimmed.contains("://") {
                 return validate_external_url_target(trimmed);
             }
-            if let Some((_, domain)) = trimmed.rsplit_once('@') {
+            if let Some((local, domain)) = trimmed.rsplit_once('@') {
+                validate_email_local_part(local)?;
                 return validate_external_host_target(domain);
             }
             if is_canonical_hash_or_cve(trimmed) {
