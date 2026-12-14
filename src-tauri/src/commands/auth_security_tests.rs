@@ -10,7 +10,9 @@ use crate::commands::onboarding::{
     complete_onboarding_inner, probe_onboarding_database_inner, CompleteOnboardingPayload,
 };
 use crate::commands::rbac::{resolve_caller_role, CallerRole};
-use crate::commands::role_elevation::{configure_role_password_inner, elevate_session_role_inner};
+use crate::commands::role_elevation::{
+    configure_role_password_inner, drop_elevated_role_inner, elevate_session_role_inner,
+};
 use crate::commands::settings_db::{
     configure_database_backend_inner, set_kill_switch_inner, test_database_connection_with_state,
 };
@@ -314,4 +316,52 @@ async fn t08_idle_auto_lock_enforced_and_zeroizes_workspace() {
     assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
     assert!(state.snapshot().unwrap().secrets.is_empty());
     assert!(state.vault_master_key.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn t09_drop_elevated_role_and_ttl_expiry_reset_elevated_pg_session() {
+    let ws = TestWorkspace::new("t09_drop_pg");
+    let state = ws.state().await;
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.elevated_role = Some(CallerRole::Tier2Analyst);
+        rbac.elevated_until = Some(Instant::now() + Duration::from_secs(300));
+        rbac.elevated_pg_session = true;
+    }
+
+    drop_elevated_role_inner(&state).await.unwrap();
+
+    {
+        let rbac = state.rbac.lock().unwrap();
+        assert!(rbac.elevated_role.is_none());
+        assert!(rbac.elevated_until.is_none());
+        assert!(!rbac.elevated_pg_session);
+    }
+
+    {
+        let mut rbac = state.rbac.lock().unwrap();
+        rbac.elevated_role = Some(CallerRole::Tier2Analyst);
+        rbac.elevated_until = Some(Instant::now() - Duration::from_secs(5));
+        rbac.elevated_pg_session = true;
+    }
+
+    let _ = resolve_caller_role(&state).unwrap();
+    let rbac = state.rbac.lock().unwrap();
+    assert!(rbac.elevated_role.is_none());
+    assert!(rbac.elevated_until.is_none());
+    assert!(!rbac.elevated_pg_session);
+}
+
+#[test]
+fn t10_auth_modules_stay_within_500_loc_discipline() {
+    let auth_loc = include_str!("auth.rs").lines().count();
+    let prefs_loc = include_str!("auth_preferences.rs").lines().count();
+    assert!(
+        auth_loc <= 500,
+        "auth.rs must be <= 500 LOC, got {auth_loc}"
+    );
+    assert!(
+        prefs_loc <= 500,
+        "auth_preferences.rs must be <= 500 LOC, got {prefs_loc}"
+    );
 }
