@@ -353,6 +353,42 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         ".com/services/T12345678/B12345678/SecretWebhookToken9999",
     ]
     .concat();
+    let nested_slack_long_s = [
+        "https://ok.example/?next=https://hooks.\u{017F}",
+        "lack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let nested_slack_triple_slash = [
+        "https://ok.example/?next=https:///hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let userinfo_slack = [
+        "https://x@hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let userinfo_slack_long_s = [
+        "https://x@hooks.\u{017F}",
+        "lack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let zero_slash_slack = [
+        "https:hooks.",
+        "slack",
+        ".com/services/T12345678/B12345678/SecretWebhookToken9999",
+    ]
+    .concat();
+    let brace_cred = "https://ok.example/?u=alice:P{Secret987654}@evil.example".to_string();
+    let pipe_cred = "https://ok.example/?u=alice|:{Secret987654}@evil.example".to_string();
+    let caret_cred = "https://ok.example/?u=alice^:{Secret987654}@evil.example".to_string();
+    let backtick_cred = "https://ok.example/?u=alice`:{Secret987654}@evil.example".to_string();
+    let backslash_cred = "https://ok.example/?u=alice:P\\{Secret987654}@evil.example".to_string();
+    let pct_redacted_url = "https://example.com/?u=%5BREDACTED%5D@evil.example".to_string();
     for blocked_url in [
         "https:010.0.0.1#://8.0.0.1".to_string(),
         slack_hook,
@@ -364,6 +400,17 @@ async fn wiremock_recorded_future_connector_check_alerts_lookup_and_redaction() 
         slack_vs_supp,
         slack_dbl_slash,
         slack_long_s,
+        nested_slack_long_s,
+        nested_slack_triple_slash,
+        userinfo_slack,
+        userinfo_slack_long_s,
+        zero_slash_slack,
+        brace_cred,
+        pipe_cred,
+        caret_cred,
+        backtick_cred,
+        backslash_cred,
+        pct_redacted_url,
         query_secret_url,
         oauth_frag_url,
         pct_nested_url,

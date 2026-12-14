@@ -219,14 +219,13 @@ fn redacts_folded_eml_headers_url_query_secrets_cef_and_raw_json() {
         "Folded X-Api-Key secret leaked in headers: {hdr_dump}"
     );
     assert!(!eml_email.body_preview.contains(query_secret));
+    assert!(eml_email.body_preview.contains("[REDACTED]"));
     assert!(!eml_email.body_preview.contains(&sk_secret));
-    assert_eq!(eml_email.links.len(), 1);
     assert!(
-        !eml_email.links[0].display_url.contains(query_secret),
-        "Query token secret leaked in email link display_url: {}",
-        eml_email.links[0].display_url
+        eml_email.links.is_empty(),
+        "secret-bearing URLs must be suppressed from extracted email links: {:?}",
+        eml_email.links
     );
-    assert!(eml_email.links[0].display_url.contains("[REDACTED]"));
 
     // CEF title and extensions redaction
     let cef = format!(

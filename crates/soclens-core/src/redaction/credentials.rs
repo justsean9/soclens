@@ -47,7 +47,7 @@ fn has_valid_scheme_before(text: &str, colon_pos: usize) -> bool {
     start < colon_pos && bytes[start].is_ascii_alphabetic()
 }
 
-fn is_protocol_relative_boundary(text: &str, pos: usize) -> bool {
+pub fn is_protocol_relative_boundary(text: &str, pos: usize) -> bool {
     if pos == 0 {
         return true;
     }
@@ -67,7 +67,7 @@ fn token_preceded_by_query(text: &str, pos: usize) -> bool {
         if c == '?' {
             return true;
         }
-        if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '{' | '}') {
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>') {
             return false;
         }
     }
@@ -78,7 +78,7 @@ fn token_preceded_by_query(text: &str, pos: usize) -> bool {
 /// whose value is NOT itself a URL authority+path/port (`a=1@evil.example/login`), avoiding
 /// consuming `&contact=ops@example.com` while still catching `tok&Secret@host` and
 /// `SecretToken987&a=1@evil.example/login`.
-pub(crate) fn starts_with_query_param_key(after_amp: &str) -> bool {
+pub fn starts_with_query_param_key(after_amp: &str) -> bool {
     let bytes = after_amp.as_bytes();
     let mut i = 0;
     while i < bytes.len()
@@ -98,7 +98,7 @@ pub(crate) fn starts_with_query_param_key(after_amp: &str) -> bool {
     let val_slice = &after_amp[i + 1..];
     let val_end = val_slice
         .char_indices()
-        .find(|&(_, c)| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | '<' | '>' | '{' | '}'))
+        .find(|&(_, c)| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | '<' | '>'))
         .map_or(val_slice.len(), |(idx, _)| idx);
     let val = &val_slice[..val_end];
     if let Some((_, after_at)) = val.split_once('@') {
@@ -117,7 +117,7 @@ pub(crate) fn starts_with_query_param_key(after_amp: &str) -> bool {
 /// Used to decide whether `&key=val` inside an outer query string terminates a nested URL's
 /// host (`?u=https://other.example&contact=ops@example.com`) rather than splitting a bare
 /// opaque token (`?next=https://tokSecret&a=1@evil.example`).
-pub(crate) fn is_complete_authority_host_before_amp(candidate: &str) -> bool {
+pub fn is_complete_authority_host_before_amp(candidate: &str) -> bool {
     if candidate.is_empty() || candidate.contains('@') {
         return false;
     }
@@ -244,7 +244,8 @@ pub(crate) fn is_already_redacted_userinfo(userinfo: &str) -> bool {
 }
 
 /// Scrub userinfo (`user:pass@` or `token@`) following defanged, single-slash, protocol-relative,
-/// or bare `://` authority separators anywhere in arbitrary text (including query/fragment values).
+/// or bare `://` authority separators anywhere in arbitrary text (including query/fragment values
+/// and `{`/`}`-containing userinfo).
 pub(crate) fn scrub_authority_userinfo(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -269,11 +270,8 @@ pub(crate) fn scrub_authority_userinfo(input: &str) -> String {
         let in_query = token_preceded_by_query(input, i);
         let mut auth_end = after.len();
         for (idx, c) in after.char_indices() {
-            let hard_delim = c.is_whitespace()
-                || matches!(
-                    c,
-                    '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>' | '{' | '}'
-                );
+            let hard_delim =
+                c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>');
             let query_amp_boundary = c == '&'
                 && in_query
                 && starts_with_query_param_key(&after[idx + 1..])
@@ -310,29 +308,31 @@ pub(crate) fn scrub_authority_userinfo(input: &str) -> String {
     out
 }
 
-// Pass 2a (greedy, excludes `&`): catches standard, `;`, `,`, `=`, `@`-in-password, Unicode &
-// RFC 3986 sub-delim (`!`, `$`, `~`, `*`, `(`, `)`) usernames, IDN/`_`-prefixed hosts, and IPv4-mapped IPv6 hosts.
+// Pass 2a (greedy, excludes `&`): catches standard, `;`, `,`, `=`, `{`, `}`, non-leading `\`,
+// `@`-in-password, Unicode & RFC 3986 sub-delim (`!`, `$`, `~`, `*`, `(`, `)`, `|`, `^`, `` ` ``)
+// usernames, IDN/`_`-prefixed hosts, and IPv4-mapped / percent-encoded IPv6 hosts.
 static COLON_AT_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*()]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#&]+)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
+        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*()|\^`]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>/?#\\&][^\s"'<>/?#&]*)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|%5b[0-9a-fA-F:%3a.]+%5d|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
     )
     .unwrap()
 });
 
 // Pass 2b (non-greedy, permits `&` and `=` together): catches `alice:Pass&Secret=@host` and
-// `alice:Secret&a=1@host/login` while preserving numeric timestamps like `?time=12:30&contact=ops@example.com`.
+// `alice:Secret&a=1@host` while preserving numeric timestamps like `?time=12:30&contact=ops@example.com`.
 static COLON_AT_AMP_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*()]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>\{\}/\\?#]+?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
+        r#"(?i)((?:[\p{L}\p{N}._%+\-!$~*()|\^`]+(?::|%3A|\[:\]|\(:\)))+)([^\s"'<>/?#\\][^\s"'<>/?#]*?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|%5b[0-9a-fA-F:%3a.]+%5d|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
     )
     .unwrap()
 });
 
 // Pass 2c: catches empty-username PAT credentials (`:Secret987654@host`) at token/delimiter boundaries
-// (including `&`, `)`, `]`) without matching JSON (`"email":"user@host"`) or prose (`email: user@host`).
+// (including `&`, `)`, `]`, `|`, `^`, `` ` ``, `{`, `}`) without matching JSON (`"email":"user@host"`)
+// or prose (`email: user@host`).
 static EMPTY_USER_COLON_AT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(^|[\s"'=/?#&(\[<,;)\]])(:|%3A|\[:\]|\(:\))([^\s"'<>\{\}/\\?#]+?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
+        r#"(?i)(^|[\s"'=/?#&(\[<,;)\]|\^`{}])(:|%3A|\[:\]|\(:\))([^\s"'<>/?#\\][^\s"'<>/?#]*?)(@|\[@\]|\(@\)|%40)((?:[\p{L}\p{N}_\-]+(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})[\p{L}\p{N}_.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]*[\p{L}\p{N}_]|localhost\b|\[[0-9a-fA-F:.]+\]|%5b[0-9a-fA-F:%3a.]+%5d|[\p{L}\p{N}_][\p{L}\p{N}_\-]{1,62}))"#,
     )
     .unwrap()
 });
@@ -358,15 +358,16 @@ fn is_single_pct_encoded_scheme(prefix: &str) -> bool {
 }
 
 /// Returns `true` ONLY for clearly numeric timestamp prefixes inside a query param (e.g.
-/// `?time=12:30&contact=ops@example.com`), never for usernames/secrets (`alice:Secret&a=1@evil.example`).
-fn is_safe_timestamp_before_amp(prefix: &str, before_amp: &str) -> bool {
+/// `?time=12:30&contact=ops@example.com` or `?time=12:30&a=1&contact=ops@example.com`),
+/// never for usernames/secrets (`alice:Secret&a=1@evil.example`).
+fn is_safe_timestamp_before_amp(prefix: &str, before_first_amp: &str) -> bool {
     let Some(lead_num) = prefix.strip_suffix(':') else {
         return false;
     };
     !lead_num.is_empty()
         && lead_num.bytes().all(|b| b.is_ascii_digit())
-        && !before_amp.is_empty()
-        && before_amp
+        && !before_first_amp.is_empty()
+        && before_first_amp
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.' | b'Z' | b'z' | b'+' | b'-'))
 }
@@ -391,16 +392,26 @@ fn replace_colon_at_match(caps: &Captures<'_>, full_input: &str, check_query_amp
         return full.to_string();
     }
 
-    // In Pass 2b, only preserve numeric timestamps followed by a clean email query param
-    // (`?time=12:30&contact=ops@example.com`); pass the full post-`&` suffix from `full_input`
-    // so `@host/path` and `@host:port` are inspected and never skipped.
+    // In Pass 2b, only preserve numeric timestamps followed by one or more clean query params
+    // ending in a bare email param (`?time=12:30&contact=ops@example.com` or
+    // `?time=12:30&a=1&contact=ops@example.com`); inspect the full post-`&` suffix in `full_input`
+    // so `@host/path` and `@host:port` are never skipped.
     if check_query_amp && pass.contains('&') && token_preceded_by_query(full_input, m.start()) {
-        if let Some(rel_amp) = pass.rfind('&') {
-            let abs_after_amp = pass_cap.start() + rel_amp + 1;
-            if is_safe_timestamp_before_amp(prefix, &pass[..rel_amp])
-                && starts_with_query_param_key(&full_input[abs_after_amp..])
-            {
-                return full.to_string();
+        if let Some((first_seg, rest_segs)) = pass.split_once('&') {
+            if is_safe_timestamp_before_amp(prefix, first_seg) {
+                let mut all_params_safe = true;
+                let mut offset_in_pass = first_seg.len() + 1;
+                for seg in rest_segs.split('&') {
+                    let abs_start = pass_cap.start() + offset_in_pass;
+                    if !starts_with_query_param_key(&full_input[abs_start..]) {
+                        all_params_safe = false;
+                        break;
+                    }
+                    offset_in_pass += seg.len() + 1;
+                }
+                if all_params_safe {
+                    return full.to_string();
+                }
             }
         }
     }
@@ -459,7 +470,7 @@ fn scrub_colon_at_credentials(input: &str) -> String {
 
 /// Scrub defanged/single-slash/protocol-relative URL authority userinfo and colon-separated
 /// `user:pass@host` / `:pass@host` credentials (including bare, path-prefixed, query-nested,
-/// IDN/`_`-prefixed, RFC 3986 sub-delim, and `;`/`,`/`&`/`=` forms).
+/// IDN/`_`-prefixed, `{`/`}`/`|`/`^`/`` ` ``/`\`, RFC 3986 sub-delim, and `;`/`,`/`&`/`=` forms).
 pub(crate) fn redact_embedded_credentials(input: &str) -> String {
     let step1 = scrub_authority_userinfo(input);
     scrub_colon_at_credentials(&step1)

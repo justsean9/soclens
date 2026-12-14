@@ -360,6 +360,63 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         .concat(),
         format!("alice%3A{secret_pw}@example.com"),
         format!("Alert\u{00A0}{pair}@example.com"),
+        [
+            "https://ok.example/?next=https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+        ]
+        .concat(),
+        [
+            "https://ok.example/?next=https:///hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+        ]
+        .concat(),
+        [
+            "hook=https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+        ]
+        .concat(),
+        [
+            "[link](https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+            ")",
+        ]
+        .concat(),
+        [
+            "https:hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+        ]
+        .concat(),
+        [
+            "https://x@hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+        ]
+        .concat(),
+        [
+            "https://x@hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            secret_pw,
+        ]
+        .concat(),
+        format!("https://ok.example/?u=alice:P{{{secret_pw}}}@evil.example"),
+        format!("https://ok.example/?next=https:/tok{{{secret_pw}}}@evil.example/login"),
+        format!("https://ok.example/?next=//tok{{{secret_pw}}}@evil.example/login"),
+        format!("https://ok.example/?u=alice|:{{{secret_pw}}}@evil.example"),
+        format!("https://ok.example/?u=alice^:{{{secret_pw}}}@evil.example"),
+        format!("https://ok.example/?u=alice`:{{{secret_pw}}}@evil.example"),
+        format!("https://ok.example/?u=alice:P\\{{{secret_pw}}}@evil.example"),
     ];
     for raw in &blocked_secret_vectors {
         let res = lookup_ioc_across_16_feeds_with_transport(raw, &keys, &ws_mock).await;
@@ -465,6 +522,7 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         "https://example.com/?api_key=[REDACTED]",
         "https://example.com/?api_key=[redacted]",
         "https://example.com/callback#access_token=[REDACTED]",
+        "https://example.com/?u=%5BREDACTED%5D@evil.example",
     ] {
         assert!(
             validate_external_ioc_target(placeholder_url, Some("url")).is_err(),

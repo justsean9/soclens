@@ -248,10 +248,7 @@ fn has_nested_credentialed_url(raw: &str) -> bool {
                 0
             }
         } else if raw[i..].starts_with("//")
-            && (i == 0
-                || raw[..i].chars().next_back().is_some_and(|c| {
-                    c.is_whitespace() || matches!(c, '=' | '?' | '&' | '#' | '"' | '\'' | '(' | '[')
-                }))
+            && soclens_core::redaction::is_protocol_relative_boundary(raw, i)
         {
             2
         } else {
@@ -271,37 +268,23 @@ fn has_nested_credentialed_url(raw: &str) -> bool {
         let in_query = raw[..i]
             .chars()
             .rev()
-            .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '{' | '}'))
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>'))
             .any(|c| c == '?');
         let mut auth_end = after.len();
         for (idx, c) in after.char_indices() {
-            if c.is_whitespace()
-                || matches!(
-                    c,
-                    '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>' | '{' | '}'
-                )
-            {
+            if c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>') {
                 auth_end = idx;
                 break;
             }
             if c == '&' && in_query {
                 let before_amp = &after[..idx];
                 let after_amp = &after[idx + 1..];
-                // Stop at `&key=val` ONLY if `before_amp` is already a clean dotted host or already
-                // has `@` (preserving `?u=https://other.example&contact=ops@example.com`, while
-                // failing closed on `?next=https://tokSecret&a=1@evil.example&label=foo:bar`).
-                let looks_like_host = !before_amp.is_empty()
-                    && !before_amp.contains('@')
-                    && before_amp.contains('.')
-                    && before_amp
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'));
-                let after_is_param = after_amp.split_once('=').is_some_and(|(k, _)| {
-                    !k.is_empty()
-                        && k.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                });
-                if after_is_param && (before_amp.contains('@') || looks_like_host) {
+                if soclens_core::redaction::starts_with_query_param_key(after_amp)
+                    && (before_amp.contains('@')
+                        || soclens_core::redaction::is_complete_authority_host_before_amp(
+                            before_amp,
+                        ))
+                {
                     auth_end = idx;
                     break;
                 }
@@ -334,7 +317,8 @@ fn contains_embedded_secret(input: &str) -> bool {
     }
     if refanged.contains('%') {
         let decoded = lossy_percent_decode_once(&refanged);
-        if soclens_core::redaction::redact_secrets(&decoded) != decoded
+        if decoded.to_ascii_uppercase().contains("[REDACTED")
+            || soclens_core::redaction::redact_secrets(&decoded) != decoded
             || has_nested_credentialed_url(&decoded)
         {
             return true;
@@ -679,5 +663,50 @@ pub fn validate_external_ioc_target(
             }
             validate_external_host_target(trimmed)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contains_embedded_secret, has_nested_credentialed_url};
+
+    #[test]
+    fn nested_credentialed_url_handles_braces_boundaries_non_tld_and_utf8() {
+        let scheme = "https";
+        let brace_cred = format!("https://ok.example/?next={scheme}://tok{{pw}}@evil.example");
+        assert!(has_nested_credentialed_url(&brace_cred));
+
+        let comma_proto = "https://ok.example/?next=a,//tok@evil.example";
+        let semi_proto = "https://ok.example/?next=a;//tok@evil.example";
+        let lt_proto = "https://ok.example/?next=<//tok@evil.example";
+        assert!(has_nested_credentialed_url(comma_proto));
+        assert!(has_nested_credentialed_url(semi_proto));
+        assert!(has_nested_credentialed_url(lt_proto));
+
+        let non_tld = format!("https://ok.example/?next={scheme}://tok.v1&a=1@evil.example");
+        assert!(has_nested_credentialed_url(&non_tld));
+
+        let user_pw_dot_amp =
+            format!("https://ok.example/?u={scheme}://alice:pw.1&a=1@evil.example");
+        assert!(has_nested_credentialed_url(&user_pw_dot_amp));
+
+        let at_host_path =
+            format!("https://ok.example/?next={scheme}://tok&a=1@evil.example/login");
+        assert!(has_nested_credentialed_url(&at_host_path));
+
+        let safe_query = "https://ok.example/?u=https://other.example&contact=ops@example.com";
+        assert!(!has_nested_credentialed_url(safe_query));
+
+        let utf8_safe =
+            "https://ok.example/?q=caf\u{00E9}&next=https://other.example&contact=ops@example.com";
+        assert!(!has_nested_credentialed_url(utf8_safe));
+
+        let utf8_cred =
+            format!("https://ok.example/?next={scheme}://b\u{00FC}cher:pw@evil.example");
+        assert!(has_nested_credentialed_url(&utf8_cred));
+
+        assert!(contains_embedded_secret(
+            "https://example.com/?u=%5BREDACTED%5D@evil.example"
+        ));
     }
 }

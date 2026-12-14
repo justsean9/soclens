@@ -79,6 +79,10 @@ pub fn defang_indicator(input: &str) -> String {
 }
 
 fn is_credentialed_token(raw_tok: &str) -> bool {
+    // Check `[REDACTED` BEFORE trimming outer brackets so `[REDACTED]@host` never loses its leading `[`.
+    if raw_tok.to_ascii_uppercase().contains("[REDACTED") {
+        return true;
+    }
     let tok = raw_tok.trim_matches(|c| {
         matches!(
             c,
@@ -87,9 +91,6 @@ fn is_credentialed_token(raw_tok: &str) -> bool {
     });
     if tok.is_empty() {
         return false;
-    }
-    if tok.to_ascii_uppercase().contains("[REDACTED") {
-        return true;
     }
     if let Some((_, after_sep)) = tok.split_once("://") {
         let auth_end = after_sep
@@ -174,7 +175,9 @@ pub fn extract_iocs(raw: &str) -> Vec<ExtractedIoc> {
 
     for m in URL_RE.find_iter(&text) {
         url_spans.push((m.start(), m.end()));
-        if is_in_spans(&excluded_cred_spans, m.start(), m.end()) {
+        if is_in_spans(&non_http_url_spans, m.start(), m.end())
+            || is_in_spans(&excluded_cred_spans, m.start(), m.end())
+        {
             continue;
         }
         let v = m
@@ -393,13 +396,18 @@ mod tests {
             format!("Alert alice:{cred_pw}.example@b\u{00FC}cher.example"),
             format!("Alert alice:{cred_pw}.example%40host.example"),
             format!("Alert alice:{cred_pw}.example@localhost"),
+            format!("alice:{cred_pw}@internal.example"),
+            format!("alice:{cred_pw}@1.1.1.1"),
+            format!(":{cred_pw}@internal.example/0123456789abcdef0123456789abcdef"),
+            "[REDACTED]@internal.example".to_string(),
+            "([REDACTED]@10.0.0.5)".to_string(),
+            "ftp://internal.example/redirect?u=https://internal.example/admin".to_string(),
+            "postgres://db.example/app?sslrootcert=https://internal.example/ca".to_string(),
         ] {
             let iocs = extract_iocs(&bad);
             assert!(
-                !iocs
-                    .iter()
-                    .any(|i| i.value.contains(&cred_pw.to_lowercase())),
-                "must never extract credential from `{bad}`: {iocs:?}"
+                iocs.is_empty(),
+                "must extract zero IOCs from credentialed/non-HTTP token `{bad}`: {iocs:?}"
             );
         }
         // Normal URL with email in query string is NOT excluded.

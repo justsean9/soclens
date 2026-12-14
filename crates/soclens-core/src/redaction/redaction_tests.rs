@@ -738,6 +738,74 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
             pw,
         ]
         .concat(),
+        // Nested / prefixed / zero-slash / userinfo-prefixed webhooks (constructed dynamically)
+        [
+            "https://ok.example/?next=https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://ok.example/?next=https:///hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "hook=https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "[link](https://hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+            ")",
+        ]
+        .concat(),
+        [
+            "https:hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://x@hooks.",
+            "slack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        [
+            "https://x@hooks.\u{017F}",
+            "lack",
+            ".com/services/T12345678/B12345678/",
+            pw,
+        ]
+        .concat(),
+        // `{`, `}`, `|`, `^`, `` ` ``, `\` credentials
+        format!("https://ok.example/?u=alice:P{{{pw}}}@evil.example"),
+        format!("https://ok.example/?next=https:/tok{{{pw}}}@evil.example/login"),
+        format!("https://ok.example/?next=//tok{{{pw}}}@evil.example/login"),
+        format!("https://ok.example/?u=alice|:{pw}@evil.example"),
+        format!("https://ok.example/?u=alice^:{pw}@evil.example"),
+        format!("https://ok.example/?u=alice`:{pw}@evil.example"),
+        format!("https://ok.example/?foo=1|:{pw}@evil.example"),
+        format!("https://ok.example/?foo=1{{:{pw}@evil.example"),
+        format!("https://ok.example/?u=alice:P\\{{{pw}}}@evil.example"),
+        // Percent-encoded `%3A%2F%2F` with `%26` + IPv6 bracketed host and `%3A%2F%2F%2F`
+        format!(
+            "https://ok.example/?next=https%3A%2F%2Ftok{pw}%26a%3D1%40%5B2001%3A4860%3A4860%3A%3A8888%5D%2Flogin"
+        ),
+        format!("https://ok.example/?next=https%3A%2F%2F%2Ftok{pw}%40evil.example%2Flogin"),
+        // Bare `?u=alice:{pw}&a=1@evil.example` (no path/port)
+        format!("https://ok.example/?u=alice:{pw}&a=1@evil.example"),
     ];
     for c in &cases {
         let out = redact_secrets(c);
@@ -777,6 +845,8 @@ fn redacts_defanged_single_slash_protocol_relative_path_and_query_credentials_wi
         "https://example.com:8443/path?email=bob@example.com",
         "https://ok.example/?u=https://other.example&contact=ops@example.com",
         "https://ok.example/?time=12:30&contact=ops@example.com",
+        "https://ok.example/?time=12:30&a=1&contact=ops@example.com",
+        r"C:\Users\bob@example.com",
         "https://a.example, bob@example.com",
         "https://a.example; bob@example.com",
     ] {

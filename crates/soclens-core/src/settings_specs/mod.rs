@@ -402,12 +402,40 @@ fn starts_with_pct_query_param_key(after_pct_amp: &str) -> bool {
     {
         i += 1;
     }
-    i > 0
+    if !(i > 0
         && bytes[0].is_ascii_alphabetic()
         && i + 3 <= bytes.len()
         && bytes[i] == b'%'
         && bytes[i + 1] == b'3'
-        && bytes[i + 2].eq_ignore_ascii_case(&b'd')
+        && bytes[i + 2].eq_ignore_ascii_case(&b'd'))
+    {
+        return false;
+    }
+    let val_slice = &after_pct_amp[i + 3..];
+    let val_end = val_slice
+        .char_indices()
+        .find(|&(_, c)| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | '<' | '>'))
+        .map_or(val_slice.len(), |(idx, _)| idx);
+    let val = &val_slice[..val_end];
+    let val_lc = val.to_ascii_lowercase();
+    let after_at = val
+        .split_once('@')
+        .map(|(_, r)| r.to_ascii_lowercase())
+        .or_else(|| val_lc.split_once("%40").map(|(_, r)| r.to_string()));
+    if let Some(rest) = after_at {
+        if rest
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':' | '?' | '#'))
+            || rest.contains("%2f")
+            || rest.contains("%5c")
+            || rest.contains("%3a")
+            || rest.contains("%3f")
+            || rest.contains("%23")
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn find_auth_end(after_scheme: &str, percent_encoded_scheme: bool, in_query: bool) -> usize {
@@ -490,7 +518,26 @@ fn find_next_scheme_start(slice: &str) -> Option<usize> {
 
 fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool, in_query: bool) -> String {
     if let Some((scheme_pos, sep_len)) = find_scheme_sep(url) {
-        let after_scheme = &url[scheme_pos + sep_len..];
+        let mut after_start = scheme_pos + sep_len;
+        let bytes = url.as_bytes();
+        // Skip extra leading slashes/backslashes (literal or percent-encoded, e.g. `%3A%2F%2F%2F`).
+        while after_start < bytes.len() {
+            if matches!(bytes[after_start], b'/' | b'\\') {
+                after_start += 1;
+            } else if sep_len == 9
+                && after_start + 3 <= bytes.len()
+                && bytes[after_start] == b'%'
+                && ((bytes[after_start + 1] == b'2'
+                    && bytes[after_start + 2].eq_ignore_ascii_case(&b'f'))
+                    || (bytes[after_start + 1] == b'5'
+                        && bytes[after_start + 2].eq_ignore_ascii_case(&b'c')))
+            {
+                after_start += 3;
+            } else {
+                break;
+            }
+        }
+        let after_scheme = &url[after_start..];
         let auth_end = find_auth_end(after_scheme, sep_len == 9, in_query);
         let authority = &after_scheme[..auth_end];
         if let Some((at_pos, at_len)) = rfind_at_delimiter(authority) {
@@ -502,9 +549,8 @@ fn scrub_single_scheme_url(url: &str, preserve_redacted_user: bool, in_query: bo
             }
             let host_and_rest = &after_scheme[at_pos + at_len..];
             return format!(
-                "{}{}[REDACTED]{}{host_and_rest}",
-                &url[..scheme_pos],
-                &url[scheme_pos..scheme_pos + sep_len],
+                "{}[REDACTED]{}{host_and_rest}",
+                &url[..after_start],
                 &authority[at_pos..at_pos + at_len]
             );
         }

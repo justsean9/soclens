@@ -3,7 +3,10 @@ pub(crate) mod credentials;
 mod redaction_tests;
 mod streaming;
 
-pub use credentials::is_forbidden_invisible_char;
+pub use credentials::{
+    is_complete_authority_host_before_amp, is_forbidden_invisible_char,
+    is_protocol_relative_boundary, starts_with_query_param_key,
+};
 pub use streaming::StreamingSecretRedactor;
 
 use regex::Regex;
@@ -20,42 +23,42 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))hooks(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})slack(?:-gov)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d*)?[/\\]+(?:[^\s"'<>]*[/\\]+)?(?:services|workflows)(?:[/\\]|%2f)+[^\s"'<>]{12,}"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|[/\\]*))(?:[^\s"'<>/\\?#]*@)?hooks(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})slack(?:-gov)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d*)?[/\\]+(?:[^\s"'<>]*[/\\]+)?(?:services|workflows)(?:[/\\]|%2f)+[^\s"'<>]{12,}"#,
             )
             .unwrap(),
             "[REDACTED_SLACK_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2fhooks\.slack(?:-gov)?\.com(?:\.?(?:%3a\d*)?)?(?:%2f)+(?:[^\s"'<>&]*%2f)?(?:services|workflows)(?:%2f)+[^\s"'<>&]{12,}"#,
+                r#"(?i)https?%3a(?:%2f)*(?:[^\s"'<>&/%]*%40)?hooks\.slack(?:-gov)?\.com(?:\.?(?:%3a\d*)?)?(?:%2f)+(?:[^\s"'<>&]*%2f)?(?:services|workflows)(?:%2f)+[^\s"'<>&]{12,}"#,
             )
             .unwrap(),
             "[REDACTED_SLACK_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?webhook(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})office(?:365)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d*)?[/\\]+(?:[^\s"'<>]*[/\\]+)?webhookb2(?:[/\\]|%2f)+[^\s"'<>]+"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|[/\\]*))(?:[^\s"'<>/\\?#]*@)?[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?webhook(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})office(?:365)?(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com\.?(?::\d*)?[/\\]+(?:[^\s"'<>]*[/\\]+)?webhookb2(?:[/\\]|%2f)+[^\s"'<>]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+%2e?\.?webhook\.office(?:365)?\.com(?:\.?(?:%3a\d*)?)?(?:%2f)+(?:[^\s"'<>&]*%2f)?webhookb2(?:%2f)+[^\s"'<>&]+"#,
+                r#"(?i)https?%3a(?:%2f)*(?:[^\s"'<>&/%]*%40)?[A-Za-z0-9.\-]+%2e?\.?webhook\.office(?:365)?\.com(?:\.?(?:%3a\d*)?)?(?:%2f)+(?:[^\s"'<>&]*%2f)?webhookb2(?:%2f)+[^\s"'<>&]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|//))[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?(?:logic(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})azure(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com|api(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})powerplatform(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com)\.?(?::\d*)?[/\\]+[^\s"'<>]*triggers(?:[/\\]|%2f)+[^\s"'<>]+"#,
+                r#"(?i)h(?:tt|xx)ps?(?:\[://\]|\(://\)|(?:\[:\]|\(:\)|:)(?:\[//\]|\(//\)|[/\\]*))(?:[^\s"'<>/\\?#]*@)?[A-Za-z0-9.\-\[\]()\u{3002}\u{FF0E}\u{FF61}]+\.?(?:logic(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})azure(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com|api(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})powerplatform(?:\.|\[\.\]|\(\.\)|\u{3002}|\u{FF0E}|\u{FF61})com)\.?(?::\d*)?[/\\]+[^\s"'<>]*triggers(?:[/\\]|%2f)+[^\s"'<>]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
         ),
         (
             Regex::new(
-                r#"(?i)https?%3a%2f%2f[A-Za-z0-9.\-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)(?:\.?(?:%3a\d*)?)?(?:%2f)+[^\s"'<>&]*triggers(?:%2f)+[^\s"'<>&]+"#,
+                r#"(?i)https?%3a(?:%2f)*(?:[^\s"'<>&/%]*%40)?[A-Za-z0-9.\-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)(?:\.?(?:%3a\d*)?)?(?:%2f)+[^\s"'<>&]*triggers(?:%2f)+[^\s"'<>&]+"#,
             )
             .unwrap(),
             "[REDACTED_TEAMS_WEBHOOK]",
@@ -186,70 +189,157 @@ fn parsed_url_has_unredacted_userinfo(parsed: &url::Url) -> bool {
     !(redacted_user_only || redacted_user_pass)
 }
 
-/// Probe URL-like tokens through real WHATWG + UTS #46 `url::Url::parse` so non-ASCII IDNA
+fn is_whatwg_token_delim(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>')
+}
+
+fn is_whatwg_special_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("http")
+        || scheme.eq_ignore_ascii_case("https")
+        || scheme.eq_ignore_ascii_case("ftp")
+        || scheme.eq_ignore_ascii_case("ftps")
+        || scheme.eq_ignore_ascii_case("ws")
+        || scheme.eq_ignore_ascii_case("wss")
+}
+
+/// Probe URL-like spans through real WHATWG + UTS #46 `url::Url::parse` so non-ASCII IDNA
 /// mappings (`ſ`->`s`, `K`->`k`, `ﬃ`->`ffi`, `𝐚`->`a`), dot-segments (`/./`, `/../`), backslashes,
 /// empty ports, and WHATWG userinfo cannot evade `redact_secrets` in audit logs or LLM egress.
 fn redact_whatwg_url_tokens(input: &str) -> String {
-    if !input.contains(':') {
+    redact_whatwg_url_tokens_depth(input, 0)
+}
+
+fn redact_whatwg_url_tokens_depth(input: &str, depth: u8) -> String {
+    if depth >= 2 || !input.contains(':') {
         return input.to_string();
     }
+    let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut cursor = 0;
-    let mut tok_start: Option<usize> = None;
+    let mut search_pos = 0;
 
-    let is_token_delim =
-        |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '{' | '}');
+    while let Some(rel_colon) = input[search_pos..].find(':') {
+        let colon_idx = search_pos + rel_colon;
+        search_pos = colon_idx + 1;
 
-    let process_token = |start: usize, end: usize, out: &mut String, cursor: &mut usize| {
-        let tok = &input[start..end];
-        if !tok.contains("://") && !tok.contains(":/") && !tok.contains(":\\") {
-            return;
-        }
-        let lead_trim = tok
-            .find(|c: char| !matches!(c, '(' | '[' | ',' | ';'))
-            .unwrap_or(tok.len());
-        let trail_slice = &tok[lead_trim..];
-        let trimmed = trail_slice.trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | ';'));
-        if trimmed.is_empty() {
-            return;
-        }
-        let Ok(mut parsed) = url::Url::parse(trimmed) else {
-            return;
-        };
-        let mut changed = false;
-        if parsed_url_has_unredacted_userinfo(&parsed) {
-            let _ = parsed.set_username("[REDACTED]");
-            let _ = parsed.set_password(None);
-            changed = true;
-        }
-        let norm_str = parsed
-            .as_str()
-            .replace("%5BREDACTED%5D", "[REDACTED]")
-            .replace("%5bredacted%5d", "[REDACTED]");
-        let norm_redacted = redact_patterns_and_creds(&norm_str);
-        if norm_redacted != norm_str {
-            changed = true;
-        }
-        if changed {
-            let abs_trim_start = start + lead_trim;
-            let abs_trim_end = abs_trim_start + trimmed.len();
-            out.push_str(&input[*cursor..abs_trim_start]);
-            out.push_str(&norm_redacted);
-            *cursor = abs_trim_end;
-        }
-    };
-
-    for (idx, c) in input.char_indices() {
-        if is_token_delim(c) {
-            if let Some(start) = tok_start.take() {
-                process_token(start, idx, &mut out, &mut cursor);
+        let mut scheme_start = colon_idx;
+        while scheme_start > cursor {
+            let b = bytes[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                scheme_start -= 1;
+            } else {
+                break;
             }
-        } else if tok_start.is_none() {
-            tok_start = Some(idx);
         }
-    }
-    if let Some(start) = tok_start {
-        process_token(start, input.len(), &mut out, &mut cursor);
+        let scheme = &input[scheme_start..colon_idx];
+        if !scheme
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        if scheme_start > 0
+            && input[..scheme_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        {
+            continue;
+        }
+
+        let after_colon = &input[colon_idx + 1..];
+        let has_slash_after_colon = after_colon.starts_with("//")
+            || after_colon.starts_with('/')
+            || after_colon.starts_with('\\');
+        let has_non_delim_after_colon = after_colon
+            .chars()
+            .next()
+            .is_some_and(|c| !is_whatwg_token_delim(c));
+        if !(has_slash_after_colon
+            || (is_whatwg_special_scheme(scheme) && has_non_delim_after_colon))
+        {
+            continue;
+        }
+
+        let in_query = input[..scheme_start]
+            .rsplit(is_whatwg_token_delim)
+            .next()
+            .is_some_and(|prefix| prefix.contains('?') || prefix.contains('#'));
+        let auth_body_offset = after_colon
+            .find(|c: char| !matches!(c, '/' | '\\'))
+            .map_or(input.len(), |rel| colon_idx + 1 + rel);
+        let mut span_end = input.len();
+        let mut seen_auth_end = false;
+        for (rel_idx, c) in input[colon_idx + 1..].char_indices() {
+            let abs_idx = colon_idx + 1 + rel_idx;
+            if is_whatwg_token_delim(c) {
+                span_end = abs_idx;
+                break;
+            }
+            if !seen_auth_end && abs_idx >= auth_body_offset {
+                if matches!(c, '/' | '\\' | '?' | '#') {
+                    seen_auth_end = true;
+                } else if c == '&' && in_query {
+                    let before_amp = &input[auth_body_offset..abs_idx];
+                    let after_amp = &input[abs_idx + 1..];
+                    if starts_with_query_param_key(after_amp)
+                        && (before_amp.contains('@')
+                            || is_complete_authority_host_before_amp(before_amp))
+                    {
+                        span_end = abs_idx;
+                        break;
+                    }
+                }
+            }
+        }
+        let trimmed = input[scheme_start..span_end].trim_end_matches([')', ']', ',', ';']);
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let Ok(mut parsed) = url::Url::parse(trimmed) else {
+            continue;
+        };
+
+        let mut changed = false;
+        let mut replacement = String::new();
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let mut host_probe = parsed.clone();
+            let _ = host_probe.set_username("");
+            let _ = host_probe.set_password(None);
+            let probe_redacted = redact_patterns_and_creds(host_probe.as_str());
+            if probe_redacted != host_probe.as_str() {
+                replacement = probe_redacted;
+                changed = true;
+            }
+        }
+        if !changed {
+            if parsed_url_has_unredacted_userinfo(&parsed) {
+                let _ = parsed.set_username("[REDACTED]");
+                let _ = parsed.set_password(None);
+                changed = true;
+            }
+            let norm_str = parsed
+                .as_str()
+                .replace("%5BREDACTED%5D", "[REDACTED]")
+                .replace("%5bredacted%5d", "[REDACTED]");
+            let norm_redacted = redact_patterns_and_creds(&norm_str);
+            if norm_redacted != norm_str {
+                changed = true;
+            }
+            replacement = norm_redacted;
+        }
+
+        if changed {
+            if replacement.contains(':') {
+                replacement = redact_whatwg_url_tokens_depth(&replacement, depth + 1);
+            }
+            out.push_str(&input[cursor..scheme_start]);
+            out.push_str(&replacement);
+            cursor = scheme_start + trimmed.len();
+            search_pos = cursor;
+        }
     }
 
     if cursor == 0 {
