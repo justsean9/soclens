@@ -209,6 +209,7 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::field_mappings::upsert_provider_field_mapping,
             $crate::commands::field_mappings::delete_provider_field_mapping,
             $crate::commands::swarm::get_caller_rbac_role,
+            $crate::commands::swarm::list_swarm_accessible_models,
             $crate::commands::swarm::list_swarm_missions,
             $crate::commands::swarm::get_swarm_mission_detail,
             $crate::commands::swarm::request_tier2_swarm_escalation,

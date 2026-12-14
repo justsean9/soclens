@@ -892,16 +892,20 @@ async fn run_swarm_mission_honors_multi_provider_worker_overrides_and_guidance()
         worker_overrides: vec![
             SwarmWorkerAssignment {
                 role: SwarmRole::SiemHunter,
+                name: None,
                 provider: Some("openai".into()),
                 model_id: Some("override-siem-model".into()),
                 enabled: true,
+                task_summary: None,
                 instruction: Some("Prioritize Kerberos 4769".into()),
             },
             SwarmWorkerAssignment {
                 role: SwarmRole::EdrForensics,
+                name: None,
                 provider: None,
                 model_id: None,
                 enabled: false,
+                task_summary: None,
                 instruction: None,
             },
         ],

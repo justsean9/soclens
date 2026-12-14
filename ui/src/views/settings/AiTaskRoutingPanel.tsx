@@ -108,6 +108,7 @@ export function AiTaskRoutingPanel({
     const embedSet = new Set<string>(catalog?.embedding_models ?? DEFAULT_EMBED_MODELS);
     const raw = new Set<string>();
     for (const p of catalog?.providers ?? []) {
+      if (p.configured === false || !p.ok) continue;
       for (const m of p.models ?? []) {
         if (isEmbeddingModel(m, embedSet)) {
           embedSet.add(m);

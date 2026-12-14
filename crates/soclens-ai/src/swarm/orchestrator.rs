@@ -1,4 +1,7 @@
 use super::evidence::EvidenceLedger;
+use super::models::{
+    resolve_swarm_ca_bundle, resolve_swarm_provider_api_key, validate_swarm_assignments,
+};
 use super::roles::{
     build_worker_chat_params, resolve_role_model, select_worker_roles_for_objective, spec_for_role,
 };
@@ -9,8 +12,8 @@ use crate::providers::routing::{
     load_admin_task_routing, resolve_routing_config, supports_native_tools,
 };
 use crate::providers::{
-    resolve_llm_api_key, resolve_provider_base_url, stream_llm_completion_with_routing,
-    LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
+    resolve_provider_base_url, stream_llm_completion_with_routing, LlmStreamRequest,
+    NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
 };
 use crate::tool_exec::{build_native_tool_declarations, execute_native_tool};
 use crate::triage::sanitize_untrusted_delimiters;
@@ -19,10 +22,11 @@ use chrono::Utc;
 use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
 use soclens_core::{
     AiTaskRoutingConfig, SwarmBoardEvent, SwarmEvidenceItem, SwarmMission, SwarmRole,
-    SwarmStreamEvent, SwarmWorkerState,
+    SwarmStreamEvent, SwarmWorkerAssignment, SwarmWorkerState,
 };
 use soclens_storage::{swarm_repo, StorageEngine};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -106,6 +110,7 @@ async fn execute_swarm_worker(
     cfg: &SwarmRunConfig,
     routing: &AiTaskRoutingConfig,
     role: SwarmRole,
+    worker_id: String,
     board_context: &str,
     ledger: &Arc<Mutex<EvidenceLedger>>,
 ) -> Result<(SwarmWorkerState, String), AiError> {
@@ -118,7 +123,20 @@ async fn execute_swarm_worker(
 
     let spec = spec_for_role(role);
     let (prov, model_id, base_url, custom_instruction) = resolve_worker_target(cfg, routing, role);
-    let worker_id = format!("wrk_{}_{}", role.as_str(), Uuid::new_v4().simple());
+    if let Some(accessible) = &cfg.accessible_models {
+        let check = SwarmWorkerAssignment {
+            role,
+            name: None,
+            provider: (!prov.is_empty()).then(|| prov.clone()),
+            model_id: (!model_id.is_empty()).then(|| model_id.clone()),
+            enabled: true,
+            task_summary: None,
+            instruction: None,
+        };
+        validate_swarm_assignments(&[check], accessible, &cfg.settings, &cfg.secrets)
+            .map_err(AiError::Provider)?;
+    }
+    let started_timer = Instant::now();
     let now = Utc::now();
     let eff_tenant = if cfg.tenant_id.trim().is_empty() {
         "global".to_string()
@@ -136,7 +154,7 @@ async fn execute_swarm_worker(
         Vec::new()
     };
 
-    let api_key = resolve_llm_api_key(&prov, &cfg.secrets);
+    let api_key = resolve_swarm_provider_api_key(&prov, &cfg.settings, &cfg.secrets);
     let has_llm = !prov.is_empty() && (!api_key.is_empty() || prov == "ollama");
 
     let mut raw_output = String::new();
@@ -177,7 +195,7 @@ async fn execute_swarm_worker(
             guidance_block,
         );
         let req = LlmStreamRequest {
-            provider: prov,
+            provider: prov.clone(),
             base_url,
             api_key,
             model: model_id.clone(),
@@ -186,7 +204,7 @@ async fn execute_swarm_worker(
             reasoning_effort: None,
             response_format: None,
             verify_ssl,
-            ca_bundle: None,
+            ca_bundle: resolve_swarm_ca_bundle(&cfg.settings),
             https_proxy,
             tools: tools.clone(),
         };
@@ -269,6 +287,7 @@ async fn execute_swarm_worker(
     let compacted_summary = ev_item.summary.clone();
     evidence_items.push(ev_item);
 
+    let elapsed_ms = u64::try_from(started_timer.elapsed().as_millis()).unwrap_or(u64::MAX);
     let worker = SwarmWorkerState {
         id: worker_id,
         mission_id: cfg.mission_id.clone(),
@@ -276,6 +295,7 @@ async fn execute_swarm_worker(
         tenant_id: eff_tenant,
         role,
         name: spec.handle.to_string(),
+        provider: (!prov.is_empty()).then_some(prov),
         model_id,
         status: "completed".into(),
         task_summary: redact_secrets(&cfg.objective).chars().take(240).collect(),
@@ -284,6 +304,9 @@ async fn execute_swarm_worker(
         started_at: now,
         updated_at: Utc::now(),
         completed_at: Some(Utc::now()),
+        thinking_text: None,
+        latency_ms: Some(elapsed_ms),
+        bisection_window: None,
     };
     swarm_repo::upsert_worker(&storage.pool, &worker).await?;
     Ok((worker, compacted_summary))
@@ -359,21 +382,24 @@ pub async fn run_swarm_mission(
         let lg_c = Arc::clone(&ledger);
         let tx_c = event_tx.clone();
         let spec = spec_for_role(role);
-        let (_, model_id, _, _) = resolve_worker_target(&cfg, &routing, role);
+        let (worker_prov, model_id, _, _) = resolve_worker_target(&cfg, &routing, role);
+        let worker_id = format!("wrk_{}_{}", role.as_str(), Uuid::new_v4().simple());
         emit_event(
             event_tx.as_ref(),
             SwarmStreamEvent::WorkerSpawned {
                 mission_id: mission.id.clone(),
-                worker_id: format!("pending_{}", role.as_str()),
+                worker_id: worker_id.clone(),
                 role,
                 name: spec.handle.to_string(),
+                provider: (!worker_prov.is_empty()).then_some(worker_prov),
                 model_id,
             },
         );
         handles.push(tokio::spawn(async move {
             let _guard = permit.acquire().await.map_err(|_| AiError::Cancelled)?;
             let (worker, summary) =
-                execute_swarm_worker(&st, &ks, &ct, &cfg_c, &rt_c, role, "", &lg_c).await?;
+                execute_swarm_worker(&st, &ks, &ct, &cfg_c, &rt_c, role, worker_id, "", &lg_c)
+                    .await?;
             emit_event(
                 tx_c.as_ref(),
                 SwarmStreamEvent::WorkerProgress {
@@ -381,6 +407,9 @@ pub async fn run_swarm_mission(
                     worker_id: worker.id.clone(),
                     status: worker.status.clone(),
                     summary: redact_secrets(&summary),
+                    provider: worker.provider.clone(),
+                    model_id: Some(worker.model_id.clone()),
+                    latency_ms: worker.latency_ms,
                 },
             );
             Ok::<(SwarmWorkerState, String), AiError>((worker, summary))
@@ -453,6 +482,25 @@ pub async fn run_swarm_mission(
         board_lines.join("\n")
     } else {
         let board_ctx = board_lines.join("\n\n");
+        let verifier_id = format!(
+            "wrk_{}_{}",
+            SwarmRole::SkepticVerifier.as_str(),
+            Uuid::new_v4().simple()
+        );
+        let verifier_spec = spec_for_role(SwarmRole::SkepticVerifier);
+        let (v_prov, v_model, _, _) =
+            resolve_worker_target(&cfg, &routing, SwarmRole::SkepticVerifier);
+        emit_event(
+            event_tx.as_ref(),
+            SwarmStreamEvent::WorkerSpawned {
+                mission_id: mission.id.clone(),
+                worker_id: verifier_id.clone(),
+                role: SwarmRole::SkepticVerifier,
+                name: verifier_spec.handle.to_string(),
+                provider: (!v_prov.is_empty()).then_some(v_prov),
+                model_id: v_model,
+            },
+        );
         let (verifier, verifier_summary) = execute_swarm_worker(
             storage,
             kill_switch,
@@ -460,10 +508,23 @@ pub async fn run_swarm_mission(
             &cfg,
             &routing,
             SwarmRole::SkepticVerifier,
+            verifier_id,
             &board_ctx,
             &ledger,
         )
         .await?;
+        emit_event(
+            event_tx.as_ref(),
+            SwarmStreamEvent::WorkerProgress {
+                mission_id: mission.id.clone(),
+                worker_id: verifier.id.clone(),
+                status: verifier.status.clone(),
+                summary: redact_secrets(&verifier_summary),
+                provider: verifier.provider.clone(),
+                model_id: Some(verifier.model_id.clone()),
+                latency_ms: verifier.latency_ms,
+            },
+        );
         let verify_evt = SwarmBoardEvent {
             id: format!("brd_{}", Uuid::new_v4().simple()),
             mission_id: mission.id.clone(),

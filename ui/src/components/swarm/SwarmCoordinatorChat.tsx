@@ -6,7 +6,7 @@ import { Card } from "../ui/card";
 import { Textarea } from "../ui/textarea";
 import { SwarmDraftPlanCard } from "./SwarmDraftPlanCard";
 import type {
-  AiModelsCatalog,
+  AccessibleSwarmModelsReport,
   SwarmDraftPlan,
   SwarmKickoffContext,
   SwarmPlanMessage,
@@ -20,10 +20,13 @@ export interface SwarmCoordinatorChatProps {
   planningBusy: boolean;
   messages: SwarmPlanMessage[];
   draft: SwarmDraftPlan | null;
-  modelsCatalog: AiModelsCatalog | null;
+  accessibleModels: AccessibleSwarmModelsReport | null;
+  modelsLoading: boolean;
   enabledIntegrations: string[];
   onSendMessage: (text: string) => Promise<void>;
   onUpdateDraft: (next: SwarmDraftPlan) => void;
+  onRefreshModels: () => void;
+  onOpenSettings?: () => void;
   onApproveAndLaunch: () => void;
   onStop: () => void;
 }
@@ -36,10 +39,13 @@ export function SwarmCoordinatorChat({
   planningBusy,
   messages,
   draft,
-  modelsCatalog,
+  accessibleModels,
+  modelsLoading,
   enabledIntegrations,
   onSendMessage,
   onUpdateDraft,
+  onRefreshModels,
+  onOpenSettings,
   onApproveAndLaunch,
   onStop,
 }: SwarmCoordinatorChatProps) {
@@ -126,12 +132,15 @@ export function SwarmCoordinatorChat({
         {draft && (
           <SwarmDraftPlanCard
             draft={draft}
-            modelsCatalog={modelsCatalog}
+            accessibleModels={accessibleModels}
+            modelsLoading={modelsLoading}
             enabledIntegrations={enabledIntegrations}
             canLaunch={canLaunch}
             isRunning={isRunning}
             killSwitchEngaged={killSwitchEngaged}
             onUpdateDraft={onUpdateDraft}
+            onRefreshModels={onRefreshModels}
+            onOpenSettings={onOpenSettings}
             onApproveAndLaunch={onApproveAndLaunch}
             onStop={onStop}
           />
@@ -165,7 +174,7 @@ export function SwarmCoordinatorChat({
           <span className="text-[10.5px] text-muted-foreground">
             {isRunning
               ? "Messages steer @coordinator in real time."
-              : "Free-form planning — pick any attached provider/model per worker."}
+              : "Free-form planning — select only from your accessible models."}
           </span>
           <Button
             type="submit"

@@ -230,6 +230,7 @@ mod tests {
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            swarm_models_cache: Arc::new(Mutex::new(None)),
         };
         (dir, state)
     }

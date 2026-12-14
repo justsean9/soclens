@@ -70,6 +70,7 @@ async fn swarm_repos_crud_tenant_isolation_and_redaction() {
         tenant_id: "tenant_alpha".into(),
         role: SwarmRole::SiemHunter,
         name: "siem-1".into(),
+        provider: None,
         model_id: "gemma-4-26B".into(),
         status: "completed".into(),
         task_summary: "Search Splunk".into(),
@@ -85,6 +86,9 @@ async fn swarm_repos_crud_tenant_isolation_and_redaction() {
         started_at: now,
         updated_at: now,
         completed_at: Some(now),
+        thinking_text: None,
+        latency_ms: None,
+        bisection_window: None,
     };
     upsert_worker(&engine.pool, &worker)
         .await

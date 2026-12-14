@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { soclensApi } from "../../ipc/client";
-import { buildInitialSwarmDraft } from "./swarmDraftUtils";
+import {
+  buildInitialSwarmDraft,
+  getDraftWorkers,
+  reconcileDraftWithAccessibleModels,
+} from "./swarmDraftUtils";
 import type {
-  AiModelsCatalog,
+  AccessibleSwarmModelsReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
   SwarmDraftPlan,
@@ -11,8 +15,10 @@ import type {
   SwarmKickoffContext,
   SwarmMission,
   SwarmPlanMessage,
+  SwarmPlanResponse,
   SwarmSchedule,
   SwarmStreamEvent,
+  SwarmWorkerAssignment,
   SwarmWorkerState,
 } from "../../types";
 
@@ -39,7 +45,8 @@ export function useSwarmMissionState({
   const effectiveScopeType = kickoffContext?.scopeType ?? "channel";
   const effectiveScopeId = kickoffContext?.scopeId ?? "ch_general_hunt";
 
-  const [modelsCatalog, setModelsCatalog] = useState<AiModelsCatalog | null>(null);
+  const [accessibleModels, setAccessibleModels] = useState<AccessibleSwarmModelsReport | null>(null);
+  const [modelsLoading, setModelsLoading] = useState<boolean>(true);
   const [draft, setDraft] = useState<SwarmDraftPlan>(() =>
     buildInitialSwarmDraft(
       kickoffContext?.initialMessage ||
@@ -69,19 +76,35 @@ export function useSwarmMissionState({
   const [schedules, setSchedules] = useState<SwarmSchedule[]>([]);
   const [isRunning, setIsRunning] = useState(false);
 
+  async function loadAccessibleModels(forceRefresh = false) {
+    setModelsLoading(true);
+    try {
+      const report = await soclensApi.listSwarmAccessibleModels(forceRefresh);
+      if (report) {
+        setAccessibleModels(report);
+        setDraft((prev) => reconcileDraftWithAccessibleModels(prev, report));
+        if (forceRefresh) {
+          announce(`Refreshed accessible Swarm models (${report.models.length} available).`);
+        }
+      }
+    } catch (err) {
+      const fallback: AccessibleSwarmModelsReport = {
+        models: [],
+        configured_providers: [],
+        probed: true,
+        default_provider: "",
+        default_model: "",
+        warnings: [String(err)],
+      };
+      setAccessibleModels(fallback);
+      setDraft((prev) => reconcileDraftWithAccessibleModels(prev, fallback));
+    } finally {
+      setModelsLoading(false);
+    }
+  }
+
   useEffect(() => {
-    let cancelled = false;
-    void soclensApi
-      .listAiModels()
-      .then((cat) => {
-        if (!cancelled && cat) setModelsCatalog(cat);
-      })
-      .catch(() => {
-        /* fallback when catalog IPC unavailable */
-      });
-    return () => {
-      cancelled = true;
-    };
+    void loadAccessibleModels(false);
   }, []);
 
   async function refreshAll(preferredMissionId?: string) {
@@ -138,7 +161,7 @@ export function useSwarmMissionState({
             tenant_id: effectiveTenant,
             role: d.role,
             name: d.name,
-            provider: d.provider ?? draft.workers.find((w) => w.role === d.role)?.provider,
+            provider: d.provider ?? getDraftWorkers(draft).find((w) => w.role === d.role)?.provider,
             model_id: d.modelId,
             status: "running",
             task_summary: `Running on ${d.modelId}`,
@@ -185,6 +208,21 @@ export function useSwarmMissionState({
   async function handleLaunch(planToLaunch: SwarmDraftPlan = draft) {
     try {
       setIsRunning(true);
+      const workersList = getDraftWorkers(planToLaunch);
+      const overrides: SwarmWorkerAssignment[] = [
+        ...(planToLaunch.coordinator_model
+          ? [
+              {
+                role: "coordinator" as const,
+                name: "@coordinator",
+                provider: planToLaunch.coordinator_provider || undefined,
+                model_id: planToLaunch.coordinator_model,
+                enabled: true,
+              },
+            ]
+          : []),
+        ...workersList,
+      ];
       const mission = await soclensApi.startSwarmMission(
         {
           workspaceId,
@@ -192,8 +230,8 @@ export function useSwarmMissionState({
           scopeId: effectiveScopeId,
           tenantId: effectiveTenant,
           objective: planToLaunch.objective.trim(),
-          maxWorkers: planToLaunch.workers.filter((w) => w.enabled).length || 4,
-          workerOverrides: planToLaunch.workers,
+          maxWorkers: workersList.filter((w) => w.enabled).length || 4,
+          workerOverrides: overrides,
         },
         handleStreamEvent,
       );
@@ -245,12 +283,33 @@ export function useSwarmMissionState({
         nextHistory,
         overrideDraft ?? draft,
       );
-      if (resp?.draft) setDraft(resp.draft);
-      if (resp?.reply) {
-        setPlanMessages((prev) => [...prev, { role: "assistant", content: resp.reply }]);
+      let nextDraft: SwarmDraftPlan | null = null;
+      let replyText = "";
+      let shouldLaunch = false;
+
+      if (resp && "draft" in resp && resp.draft) {
+        const wrapped = resp as SwarmPlanResponse;
+        nextDraft = wrapped.draft ?? null;
+        replyText = wrapped.reply ?? wrapped.assistant_reply ?? nextDraft?.assistant_reply ?? "";
+        shouldLaunch = Boolean(wrapped.should_launch);
+      } else if (resp && "objective" in resp) {
+        const canonical = resp as SwarmDraftPlan;
+        nextDraft = canonical;
+        replyText = canonical.assistant_reply ?? "";
+        shouldLaunch = Boolean(canonical.ready_to_launch);
       }
-      if (resp?.should_launch && resp.draft) {
-        await handleLaunch(resp.draft);
+
+      if (nextDraft) {
+        const reconciled = reconcileDraftWithAccessibleModels(nextDraft, accessibleModels);
+        setDraft(reconciled);
+        if (replyText) {
+          setPlanMessages((prev) => [...prev, { role: "assistant", content: replyText }]);
+        }
+        if (shouldLaunch) {
+          await handleLaunch(reconciled);
+        }
+      } else if (replyText) {
+        setPlanMessages((prev) => [...prev, { role: "assistant", content: replyText }]);
       }
     } catch (err) {
       setPlanMessages((prev) => [
@@ -275,7 +334,7 @@ export function useSwarmMissionState({
       (kickoffContext.scopeLabel
         ? `Investigate ${kickoffContext.scopeLabel}`
         : draft.objective);
-    const seededDraft = buildInitialSwarmDraft(initialObj, enabledIntegrations, modelsCatalog);
+    const seededDraft = buildInitialSwarmDraft(initialObj, enabledIntegrations, accessibleModels);
     setDraft(seededDraft);
 
     if (kickoffContext.initialMessage && callerRbac.canLaunchSwarm) {
@@ -318,11 +377,18 @@ export function useSwarmMissionState({
     announce(`Dev-preview RBAC role switched to ${role}`);
   }
 
+  async function handleSelectMission(missionId: string) {
+    if (!missionId) return;
+    await refreshAll(missionId);
+  }
+
   return {
     effectiveTenant,
     effectiveScopeType,
     effectiveScopeId,
-    modelsCatalog,
+    accessibleModels,
+    modelsLoading,
+    handleRefreshAccessibleModels: () => loadAccessibleModels(true),
     draft,
     setDraft,
     planMessages,
@@ -336,6 +402,7 @@ export function useSwarmMissionState({
     setSchedules,
     isRunning,
     handleLaunch,
+    handleSelectMission,
     handleSendCoordinatorMessage,
     handleStop,
     handleSteer,

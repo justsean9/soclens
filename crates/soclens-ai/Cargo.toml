@@ -9,10 +9,12 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 croner = { workspace = true }
 futures = { workspace = true }
+hex = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 soclens-connectors = { path = "../soclens-connectors" }
 soclens-core = { path = "../soclens-core" }
 soclens-sigma = { path = "../soclens-sigma" }

@@ -1,4 +1,5 @@
 import type {
+  AccessibleSwarmModelsReport,
   BenchmarkReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
@@ -9,7 +10,6 @@ import type {
   SwarmMission,
   SwarmMissionDetail,
   SwarmPlanMessage,
-  SwarmPlanResponse,
   SwarmRole,
   SwarmSchedule,
   SwarmStreamEvent,
@@ -540,6 +540,21 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
     activeTimers.set(mission.id, timers);
   }
 
+  const devAccessibleModels: AccessibleSwarmModelsReport = {
+    models: [
+      { provider: "openai", model_id: "gpt-4o", label: "openai / gpt-4o", source: "live_probe", supports_tools: true },
+      { provider: "openai", model_id: "o3-mini", label: "openai / o3-mini", source: "live_probe", supports_tools: true },
+      { provider: "anthropic", model_id: "claude-sonnet-4", label: "anthropic / claude-sonnet-4", source: "live_probe", supports_tools: false },
+      { provider: "gemini", model_id: "gemini-2.5-pro", label: "gemini / gemini-2.5-pro", source: "live_probe", supports_tools: true },
+      { provider: "ollama", model_id: "llama3.3:70b", label: "ollama / llama3.3:70b", source: "live_probe", supports_tools: false },
+    ],
+    configured_providers: ["openai", "anthropic", "gemini", "ollama"],
+    probed: true,
+    default_provider: "openai",
+    default_model: "gpt-4o",
+    warnings: [],
+  };
+
   function startWithChannel(
     args: Record<string, unknown>,
     onEvent?: (evt: SwarmStreamEvent) => void,
@@ -554,6 +569,20 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
     const workerOverrides = Array.isArray(args.workerOverrides)
       ? (args.workerOverrides as SwarmWorkerAssignment[])
       : undefined;
+    for (const ov of workerOverrides ?? []) {
+      if (!ov.enabled) continue;
+      if (ov.model_id && ov.model_id.toLowerCase().includes("embed")) {
+        throw new Error(`Model '${ov.model_id}' is an embedding model and cannot execute Swarm worker tasks.`);
+      }
+      if (ov.provider && ov.model_id) {
+        const ok = devAccessibleModels.models.some(
+          (m) => m.provider === ov.provider && m.model_id === ov.model_id,
+        );
+        if (!ok) {
+          throw new Error(`Model '${ov.provider}/${ov.model_id}' is not accessible with your current credentials.`);
+        }
+      }
+    }
     const mission: SwarmMission = {
       id,
       workspace_id: String(args.workspaceId ?? "ws_default"),
@@ -592,7 +621,8 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         return startWithChannel(a, (evt: SwarmStreamEvent) => ch?.onmessage?.(evt));
       },
       get_caller_rbac_role: () => buildCallerRbacInfo(activeRole, ctx.getAnalystId()),
-      plan_swarm_mission: (a: Record<string, unknown>): SwarmPlanResponse => {
+      list_swarm_accessible_models: () => structuredClone(devAccessibleModels),
+      plan_swarm_mission: (a: Record<string, unknown>): SwarmDraftPlan => {
         const messages = Array.isArray(a.messages) ? (a.messages as SwarmPlanMessage[]) : [];
         const currentDraft = (a.currentDraft as SwarmDraftPlan | undefined) ?? null;
         const lastUserMsg =
@@ -648,26 +678,29 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
                 lastUserMsg && !isLaunchCmd
                   ? lastUserMsg
                   : "Correlate suspicious host, SIEM, and OSINT activity",
+              summary: "Multi-provider Swarm investigation plan",
+              assistant_reply: "",
               coordinator_provider: "openai",
               coordinator_model: "gpt-4o",
               enabled_integrations: ["splunk_es", "sentinel_one", "ti_osint"],
+              recommended_workers: defaultWorkers,
               workers: defaultWorkers,
-              ready_to_launch: true,
-              notes: "You can customize any worker's provider & model below before launching.",
+              ready_to_launch: false,
+              notes: "You can customize any worker's accessible provider & model below before launching.",
             };
 
         if (isLaunchCmd) {
           return {
-            reply: `Launching Investigation Swarm for: "${baseDraft.objective}".`,
-            draft: { ...baseDraft, ready_to_launch: true },
-            should_launch: true,
+            ...baseDraft,
+            assistant_reply: `Launching Investigation Swarm for: "${baseDraft.objective}".`,
+            ready_to_launch: true,
           };
         }
 
         return {
-          reply: `Updated the Swarm plan for "${baseDraft.objective}". Review the worker provider/model assignments below, refine further, or click Approve & Launch Swarm (or type "launch").`,
-          draft: baseDraft,
-          should_launch: false,
+          ...baseDraft,
+          assistant_reply: `Updated the Swarm plan for "${baseDraft.objective}". Review the worker provider/model assignments below, refine further, or click Approve & Launch Swarm (or type "launch").`,
+          ready_to_launch: false,
         };
       },
       list_swarm_missions: (a: Record<string, unknown>) => {

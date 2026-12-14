@@ -86,28 +86,50 @@ export interface SwarmPlanMessage {
   timestamp?: string;
 }
 
-export interface SwarmWorkerAssignment {
-  role: SwarmRole;
-  name: string;
+export interface AccessibleSwarmModel {
   provider: string;
   model_id: string;
+  label: string;
+  source: "live_probe" | "configured_default" | string;
+  supports_tools: boolean;
+}
+
+export interface AccessibleSwarmModelsReport {
+  models: AccessibleSwarmModel[];
+  configured_providers: string[];
+  probed: boolean;
+  default_provider: string;
+  default_model: string;
+  warnings: string[];
+}
+
+export interface SwarmWorkerAssignment {
+  role: SwarmRole;
+  name?: string;
+  provider?: string;
+  model_id?: string;
   enabled: boolean;
-  task_summary: string;
+  task_summary?: string;
+  instruction?: string;
 }
 
 export interface SwarmDraftPlan {
   objective: string;
-  coordinator_provider: string;
-  coordinator_model: string;
+  summary?: string;
+  assistant_reply?: string;
+  coordinator_provider?: string;
+  coordinator_model?: string;
   enabled_integrations: string[];
-  workers: SwarmWorkerAssignment[];
+  recommended_workers?: SwarmWorkerAssignment[];
+  workers?: SwarmWorkerAssignment[];
   ready_to_launch: boolean;
   notes?: string;
 }
 
 export interface SwarmPlanResponse {
-  reply: string;
-  draft: SwarmDraftPlan;
+  reply?: string;
+  assistant_reply?: string;
+  draft?: SwarmDraftPlan;
   should_launch?: boolean;
 }
 

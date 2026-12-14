@@ -150,6 +150,8 @@ pub struct SwarmWorkerState {
     pub tenant_id: String,
     pub role: SwarmRole,
     pub name: String,
+    #[serde(default)]
+    pub provider: Option<String>,
     pub model_id: String,
     pub status: String,
     pub task_summary: String,
@@ -161,6 +163,12 @@ pub struct SwarmWorkerState {
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub completed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub thinking_text: Option<String>,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    #[serde(default)]
+    pub bisection_window: Option<String>,
 }
 
 /// Message or finding posted to the shared swarm mission board.
@@ -235,11 +243,15 @@ pub struct SwarmPlanMessage {
 pub struct SwarmWorkerAssignment {
     pub role: SwarmRole,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub task_summary: Option<String>,
     #[serde(default)]
     pub instruction: Option<String>,
 }
@@ -248,11 +260,43 @@ pub struct SwarmWorkerAssignment {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SwarmDraftPlan {
     pub objective: String,
+    #[serde(default)]
     pub summary: String,
+    #[serde(default)]
     pub assistant_reply: String,
+    #[serde(default)]
     pub ready_to_launch: bool,
+    #[serde(default)]
+    pub coordinator_provider: Option<String>,
+    #[serde(default)]
+    pub coordinator_model: Option<String>,
+    #[serde(default, alias = "workers")]
     pub recommended_workers: Vec<SwarmWorkerAssignment>,
+    #[serde(default)]
     pub enabled_integrations: Vec<String>,
+}
+
+/// Single chat/reasoning model verified as accessible for Swarm execution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccessibleSwarmModel {
+    pub provider: String,
+    pub model_id: String,
+    pub label: String,
+    /// `"live_probe"` or `"configured_default"`
+    pub source: String,
+    pub supports_tools: bool,
+}
+
+/// Report of all AI models the caller actually has access to for Swarm planning & execution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AccessibleSwarmModelsReport {
+    pub models: Vec<AccessibleSwarmModel>,
+    pub configured_providers: Vec<String>,
+    pub probed: bool,
+    pub default_provider: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Streaming IPC event emitted over `tauri::ipc::Channel` during swarm execution.
@@ -274,6 +318,8 @@ pub enum SwarmStreamEvent {
         worker_id: String,
         role: SwarmRole,
         name: String,
+        #[serde(default)]
+        provider: Option<String>,
         model_id: String,
     },
     WorkerProgress {
@@ -281,6 +327,12 @@ pub enum SwarmStreamEvent {
         worker_id: String,
         status: String,
         summary: String,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        model_id: Option<String>,
+        #[serde(default)]
+        latency_ms: Option<u64>,
     },
     BoardPosted {
         mission_id: String,
@@ -338,11 +390,15 @@ mod tests {
             summary: "Correlate SIEM and EDR telemetry".into(),
             assistant_reply: "Ready when you are.".into(),
             ready_to_launch: false,
+            coordinator_provider: Some("openai".into()),
+            coordinator_model: Some("model-a".into()),
             recommended_workers: vec![SwarmWorkerAssignment {
                 role: SwarmRole::SiemHunter,
+                name: Some("@siem-hunter".into()),
                 provider: Some("openai".into()),
                 model_id: Some("model-a".into()),
                 enabled: true,
+                task_summary: Some("Run SPL hunt".into()),
                 instruction: Some("Focus on 4769 events".into()),
             }],
             enabled_integrations: vec!["splunk".into()],
@@ -350,6 +406,31 @@ mod tests {
         let json = serde_json::to_string(&draft).expect("serialize draft");
         let parsed: SwarmDraftPlan = serde_json::from_str(&json).expect("deserialize draft");
         assert_eq!(parsed, draft);
+
+        // Verify `workers` alias deserialization from frontend drafts.
+        let alias_json =
+            r#"{"objective":"Sweep","workers":[{"role":"siem_hunter","enabled":true}]}"#;
+        let alias_parsed: SwarmDraftPlan = serde_json::from_str(alias_json).expect("workers alias");
+        assert_eq!(alias_parsed.recommended_workers.len(), 1);
+
+        let report = AccessibleSwarmModelsReport {
+            models: vec![AccessibleSwarmModel {
+                provider: "openai".into(),
+                model_id: "gemma-4-26B".into(),
+                label: "openai / gemma-4-26B".into(),
+                source: "live_probe".into(),
+                supports_tools: true,
+            }],
+            configured_providers: vec!["openai".into()],
+            probed: true,
+            default_provider: "openai".into(),
+            default_model: "gemma-4-26B".into(),
+            warnings: vec![],
+        };
+        let rep_json = serde_json::to_string(&report).expect("serialize report");
+        let rep_parsed: AccessibleSwarmModelsReport =
+            serde_json::from_str(&rep_json).expect("deserialize report");
+        assert_eq!(rep_parsed, report);
 
         let msg = SwarmPlanMessage {
             role: "user".into(),

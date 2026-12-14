@@ -1,7 +1,7 @@
 use crate::orchestrator::ChatTurnParams;
 use soclens_core::{
-    AIPolicyConfig, AiTaskRoutingConfig, ChatToolConfig, ConnectorSettings, SwarmRole,
-    SwarmWorkerAssignment,
+    AIPolicyConfig, AccessibleSwarmModelsReport, AiTaskRoutingConfig, ChatToolConfig,
+    ConnectorSettings, SwarmRole, SwarmWorkerAssignment,
 };
 use soclens_sigma::SigmaConversionProfile;
 use std::collections::HashMap;
@@ -26,6 +26,7 @@ pub struct SwarmRunConfig {
     pub policy: AIPolicyConfig,
     pub effective_cfg: ChatToolConfig,
     pub worker_overrides: Vec<SwarmWorkerAssignment>,
+    pub accessible_models: Option<AccessibleSwarmModelsReport>,
 }
 
 impl Default for SwarmRunConfig {
@@ -46,6 +47,7 @@ impl Default for SwarmRunConfig {
             policy: AIPolicyConfig::default(),
             effective_cfg: ChatToolConfig::default(),
             worker_overrides: Vec::new(),
+            accessible_models: None,
         }
     }
 }

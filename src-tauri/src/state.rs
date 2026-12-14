@@ -111,6 +111,15 @@ pub struct AppState {
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
     pub custom_themes_gate: tokio::sync::Mutex<()>,
     pub swarm_cancel_tokens: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
+    pub swarm_models_cache: Arc<
+        Mutex<
+            Option<(
+                String,
+                std::time::Instant,
+                soclens_core::AccessibleSwarmModelsReport,
+            )>,
+        >,
+    >,
 }
 
 impl AppState {
@@ -900,6 +909,7 @@ impl AppState {
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            swarm_models_cache: Arc::new(Mutex::new(None)),
         };
         Ok(app_state)
     }
@@ -949,6 +959,7 @@ impl AppState {
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             custom_themes_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            swarm_models_cache: Arc::new(Mutex::new(None)),
         }
     }
 }

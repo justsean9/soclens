@@ -211,6 +211,7 @@ where
         tenant_id: r.try_get("tenant_id")?,
         role: SwarmRole::from_str_lossy(&r.try_get::<String, _>("role")?),
         name: r.try_get("name")?,
+        provider: None,
         model_id: r.try_get("model_id")?,
         status: r.try_get("status")?,
         task_summary: r.try_get("task_summary")?,
@@ -219,6 +220,9 @@ where
         started_at: parse_dt(&r.try_get::<String, _>("started_at")?),
         updated_at: parse_dt(&r.try_get::<String, _>("updated_at")?),
         completed_at: parse_opt_dt(r.try_get("completed_at")?),
+        thinking_text: None,
+        latency_ms: None,
+        bisection_window: None,
     })
 }
 

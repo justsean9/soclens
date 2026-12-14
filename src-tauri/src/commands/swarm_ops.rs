@@ -7,16 +7,71 @@ use crate::commands::rbac::{
 use crate::state::AppState;
 use chrono::Utc;
 use soclens_ai::benchmark::{evaluate_benchmark_suite_with_config, BenchmarkReport};
-use soclens_ai::swarm::{create_cron_schedule, create_watch_schedule};
+use soclens_ai::providers::routing::{load_admin_task_routing, resolve_routing_config};
+use soclens_ai::swarm::{
+    create_cron_schedule, create_watch_schedule, discover_accessible_swarm_models,
+    swarm_models_cache_fingerprint,
+};
 use soclens_ai::triage::TriageLlmConfig;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    ConnectorSettings, SwarmBoardEvent, SwarmEscalationRequest, SwarmEvidenceItem, SwarmRole,
-    SwarmSchedule, SwarmWorkerState,
+    AccessibleSwarmModelsReport, ConnectorSettings, SwarmBoardEvent, SwarmEscalationRequest,
+    SwarmEvidenceItem, SwarmRole, SwarmSchedule, SwarmWorkerState,
 };
 use soclens_storage::{audit_repo, swarm_repo, DbPool};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+const SWARM_MODELS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+pub(crate) async fn resolve_cached_or_probe_swarm_models(
+    state: &AppState,
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    force_refresh: bool,
+) -> AccessibleSwarmModelsReport {
+    let admin_routing = load_admin_task_routing(&state.storage.pool).await;
+    let routing = resolve_routing_config(settings, admin_routing.as_ref());
+    let fingerprint = swarm_models_cache_fingerprint(settings, secrets, &routing);
+
+    if !force_refresh {
+        if let Ok(guard) = state.swarm_models_cache.lock() {
+            if let Some((cached_fp, cached_at, cached_report)) = guard.as_ref() {
+                if cached_fp == &fingerprint && cached_at.elapsed() < SWARM_MODELS_CACHE_TTL {
+                    return cached_report.clone();
+                }
+            }
+        }
+    }
+
+    let quick = discover_accessible_swarm_models(settings, secrets, &routing, false).await;
+    let report = if !quick.configured_providers.is_empty() {
+        discover_accessible_swarm_models(settings, secrets, &routing, true).await
+    } else {
+        quick
+    };
+
+    if let Ok(mut guard) = state.swarm_models_cache.lock() {
+        *guard = Some((fingerprint, Instant::now(), report.clone()));
+    }
+    report
+}
+
+pub async fn list_swarm_accessible_models_inner(
+    state: &AppState,
+    force_refresh: Option<bool>,
+) -> Result<AccessibleSwarmModelsReport, String> {
+    let _actor = authorize_analyst_or_admin(state, "list_swarm_accessible_models").await?;
+    let snap = state.snapshot()?;
+    Ok(resolve_cached_or_probe_swarm_models(
+        state,
+        &snap.settings,
+        &snap.effective_secrets,
+        force_refresh.unwrap_or(false),
+    )
+    .await)
+}
 
 pub(crate) fn is_delegated_interactive_copilot_provider(settings: &ConnectorSettings) -> bool {
     matches!(

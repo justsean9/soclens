@@ -285,6 +285,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     );
     await soclensApi.startCopilotOauth("tenant-uuid-example", "client-uuid-example");
     await soclensApi.listAiModels("openai", "https://openai.example.com/v1", true);
+    await soclensApi.listSwarmAccessibleModels(true);
     await soclensApi.testConnectorHealth();
     await soclensApi.listPersonas();
     await soclensApi.upsertPersona(persona);
@@ -346,6 +347,11 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       [
         "list_ai_models",
         { provider: "openai", baseUrl: "https://openai.example.com/v1", probe: true },
+        undefined,
+      ],
+      [
+        "list_swarm_accessible_models",
+        { forceRefresh: true },
         undefined,
       ],
       ["test_connector_health", {}, undefined],

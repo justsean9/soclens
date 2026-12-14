@@ -5,23 +5,25 @@ use crate::commands::rbac::{
     authorize_analyst_or_admin, caller_role_str, redacted_audit_log, refresh_active_db_admin_rows,
     require_swarm_operator, resolve_caller_role, resolve_verified_identity, CallerRole,
 };
-use crate::commands::swarm_ops::collect_mission_evidence;
+use crate::commands::swarm_ops::{collect_mission_evidence, resolve_cached_or_probe_swarm_models};
 pub use crate::commands::swarm_ops::{
-    create_swarm_schedule_inner, delete_swarm_schedule_inner, request_tier2_swarm_escalation_inner,
-    run_local_model_benchmark_inner, steer_swarm_worker_inner, stop_swarm_mission_inner,
+    create_swarm_schedule_inner, delete_swarm_schedule_inner, list_swarm_accessible_models_inner,
+    request_tier2_swarm_escalation_inner, run_local_model_benchmark_inner,
+    steer_swarm_worker_inner, stop_swarm_mission_inner,
 };
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use soclens_ai::benchmark::BenchmarkReport;
 use soclens_ai::swarm::{
-    plan_swarm_conversation, run_swarm_mission, SwarmRunConfig, DEFAULT_MAX_CONCURRENT_WORKERS,
+    plan_swarm_conversation, run_swarm_mission, validate_swarm_assignments, SwarmRunConfig,
+    DEFAULT_MAX_CONCURRENT_WORKERS,
 };
 use soclens_core::integrations::list_enabled_integration_ids;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AIPolicyConfig, ChatToolConfig, SwarmBoardEvent, SwarmDraftPlan, SwarmEscalationRequest,
-    SwarmEvidenceItem, SwarmMission, SwarmPlanMessage, SwarmSchedule, SwarmStreamEvent,
-    SwarmWorkerAssignment, SwarmWorkerState,
+    AIPolicyConfig, AccessibleSwarmModelsReport, ChatToolConfig, SwarmBoardEvent, SwarmDraftPlan,
+    SwarmEscalationRequest, SwarmEvidenceItem, SwarmMission, SwarmPlanMessage, SwarmSchedule,
+    SwarmStreamEvent, SwarmWorkerAssignment, SwarmWorkerState,
 };
 use soclens_storage::{audit_repo, swarm_repo};
 use tauri::ipc::Channel;
@@ -204,6 +206,7 @@ pub async fn plan_swarm_mission_inner(
     };
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
+    let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
     let effective_cfg = ChatToolConfig {
         disabled_tools: policy.disabled_tools.clone(),
         ..Default::default()
@@ -218,6 +221,7 @@ pub async fn plan_swarm_mission_inner(
         secrets,
         policy,
         effective_cfg,
+        accessible_models: Some(accessible),
         ..Default::default()
     };
     let cancel_token = CancellationToken::new();
@@ -315,6 +319,26 @@ pub async fn start_swarm_mission_inner(
     }
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
+    let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
+    if let Some(ref ovs) = worker_overrides {
+        if !ovs.is_empty() {
+            if let Err(reason) = validate_swarm_assignments(ovs, &accessible, &settings, &secrets) {
+                let safe_reason = redact_secrets(&reason);
+                let _ = audit_repo::append_audit_log(
+                    &state.storage.pool,
+                    &redacted_audit_log(
+                        &actor,
+                        "start_swarm_mission",
+                        "model_validation",
+                        "denied",
+                        &safe_reason,
+                    ),
+                )
+                .await;
+                return Err(safe_reason);
+            }
+        }
+    }
     let enabled_integrations = list_enabled_integration_ids(&settings, Some(&secrets));
     let effective_cfg = ChatToolConfig {
         disabled_tools: policy.disabled_tools.clone(),
@@ -353,6 +377,7 @@ pub async fn start_swarm_mission_inner(
         policy,
         effective_cfg,
         worker_overrides: worker_overrides.unwrap_or_default(),
+        accessible_models: Some(accessible),
     };
 
     let eff_tenant = cfg.tenant_id.clone();
@@ -553,4 +578,12 @@ pub async fn run_local_model_benchmark(
     model_id: Option<String>,
 ) -> Result<BenchmarkReport, String> {
     run_local_model_benchmark_inner(&state, model_id).await
+}
+
+#[tauri::command]
+pub async fn list_swarm_accessible_models(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<AccessibleSwarmModelsReport, String> {
+    list_swarm_accessible_models_inner(&state, force_refresh).await
 }

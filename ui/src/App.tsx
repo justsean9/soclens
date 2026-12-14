@@ -1008,6 +1008,7 @@ export function App() {
                     enabledIntegrations={bootstrap.enabled_integrations ?? []}
                     kickoffContext={swarmKickoffContext}
                     onRbacUpdated={setCallerRbac}
+                    onOpenSettings={() => setActiveView("settings")}
                     onStatus={setStatusBanner}
                   />
                 )}

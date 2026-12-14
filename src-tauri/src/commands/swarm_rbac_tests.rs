@@ -2,8 +2,9 @@ use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
 use crate::commands::rbac::{resolve_caller_role, CallerRole, TIER2_ANALYSTS_SETTING_KEY};
 use crate::commands::swarm::{
     create_swarm_schedule_inner, delete_swarm_schedule_inner, get_caller_rbac_role_inner,
-    get_swarm_mission_detail_inner, list_swarm_escalations_inner, list_swarm_missions_inner,
-    list_swarm_schedules_inner, plan_swarm_mission_inner, request_tier2_swarm_escalation_inner,
+    get_swarm_mission_detail_inner, list_swarm_accessible_models_inner,
+    list_swarm_escalations_inner, list_swarm_missions_inner, list_swarm_schedules_inner,
+    plan_swarm_mission_inner, request_tier2_swarm_escalation_inner,
     run_local_model_benchmark_inner, start_swarm_mission_inner, steer_swarm_worker_inner,
     stop_swarm_mission_inner,
 };
@@ -564,16 +565,20 @@ async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2()
     let overrides = vec![
         SwarmWorkerAssignment {
             role: SwarmRole::SiemHunter,
+            name: None,
             provider: None,
             model_id: Some("model-siem".into()),
             enabled: true,
+            task_summary: None,
             instruction: Some("Focus on 4624/4769".into()),
         },
         SwarmWorkerAssignment {
             role: SwarmRole::EdrForensics,
+            name: None,
             provider: None,
             model_id: None,
             enabled: false,
+            task_summary: None,
             instruction: None,
         },
     ];
@@ -602,4 +607,71 @@ async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2()
         .workers
         .iter()
         .any(|w| w.role == SwarmRole::EdrForensics));
+}
+
+#[tokio::test]
+async fn swarm_accessible_models_and_fail_closed_worker_validation_audited() {
+    let ws = TestWorkspace::new("swarm_models_rbac");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Tier2Analyst);
+    set_analyst(&state, "tier2.models");
+
+    // With no providers configured, accessible models is empty.
+    let empty_report = list_swarm_accessible_models_inner(&state, Some(true))
+        .await
+        .unwrap();
+    assert!(empty_report.models.is_empty());
+    assert!(empty_report.configured_providers.is_empty());
+
+    // Explicitly requesting an unconfigured provider or embedding model must fail closed and audit.
+    let unconfigured_err = start_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_sec".into(),
+        "global".into(),
+        "Hunt unauthorized provider".into(),
+        Some(1),
+        Some(vec![SwarmWorkerAssignment {
+            role: SwarmRole::SiemHunter,
+            name: None,
+            provider: Some("anthropic".into()),
+            model_id: Some("claude-sonnet-4".into()),
+            enabled: true,
+            task_summary: None,
+            instruction: None,
+        }]),
+        None,
+    )
+    .await;
+    assert!(unconfigured_err.is_err());
+
+    let embed_err = start_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_sec".into(),
+        "global".into(),
+        "Hunt embedding model".into(),
+        Some(1),
+        Some(vec![SwarmWorkerAssignment {
+            role: SwarmRole::TiOsint,
+            name: None,
+            provider: None,
+            model_id: Some("nomic-embed-text".into()),
+            enabled: true,
+            task_summary: None,
+            instruction: None,
+        }]),
+        None,
+    )
+    .await;
+    assert!(embed_err.is_err());
+
+    let logs = audit_repo::list_audit_logs(&state.storage.pool, 50)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "start_swarm_mission" && l.status == "denied"));
 }

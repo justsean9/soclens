@@ -24,6 +24,7 @@ export interface SwarmViewProps {
   enabledIntegrations: string[];
   kickoffContext?: SwarmKickoffContext | null;
   onRbacUpdated?: (next: CallerRbacRoleInfo) => void;
+  onOpenSettings?: () => void;
   onStatus?: (msg: string) => void;
 }
 
@@ -36,6 +37,7 @@ export function SwarmView({
   enabledIntegrations,
   kickoffContext = null,
   onRbacUpdated,
+  onOpenSettings,
   onStatus,
 }: SwarmViewProps) {
   // Pre-mounted aria-live="polite" status region with alternating NBSP suffix
@@ -73,9 +75,23 @@ export function SwarmView({
           <Badge variant={callerRbac.canLaunchSwarm ? "cyan" : "warn"}>
             Role: {callerRbac.role}
           </Badge>
-          {swarm.missions.length > 0 && (
+          {swarm.missions.length > 1 ? (
+            <select
+              aria-label="Select Swarm Mission"
+              data-testid="swarm-mission-select"
+              value={swarm.activeMissionId}
+              onChange={(e) => void swarm.handleSelectMission(e.target.value)}
+              className="h-7 max-w-[260px] rounded border border-border bg-surface px-2 text-xs text-foreground focus:border-cyan-bright focus:outline-none"
+            >
+              {swarm.missions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.title} ({m.status})
+                </option>
+              ))}
+            </select>
+          ) : swarm.missions.length > 0 ? (
             <Badge variant="secondary">{swarm.missions.length} mission(s)</Badge>
-          )}
+          ) : null}
         </div>
 
         {devPreview && (
@@ -119,10 +135,13 @@ export function SwarmView({
               planningBusy={swarm.planningBusy}
               messages={swarm.planMessages}
               draft={swarm.draft}
-              modelsCatalog={swarm.modelsCatalog}
+              accessibleModels={swarm.accessibleModels}
+              modelsLoading={swarm.modelsLoading}
               enabledIntegrations={enabledIntegrations}
               onSendMessage={(text) => swarm.handleSendCoordinatorMessage(text)}
               onUpdateDraft={swarm.setDraft}
+              onRefreshModels={() => void swarm.handleRefreshAccessibleModels()}
+              onOpenSettings={onOpenSettings}
               onApproveAndLaunch={() => void swarm.handleLaunch()}
               onStop={() => void swarm.handleStop()}
             />

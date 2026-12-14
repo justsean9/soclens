@@ -12,6 +12,7 @@ import { createDevPreviewSwarmState } from "../ipc/devPreviewSwarm";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { createMinimalBootstrap } from "./helpers/mockTauri";
 import type {
+  AccessibleSwarmModelsReport,
   AiModelsCatalog,
   CallerRbacRoleInfo,
   SwarmDraftPlan,
@@ -56,11 +57,26 @@ const MULTI_PROVIDER_CATALOG: AiModelsCatalog = {
   },
   embedding_models: ["nomic-embed-text"],
   providers: [
-    { provider: "openai", ok: true, models: ["gpt-4o", "o3-mini"], base_url: "api.openai.com/v1" },
-    { provider: "anthropic", ok: true, models: ["claude-sonnet-4"], base_url: "api.anthropic.com" },
-    { provider: "gemini", ok: true, models: ["gemini-2.5-pro"], base_url: "generativelanguage.googleapis.com" },
-    { provider: "ollama", ok: true, models: ["llama3.3:70b", "nomic-embed-text"], base_url: "localhost:11434" },
+    { provider: "openai", configured: true, ok: true, models: ["gpt-4o", "o3-mini"], base_url: "api.openai.com/v1" },
+    { provider: "anthropic", configured: true, ok: true, models: ["claude-sonnet-4"], base_url: "api.anthropic.com" },
+    { provider: "gemini", configured: true, ok: true, models: ["gemini-2.5-pro"], base_url: "generativelanguage.googleapis.com" },
+    { provider: "ollama", configured: true, ok: true, models: ["llama3.3:70b", "nomic-embed-text"], base_url: "localhost:11434" },
   ],
+};
+
+const ACCESSIBLE_MULTI_PROVIDER_REPORT: AccessibleSwarmModelsReport = {
+  models: [
+    { provider: "openai", model_id: "gpt-4o", label: "openai / gpt-4o", source: "live_probe", supports_tools: true },
+    { provider: "openai", model_id: "o3-mini", label: "openai / o3-mini", source: "live_probe", supports_tools: true },
+    { provider: "anthropic", model_id: "claude-sonnet-4", label: "anthropic / claude-sonnet-4", source: "live_probe", supports_tools: false },
+    { provider: "gemini", model_id: "gemini-2.5-pro", label: "gemini / gemini-2.5-pro", source: "live_probe", supports_tools: true },
+    { provider: "ollama", model_id: "llama3.3:70b", label: "ollama / llama3.3:70b", source: "live_probe", supports_tools: false },
+  ],
+  configured_providers: ["openai", "anthropic", "gemini", "ollama"],
+  probed: true,
+  default_provider: "openai",
+  default_model: "gpt-4o",
+  warnings: [],
 };
 
 const SAMPLE_DETAIL: SwarmMissionDetail = {
@@ -131,6 +147,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "list_ai_models") return MULTI_PROVIDER_CATALOG;
+      if (cmd === "list_swarm_accessible_models") return ACCESSIBLE_MULTI_PROVIDER_REPORT;
       if (cmd === "list_swarm_missions") return [SAMPLE_DETAIL.mission];
       if (cmd === "get_swarm_mission_detail") return SAMPLE_DETAIL;
       if (cmd === "list_swarm_escalations") return [];
@@ -142,10 +159,12 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         const nextDraft: SwarmDraftPlan = {
           ...(cur ?? {
             objective: last,
+            summary: "Plan updated",
+            assistant_reply: `Plan updated for "Refined: ${last}".`,
             coordinator_provider: "openai",
             coordinator_model: "gpt-4o",
             enabled_integrations: ["splunk_es", "sentinel_one"],
-            workers: [
+            recommended_workers: [
               {
                 role: "siem_hunter",
                 name: "@siem-hunter",
@@ -163,15 +182,13 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
                 task_summary: "Inspect EDR lineage",
               },
             ],
-            ready_to_launch: true,
+            ready_to_launch: false,
           }),
           objective: `Refined: ${last}`,
+          assistant_reply: `Plan updated for "Refined: ${last}".`,
+          ready_to_launch: false,
         };
-        return {
-          reply: `Plan updated for "${nextDraft.objective}".`,
-          draft: nextDraft,
-          should_launch: false,
-        };
+        return nextDraft;
       }
       if (cmd === "request_tier2_swarm_escalation") {
         return {
@@ -338,7 +355,10 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       "Refined: Hunt Cobalt Strike on WS-FIN-042",
     );
 
-    // Per-worker multi-provider model picker excludes embedding models and allows mixing providers
+    // Per-worker multi-provider model picker excludes embedding models and allows mixing accessible providers
+    const coordSelect = screen.getByTestId("coordinator-model-select") as HTMLSelectElement;
+    await user.selectOptions(coordSelect, "gemini::gemini-2.5-pro");
+
     const siemSelect = screen.getByTestId("worker-model-select-siem_hunter") as HTMLSelectElement;
     const optionTexts = Array.from(siemSelect.options).map((o) => o.textContent);
     expect(optionTexts.join(" ")).not.toContain("nomic-embed-text");
@@ -354,6 +374,7 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         expect.objectContaining({
           workspaceId: "ws_default",
           workerOverrides: expect.arrayContaining([
+            expect.objectContaining({ role: "coordinator", provider: "gemini", model_id: "gemini-2.5-pro" }),
             expect.objectContaining({ role: "siem_hunter", provider: "anthropic", model_id: "claude-sonnet-4" }),
           ]),
         }),
@@ -650,5 +671,93 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         model_id: "llama3.3:70b",
       }),
     );
+  });
+
+  it("restricts Coordinator and worker pickers strictly to accessible models and handles zero-model empty state + refresh", async () => {
+    const user = userEvent.setup();
+    const singleProviderReport: AccessibleSwarmModelsReport = {
+      models: [
+        { provider: "openai", model_id: "gemma-4-26B", label: "openai / gemma-4-26B", source: "live_probe", supports_tools: true },
+        { provider: "openai", model_id: "inkling2-mini", label: "openai / inkling2-mini", source: "live_probe", supports_tools: true },
+      ],
+      configured_providers: ["openai"],
+      probed: true,
+      default_provider: "openai",
+      default_model: "gemma-4-26B",
+      warnings: [],
+    };
+    const emptyReport: AccessibleSwarmModelsReport = {
+      models: [],
+      configured_providers: ["openai"],
+      probed: true,
+      default_provider: "openai",
+      default_model: "",
+      warnings: ["openai: HTTP 401 Unauthorized"],
+    };
+
+    let returnEmpty = false;
+    const prevImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_swarm_accessible_models") {
+        return returnEmpty ? emptyReport : singleProviderReport;
+      }
+      return prevImpl ? prevImpl(cmd, args) : null;
+    });
+
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+
+    const { rerender, container } = render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="acme-corp"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    const siemSelect = (await screen.findByTestId("worker-model-select-siem_hunter")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(Array.from(siemSelect.options).map((o) => o.textContent)).toEqual([
+        "openai / gemma-4-26B",
+        "openai / inkling2-mini",
+      ]);
+    });
+    const coordSelect = screen.getByTestId("coordinator-model-select") as HTMLSelectElement;
+    expect(Array.from(coordSelect.options).map((o) => o.textContent)).toEqual([
+      "openai / gemma-4-26B",
+      "openai / inkling2-mini",
+    ]);
+
+    returnEmpty = true;
+    await user.click(screen.getByTestId("swarm-refresh-models-btn"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "list_swarm_accessible_models",
+        expect.objectContaining({ forceRefresh: true }),
+      );
+    });
+    expect(await screen.findByTestId("swarm-no-accessible-models")).toBeInTheDocument();
+    expect(screen.getByTestId("swarm-models-warnings")).toHaveTextContent("HTTP 401 Unauthorized");
+    expect(screen.getByTestId("swarm-launch-btn")).toBeDisabled();
+
+    rerender(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="acme-corp"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+    await expectNoA11yViolations(container);
   });
 });

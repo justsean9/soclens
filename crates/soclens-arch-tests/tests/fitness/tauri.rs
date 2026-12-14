@@ -482,6 +482,10 @@ fn all_tauri_commands_exhaustively_classified_by_policy() {
         ),
         ("list_slack_channels", CommandPolicy::AnalystVerified),
         ("list_splunk_es_users", CommandPolicy::AnalystVerified),
+        (
+            "list_swarm_accessible_models",
+            CommandPolicy::AnalystVerified,
+        ),
         ("list_swarm_escalations", CommandPolicy::AnalystVerified),
         ("list_swarm_missions", CommandPolicy::AnalystVerified),
         ("list_swarm_schedules", CommandPolicy::AnalystVerified),

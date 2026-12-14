@@ -491,8 +491,12 @@ export interface DatabaseConnectionTestResult {
 
 export interface AiProviderModelsInfo {
   provider: string;
+  configured?: boolean;
   ok: boolean;
+  live_verified?: boolean;
+  swarm_supported?: boolean;
   models: string[];
+  embedding_models?: string[];
   base_url: string;
   error?: string | null;
 }

@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  AccessibleSwarmModelsReport,
   BenchmarkReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
@@ -77,6 +78,11 @@ export function createSwarmApi(
         workspaceId,
         ...(tenantId ? { tenantId } : {}),
       }),
+    listSwarmAccessibleModels: (forceRefresh?: boolean) =>
+      ipcInvoke<AccessibleSwarmModelsReport>(
+        "list_swarm_accessible_models",
+        forceRefresh !== undefined ? { forceRefresh } : {},
+      ),
     planSwarmMission: (
       workspaceId: string,
       tenantId: string,
@@ -85,7 +91,7 @@ export function createSwarmApi(
       messages: SwarmPlanMessage[],
       currentDraft?: SwarmDraftPlan | null,
     ) =>
-      ipcInvoke<SwarmPlanResponse>("plan_swarm_mission", {
+      ipcInvoke<SwarmDraftPlan | SwarmPlanResponse>("plan_swarm_mission", {
         workspaceId,
         tenantId,
         scopeType,
