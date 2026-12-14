@@ -76,6 +76,11 @@ export function CommandPaletteModal({
     [isAdmin, activeRuns, onStopRun, onNewHunt, onRefreshWorkspace, onZoomIn, onZoomOut, onZoomReset, onOpenShortcuts],
   );
 
+  const labelById = useMemo(
+    () => new Map(groups.flatMap((g) => g.items.map((i) => [i.id, i.label]))),
+    [groups],
+  );
+
   function executeCommand(cmd: PaletteCommand) {
     const { action } = cmd;
     switch (action.kind) {
@@ -118,7 +123,13 @@ export function CommandPaletteModal({
   }
 
   return (
-    <CommandDialog open={open} onOpenChange={(next) => !next && onClose()} filter={scoreCommandMatch}>
+    <CommandDialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      filter={(value, search, keywords) =>
+        scoreCommandMatch(labelById.get(value) ?? value, search, keywords)
+      }
+    >
       <CommandInput
         placeholder="Jump to views, Sigma Studio, OSINT, settings, integrations, or themes..."
         autoFocus
@@ -132,7 +143,7 @@ export function CommandPaletteModal({
               {group.items.map((item) => (
                 <CommandItem
                   key={item.id}
-                  value={item.label}
+                  value={item.id}
                   keywords={item.keywords.split(/\s+/).filter(Boolean)}
                   onSelect={() => executeCommand(item)}
                 >

@@ -133,7 +133,12 @@ export function StatusBar({
     if (!aiPopoverOpen && !displayPopoverOpen) return;
     function onDocClick(e: MouseEvent) {
       const target = e.target as Node;
-      if (aiPopoverOpen && aiPopoverRef.current && !aiPopoverRef.current.contains(target)) {
+      if (
+        aiPopoverOpen &&
+        aiPopoverRef.current &&
+        !aiPopoverRef.current.contains(target) &&
+        !aiTriggerRef.current?.contains(target)
+      ) {
         setAiPopoverOpen(false);
       }
       if (
@@ -182,39 +187,39 @@ export function StatusBar({
         anyPopoverOpen ? "z-[45]" : "z-30",
       )}
     >
-      <div className="sl-scroll-thin flex min-w-0 items-center gap-2 overflow-x-auto">
-        <span
-          className="sl-status-pane inline-flex items-center gap-1 whitespace-nowrap font-mono text-[0.65625rem] text-muted-foreground"
-          title="Active Profile and Storage"
-        >
-          <Database className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
-          <span>
-            {workspace.slug} · {workspace.backend}
+      <div className="relative flex min-w-0 items-center">
+        <div className="sl-scroll-thin flex min-w-0 items-center gap-2 overflow-x-auto">
+          <span
+            className="sl-status-pane inline-flex items-center gap-1 whitespace-nowrap font-mono text-[0.65625rem] text-muted-foreground"
+            title="Active Profile and Storage"
+          >
+            <Database className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+            <span>
+              {workspace.slug} · {workspace.backend}
+            </span>
           </span>
-        </span>
 
-        <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
+          <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
 
-        <button
-          type="button"
-          onClick={() => onSelectView("settings")}
-          title={
-            keysTooltip ||
-            "API Keys & Vault status — click to configure in Settings (Alt+5)"
-          }
-          className={cn(
-            "sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition-colors hover:bg-accent",
-            effectiveKeysConfigured ? "text-ok-bright" : "text-warn-bright",
-          )}
-        >
-          <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{keysLabel}</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => onSelectView("settings")}
+            title={
+              keysTooltip ||
+              "API Keys & Vault status — click to configure in Settings (Alt+5)"
+            }
+            className={cn(
+              "sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition-colors hover:bg-accent",
+              effectiveKeysConfigured ? "text-ok-bright" : "text-warn-bright",
+            )}
+          >
+            <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{keysLabel}</span>
+          </button>
 
-        <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
+          <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
 
-        {activeRuns.length > 0 ? (
-          <div className="relative flex items-center" ref={aiPopoverRef}>
+          {activeRuns.length > 0 ? (
             <button
               ref={aiTriggerRef}
               type="button"
@@ -230,27 +235,29 @@ export function StatusBar({
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" aria-hidden="true" />
               <span>AI: {activeRuns.length} running</span>
             </button>
+          ) : (
+            <span
+              className="sl-status-pane inline-flex items-center whitespace-nowrap text-muted-foreground"
+              title="No active AI sessions"
+            >
+              AI: Idle
+            </span>
+          )}
+        </div>
 
-            {aiPopoverOpen && (
-              <ActiveRunsPopover
-                id="statusbarActiveAiPopover"
-                activeRuns={activeRuns}
-                direction="up"
-                align="left"
-                onClose={() => setAiPopoverOpen(false)}
-                onStopRun={onStopRun}
-                onJumpToRun={onJumpToRun}
-                onSelectView={onSelectView}
-              />
-            )}
+        {activeRuns.length > 0 && aiPopoverOpen && (
+          <div ref={aiPopoverRef} className="absolute bottom-full left-0 z-50 mb-1">
+            <ActiveRunsPopover
+              id="statusbarActiveAiPopover"
+              activeRuns={activeRuns}
+              direction="up"
+              align="left"
+              onClose={() => setAiPopoverOpen(false)}
+              onStopRun={onStopRun}
+              onJumpToRun={onJumpToRun}
+              onSelectView={onSelectView}
+            />
           </div>
-        ) : (
-          <span
-            className="sl-status-pane inline-flex items-center whitespace-nowrap text-muted-foreground"
-            title="No active AI sessions"
-          >
-            AI: Idle
-          </span>
         )}
       </div>
 

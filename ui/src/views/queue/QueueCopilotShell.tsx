@@ -134,6 +134,8 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const [draggingFloating, setDraggingFloating] = useState(false);
   const liveRectRef = useRef(liveRect);
   const liveDockedWidthRef = useRef(liveDockedWidth);
+  const toolConfigOpRef = useRef(0);
+  const activeContextKeyRef = useRef("");
   useLayoutEffect(() => {
     liveRectRef.current = liveRect;
     liveDockedWidthRef.current = liveDockedWidth;
@@ -204,6 +206,11 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const matchedRun = alert ? activeRuns.find((r) => r.scope_type === "queue" && r.scope_id === alert.id && r.sub_id === resolvedThreadId) : undefined;
   const activeRunId = matchedRun?.run_id ?? activeStreams[0]?.run_id ?? null;
   const hasActiveStream = activeStreams.length > 0 || Boolean(matchedRun);
+  const currentContextKey = `${alert?.id ?? ""}:${resolvedThreadId}`;
+  if (activeContextKeyRef.current !== currentContextKey) {
+    activeContextKeyRef.current = currentContextKey;
+    toolConfigOpRef.current += 1;
+  }
   const quickPrompts = useMemo(() => buildQuickPrompts(alert, provider), [alert, provider]);
   const renderedFloatingRect = useMemo(() => {
     const { vw, vh } = getScaledViewport(uiZoom);
@@ -226,13 +233,27 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   async function handleInvestigationModeChange(nextMode: "full" | "ask") {
     const prevCfg = toolConfig;
     const nextCfg: ChatToolConfig = { ...toolConfig, tools_enabled: nextMode === "full" };
+    const ctxKey = `${alert?.id ?? ""}:${resolvedThreadId}`;
+    const opId = ++toolConfigOpRef.current;
     setToolConfig(nextCfg);
     if (!alert?.id) return;
     try {
       if (props.onSetThreadToolConfig) await props.onSetThreadToolConfig(resolvedThreadId, nextCfg);
-      else { const saved = await soclensApi.setChatToolConfig("queue", alert.id, resolvedThreadId, nextCfg); if (saved && typeof saved.tools_enabled === "boolean") setToolConfig(saved); }
+      else {
+        const saved = await soclensApi.setChatToolConfig("queue", alert.id, resolvedThreadId, nextCfg);
+        if (
+          toolConfigOpRef.current === opId &&
+          activeContextKeyRef.current === ctxKey &&
+          saved &&
+          typeof saved.tools_enabled === "boolean"
+        ) {
+          setToolConfig(saved);
+        }
+      }
     } catch {
-      setToolConfig(prevCfg);
+      if (toolConfigOpRef.current === opId && activeContextKeyRef.current === ctxKey) {
+        setToolConfig(prevCfg);
+      }
     }
   }
 

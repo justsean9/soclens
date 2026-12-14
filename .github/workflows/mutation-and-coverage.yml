@@ -98,7 +98,7 @@ jobs:
 
       - name: Run targeted mutation testing on security-critical crates
         run: |
-          cargo mutants --locked -p soclens-guards -p soclens-core -p soclens-secrets -p soclens-sigma --timeout 120 --no-shuffle --output mutants.out
+          cargo mutants --cargo-arg=--locked -p soclens-guards -p soclens-core -p soclens-secrets -p soclens-sigma --timeout 120 --no-shuffle --output mutants.out
 
       - name: Upload mutation results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

@@ -62,12 +62,20 @@ export function SalesforceCaseDialog({
   const [error, setError] = useState<string | null>(null);
   const [createdMsg, setCreatedMsg] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
+  const hydrationSeqRef = useRef(0);
+  const activeInstanceIdRef = useRef("");
+  activeInstanceIdRef.current = instanceId;
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
-    if (!open || !justOpened) return;
-    let cancelled = false;
+    if (!open) {
+      hydrationSeqRef.current += 1;
+      setHydrating(false);
+      return;
+    }
+    if (!justOpened) return;
+    const seq = ++hydrationSeqRef.current;
     setSubject(defaultSubject);
     setDescription(defaultDescription);
     setPriority(defaultPriority || "High");
@@ -77,29 +85,36 @@ export function SalesforceCaseDialog({
     setConfirmed(false);
     setError(null);
     setCreatedMsg(null);
+    setHydrating(true);
 
     void ticketingApi
       .listSalesforceInstances()
       .then((list) => {
-        if (cancelled) return null;
+        if (hydrationSeqRef.current !== seq) return null;
         const enabled = list.filter((i) => i.enabled);
         setInstances(enabled);
         const firstId = enabled[0]?.id ?? "";
+        activeInstanceIdRef.current = firstId;
         setInstanceId(firstId);
         return ticketingApi.getSalesforceHydratedReferenceData(firstId || undefined);
       })
       .then((bundle) => {
-        if (!cancelled && bundle) setHydration(bundle);
+        if (hydrationSeqRef.current === seq && bundle) setHydration(bundle);
       })
       .catch((err) => {
-        if (!cancelled) setError(String(err));
+        if (hydrationSeqRef.current === seq) setError(String(err));
+      })
+      .finally(() => {
+        if (hydrationSeqRef.current === seq) setHydrating(false);
       });
     return () => {
-      cancelled = true;
+      hydrationSeqRef.current += 1;
     };
   }, [open, defaultSubject, defaultDescription, defaultPriority]);
 
   async function handleInstanceChange(nextId: string) {
+    const seq = ++hydrationSeqRef.current;
+    activeInstanceIdRef.current = nextId;
     setInstanceId(nextId);
     setAccountId("__none__");
     setContactId("__none__");
@@ -110,24 +125,34 @@ export function SalesforceCaseDialog({
       const bundle = await ticketingApi.getSalesforceHydratedReferenceData(
         nextId === "primary" ? undefined : nextId || undefined,
       );
-      if (bundle) setHydration(bundle);
+      if (hydrationSeqRef.current === seq && activeInstanceIdRef.current === nextId && bundle) {
+        setHydration(bundle);
+      }
     } catch (err) {
-      setError(String(err));
+      if (hydrationSeqRef.current === seq && activeInstanceIdRef.current === nextId) {
+        setError(String(err));
+      }
     } finally {
-      setHydrating(false);
+      if (hydrationSeqRef.current === seq) setHydrating(false);
     }
   }
 
   async function handleRefreshHydration() {
+    const seq = ++hydrationSeqRef.current;
+    const targetId = instanceId;
     setHydrating(true);
     setError(null);
     try {
-      const bundle = await ticketingApi.hydrateSalesforceReferenceData(instanceId || undefined, 100);
-      setHydration(bundle);
+      const bundle = await ticketingApi.hydrateSalesforceReferenceData(targetId || undefined, 100);
+      if (hydrationSeqRef.current === seq && activeInstanceIdRef.current === targetId) {
+        setHydration(bundle);
+      }
     } catch (err) {
-      setError(String(err));
+      if (hydrationSeqRef.current === seq && activeInstanceIdRef.current === targetId) {
+        setError(String(err));
+      }
     } finally {
-      setHydrating(false);
+      if (hydrationSeqRef.current === seq) setHydrating(false);
     }
   }
 

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { computeTileDropZone, type TileDropZone } from "../components/chat/TileDropOverlay";
-import { getEffectiveUiZoom } from "../lib/uiZoom";
 
 export type PointerDragItem =
   | {
@@ -56,10 +55,7 @@ function hitTestTargets(
   ActivePointerDrag,
   "hoverGroupId" | "hoverTilePaneId" | "hoverTileZone" | "hoverSwapPaneId" | "hoverEmptySlot"
 > {
-  const zoom = getEffectiveUiZoom();
-  const hitX = clientX * zoom;
-  const hitY = clientY * zoom;
-  const els = document.elementsFromPoint(hitX, hitY);
+  const els = document.elementsFromPoint(clientX, clientY);
   let hoverGroupId: string | null = null;
   let hoverTilePaneId: string | null = null;
   let hoverTileZone: TileDropZone | null = null;

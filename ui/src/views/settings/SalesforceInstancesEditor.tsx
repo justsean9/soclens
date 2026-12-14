@@ -130,6 +130,17 @@ export function SalesforceInstancesEditor({
         username: i.username.trim(),
         enabled: i.enabled,
       }));
+      const submittedDrafts = new Map(
+        instances.map((i) => [
+          i._key,
+          {
+            client_secret: i.client_secret_draft,
+            password: i.password_draft,
+            refresh_token: i.refresh_token_draft,
+            access_token: i.access_token_draft,
+          },
+        ]),
+      );
       const secrets: Record<string, SalesforceInstanceSecretInput> = {};
       for (const i of instances) {
         const s: SalesforceInstanceSecretInput = {};
@@ -146,16 +157,20 @@ export function SalesforceInstancesEditor({
       });
       await onAppliedBootstrap?.(next, "Saved Salesforce Service Cloud instances.");
       setInstances((prev) =>
-        prev.map((i) => ({
-          ...i,
-          has_client_secret: i.has_client_secret || Boolean(i.client_secret_draft.trim()),
-          has_refresh_token: i.has_refresh_token || Boolean(i.refresh_token_draft.trim()),
-          has_access_token: i.has_access_token || Boolean(i.access_token_draft.trim()),
-          client_secret_draft: "",
-          password_draft: "",
-          refresh_token_draft: "",
-          access_token_draft: "",
-        })),
+        prev.map((i) => {
+          const sub = submittedDrafts.get(i._key);
+          if (!sub) return i;
+          return {
+            ...i,
+            has_client_secret: i.has_client_secret || Boolean(sub.client_secret.trim()),
+            has_refresh_token: i.has_refresh_token || Boolean(sub.refresh_token.trim()),
+            has_access_token: i.has_access_token || Boolean(sub.access_token.trim()),
+            client_secret_draft: i.client_secret_draft === sub.client_secret ? "" : i.client_secret_draft,
+            password_draft: i.password_draft === sub.password ? "" : i.password_draft,
+            refresh_token_draft: i.refresh_token_draft === sub.refresh_token ? "" : i.refresh_token_draft,
+            access_token_draft: i.access_token_draft === sub.access_token ? "" : i.access_token_draft,
+          };
+        }),
       );
       setBanner("Saved Salesforce instances & encrypted vault credentials.");
       onStatus("Saved Salesforce Service Cloud instances.");

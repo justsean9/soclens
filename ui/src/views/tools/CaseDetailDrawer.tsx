@@ -43,6 +43,49 @@ function formatJournalTimestamp(raw: string): string {
   return JOURNAL_DATE_FORMATTER.format(parsed);
 }
 
+function getServiceNowStateOptions(table: string): Array<{ value: string; label: string }> {
+  switch (table) {
+    case "sn_customerservice_case":
+      return [
+        { value: "1", label: "1 - New" },
+        { value: "10", label: "10 - Open" },
+        { value: "18", label: "18 - Awaiting Info (On Hold)" },
+        { value: "6", label: "6 - Resolved" },
+        { value: "3", label: "3 - Closed" },
+        { value: "7", label: "7 - Cancelled" },
+      ];
+    case "sc_req_item":
+      return [
+        { value: "-5", label: "-5 - Pending (On Hold)" },
+        { value: "1", label: "1 - Open" },
+        { value: "2", label: "2 - Work in Progress" },
+        { value: "3", label: "3 - Closed Complete" },
+        { value: "4", label: "4 - Closed Incomplete" },
+        { value: "7", label: "7 - Closed Skipped" },
+      ];
+    case "sn_si_incident":
+      return [
+        { value: "10", label: "10 - Draft" },
+        { value: "16", label: "16 - Analysis" },
+        { value: "18", label: "18 - Contain" },
+        { value: "19", label: "19 - Eradicate" },
+        { value: "20", label: "20 - Recover" },
+        { value: "100", label: "100 - Review" },
+        { value: "3", label: "3 - Closed" },
+        { value: "7", label: "7 - Cancelled" },
+      ];
+    default:
+      return [
+        { value: "1", label: "1 - New" },
+        { value: "2", label: "2 - In Progress" },
+        { value: "3", label: "3 - On Hold" },
+        { value: "6", label: "6 - Resolved" },
+        { value: "7", label: "7 - Closed" },
+        { value: "8", label: "8 - Canceled" },
+      ];
+  }
+}
+
 export function CaseDetailDrawer({
   provider,
   snowTable,
@@ -242,12 +285,11 @@ export function CaseDetailDrawer({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="__keep__">Keep State ({rec.state_label || rec.state})</SelectItem>
-                <SelectItem value="1">1 - New</SelectItem>
-                <SelectItem value="2">2 - In Progress</SelectItem>
-                <SelectItem value="3">3 - On Hold</SelectItem>
-                <SelectItem value="6">6 - Resolved</SelectItem>
-                <SelectItem value="7">7 - Closed</SelectItem>
-                <SelectItem value="8">8 - Canceled</SelectItem>
+                {getServiceNowStateOptions(rec.table).map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <label className="flex items-center gap-2 text-xs">
