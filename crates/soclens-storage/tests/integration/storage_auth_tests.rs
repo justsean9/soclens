@@ -7,8 +7,8 @@ use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
 
 #[tokio::test]
-async fn migration_v4_creates_role_elevation_and_saved_commands_and_skips_ddl_when_current() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+async fn migration_v5_creates_role_elevation_and_saved_commands_and_skips_ddl_when_current() {
+    assert_eq!(CURRENT_SCHEMA_VERSION, 5);
 
     let sq = SqlitePoolOptions::new()
         .max_connections(1)
@@ -18,7 +18,7 @@ async fn migration_v4_creates_role_elevation_and_saved_commands_and_skips_ddl_wh
     let pool = DbPool::Sqlite(sq.clone());
     run_migrations(&pool).await.unwrap();
 
-    // T-08: When schema is already at CURRENT_SCHEMA_VERSION (4), run_migrations
+    // T-08: When schema is already at CURRENT_SCHEMA_VERSION (5), run_migrations
     // must execute ZERO DDL statements. Enabling PRAGMA query_only = ON causes
     // any DDL/write to fail, proving the fast-path skips all DDL.
     sqlx::query("PRAGMA query_only = ON")
@@ -27,7 +27,7 @@ async fn migration_v4_creates_role_elevation_and_saved_commands_and_skips_ddl_wh
         .unwrap();
     run_migrations(&pool)
         .await
-        .expect("run_migrations at v4 must execute zero DDL");
+        .expect("run_migrations at v5 must execute zero DDL");
     sqlx::query("PRAGMA query_only = OFF")
         .execute(&sq)
         .await

@@ -1,4 +1,4 @@
-use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
+use super::{choice, enabled_flag, instances_json, secret, text, url, verify_ssl, SettingSpec};
 
 const SNOW_AUTH_MODES: &[&str] = &["basic", "oauth2_client_credentials", "oauth2_password"];
 const SNOW_TABLES: &[&str] = &[
@@ -89,6 +89,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "servicenow",
         "ServiceNow SSL Verification",
     ),
+    instances_json(
+        "servicenow_instances_json",
+        "servicenow",
+        "Additional ServiceNow Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "servicenow_enabled",
         "servicenow",
@@ -159,6 +164,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "xmatters_verify_ssl",
         "xmatters",
         "xMatters SSL Verification",
+    ),
+    instances_json(
+        "xmatters_instances_json",
+        "xmatters",
+        "Additional xMatters Instances (JSON Metadata)",
     ),
     enabled_flag("xmatters_enabled", "xmatters", "Enable xMatters Connector"),
     // Slack (Webhooks primary, Bot API alternative)
@@ -254,6 +264,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "Wazuh Indexer HTTP Basic password.",
     ),
     verify_ssl("wazuh_verify_ssl", "wazuh", "Wazuh SSL Verification"),
+    instances_json(
+        "wazuh_instances_json",
+        "wazuh",
+        "Additional Wazuh Instances (JSON Metadata)",
+    ),
     enabled_flag("wazuh_enabled", "wazuh", "Enable Wazuh Connector"),
     // Elastic Security (8.x / 9.x)
     url(
@@ -301,6 +316,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "elastic_security",
         "Elastic SSL Verification",
     ),
+    instances_json(
+        "elastic_security_instances_json",
+        "elastic_security",
+        "Additional Elastic Security Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "elastic_enabled",
         "elastic_security",
@@ -338,6 +358,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "opensearch_siem",
         "OpenSearch SSL Verification",
     ),
+    instances_json(
+        "opensearch_siem_instances_json",
+        "opensearch_siem",
+        "Additional OpenSearch Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "opensearch_enabled",
         "opensearch_siem",
@@ -358,6 +383,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "Raw MISP API key sent directly in Authorization header (no Bearer prefix).",
     ),
     verify_ssl("misp_verify_ssl", "misp", "MISP SSL Verification"),
+    instances_json(
+        "misp_instances_json",
+        "misp",
+        "Additional MISP Instances (JSON Metadata)",
+    ),
     enabled_flag("misp_enabled", "misp", "Enable MISP Connector"),
     // OpenCTI (6.x GraphQL)
     url(
@@ -374,6 +404,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "OpenCTI UUIDv4 bearer API token.",
     ),
     verify_ssl("opencti_verify_ssl", "opencti", "OpenCTI SSL Verification"),
+    instances_json(
+        "opencti_instances_json",
+        "opencti",
+        "Additional OpenCTI Instances (JSON Metadata)",
+    ),
     enabled_flag("opencti_enabled", "opencti", "Enable OpenCTI Connector"),
     // DFIR-IRIS (v2.4+ / v3.x)
     url(
@@ -393,6 +428,11 @@ pub(super) const INTEGRATION_SETTING_SPECS: &[SettingSpec] = &[
         "dfir_iris_verify_ssl",
         "dfir_iris",
         "DFIR-IRIS SSL Verification",
+    ),
+    instances_json(
+        "dfir_iris_instances_json",
+        "dfir_iris",
+        "Additional DFIR-IRIS Instances (JSON Metadata)",
     ),
     enabled_flag(
         "dfir_iris_enabled",

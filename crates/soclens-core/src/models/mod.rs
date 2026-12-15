@@ -231,6 +231,10 @@ pub struct AlertQueueItem {
     pub disposition_label: String,
     #[serde(default)]
     pub notes: Vec<AlertNote>,
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub instance_name: String,
 }
 
 impl Default for AlertQueueItem {
@@ -264,6 +268,8 @@ impl Default for AlertQueueItem {
             status_label: String::new(),
             disposition_label: String::new(),
             notes: Vec::new(),
+            instance_id: String::new(),
+            instance_name: String::new(),
         }
     }
 }

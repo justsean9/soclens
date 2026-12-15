@@ -11,6 +11,7 @@ pub mod integrations;
 pub mod ioc;
 pub mod leak_scanner;
 pub mod models;
+pub mod multi_instance;
 pub mod redaction;
 pub mod saved_commands;
 pub mod settings_specs;
@@ -24,6 +25,7 @@ pub use entity_map::*;
 pub use field_mapping::*;
 pub use integrations::*;
 pub use models::*;
+pub use multi_instance::*;
 pub use saved_commands::{SaveSavedCommandInput, SavedCommand, SavedCommandScope};
 pub use static_context::*;
 

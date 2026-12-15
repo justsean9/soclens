@@ -1,5 +1,6 @@
 use super::{
-    choice, enabled_flag, flag, secret, text, url, verify_ssl, SettingSpec, SETTING_SCOPE_PERSONAL,
+    choice, enabled_flag, flag, instances_json, secret, text, url, verify_ssl, SettingSpec,
+    SETTING_SCOPE_PERSONAL,
 };
 
 /// Core 5 SOC connectors + OSINT + Database + Network + Workspace setting specs.
@@ -53,6 +54,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "RF RiskRecon Base URL",
         "",
         "Optional Recorded Future RiskRecon API base URL.",
+    ),
+    instances_json(
+        "recorded_future_instances_json",
+        "recorded_future",
+        "Additional Recorded Future Instances (JSON Metadata)",
     ),
     enabled_flag(
         "recorded_future_enabled",
@@ -124,6 +130,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "org_id,client_code,customer_id",
         "Fallback tenant field aliases (CSV).",
     ),
+    instances_json(
+        "splunk_instances_json",
+        "splunk",
+        "Additional Splunk Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "splunk_enabled",
         "splunk",
@@ -145,6 +156,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
     )
     .with_scope(SETTING_SCOPE_PERSONAL),
     verify_ssl("s1_verify_ssl", "sentinelone", "SentinelOne SSL Verification"),
+    instances_json(
+        "sentinelone_instances_json",
+        "sentinelone",
+        "Additional SentinelOne Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "sentinelone_enabled",
         "sentinelone",
@@ -179,6 +195,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "Check Point Harmony Email regional API gateway.",
         &["us", "eu", "au", "ca", "uk", "ae", "in"],
     ),
+    instances_json(
+        "checkpoint_email_instances_json",
+        "checkpoint_email",
+        "Additional Check Point Email Instances (JSON Metadata)",
+    ),
     flag(
         "checkpoint_email_enabled",
         "checkpoint_email",
@@ -212,6 +233,11 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "knowbe4",
         "KnowBe4 KMSAT API Token",
         "KnowBe4 KMSAT Reporting API bearer token.",
+    ),
+    instances_json(
+        "knowbe4_instances_json",
+        "knowbe4",
+        "Additional KnowBe4 Instances (JSON Metadata)",
     ),
     flag(
         "knowbe4_enabled",

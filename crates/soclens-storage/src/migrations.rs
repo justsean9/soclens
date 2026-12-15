@@ -2,7 +2,7 @@ use crate::{DbPool, StorageEngine, StorageError};
 use chrono::Utc;
 use soclens_core::{AlertQueueItem, AlertSource};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS workspaces (
@@ -70,7 +70,9 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         fingerprint TEXT NOT NULL DEFAULT '',
         status_label TEXT NOT NULL DEFAULT '',
         disposition_label TEXT NOT NULL DEFAULT '',
-        notes_json TEXT NOT NULL DEFAULT '[]'
+        notes_json TEXT NOT NULL DEFAULT '[]',
+        instance_id TEXT NOT NULL DEFAULT '',
+        instance_name TEXT NOT NULL DEFAULT ''
     )",
     "CREATE TABLE IF NOT EXISTS alert_triage_threads (
         id TEXT PRIMARY KEY,
@@ -390,6 +392,8 @@ const SQLITE_ALTER_COLUMNS: &[&str] = &[
     "ALTER TABLE queue_items ADD COLUMN status_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN disposition_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN notes_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE queue_items ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE queue_items ADD COLUMN instance_name TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE containment_blocks ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'",
     "ALTER TABLE containment_blocks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'global'",
     "ALTER TABLE soc_learnings ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",
@@ -431,6 +435,8 @@ const POSTGRES_ALTER_COLUMNS: &[&str] = &[
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS status_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS disposition_label TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS notes_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS instance_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS instance_name TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE containment_blocks ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default'",
     "ALTER TABLE containment_blocks ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'global'",
     "ALTER TABLE soc_learnings ADD COLUMN IF NOT EXISTS fingerprint TEXT NOT NULL DEFAULT ''",
@@ -776,6 +782,33 @@ async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
         )
         .await?;
         record_migration(pool, 4, "saved_commands").await?;
+    }
+
+    if !has_migration(pool, 5).await? {
+        match pool {
+            DbPool::Sqlite(sq) => {
+                for stmt in [
+                    "ALTER TABLE queue_items ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE queue_items ADD COLUMN instance_name TEXT NOT NULL DEFAULT ''",
+                ] {
+                    if let Err(err) = sqlx::query(stmt).execute(sq).await {
+                        let msg = err.to_string().to_lowercase();
+                        if !msg.contains("duplicate column") {
+                            return Err(StorageError::Sqlx(err));
+                        }
+                    }
+                }
+            }
+            DbPool::Postgres(pg) => {
+                for stmt in [
+                    "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS instance_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE queue_items ADD COLUMN IF NOT EXISTS instance_name TEXT NOT NULL DEFAULT ''",
+                ] {
+                    sqlx::query(stmt).execute(pg).await?;
+                }
+            }
+        }
+        record_migration(pool, 5, "queue_items_instance_provenance").await?;
     }
 
     Ok(())

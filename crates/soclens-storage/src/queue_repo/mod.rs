@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 macro_rules! queue_select_cols {
     () => {
-        "id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json"
+        "id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name"
     };
 }
 
@@ -138,8 +138,8 @@ pub async fn upsert_queue_item_with_assignee_clear(
                 .0
             };
             sqlx::query(
-                "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+                "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
                  ON CONFLICT(id) DO UPDATE SET
                     source=excluded.source,
                     title=excluded.title,
@@ -155,7 +155,7 @@ pub async fn upsert_queue_item_with_assignee_clear(
                         THEN excluded.disposition
                         ELSE queue_items.disposition
                     END,
-                    assignee=CASE WHEN excluded.assignee <> '' OR ?28 = 1 THEN excluded.assignee ELSE queue_items.assignee END,
+                    assignee=CASE WHEN excluded.assignee <> '' OR ?30 = 1 THEN excluded.assignee ELSE queue_items.assignee END,
                     severity=excluded.severity,
                     tenant_id=excluded.tenant_id,
                     entities_json=excluded.entities_json,
@@ -183,7 +183,9 @@ pub async fn upsert_queue_item_with_assignee_clear(
                         THEN excluded.disposition_label
                         ELSE queue_items.disposition_label
                     END,
-                    notes_json=CASE WHEN excluded.notes_json <> '' AND excluded.notes_json <> '[]' THEN excluded.notes_json ELSE queue_items.notes_json END",
+                    notes_json=CASE WHEN excluded.notes_json <> '' AND excluded.notes_json <> '[]' THEN excluded.notes_json ELSE queue_items.notes_json END,
+                    instance_id=CASE WHEN excluded.instance_id <> '' THEN excluded.instance_id ELSE queue_items.instance_id END,
+                    instance_name=CASE WHEN excluded.instance_name <> '' THEN excluded.instance_name ELSE queue_items.instance_name END",
             )
             .bind(&item.id)
             .bind(&item.workspace_id)
@@ -212,6 +214,8 @@ pub async fn upsert_queue_item_with_assignee_clear(
             .bind(&item.status_label)
             .bind(&item.disposition_label)
             .bind(&notes_json)
+            .bind(item.instance_id.trim())
+            .bind(item.instance_name.trim())
             .bind(clear_assignee_i)
             .execute(&mut *tx)
             .await?;
@@ -231,8 +235,8 @@ pub async fn upsert_queue_item_with_assignee_clear(
                 .0
             };
             sqlx::query(
-                "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+                "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
                  ON CONFLICT(id) DO UPDATE SET
                     source=EXCLUDED.source,
                     title=EXCLUDED.title,
@@ -248,7 +252,7 @@ pub async fn upsert_queue_item_with_assignee_clear(
                         THEN EXCLUDED.disposition
                         ELSE queue_items.disposition
                     END,
-                    assignee=CASE WHEN EXCLUDED.assignee <> '' OR $28 THEN EXCLUDED.assignee ELSE queue_items.assignee END,
+                    assignee=CASE WHEN EXCLUDED.assignee <> '' OR $30 THEN EXCLUDED.assignee ELSE queue_items.assignee END,
                     severity=EXCLUDED.severity,
                     tenant_id=EXCLUDED.tenant_id,
                     entities_json=EXCLUDED.entities_json,
@@ -276,7 +280,9 @@ pub async fn upsert_queue_item_with_assignee_clear(
                         THEN EXCLUDED.disposition_label
                         ELSE queue_items.disposition_label
                     END,
-                    notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END",
+                    notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,
+                    instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,
+                    instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END",
             )
             .bind(&item.id)
             .bind(&item.workspace_id)
@@ -305,6 +311,8 @@ pub async fn upsert_queue_item_with_assignee_clear(
             .bind(&item.status_label)
             .bind(&item.disposition_label)
             .bind(&notes_json)
+            .bind(item.instance_id.trim())
+            .bind(item.instance_name.trim())
             .bind(clear_empty_assignee)
             .execute(&mut *tx)
             .await?;
@@ -452,6 +460,8 @@ where
     } else {
         serde_json::from_str(&notes_s).unwrap_or_default()
     };
+    let instance_id: String = r.try_get("instance_id").unwrap_or_default();
+    let instance_name: String = r.try_get("instance_name").unwrap_or_default();
 
     Ok(AlertQueueItem {
         id: r.try_get("id")?,
@@ -485,6 +495,8 @@ where
         status_label,
         disposition_label,
         notes,
+        instance_id,
+        instance_name,
     })
 }
 

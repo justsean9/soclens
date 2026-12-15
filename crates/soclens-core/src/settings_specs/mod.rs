@@ -272,6 +272,20 @@ pub(super) const fn enabled_flag(
     )
 }
 
+pub(super) const fn instances_json(
+    key: &'static str,
+    category: &'static str,
+    label: &'static str,
+) -> SettingSpec {
+    text(
+        key,
+        category,
+        label,
+        "",
+        "Non-secret JSON array of additional named instances; credentials are stored separately in the encrypted secret vault.",
+    )
+}
+
 pub(super) const fn choice(
     key: &'static str,
     category: &'static str,
@@ -341,6 +355,9 @@ pub fn is_secret_setting_key(key: &str) -> bool {
         return true;
     }
     if low.starts_with("webhook_target_") && low.ends_with("_url") {
+        return true;
+    }
+    if crate::multi_instance::parse_integration_instance_secret_key(&low).is_some() {
         return true;
     }
     if let Some(spec) = SETTING_SPECS
@@ -664,6 +681,15 @@ pub fn setting_category_for_key(key: &str) -> &'static str {
     {
         return spec.category;
     }
+    if let Some((integ, _, _)) =
+        crate::multi_instance::parse_integration_instance_secret_key(trimmed)
+    {
+        if let Some(canonical) =
+            crate::multi_instance::canonical_multi_instance_integration_id(&integ)
+        {
+            return canonical;
+        }
+    }
     "workspace"
 }
 
@@ -709,6 +735,16 @@ pub fn setting_scope_for_key(key: &str) -> &'static str {
         .find(|s| s.key.eq_ignore_ascii_case(trimmed))
     {
         return spec.scope;
+    }
+    if let Some((_, _, canon_secret)) =
+        crate::multi_instance::parse_integration_instance_secret_key(trimmed)
+    {
+        if let Some(spec) = SETTING_SPECS
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case(&canon_secret))
+        {
+            return spec.scope;
+        }
     }
     if is_personal_profile_mapping_key(trimmed) {
         SETTING_SCOPE_PERSONAL

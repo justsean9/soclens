@@ -310,10 +310,24 @@ pub fn has_configured_integration_connection(
         _ => {}
     }
 
+    let instances_key = crate::multi_instance::instances_json_setting_key(meta.id);
+    if let Some(ref inst_key) = instances_key {
+        if let Some(raw) = lookup_ci(&settings.custom_fields, inst_key) {
+            if let Ok(metas) =
+                crate::multi_instance::validate_integration_instances_json(meta.id, raw)
+            {
+                if metas.iter().any(|m| m.enabled) {
+                    return true;
+                }
+            }
+        }
+    }
+
     for spec in SETTING_SPECS.iter().filter(|s| s.category == meta.id) {
         if spec.key == meta.enabled_key
             || is_verify_ssl_setting_key(spec.key)
             || spec.value_type == "choice"
+            || instances_key.as_deref() == Some(spec.key)
         {
             continue;
         }

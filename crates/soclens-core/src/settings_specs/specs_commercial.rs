@@ -1,4 +1,4 @@
-use super::{choice, enabled_flag, secret, text, url, verify_ssl, SettingSpec};
+use super::{choice, enabled_flag, instances_json, secret, text, url, verify_ssl, SettingSpec};
 
 const CORTEX_AUTH_MODES: &[&str] = &["advanced", "standard"];
 
@@ -48,6 +48,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "Bounded JQL filter for /rest/api/3/search/jql queries.",
     ),
     verify_ssl("jira_verify_ssl", "jira_cloud", "Jira SSL Verification"),
+    instances_json(
+        "jira_cloud_instances_json",
+        "jira_cloud",
+        "Additional Jira Cloud Instances (JSON Metadata)",
+    ),
     enabled_flag("jira_enabled", "jira_cloud", "Enable Jira Cloud Connector"),
     // Okta (OIE / Integrator)
     url(
@@ -64,6 +69,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "Okta SSWS API token or OAuth2 bearer token.",
     ),
     verify_ssl("okta_verify_ssl", "okta", "Okta SSL Verification"),
+    instances_json(
+        "okta_instances_json",
+        "okta",
+        "Additional Okta Instances (JSON Metadata)",
+    ),
     enabled_flag("okta_enabled", "okta", "Enable Okta Connector"),
     // Cloudflare (API v4 + GraphQL)
     secret(
@@ -97,6 +107,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "cloudflare_verify_ssl",
         "cloudflare",
         "Cloudflare SSL Verification",
+    ),
+    instances_json(
+        "cloudflare_instances_json",
+        "cloudflare",
+        "Additional Cloudflare Instances (JSON Metadata)",
     ),
     enabled_flag(
         "cloudflare_enabled",
@@ -136,6 +151,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "github_security",
         "GitHub SSL Verification",
     ),
+    instances_json(
+        "github_security_instances_json",
+        "github_security",
+        "Additional GitHub Security Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "github_enabled",
         "github_security",
@@ -166,6 +186,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "crowdstrike_verify_ssl",
         "crowdstrike",
         "CrowdStrike SSL Verification",
+    ),
+    instances_json(
+        "crowdstrike_instances_json",
+        "crowdstrike",
+        "Additional CrowdStrike Instances (JSON Metadata)",
     ),
     enabled_flag(
         "crowdstrike_enabled",
@@ -218,6 +243,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "ms_defender_verify_ssl",
         "ms_defender_xdr",
         "Defender SSL Verification",
+    ),
+    instances_json(
+        "ms_defender_xdr_instances_json",
+        "ms_defender_xdr",
+        "Additional Defender XDR Instances (JSON Metadata)",
     ),
     enabled_flag(
         "ms_defender_enabled",
@@ -292,6 +322,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "ms_sentinel",
         "Sentinel SSL Verification",
     ),
+    instances_json(
+        "ms_sentinel_instances_json",
+        "ms_sentinel",
+        "Additional Microsoft Sentinel Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "ms_sentinel_enabled",
         "ms_sentinel",
@@ -331,6 +366,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "cortex_xdr",
         "Cortex XDR SSL Verification",
     ),
+    instances_json(
+        "cortex_xdr_instances_json",
+        "cortex_xdr",
+        "Additional Cortex XDR Instances (JSON Metadata)",
+    ),
     enabled_flag(
         "cortex_xdr_enabled",
         "cortex_xdr",
@@ -365,6 +405,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "Wiz service account OAuth2 client secret.",
     ),
     verify_ssl("wiz_verify_ssl", "wiz", "Wiz SSL Verification"),
+    instances_json(
+        "wiz_instances_json",
+        "wiz",
+        "Additional Wiz Instances (JSON Metadata)",
+    ),
     enabled_flag("wiz_enabled", "wiz", "Enable Wiz Connector"),
     // Tenable Vulnerability Management (Tenable.io)
     url(
@@ -390,6 +435,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "tenable_verify_ssl",
         "tenable_vm",
         "Tenable SSL Verification",
+    ),
+    instances_json(
+        "tenable_vm_instances_json",
+        "tenable_vm",
+        "Additional Tenable VM Instances (JSON Metadata)",
     ),
     enabled_flag(
         "tenable_enabled",
@@ -421,6 +471,11 @@ pub(super) const COMMERCIAL_SETTING_SPECS: &[SettingSpec] = &[
         "proofpoint_tap_verify_ssl",
         "proofpoint_tap",
         "Proofpoint TAP SSL Verification",
+    ),
+    instances_json(
+        "proofpoint_tap_instances_json",
+        "proofpoint_tap",
+        "Additional Proofpoint TAP Instances (JSON Metadata)",
     ),
     enabled_flag(
         "proofpoint_tap_enabled",
