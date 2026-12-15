@@ -259,6 +259,15 @@ pub async fn list_integration_users_inner(
     integration_id: String,
     refresh: Option<bool>,
 ) -> Result<IntegrationUsersResponse, IpcError> {
+    list_integration_users_for_instance_inner(state, integration_id, None, refresh).await
+}
+
+pub async fn list_integration_users_for_instance_inner(
+    state: &AppState,
+    integration_id: String,
+    instance_id: Option<String>,
+    refresh: Option<bool>,
+) -> Result<IntegrationUsersResponse, IpcError> {
     require_unlocked(state).map_err(IpcError::from)?;
     let _actor = authorize_analyst_or_admin(state, "list_integration_users")
         .await
@@ -272,12 +281,19 @@ pub async fn list_integration_users_inner(
         )));
     }
 
+    let clean_inst = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let inst_cache_part = clean_inst.as_deref().unwrap_or("default");
+
     let active_profile = state
         .settings_store
         .lock()
         .map(|g| g.active_profile.trim().to_string())
         .unwrap_or_default();
-    let cache_key = format!("{active_profile}:{id}");
+    let cache_key = format!("{active_profile}:{id}:{inst_cache_part}");
 
     if !refresh.unwrap_or(false) {
         if let Some(cached) = state.get_cached_integration_users(&cache_key) {
@@ -290,8 +306,47 @@ pub async fn list_integration_users_inner(
         return Ok(not_configured_response(&id));
     }
 
-    let Some(res) = fetch_users_for_connector(&id, &snap.settings, &snap.effective_secrets).await
-    else {
+    let (eff_settings, eff_secrets) =
+        if soclens_core::multi_instance::is_multi_instance_integration(&id) {
+            let instances = soclens_core::multi_instance::resolve_integration_instances(
+                &id,
+                &snap.settings,
+                &snap.effective_secrets,
+            );
+            if let Some(wanted) = clean_inst.as_deref() {
+                let Some(found) = instances
+                    .into_iter()
+                    .find(|i| i.enabled && i.instance_id.eq_ignore_ascii_case(wanted))
+                else {
+                    return Err(IpcError::validation(format!(
+                        "Integration '{id}' instance '{}' is not configured or disabled.",
+                        redact_secrets(wanted)
+                    )));
+                };
+                (found.settings, found.secrets)
+            } else {
+                let enabled: Vec<_> = instances.into_iter().filter(|i| i.enabled).collect();
+                if let Some(primary) = enabled
+                    .iter()
+                    .find(|i| i.instance_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID)
+                {
+                    (primary.settings.clone(), primary.secrets.clone())
+                } else if enabled.len() == 1 {
+                    let only = enabled.into_iter().next().unwrap();
+                    (only.settings, only.secrets)
+                } else if enabled.is_empty() {
+                    return Ok(not_configured_response(&id));
+                } else {
+                    return Err(IpcError::validation(format!(
+                        "Integration '{id}' has multiple enabled instances; specify instance_id."
+                    )));
+                }
+            }
+        } else {
+            (snap.settings.clone(), snap.effective_secrets.clone())
+        };
+
+    let Some(res) = fetch_users_for_connector(&id, &eff_settings, &eff_secrets).await else {
         return Ok(not_configured_response(&id));
     };
 
@@ -318,8 +373,9 @@ pub async fn list_integration_users(
     state: State<'_, AppState>,
     integration_id: String,
     refresh: Option<bool>,
+    instance_id: Option<String>,
 ) -> Result<IntegrationUsersResponse, IpcError> {
-    list_integration_users_inner(&state, integration_id, refresh).await
+    list_integration_users_for_instance_inner(&state, integration_id, instance_id, refresh).await
 }
 
 #[cfg(test)]

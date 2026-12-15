@@ -12,6 +12,7 @@ use chrono::Utc;
 use serde_json::Value;
 use soclens_connectors::grafana::GrafanaQueueWriteback;
 use soclens_connectors::recorded_future::is_rf_playbook_alert;
+use soclens_core::multi_instance::pick_integration_instance_for_alert;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{AlertNote, AlertQueueItem, AlertSource};
 use uuid::Uuid;
@@ -79,87 +80,73 @@ pub(crate) async fn dispatch_fetch_alert_notes(
 ) -> Option<Vec<AlertNote>> {
     let settings = state.snapshot().ok()?.settings.clone();
     let secrets = state.effective_secrets_snapshot().ok()?;
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let ext_id = alert.external_id.trim();
     if ext_id.is_empty() {
         return None;
     }
     match &alert.source {
         AlertSource::SplunkEs => {
-            if !is_connector_enabled("splunk", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_splunk_connector(&settings, &secrets);
+            let inst =
+                pick_integration_instance_for_alert("splunk", &settings, &secrets, alert).ok()?;
+            let conn = build_splunk_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty() || !conn.has_auth() {
                 return None;
             }
-            conn.list_notes_for_notable_with_http_options(
-                ext_id,
-                ca_bundle.as_deref(),
-                https_proxy.as_deref(),
-            )
-            .await
-            .ok()
+            let (ca, px) = resolve_connector_http_options(&inst.settings);
+            conn.list_notes_for_notable_with_http_options(ext_id, ca.as_deref(), px.as_deref())
+                .await
+                .ok()
         }
         AlertSource::SentinelOne => {
-            if !is_connector_enabled("sentinelone", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_s1_connector(&settings, &secrets);
+            let inst =
+                pick_integration_instance_for_alert("sentinelone", &settings, &secrets, alert)
+                    .ok()?;
+            let conn = build_s1_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty() || conn.api_token.trim().is_empty() {
                 return None;
             }
-            conn.list_threat_notes_with_http_options(
-                ext_id,
-                ca_bundle.as_deref(),
-                https_proxy.as_deref(),
-            )
-            .await
-            .ok()
+            let (ca, px) = resolve_connector_http_options(&inst.settings);
+            conn.list_threat_notes_with_http_options(ext_id, ca.as_deref(), px.as_deref())
+                .await
+                .ok()
         }
         AlertSource::RecordedFuture => {
-            if !is_connector_enabled("recorded_future", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_rf_connector(&settings, &secrets);
+            let inst =
+                pick_integration_instance_for_alert("recorded_future", &settings, &secrets, alert)
+                    .ok()?;
+            let conn = build_rf_connector(&inst.settings, &inst.secrets);
             if conn.api_token.trim().is_empty() {
                 return None;
             }
+            let (ca, px) = resolve_connector_http_options(&inst.settings);
             let is_pb = is_rf_playbook_alert(&alert.id, ext_id, &alert.raw_json);
-            conn.fetch_alert_notes_with_http_options(
-                ext_id,
-                is_pb,
-                ca_bundle.as_deref(),
-                https_proxy.as_deref(),
-            )
-            .await
-            .ok()
+            conn.fetch_alert_notes_with_http_options(ext_id, is_pb, ca.as_deref(), px.as_deref())
+                .await
+                .ok()
         }
         AlertSource::DfirIris => {
-            if !is_connector_enabled("dfir_iris", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_dfir_iris_connector(&settings, &secrets);
+            let inst = pick_integration_instance_for_alert("dfir_iris", &settings, &secrets, alert)
+                .ok()?;
+            let conn = build_dfir_iris_connector(&inst.settings, &inst.secrets);
             if conn.config.base_url.trim().is_empty() || conn.config.api_key.trim().is_empty() {
                 return None;
             }
             conn.list_alert_notes(ext_id).await.ok()
         }
         AlertSource::OpenCti => {
-            if !is_connector_enabled("opencti", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_opencti_connector(&settings, &secrets);
+            let inst =
+                pick_integration_instance_for_alert("opencti", &settings, &secrets, alert).ok()?;
+            let conn = build_opencti_connector(&inst.settings, &inst.secrets);
             if conn.config.base_url.trim().is_empty() || conn.config.api_token.trim().is_empty() {
                 return None;
             }
             conn.list_object_notes(ext_id).await.ok()
         }
         AlertSource::ElasticSecurity => {
-            if !is_connector_enabled("elastic_security", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_elastic_security_connector(&settings, &secrets);
+            let inst =
+                pick_integration_instance_for_alert("elastic_security", &settings, &secrets, alert)
+                    .ok()?;
+            let conn = build_elastic_security_connector(&inst.settings, &inst.secrets);
             let has_kibana = !conn.config.kibana_url.trim().is_empty();
             let has_auth = !conn.config.api_key.trim().is_empty()
                 || (!conn.config.username.trim().is_empty()
@@ -170,10 +157,9 @@ pub(crate) async fn dispatch_fetch_alert_notes(
             conn.list_alert_notes(ext_id).await.ok()
         }
         AlertSource::Misp => {
-            if !is_connector_enabled("misp", &settings, &secrets) {
-                return None;
-            }
-            let conn = build_misp_connector(&settings, &secrets);
+            let inst =
+                pick_integration_instance_for_alert("misp", &settings, &secrets, alert).ok()?;
+            let conn = build_misp_connector(&inst.settings, &inst.secrets);
             if conn.config.base_url.trim().is_empty() || conn.config.api_key.trim().is_empty() {
                 return None;
             }
@@ -213,19 +199,22 @@ pub(crate) async fn dispatch_add_alert_note(
             make_local_note(actor, clean_note, "local_soclens", "local_note"),
         );
     };
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let ext_id = alert.external_id.trim();
 
     match &alert.source {
         AlertSource::SplunkEs => {
-            if !is_connector_enabled("splunk", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (Splunk integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_splunk_connector(&settings, &secrets);
+            let inst =
+                match pick_integration_instance_for_alert("splunk", &settings, &secrets, alert) {
+                    Ok(i) => i,
+                    Err(msg) => {
+                        return (
+                            false,
+                            format!("Saved note locally ({msg})"),
+                            make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                        );
+                    }
+                };
+            let conn = build_splunk_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
                 return (
                     false,
@@ -233,13 +222,14 @@ pub(crate) async fn dispatch_add_alert_note(
                     make_local_note(actor, clean_note, "local_soclens", "local_note"),
                 );
             }
+            let (ca, px) = resolve_connector_http_options(&inst.settings);
             match conn
                 .add_note_only_with_http_options(
                     ext_id,
                     clean_note,
                     None,
-                    ca_bundle.as_deref(),
-                    https_proxy.as_deref(),
+                    ca.as_deref(),
+                    px.as_deref(),
                 )
                 .await
             {
@@ -255,14 +245,22 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::SentinelOne => {
-            if !is_connector_enabled("sentinelone", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (SentinelOne integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_s1_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert(
+                "sentinelone",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => {
+                    return (
+                        false,
+                        format!("Saved note locally ({msg})"),
+                        make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                    );
+                }
+            };
+            let conn = build_s1_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty()
                 || conn.api_token.trim().is_empty()
                 || ext_id.is_empty()
@@ -273,13 +271,9 @@ pub(crate) async fn dispatch_add_alert_note(
                     make_local_note(actor, clean_note, "local_soclens", "local_note"),
                 );
             }
+            let (ca, px) = resolve_connector_http_options(&inst.settings);
             match conn
-                .add_threat_note_with_http_options(
-                    ext_id,
-                    clean_note,
-                    ca_bundle.as_deref(),
-                    https_proxy.as_deref(),
-                )
+                .add_threat_note_with_http_options(ext_id, clean_note, ca.as_deref(), px.as_deref())
                 .await
             {
                 Ok(created) => finish_synced_note(created, actor, "SentinelOne"),
@@ -294,14 +288,22 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::RecordedFuture => {
-            if !is_connector_enabled("recorded_future", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (Recorded Future integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_rf_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert(
+                "recorded_future",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => {
+                    return (
+                        false,
+                        format!("Saved note locally ({msg})"),
+                        make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                    );
+                }
+            };
+            let conn = build_rf_connector(&inst.settings, &inst.secrets);
             if conn.api_token.trim().is_empty() || ext_id.is_empty() {
                 return (
                     false,
@@ -309,6 +311,7 @@ pub(crate) async fn dispatch_add_alert_note(
                     make_local_note(actor, clean_note, "local_soclens", "local_note"),
                 );
             }
+            let (ca, px) = resolve_connector_http_options(&inst.settings);
             let is_pb = is_rf_playbook_alert(&alert.id, ext_id, &alert.raw_json);
             let prior_note = alert
                 .raw_json
@@ -323,8 +326,8 @@ pub(crate) async fn dispatch_add_alert_note(
                     clean_note,
                     prior_note,
                     actor,
-                    ca_bundle.as_deref(),
-                    https_proxy.as_deref(),
+                    ca.as_deref(),
+                    px.as_deref(),
                 )
                 .await
             {
@@ -340,14 +343,22 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::DfirIris => {
-            if !is_connector_enabled("dfir_iris", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (DFIR-IRIS integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_dfir_iris_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert(
+                "dfir_iris",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => {
+                    return (
+                        false,
+                        format!("Saved note locally ({msg})"),
+                        make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                    );
+                }
+            };
+            let conn = build_dfir_iris_connector(&inst.settings, &inst.secrets);
             if conn.config.base_url.trim().is_empty()
                 || conn.config.api_key.trim().is_empty()
                 || ext_id.is_empty()
@@ -371,14 +382,18 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::OpenCti => {
-            if !is_connector_enabled("opencti", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (OpenCTI integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_opencti_connector(&settings, &secrets);
+            let inst =
+                match pick_integration_instance_for_alert("opencti", &settings, &secrets, alert) {
+                    Ok(i) => i,
+                    Err(msg) => {
+                        return (
+                            false,
+                            format!("Saved note locally ({msg})"),
+                            make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                        );
+                    }
+                };
+            let conn = build_opencti_connector(&inst.settings, &inst.secrets);
             if conn.config.base_url.trim().is_empty()
                 || conn.config.api_token.trim().is_empty()
                 || ext_id.is_empty()
@@ -402,14 +417,22 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::ElasticSecurity => {
-            if !is_connector_enabled("elastic_security", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (Elastic Security integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_elastic_security_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert(
+                "elastic_security",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => {
+                    return (
+                        false,
+                        format!("Saved note locally ({msg})"),
+                        make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                    );
+                }
+            };
+            let conn = build_elastic_security_connector(&inst.settings, &inst.secrets);
             let has_kibana = !conn.config.kibana_url.trim().is_empty();
             let has_auth = !conn.config.api_key.trim().is_empty()
                 || (!conn.config.username.trim().is_empty()
@@ -434,14 +457,18 @@ pub(crate) async fn dispatch_add_alert_note(
             }
         }
         AlertSource::Misp => {
-            if !is_connector_enabled("misp", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved note locally (MISP integration is disabled).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
-                );
-            }
-            let conn = build_misp_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert("misp", &settings, &secrets, alert)
+            {
+                Ok(i) => i,
+                Err(msg) => {
+                    return (
+                        false,
+                        format!("Saved note locally ({msg})"),
+                        make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                    );
+                }
+            };
+            let conn = build_misp_connector(&inst.settings, &inst.secrets);
             if conn.config.base_url.trim().is_empty()
                 || conn.config.api_key.trim().is_empty()
                 || ext_id.is_empty()
@@ -559,6 +586,63 @@ mod tests {
             assert!(msg.contains("no native alert notes API"));
             assert_eq!(note.source, "local_soclens");
             assert_eq!(note.kind, "local_note");
+        }
+    }
+
+    #[tokio::test]
+    async fn t01_writeback_notes_rejects_disabled_or_missing_instance_without_fallback() {
+        let dir = TempDirGuard::new("platform_notes_t01");
+        let state = AppState::new_for_test(dir.0.clone()).await;
+        state
+            .update_snapshot(|snap| {
+                snap.settings.s1_base_url = "https://s1-primary.example.test".into();
+                snap.settings.splunk_base_url = "https://splunk-primary.example.test:8089".into();
+                snap.settings.rf_base_url = "https://rf-primary.example.test".into();
+                snap.settings.custom_fields.insert(
+                    "sentinelone_instances_json".into(),
+                    r#"[{"id":"mssp","name":"MSSP","enabled":false,"settings":{"s1_console_url":"https://s1-mssp.example.test"}}]"#.into(),
+                );
+                snap.settings.custom_fields.insert(
+                    "dfir_iris_base_url".into(),
+                    "https://iris-primary.example.test".into(),
+                );
+                snap.secrets
+                    .insert("s1_token".into(), zeroize::Zeroizing::new("tok-default-s1".into()));
+                snap.secrets
+                    .insert("splunk_token".into(), zeroize::Zeroizing::new("tok-default-sp".into()));
+                snap.secrets
+                    .insert("rf_token".into(), zeroize::Zeroizing::new("tok-default-rf".into()));
+                snap.secrets.insert(
+                    "dfir_iris_api_key".into(),
+                    zeroize::Zeroizing::new("tok-default-iris".into()),
+                );
+            })
+            .unwrap();
+
+        for (src, inst_id) in [
+            (AlertSource::SentinelOne, "mssp"),
+            (AlertSource::SplunkEs, "deleted-splunk"),
+            (AlertSource::RecordedFuture, "missing-rf"),
+            (AlertSource::DfirIris, "missing-iris"),
+        ] {
+            let alert = AlertQueueItem {
+                id: format!("id_{inst_id}"),
+                source: src,
+                external_id: "EXT-99".into(),
+                instance_id: inst_id.into(),
+                ..AlertQueueItem::default()
+            };
+            assert!(
+                dispatch_fetch_alert_notes(&state, &alert).await.is_none(),
+                "fetch notes must fail closed for {inst_id}"
+            );
+            let (synced, msg, _) =
+                dispatch_add_alert_note(&state, &alert, "analyst-one", "Note text").await;
+            assert!(!synced, "add note must not sync for {inst_id}");
+            assert!(
+                msg.contains("refusing cross-instance writeback"),
+                "expected fail-closed message for {inst_id}, got: {msg}"
+            );
         }
     }
 }

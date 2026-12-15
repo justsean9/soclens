@@ -134,32 +134,64 @@ pub(crate) fn configured_builtin_provider_ids(
     secrets: &HashMap<String, String>,
 ) -> HashSet<String> {
     let mut configured = HashSet::new();
-    let sp = build_splunk_connector(settings, secrets);
-    if !sp.base_url.trim().is_empty()
-        && sp.has_auth()
-        && is_connector_enabled("splunk", settings, secrets)
+    if soclens_core::multi_instance::resolve_integration_instances("splunk", settings, secrets)
+        .into_iter()
+        .any(|inst| {
+            inst.enabled && {
+                let sp = build_splunk_connector(&inst.settings, &inst.secrets);
+                !sp.base_url.trim().is_empty() && sp.has_auth()
+            }
+        })
     {
         configured.insert("splunk_es".to_string());
     }
-    let s1 = build_s1_connector(settings, secrets);
-    if !s1.base_url.trim().is_empty()
-        && !s1.api_token.trim().is_empty()
-        && is_connector_enabled("sentinelone", settings, secrets)
+    if soclens_core::multi_instance::resolve_integration_instances("sentinelone", settings, secrets)
+        .into_iter()
+        .any(|inst| {
+            inst.enabled && {
+                let s1 = build_s1_connector(&inst.settings, &inst.secrets);
+                !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty()
+            }
+        })
     {
         configured.insert("sentinel_one".to_string());
     }
-    let rf = build_rf_connector(settings, secrets);
-    if !rf.api_token.trim().is_empty() && is_connector_enabled("recorded_future", settings, secrets)
-    {
+    if soclens_core::multi_instance::resolve_integration_instances(
+        "recorded_future",
+        settings,
+        secrets,
+    )
+    .into_iter()
+    .any(|inst| {
+        inst.enabled && {
+            let rf = build_rf_connector(&inst.settings, &inst.secrets);
+            !rf.api_token.trim().is_empty()
+        }
+    }) {
         configured.insert("recorded_future".to_string());
     }
-    let cp = build_checkpoint_email_connector(settings, secrets);
-    if cp.config.has_credentials() && connector_not_disabled(settings, "checkpoint_email_enabled") {
+    if soclens_core::multi_instance::resolve_integration_instances(
+        "checkpoint_email",
+        settings,
+        secrets,
+    )
+    .into_iter()
+    .any(|inst| {
+        inst.enabled
+            && build_checkpoint_email_connector(&inst.settings, &inst.secrets)
+                .config
+                .has_credentials()
+    }) {
         configured.insert("checkpoint_harmony_email".to_string());
     }
-    let kb4 = build_knowbe4_connector(settings, secrets);
-    if (kb4.config.has_phisher() || kb4.config.has_kmsat())
-        && connector_not_disabled(settings, "knowbe4_enabled")
+    if soclens_core::multi_instance::resolve_integration_instances("knowbe4", settings, secrets)
+        .into_iter()
+        .any(|inst| {
+            inst.enabled && {
+                let kb4 = build_knowbe4_connector(&inst.settings, &inst.secrets);
+                kb4.config.has_phisher() || kb4.config.has_kmsat()
+            }
+        })
     {
         configured.insert("knowbe4_phisher".to_string());
     }
@@ -190,72 +222,151 @@ pub(crate) async fn append_extended_health_cards(
             .cloned()
             .unwrap_or_else(|| "unset".into())
     };
-    let cp = build_checkpoint_email_connector(settings, secrets);
-    let cp_cfg =
-        cp.config.has_credentials() && connector_not_disabled(settings, "checkpoint_email_enabled");
-    if cp.config.has_credentials()
-        || connector_explicitly_enabled(settings, "checkpoint_email_enabled")
+    let inst_src_of = |integ: &str, inst_id: &str, canon_key: &str| {
+        let k = soclens_core::multi_instance::integration_instance_secret_key(
+            integ, inst_id, canon_key,
+        );
+        secret_sources
+            .get(&k)
+            .or_else(|| {
+                (inst_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID)
+                    .then(|| secret_sources.get(canon_key))
+                    .flatten()
+            })
+            .cloned()
+            .unwrap_or_else(|| "unset".into())
+    };
+    let cp_instances = soclens_core::multi_instance::resolve_integration_instances(
+        "checkpoint_email",
+        settings,
+        secrets,
+    );
+    if cp_instances.is_empty() && connector_explicitly_enabled(settings, "checkpoint_email_enabled")
     {
-        let (ok, st, dt, er) = if !cp_cfg {
-            (
-                false,
-                "unconfigured",
-                "Check Point credentials unset or disabled".into(),
-                String::new(),
-            )
-        } else if !live {
-            (
-                true,
-                "configured",
-                cp.config.resolved_base_url(),
-                String::new(),
-            )
-        } else {
-            probe_res(cp.check_connection().await)
-        };
         cards.push(health_card(
             "checkpoint_harmony_email",
             "Check Point Harmony Email",
-            cp_cfg,
-            ok,
-            st,
-            dt,
-            er,
+            false,
+            false,
+            "unconfigured",
+            "Check Point credentials unset or disabled".into(),
+            String::new(),
             src_of("checkpoint_email_client_secret"),
         ));
+    } else {
+        for inst in cp_instances {
+            let cp = build_checkpoint_email_connector(&inst.settings, &inst.secrets);
+            let cp_cfg = cp.config.has_credentials() && inst.enabled;
+            let (ok, st, dt, er) = if !cp_cfg {
+                (
+                    false,
+                    if inst.enabled {
+                        "unconfigured"
+                    } else {
+                        "disabled"
+                    },
+                    "Check Point credentials unset or disabled".into(),
+                    String::new(),
+                )
+            } else if !live {
+                (
+                    true,
+                    "configured",
+                    cp.config.resolved_base_url(),
+                    String::new(),
+                )
+            } else {
+                probe_res(cp.check_connection().await)
+            };
+            let is_def = inst.instance_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID;
+            let id = if is_def {
+                "checkpoint_harmony_email".to_string()
+            } else {
+                format!("checkpoint_harmony_email:{}", inst.instance_id)
+            };
+            let label = if is_def {
+                "Check Point Harmony Email".to_string()
+            } else {
+                format!("Check Point Harmony Email · {}", inst.instance_name)
+            };
+            cards.push(health_card(
+                &id,
+                &label,
+                cp_cfg,
+                ok,
+                st,
+                dt,
+                er,
+                inst_src_of(
+                    "checkpoint_email",
+                    &inst.instance_id,
+                    "checkpoint_email_client_secret",
+                ),
+            ));
+        }
     }
 
-    let kb4 = build_knowbe4_connector(settings, secrets);
-    let kb4_creds = kb4.config.has_phisher() || kb4.config.has_kmsat();
-    let kb4_cfg = kb4_creds && connector_not_disabled(settings, "knowbe4_enabled");
-    if kb4_creds || connector_explicitly_enabled(settings, "knowbe4_enabled") {
-        let (ok, st, dt, er) = if !kb4_cfg {
-            (
-                false,
-                "unconfigured",
-                "KnowBe4 credentials unset or disabled".into(),
-                String::new(),
-            )
-        } else if !live {
-            let url = if !kb4.config.phisher_api_url.is_empty() {
-                kb4.config.phisher_api_url.clone()
-            } else {
-                kb4.config.kmsat_api_url.clone()
-            };
-            (true, "configured", url, String::new())
-        } else {
-            probe_res(kb4.check_connection().await)
-        };
+    let kb4_instances =
+        soclens_core::multi_instance::resolve_integration_instances("knowbe4", settings, secrets);
+    if kb4_instances.is_empty() && connector_explicitly_enabled(settings, "knowbe4_enabled") {
         cards.push(health_card(
             "knowbe4_phisher",
             "KnowBe4 PhishER",
-            kb4_cfg,
-            ok,
-            st,
-            dt,
-            er,
+            false,
+            false,
+            "unconfigured",
+            "KnowBe4 credentials unset or disabled".into(),
+            String::new(),
             src_of("knowbe4_phisher_api_token"),
         ));
+    } else {
+        for inst in kb4_instances {
+            let kb4 = build_knowbe4_connector(&inst.settings, &inst.secrets);
+            let kb4_creds = kb4.config.has_phisher() || kb4.config.has_kmsat();
+            let kb4_cfg = kb4_creds && inst.enabled;
+            let (ok, st, dt, er) = if !kb4_cfg {
+                (
+                    false,
+                    if inst.enabled {
+                        "unconfigured"
+                    } else {
+                        "disabled"
+                    },
+                    "KnowBe4 credentials unset or disabled".into(),
+                    String::new(),
+                )
+            } else if !live {
+                let url = if !kb4.config.phisher_api_url.is_empty() {
+                    kb4.config.phisher_api_url.clone()
+                } else {
+                    kb4.config.kmsat_api_url.clone()
+                };
+                (true, "configured", url, String::new())
+            } else {
+                probe_res(kb4.check_connection().await)
+            };
+            let is_def = inst.instance_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID;
+            let id = if is_def {
+                "knowbe4_phisher".to_string()
+            } else {
+                format!("knowbe4_phisher:{}", inst.instance_id)
+            };
+            let label = if is_def {
+                "KnowBe4 PhishER".to_string()
+            } else {
+                format!("KnowBe4 PhishER · {}", inst.instance_name)
+            };
+            cards.push(health_card(
+                &id,
+                &label,
+                kb4_cfg,
+                ok,
+                st,
+                dt,
+                er,
+                inst_src_of("knowbe4", &inst.instance_id, "knowbe4_phisher_api_token"),
+            ));
+        }
     }
 
     crate::commands::connectors_top25::append_top25_health_cards(

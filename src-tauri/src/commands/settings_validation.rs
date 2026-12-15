@@ -190,6 +190,17 @@ pub(crate) async fn validate_settings_store_update(
     for prof_map in incoming.profiles.values() {
         for (k, v) in prof_map {
             validate_verify_ssl_setting_value(k, v)?;
+            if let Some(integ_id) =
+                soclens_core::multi_instance::integration_id_for_instances_json_key(k)
+            {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() && trimmed != "********" {
+                    soclens_core::multi_instance::canonicalize_integration_instances_json(
+                        integ_id, trimmed,
+                    )
+                    .map_err(|e| format!("Validation error: {e}"))?;
+                }
+            }
         }
         validate_postgres_dsn_in_map(prof_map)?;
         validate_ai_task_routing_in_map(prof_map)?;
