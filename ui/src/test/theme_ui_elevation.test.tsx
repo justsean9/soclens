@@ -75,7 +75,7 @@ function makeQueueItem(id: string, externalId: string, title: string): AlertQueu
 describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security Invariants", () => {
   it("enforces WCAG AA text (>=4.5:1) and UI control (>=3.0:1) contrast across all themes", () => {
     const rootVars = loadRootVars();
-    expect(SOCLENS_THEMES.length).toBe(9);
+    expect(SOCLENS_THEMES.length).toBe(18);
 
     const seenIds = new Set<string>();
     for (const theme of SOCLENS_THEMES) {
@@ -177,14 +177,17 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
     }
   });
 
-  it("verifies Light Modern elevation, High Contrast AAA, and Retro theme signatures", () => {
+  it("verifies Light Modern elevation, High Contrast AAA, and Aura Dark theme signatures", () => {
     const lightModern = getThemeById("github-light");
     expect(lightModern.mode).toBe("light");
-    expect(lightModern.vars?.["--bg-canvas"]).toBe("#f4f6f9");
-    expect(lightModern.vars?.["--bg-surface"]).toBe("#ffffff");
-    expect(lightModern.vars?.["--bg-table"]).toBe("#ffffff");
-    expect(lightModern.vars?.["--border"]).toBe("#e2e8f0");
-    expect(lightModern.vars?.["--bg-hover"]).not.toBe("#ffffff");
+    expect(lightModern.vars?.["--bg-canvas"]).toBe("#f6f8fa");
+    expect(lightModern.vars?.["--bg-surface"]).not.toBe(lightModern.vars?.["--bg-canvas"]);
+    expect(lightModern.vars?.["--bg-hover"]).not.toBe(lightModern.vars?.["--bg-surface"]);
+
+    const auraDark = getThemeById("aura-dark");
+    expect(auraDark.id).toBe("aura-dark");
+    expect(auraDark.mode).toBe("dark");
+    expect(auraDark.category).toBe("cyberpunk");
 
     const highContrast = getThemeById("high-contrast");
     expect(highContrast.id).toBe("high-contrast");
@@ -422,10 +425,12 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
       "main.tsx",
       "components/ui/checkbox.tsx",
       "themes/theme_overrides.css",
-      "themes/builtinThemes.ts",
+      "themes/oklchEngine.ts",
+      "themes/presets.ts",
       "themes/themeRegistry.ts",
       "components/ui/select.tsx",
       "views/settings/AppearanceSection.tsx",
+      "views/settings/ThemePreviewCard.tsx",
       "views/SettingsView.tsx",
       "views/settings/SettingsSectionRouter.tsx",
       "views/admin/AiPolicyPanel.tsx",

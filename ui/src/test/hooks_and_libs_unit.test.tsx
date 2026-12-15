@@ -112,7 +112,7 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
     expect(onToggleCommandPalette).toHaveBeenCalledTimes(1);
   });
 
-  it("tests pure UI lib utilities and caseExportApi/themesApi IPC contracts", async () => {
+  it("tests pure UI lib utilities and caseExportApi IPC contracts", async () => {
     expect(cn("a", false && "b", "c")).toBe("a c");
     expect(detectActiveTrigger("/tri", 4)?.kind).toBe("/");
     expect(detectActiveTrigger("@sec", 4)?.kind).toBe("@");

@@ -13,7 +13,7 @@ import type {
   ConnectorHealthCard,
   ConnectorSettings,
   CustomProviderConfig,
-  CustomThemeControls,
+  ThemeAppearanceControls,
   Persona,
   ProviderDescriptor,
   StructuredSettingsPayload,
@@ -129,7 +129,7 @@ interface SettingsSectionRouterProps {
   healthCards: ConnectorHealthCard[];
   healthLoading: boolean;
   activeThemeId: string;
-  themeControls?: CustomThemeControls;
+  themeControls?: ThemeAppearanceControls;
   preferences: AppPreferences;
   policy: AIPolicyConfig;
   branding: UiBranding;

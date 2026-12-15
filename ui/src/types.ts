@@ -1019,18 +1019,20 @@ export interface QueueCloseoutViewProps {
   onAddAlertNote?: (alertId: string, note: string) => Promise<CloseoutActionResult | null>;
 }
 
-export interface CustomThemeControls {
+export interface ThemeAppearanceControls {
   allThemes: import("./themes").ThemeDefinition[];
   followOsAppearance: boolean;
   preferredDarkTheme: string;
   preferredLightTheme: string;
+  customSeed: import("./themes").CustomThemeSeed;
   onUpdateOsSync: (follow: boolean, darkId: string, lightId: string) => Promise<void>;
+  onUpdateCustomSeed: (seed: import("./themes").CustomThemeSeed, activate?: boolean) => Promise<void>;
 }
 
 export interface SettingsViewProps {
   bootstrap?: BootstrapState;
   activeThemeId: string;
-  themeControls?: CustomThemeControls;
+  themeControls?: ThemeAppearanceControls;
   preferences: AppPreferences;
   policy: AIPolicyConfig;
   branding: UiBranding;

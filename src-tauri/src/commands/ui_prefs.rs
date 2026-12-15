@@ -2,10 +2,51 @@
 
 use crate::commands::rbac::resolve_verified_identity;
 use crate::state::AppState;
+use serde::{Deserialize, Serialize};
 use soclens_storage::{audit_repo, DbPool};
 use tauri::State;
 
 const MAX_UI_PREFS_BYTES: usize = 64 * 1024;
+
+/// Strictly validated 3-seed custom OKLCH theme persisted inside per-user `ui_prefs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomThemeSeed {
+    pub mode: String,
+    pub base: String,
+    pub accent: String,
+    pub contrast: u8,
+}
+
+fn is_strict_hex6(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn validate_custom_theme_seed(seed: &CustomThemeSeed) -> Result<CustomThemeSeed, String> {
+    let mode = seed.mode.trim().to_ascii_lowercase();
+    if mode != "dark" && mode != "light" {
+        return Err("Validation error: custom_theme_seed.mode must be 'dark' or 'light'.".into());
+    }
+    let base = seed.base.trim().to_ascii_lowercase();
+    if !is_strict_hex6(&base) {
+        return Err("Validation error: custom_theme_seed.base must be #RRGGBB hex.".into());
+    }
+    let accent = seed.accent.trim().to_ascii_lowercase();
+    if !is_strict_hex6(&accent) {
+        return Err("Validation error: custom_theme_seed.accent must be #RRGGBB hex.".into());
+    }
+    if seed.contrast > 100 {
+        return Err("Validation error: custom_theme_seed.contrast must be 0..=100.".into());
+    }
+    Ok(CustomThemeSeed {
+        mode,
+        base,
+        accent,
+        contrast: seed.contrast,
+    })
+}
 
 fn ui_prefs_kv_key(state: &AppState) -> String {
     match &state.pool() {
@@ -42,8 +83,10 @@ pub async fn save_ui_prefs_inner(
     ui_zoom: Option<f64>,
     text_scale: Option<f64>,
 ) -> Result<(), String> {
-    save_ui_prefs_with_theme_sync_inner(state, theme_id, ui_zoom, text_scale, None, None, None)
-        .await
+    save_ui_prefs_with_theme_sync_inner(
+        state, theme_id, ui_zoom, text_scale, None, None, None, None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -55,6 +98,7 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
     follow_os_appearance: Option<bool>,
     preferred_dark_theme: Option<String>,
     preferred_light_theme: Option<String>,
+    custom_theme_seed: Option<CustomThemeSeed>,
 ) -> Result<(), String> {
     if theme_id.len() > 64 {
         return Err("Validation error: UI preference values exceed length bounds.".into());
@@ -69,6 +113,10 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
             return Err("Validation error: preferred_light_theme exceeds length bound.".into());
         }
     }
+    let validated_seed = match custom_theme_seed {
+        Some(ref seed) => Some(validate_custom_theme_seed(seed)?),
+        None => None,
+    };
     let _prefs_guard = state.ui_prefs_gate.lock().await;
     let existing = get_ui_prefs_inner(state).await.unwrap_or_else(|_| {
         serde_json::json!({
@@ -117,6 +165,12 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
             serde_json::Value::String(light_id),
         );
     }
+    if let Some(seed) = validated_seed {
+        obj.insert(
+            "custom_theme_seed".into(),
+            serde_json::to_value(seed).map_err(|e| e.to_string())?,
+        );
+    }
     let serialized = serde_json::Value::Object(obj).to_string();
     if serialized.len() > MAX_UI_PREFS_BYTES {
         return Err("Validation error: ui_prefs exceeds 64 KiB limit.".into());
@@ -137,6 +191,7 @@ pub async fn save_ui_prefs(
     follow_os_appearance: Option<bool>,
     preferred_dark_theme: Option<String>,
     preferred_light_theme: Option<String>,
+    custom_theme_seed: Option<CustomThemeSeed>,
 ) -> Result<(), crate::ipc_error::IpcError> {
     crate::commands::auth::require_unlocked(&state)?;
     save_ui_prefs_with_theme_sync_inner(
@@ -147,6 +202,7 @@ pub async fn save_ui_prefs(
         follow_os_appearance,
         preferred_dark_theme,
         preferred_light_theme,
+        custom_theme_seed,
     )
     .await
     .map_err(crate::ipc_error::IpcError::from)
@@ -305,4 +361,96 @@ pub async fn get_ui_prefs(
     get_ui_prefs_inner(&state)
         .await
         .map_err(crate::ipc_error::IpcError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        get_ui_prefs_inner, save_ui_prefs_with_theme_sync_inner, validate_custom_theme_seed,
+        CustomThemeSeed,
+    };
+    use crate::commands::test_support::TestWorkspace;
+
+    #[test]
+    fn custom_theme_seed_validation_rejects_css_injection_and_bad_bounds() {
+        let valid = CustomThemeSeed {
+            mode: "DARK".into(),
+            base: "#15141B".into(),
+            accent: "#A277FF".into(),
+            contrast: 65,
+        };
+        let norm = validate_custom_theme_seed(&valid).expect("valid seed");
+        assert_eq!(norm.mode, "dark");
+        assert_eq!(norm.base, "#15141b");
+        assert_eq!(norm.accent, "#a277ff");
+        assert_eq!(norm.contrast, 65);
+
+        for bad in [
+            CustomThemeSeed {
+                mode: "neon".into(),
+                base: "#15141b".into(),
+                accent: "#a277ff".into(),
+                contrast: 50,
+            },
+            CustomThemeSeed {
+                mode: "dark".into(),
+                base: "url(javascript:alert(1))".into(),
+                accent: "#a277ff".into(),
+                contrast: 50,
+            },
+            CustomThemeSeed {
+                mode: "dark".into(),
+                base: "#fff".into(),
+                accent: "#a277ff".into(),
+                contrast: 50,
+            },
+            CustomThemeSeed {
+                mode: "dark".into(),
+                base: "#15141b".into(),
+                accent: "#zzzzzz".into(),
+                contrast: 50,
+            },
+            CustomThemeSeed {
+                mode: "dark".into(),
+                base: "#15141b".into(),
+                accent: "#a277ff".into(),
+                contrast: 101,
+            },
+        ] {
+            assert!(
+                validate_custom_theme_seed(&bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_theme_seed_round_trips_inside_ui_prefs() {
+        let ws = TestWorkspace::new("ui_prefs_custom_seed");
+        let state = ws.state().await;
+        let seed = CustomThemeSeed {
+            mode: "dark".into(),
+            base: "#15141b".into(),
+            accent: "#a277ff".into(),
+            contrast: 70,
+        };
+        save_ui_prefs_with_theme_sync_inner(
+            &state,
+            "custom".into(),
+            Some(1.0),
+            Some(1.0),
+            Some(false),
+            Some("aura-dark".into()),
+            Some("github-light".into()),
+            Some(seed.clone()),
+        )
+        .await
+        .expect("save custom seed");
+
+        let prefs = get_ui_prefs_inner(&state).await.expect("get_ui_prefs");
+        assert_eq!(prefs["analyst_theme"], "custom");
+        assert_eq!(prefs["custom_theme_seed"]["base"], "#15141b");
+        assert_eq!(prefs["custom_theme_seed"]["accent"], "#a277ff");
+        assert_eq!(prefs["custom_theme_seed"]["contrast"], 70);
+    }
 }

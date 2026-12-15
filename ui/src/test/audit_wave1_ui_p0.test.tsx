@@ -134,6 +134,7 @@ describe("Wave 1 ui-p0 TDD suite", () => {
       id: "evil-test",
       name: "Evil",
       mode: "dark",
+      category: "ide",
       description: "Test",
       tokens: {
         "--custom-arbitrary-var": "#112233",

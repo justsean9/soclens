@@ -73,8 +73,8 @@ Audit every AI tool execution, blocked SPL/KQL query, HTTP wire trace, UI action
 
 ![SOCLens Expanded Forensic Logs with OCSF v1.3.0 Mapping](docs/screenshots/07_forensic_logs_dark.png)
 
-### Modern Dark, Light & High-Contrast Themes — 9 Curated WCAG AA/AAA Palettes
-SOCLens ships with **9 curated, offline, WCAG AA/AAA contrast-verified themes** (7 dark including **High Contrast (WCAG AAA)**, and 2 light including **GitHub Light** shown below) with automatic OS appearance sync. See **[docs/DESKTOP_UI_GUIDE.md](docs/DESKTOP_UI_GUIDE.md)** for the complete desktop UI walkthrough, keyboard shortcuts, and theme catalog.
+### Modern OKLCH Theme Engine — 18 Curated WCAG AA/AAA Presets + Custom
+SOCLens ships with a lightweight **OKLCH seed-driven theme engine** powering **18 curated, offline, WCAG AA/AAA contrast-verified presets** (Cyberpunk & Neon like **Aura Dark** and **SynthWave '84**, IDE & SOC classics, **High Contrast (WCAG AAA)**, 3 Light themes, and Stylized terminal palettes) plus an inline **3-seed Custom OKLCH theme** (`Mode`, `Base`, `Accent`, `Contrast`) with automatic OS appearance sync. See **[docs/DESKTOP_UI_GUIDE.md](docs/DESKTOP_UI_GUIDE.md)** for the complete desktop UI walkthrough, keyboard shortcuts, and theme catalog.
 
 ![SOCLens GitHub Light Modern Theme on Unified Queue](docs/screenshots/08_theme_light_modern.png)
 
@@ -88,7 +88,7 @@ SOCLens v4.0 compiles into a **single native desktop binary** (`soclens`) with *
 flowchart LR
     subgraph DESKTOP["Analyst Workstation (Single Native Binary — 0 Listening Ports)"]
         UI["`7-View Native Desktop UI
-React 19 + Tailwind + 9 Themes`"]
+React 19 + Tailwind + 18 OKLCH Themes`"]
         IPC["`Tauri v2 Typed IPC
 Least-Privilege Capabilities + Strict CSP`"]
         AI["`soclens-ai Orchestrator
@@ -431,7 +431,7 @@ SOCLens is designed, built, and maintained by a **solo developer (`justsean9`)**
 
 Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 
-- **[Desktop UI, Shortcuts & Theme Guide](docs/DESKTOP_UI_GUIDE.md)** — Full walkthrough of all 7 native desktop views (`Alt+1`–`Alt+7`), Sigma Studio & OSINT Tools (`Alt+7`), Settings/PAM, keyboard shortcuts, and 9 curated WCAG AA/AAA themes
+- **[Desktop UI, Shortcuts & Theme Guide](docs/DESKTOP_UI_GUIDE.md)** — Full walkthrough of all 7 native desktop views (`Alt+1`–`Alt+7`), Sigma Studio & OSINT Tools (`Alt+7`), Settings/PAM, keyboard shortcuts, and 18 curated OKLCH themes + Custom OKLCH studio
 - **[Solo-Developer Free Accounts, Trials & Live E2E Guide](docs/SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)** — Verified setup, rate limits, and live smoke-test matrix across all 25 SOC platforms, 16 OSINT feeds, and 5 PAM backends
 - **[Free Self-Hosted Local Docker E2E SOC Labs](labs/e2e-free-soc/README.md)** — Loopback-only Compose profiles and live Cargo E2E commands
 - **[SECURITY.md](SECURITY.md)** — Coordinated Vulnerability Disclosure, v4.0 security architecture, and official release verification commands

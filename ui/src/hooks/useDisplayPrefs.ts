@@ -10,24 +10,45 @@ import {
 } from "../lib/uiZoom";
 import {
   applyTheme,
+  CUSTOM_THEME_ID,
+  DEFAULT_CUSTOM_SEED,
   getAllThemeDefinitions,
-  SOCLENS_THEMES,
+  isStrictHex6,
+  setCustomThemeSeed,
+  type CustomThemeSeed,
 } from "../themes";
 import type { QueueUiPrefs } from "../types";
 
-const DEFAULT_THEME_ID = SOCLENS_THEMES[0]?.id ?? "default";
+const DEFAULT_THEME_ID = "default";
 const DEFAULT_LIGHT_THEME_ID = "github-light";
 
 function readValidThemeQueryOverride(): string | null {
   try {
     const raw = new URLSearchParams(window.location.search).get("theme")?.trim();
-    if (raw && getAllThemeDefinitions().some((t) => t.id === raw)) {
+    if (
+      raw &&
+      (raw === CUSTOM_THEME_ID || getAllThemeDefinitions().some((t) => t.id === raw))
+    ) {
       return raw;
     }
   } catch {
     /* ignore */
   }
   return null;
+}
+
+function normalizeCustomSeed(raw: unknown): CustomThemeSeed | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const mode = obj.mode === "light" ? "light" : obj.mode === "dark" ? "dark" : null;
+  const base = typeof obj.base === "string" ? obj.base.trim().toLowerCase() : "";
+  const accent = typeof obj.accent === "string" ? obj.accent.trim().toLowerCase() : "";
+  const contrast =
+    typeof obj.contrast === "number" && Number.isFinite(obj.contrast)
+      ? Math.max(0, Math.min(100, Math.round(obj.contrast)))
+      : -1;
+  if (!mode || !isStrictHex6(base) || !isStrictHex6(accent) || contrast < 0) return null;
+  return { mode, base, accent, contrast };
 }
 
 function osPrefersDark(): boolean {
@@ -46,6 +67,9 @@ export function useDisplayPrefs() {
   const [followOsAppearance, setFollowOsAppearance] = useState<boolean>(false);
   const [preferredDarkTheme, setPreferredDarkTheme] = useState<string>(DEFAULT_THEME_ID);
   const [preferredLightTheme, setPreferredLightTheme] = useState<string>(DEFAULT_LIGHT_THEME_ID);
+  const [customSeed, setCustomSeedState] = useState<CustomThemeSeed>(() => ({
+    ...DEFAULT_CUSTOM_SEED,
+  }));
 
   const activeThemeRef = useRef(activeThemeId);
   const uiZoomRef = useRef(uiZoom);
@@ -53,6 +77,7 @@ export function useDisplayPrefs() {
   const followOsRef = useRef(followOsAppearance);
   const darkPrefRef = useRef(preferredDarkTheme);
   const lightPrefRef = useRef(preferredLightTheme);
+  const customSeedRef = useRef(customSeed);
 
   useLayoutEffect(() => {
     activeThemeRef.current = activeThemeId;
@@ -61,6 +86,7 @@ export function useDisplayPrefs() {
     followOsRef.current = followOsAppearance;
     darkPrefRef.current = preferredDarkTheme;
     lightPrefRef.current = preferredLightTheme;
+    customSeedRef.current = customSeed;
   });
 
   useEffect(() => {
@@ -73,6 +99,11 @@ export function useDisplayPrefs() {
     void soclensApi
       .getUiPrefs()
       .then((prefs) => {
+        const savedSeed = normalizeCustomSeed(prefs?.custom_theme_seed);
+        if (savedSeed) {
+          setCustomThemeSeed(savedSeed);
+          setCustomSeedState(savedSeed);
+        }
         const followOs = Boolean(prefs?.follow_os_appearance);
         const darkId = prefs?.preferred_dark_theme || DEFAULT_THEME_ID;
         const lightId = prefs?.preferred_light_theme || DEFAULT_LIGHT_THEME_ID;
@@ -121,9 +152,10 @@ export function useDisplayPrefs() {
       followOs = followOsRef.current,
       darkId = darkPrefRef.current,
       lightId = lightPrefRef.current,
+      seed?: CustomThemeSeed,
     ) => {
       try {
-        await soclensApi.saveUiPrefs(themeId, zoom, scale, followOs, darkId, lightId);
+        await soclensApi.saveUiPrefs(themeId, zoom, scale, followOs, darkId, lightId, seed);
       } catch {
         /* non-fatal */
       }
@@ -160,6 +192,28 @@ export function useDisplayPrefs() {
     [persistPrefs],
   );
 
+  const handleUpdateCustomSeed = useCallback(
+    async (seed: CustomThemeSeed, activate = true) => {
+      setCustomThemeSeed(seed);
+      setCustomSeedState(seed);
+      const nextThemeId = activate ? CUSTOM_THEME_ID : activeThemeRef.current;
+      if (activate) {
+        setActiveThemeId(CUSTOM_THEME_ID);
+        applyTheme(CUSTOM_THEME_ID);
+      }
+      await persistPrefs(
+        nextThemeId,
+        uiZoomRef.current,
+        textScaleRef.current,
+        followOsRef.current,
+        darkPrefRef.current,
+        lightPrefRef.current,
+        seed,
+      );
+    },
+    [persistPrefs],
+  );
+
   const handleChangeUiZoom = useCallback(
     async (nextZoom: number) => {
       const z = clampUiZoom(nextZoom);
@@ -184,11 +238,7 @@ export function useDisplayPrefs() {
     setUiZoom(DEFAULT_UI_ZOOM);
     setTextScale(DEFAULT_TEXT_SCALE);
     applyUiZoomAndTextScale(DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
-    await persistPrefs(
-      activeThemeRef.current,
-      DEFAULT_UI_ZOOM,
-      DEFAULT_TEXT_SCALE,
-    );
+    await persistPrefs(activeThemeRef.current, DEFAULT_UI_ZOOM, DEFAULT_TEXT_SCALE);
   }, [persistPrefs]);
 
   return {
@@ -197,12 +247,14 @@ export function useDisplayPrefs() {
     followOsAppearance,
     preferredDarkTheme,
     preferredLightTheme,
+    customSeed,
     uiZoom,
     uiZoomRef,
     textScale,
     initialQueuePrefs,
     handleSelectTheme,
     handleUpdateOsSync,
+    handleUpdateCustomSeed,
     handleChangeUiZoom,
     handleChangeTextScale,
     handleResetDisplayScale,
@@ -211,7 +263,9 @@ export function useDisplayPrefs() {
       followOsAppearance,
       preferredDarkTheme,
       preferredLightTheme,
+      customSeed,
       onUpdateOsSync: handleUpdateOsSync,
+      onUpdateCustomSeed: handleUpdateCustomSeed,
     },
   };
 }

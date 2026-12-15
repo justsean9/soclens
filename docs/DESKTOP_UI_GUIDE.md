@@ -176,9 +176,9 @@ Press `?` anywhere in the desktop app to open the live Keyboard Shortcut Cheat S
 
 ---
 
-## 9 Curated WCAG AA/AAA Themes
+## 18 Curated OKLCH Themes + Custom Studio
 
-SOCLens ships with **9 curated, offline, WCAG AA/AAA contrast-verified themes** (`7 dark`, `2 light`) selectable in **User Settings -> Appearance & Theme** (`ui/src/themes/`), with automatic OS light/dark appearance sync.
+SOCLens ships with a lightweight **OKLCH seed-driven token engine** (`ui/src/themes/oklchEngine.ts`) powering **18 curated, offline, WCAG AA/AAA contrast-verified presets** plus an inline **Custom OKLCH theme** (`Mode`, `Base`, `Accent`, `Contrast` slider + JSON share/paste) selectable in **User Settings -> Appearance & Theme**, with `Manual` or `Sync with system` OS light/dark switching.
 
 ### Modern Light Theme Showcase — `GitHub Light`
 
@@ -186,10 +186,12 @@ Clean, high-legibility daylight palette for bright SOC operations floors:
 
 ![SOCLens GitHub Light Modern Theme on Unified Queue](screenshots/08_theme_light_modern.png)
 
-### Curated Theme Catalog (9 Themes)
+### Curated Theme Catalog (18 Presets + Custom)
 
 | Category | Count | Included Themes |
 | :--- | :---: | :--- |
-| **Dark** | **6** | `SOCLens Default`, `GitHub Dark`, `Tokyo Night`, `Dracula`, `Nord`, `Catppuccin Mocha` |
-| **High Contrast (WCAG AAA)** | **1** | `High Contrast (WCAG AAA)` |
-| **Light** | **2** | `GitHub Light`, `Catppuccin Latte` |
+| **Cyberpunk & Neon** | **6** | `Aura Dark`, `SynthWave '84`, `Cyberpunk Neon`, `Rosé Pine`, `Sakura Velvet`, `Shades of Purple` |
+| **IDE & SOC** | **7** | `SOCLens Default`, `GitHub Dark`, `Tokyo Night`, `Dracula`, `Catppuccin Mocha`, `Nord`, `High Contrast (WCAG AAA)` |
+| **Light** | **3** | `GitHub Light`, `Catppuccin Latte`, `Rosé Pine Dawn` |
+| **Stylized** | **2** | `Midnight Matrix`, `Amber Phosphor` |
+| **Custom** | **1** | `Custom OKLCH` (3-seed live editor + Copy/Paste JSON) |

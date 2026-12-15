@@ -21,7 +21,7 @@ export function parseColor(raw: string): Rgba | null {
   const s = raw.trim();
   if (s.startsWith("#")) {
     const h = s.slice(1);
-    if (h.length === 3) {
+    if (h.length === 3 && /^[0-9a-f]{3}$/i.test(h)) {
       return [
         parseInt(h[0] + h[0], 16),
         parseInt(h[1] + h[1], 16),
@@ -29,7 +29,7 @@ export function parseColor(raw: string): Rgba | null {
         1,
       ];
     }
-    if (h.length === 6 || h.length === 8) {
+    if ((h.length === 6 || h.length === 8) && /^[0-9a-f]+$/i.test(h)) {
       const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
       return [
         parseInt(h.slice(0, 2), 16),

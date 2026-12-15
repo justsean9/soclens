@@ -8,7 +8,7 @@ Welcome to the **SOCLens** documentation. **SOCLens v4.0** is an open-source (`A
 
 | Guide | Audience | What You'll Learn |
 | :--- | :--- | :--- |
-| **[Desktop UI, Shortcuts & Theme Guide](DESKTOP_UI_GUIDE.md)** | SOC Analysts, Threat Hunters, Admins | Full visual walkthrough of all 6 native desktop views (`Alt+1`–`Alt+6`), Unified Queue & Closeout, AI Threat Hunt with Dual-Chat parity, Native Rust Sigma Studio, Per-Tenant Knowledge Base, 7-tab Admin Workbench, Settings & PAM Hydration, OCSF v1.3.0 Forensic Logs, keyboard shortcuts, and 9 curated WCAG AA/AAA themes. |
+| **[Desktop UI, Shortcuts & Theme Guide](DESKTOP_UI_GUIDE.md)** | SOC Analysts, Threat Hunters, Admins | Full visual walkthrough of all 6 native desktop views (`Alt+1`–`Alt+6`), Unified Queue & Closeout, AI Threat Hunt with Dual-Chat parity, Native Rust Sigma Studio, Per-Tenant Knowledge Base, 7-tab Admin Workbench, Settings & PAM Hydration, OCSF v1.3.0 Forensic Logs, keyboard shortcuts, and 18 curated OKLCH themes + Custom OKLCH studio. |
 | **[Solo-Developer Free Accounts, Trials & Live E2E Guide](SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)** | Solo Developers, Contributors, Security Engineers | Verified (2025–2026) setup, licensing tiers, rate limits, Docker lab commands, and live E2E smoke-test instructions covering all 25 SOC platforms, 16 passive OSINT feeds, and 5 PAM backends (46 integrations total). |
 | **[Free Self-Hosted Local Docker E2E SOC Labs](../labs/e2e-free-soc/README.md)** | Contributors, Connector Testers | Loopback-only (`127.0.0.1`) Docker Compose profiles for OpenBao, Mailpit + Rspamd, OpenSearch Security Analytics, Elastic Security, Wazuh, DFIR-IRIS, MISP, OpenCTI, and Splunk Core, plus exact `cargo test ... --ignored` wire-protocol commands. |
 

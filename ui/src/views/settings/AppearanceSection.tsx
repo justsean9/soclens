@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Minus, Plus, RotateCcw } from "lucide-react";
+import { Check, Copy, ClipboardPaste, Minus, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { Card } from "../../components/ui/card";
+import { Input } from "../../components/ui/input";
 import {
   Select,
   SelectContent,
@@ -10,7 +10,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { Switch } from "../../components/ui/switch";
 import {
   DEFAULT_TEXT_SCALE,
   DEFAULT_UI_ZOOM,
@@ -20,13 +19,36 @@ import {
   UI_ZOOM_STEPS,
 } from "../../lib/uiZoom";
 import { cn } from "../../lib/utils";
-import { getAllThemeDefinitions, getThemeById } from "../../themes";
-import type { AppPreferences, CustomThemeControls } from "../../types";
+import {
+  buildCustomThemeDefinition,
+  CUSTOM_THEME_ID,
+  DEFAULT_CUSTOM_SEED,
+  getAllThemeDefinitions,
+  getThemeDefinitionById,
+  isStrictHex6,
+  parseCustomThemeSeedJson,
+  type CustomThemeSeed,
+  type ThemeCategory,
+} from "../../themes";
+import { evaluateThemeContrast } from "../../themes/contrast";
+import type { AppPreferences, ThemeAppearanceControls } from "../../types";
+import { SettingsGroup, SettingsSectionHeader } from "./SettingsLayoutPrimitives";
+import { ThemePreviewCard } from "./ThemePreviewCard";
+
+type CategoryFilter = "all" | ThemeCategory;
+
+const CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "cyberpunk", label: "Cyberpunk & Neon" },
+  { id: "ide", label: "IDE & SOC" },
+  { id: "light", label: "Light" },
+  { id: "stylized", label: "Stylized" },
+];
 
 interface AppearanceSectionProps {
   activeThemeId: string;
   isAdmin?: boolean;
-  themeControls?: CustomThemeControls;
+  themeControls?: ThemeAppearanceControls;
   preferences?: AppPreferences;
   uiZoom?: number;
   textScale?: number;
@@ -47,347 +69,462 @@ export function AppearanceSection({
   onChangeTextScale,
   onResetDisplayScale,
 }: AppearanceSectionProps) {
-  const [themeFilter, setThemeFilter] = useState<"all" | "dark" | "light">("all");
-  const [previewEnv, setPreviewEnv] = useState("splunk_es");
+  const [category, setCategory] = useState<CategoryFilter>("all");
+  const [copied, setCopied] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteDraft, setPasteDraft] = useState("");
+  const [pasteError, setPasteError] = useState("");
 
-  const activeTheme = getThemeById(activeThemeId);
   const themes = themeControls?.allThemes ?? getAllThemeDefinitions();
   const darkThemes = themes.filter((t) => t.mode === "dark");
   const lightThemes = themes.filter((t) => t.mode === "light");
+  const customSeed: CustomThemeSeed = themeControls?.customSeed ?? DEFAULT_CUSTOM_SEED;
+  const customDef = buildCustomThemeDefinition(customSeed);
+  const activeDef =
+    activeThemeId === CUSTOM_THEME_ID ? customDef : getThemeDefinitionById(activeThemeId);
 
-  const filteredThemes = themes.filter((t) => themeFilter === "all" || t.mode === themeFilter);
+  const visibleThemes =
+    category === "all" ? themes : themes.filter((t) => t.category === category);
+  const followOs = Boolean(themeControls?.followOsAppearance);
+  const contrastSummary = evaluateThemeContrast(customDef.tokens);
+
+  const updateSeed = (patch: Partial<CustomThemeSeed>) => {
+    const rawContrast = patch.contrast ?? customSeed.contrast;
+    const next: CustomThemeSeed = {
+      ...customSeed,
+      ...patch,
+      contrast: Number.isFinite(rawContrast) ? Math.max(0, Math.min(100, Math.round(rawContrast))) : customSeed.contrast,
+    };
+    if (!isStrictHex6(next.base) || !isStrictHex6(next.accent)) return;
+    if (themeControls?.onUpdateCustomSeed) {
+      void themeControls.onUpdateCustomSeed(next, true);
+    } else {
+      onSelectTheme(CUSTOM_THEME_ID);
+    }
+  };
+
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard?.writeText(JSON.stringify(customSeed));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* ignore clipboard errors in headless environments */
+    }
+  };
+
+  const handleApplyPastedJson = () => {
+    const parsed = parseCustomThemeSeedJson(pasteDraft);
+    if (!parsed) {
+      setPasteError('Expected JSON like {"mode":"dark","base":"#15141b","accent":"#a277ff","contrast":55}');
+      return;
+    }
+    setPasteError("");
+    setPasteOpen(false);
+    setPasteDraft("");
+    updateSeed(parsed);
+  };
 
   return (
-    <div className="space-y-3">
-      <Card className="sl-card space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <strong className="text-xs text-bright">
-              UI Color Theme ({themes.length} Themes)
-            </strong>
-            <div className="text-[0.6875rem] text-muted-foreground">
-              Curated WCAG AA/AAA dark, light, and high-contrast themes apply live across all views.
+    <div className="space-y-4">
+      <SettingsSectionHeader
+        title="Appearance"
+        description="Personalize SOCLens with curated OKLCH themes or build your own live palette."
+        badge={
+          <Badge variant="cyan">
+            {activeDef.mode.toUpperCase()} · {activeDef.name}
+          </Badge>
+        }
+      />
+
+      <SettingsGroup
+        title={`Themes (${themes.length} Presets + Custom)`}
+        description="Select a theme manually or sync automatically with your operating system appearance."
+        actions={
+          themeControls && (
+            <div
+              className="flex items-center gap-1 rounded-md border border-border bg-deep p-0.5 text-[11px]"
+              role="radiogroup"
+              aria-label="Theme selection mode"
+              data-testid="os-appearance-sync-card"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!followOs}
+                onClick={() =>
+                  void themeControls.onUpdateOsSync(
+                    false,
+                    themeControls.preferredDarkTheme,
+                    themeControls.preferredLightTheme,
+                  )
+                }
+                className={cn(
+                  "rounded px-2.5 py-1 font-medium transition-colors",
+                  !followOs
+                    ? "bg-accent-active text-bright"
+                    : "text-muted-foreground hover:text-bright",
+                )}
+              >
+                Manual
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={followOs}
+                data-testid="follow-os-appearance-switch"
+                onClick={() =>
+                  void themeControls.onUpdateOsSync(
+                    true,
+                    themeControls.preferredDarkTheme,
+                    themeControls.preferredLightTheme,
+                  )
+                }
+                className={cn(
+                  "rounded px-2.5 py-1 font-medium transition-colors",
+                  followOs
+                    ? "bg-accent-active text-bright"
+                    : "text-muted-foreground hover:text-bright",
+                )}
+              >
+                Sync with system
+              </button>
             </div>
+          )
+        }
+      >
+        {themeControls && followOs && (
+          <div className="grid grid-cols-1 gap-3 border-b border-border/60 bg-deep/40 px-4 py-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs">
+              <span className="text-muted-foreground">Preferred Dark Theme</span>
+              <Select
+                value={themeControls.preferredDarkTheme}
+                onValueChange={(v) =>
+                  void themeControls.onUpdateOsSync(true, v, themeControls.preferredLightTheme)
+                }
+              >
+                <SelectTrigger className="text-xs" aria-label="Preferred Dark Theme">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {darkThemes.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="space-y-1 text-xs">
+              <span className="text-muted-foreground">Preferred Light Theme</span>
+              <Select
+                value={themeControls.preferredLightTheme}
+                onValueChange={(v) =>
+                  void themeControls.onUpdateOsSync(true, themeControls.preferredDarkTheme, v)
+                }
+              >
+                <SelectTrigger className="text-xs" aria-label="Preferred Light Theme">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {lightThemes.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center gap-1" role="group" aria-label="Filter themes by mode">
-              {(
-                [
-                  ["all", `All (${themes.length})`],
-                  ["dark", `Dark (${darkThemes.length})`],
-                  ["light", `Light (${lightThemes.length})`],
-                ] as const
-              ).map(([id, label]) => (
+        )}
+
+        <div className="space-y-3 p-4">
+          {/* Category filter pills */}
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label="Filter themes by category"
+          >
+            {CATEGORY_TABS.map((tab) => {
+              const count =
+                tab.id === "all"
+                  ? themes.length
+                  : themes.filter((t) => t.category === tab.id).length;
+              const active = category === tab.id;
+              return (
                 <button
-                  key={id}
+                  key={tab.id}
                   type="button"
-                  aria-pressed={themeFilter === id}
-                  onClick={() => setThemeFilter(id)}
+                  aria-pressed={active}
+                  onClick={() => setCategory(tab.id)}
                   className={cn(
-                    "rounded border px-2 py-0.5 text-[0.65625rem] font-medium transition-colors",
-                    themeFilter === id
+                    "rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                    active
                       ? "border-accent-brand bg-accent-active text-bright"
                       : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
                   )}
                 >
-                  {label}
+                  {tab.label} ({count})
                 </button>
-              ))}
-            </div>
-            <Badge variant="cyan">{activeTheme.mode.toUpperCase()} • {activeTheme.name}</Badge>
+              );
+            })}
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredThemes.map((t) => {
-            const selected = t.id === activeThemeId;
-            const swatchSurface = t.tokens["--bg-surface"] ?? "#151e31";
-            const swatchAccent = t.tokens["--accent"] ?? "#549cff";
-            const swatchOk = t.tokens["--ok"] ?? "#3fb950";
-            return (
-              <button
+          {/* Postman + Langdock 3-column miniature window grid */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleThemes.map((t) => (
+              <ThemePreviewCard
                 key={t.id}
-                type="button"
-                title={t.description}
-                data-testid={`theme-card-${t.id}`}
-                onClick={() => onSelectTheme(t.id)}
-                className={cn(
-                  "flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 text-left text-[0.6875rem] transition-colors",
-                  selected
-                    ? "border-accent-brand bg-accent-active font-semibold text-bright"
-                    : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="flex shrink-0 items-center -space-x-1" aria-hidden="true">
-                    <span
-                      className="h-2.5 w-2.5 rounded-full border border-border/70"
-                      style={{ backgroundColor: swatchSurface }}
-                    />
-                    <span
-                      className="h-2.5 w-2.5 rounded-full border border-border/70"
-                      style={{ backgroundColor: swatchAccent }}
-                    />
-                    <span
-                      className="h-2.5 w-2.5 rounded-full border border-border/70"
-                      style={{ backgroundColor: swatchOk }}
-                    />
+                theme={t}
+                selected={activeThemeId === t.id}
+                onSelect={onSelectTheme}
+              />
+            ))}
+            {category === "all" && (
+              <ThemePreviewCard
+                theme={customDef}
+                selected={activeThemeId === CUSTOM_THEME_ID}
+                isCustom
+                onSelect={onSelectTheme}
+              />
+            )}
+          </div>
+
+          {/* Inline 3-seed OKLCH Custom Theme studio (shown when Custom is active) */}
+          {activeThemeId === CUSTOM_THEME_ID && (
+            <div
+              className="space-y-3 rounded-lg border border-accent-brand/50 bg-deep/60 p-3.5"
+              data-testid="custom-oklch-panel"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-accent-bright" aria-hidden="true" />
+                  <span className="text-xs font-semibold text-bright">
+                    Custom OKLCH Theme
                   </span>
-                  <span className="truncate">{t.name}</span>
-                </span>
-                <span className="shrink-0 font-mono text-[0.5625rem] uppercase opacity-75">
-                  {t.mode}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Live Theme Preview Card using index.css .theme-preview-* classes */}
-        <div className="theme-preview-grid">
-          <div className="theme-preview-frame">
-            <div className="theme-preview-head">
-              <span>Live Theme Preview: {activeTheme.name}</span>
-              <span className="theme-preview-pill">{activeTheme.id}</span>
-            </div>
-            <div className="theme-preview-body">
-              <div className="theme-preview-sidebar">
-                <div className="theme-preview-item active"># general-hunt</div>
-                <div className="theme-preview-item"># es-notables</div>
-                <div className="theme-preview-item"># s1-edr-triage</div>
-              </div>
-              <div className="theme-preview-main">
-                <div className="space-y-1.5">
-                  <div className="theme-preview-bubble user">
-                    Investigate encoded PowerShell on win-wks-042.contoso.example
-                  </div>
-                  <div className="theme-preview-bubble">
-                    Correlated 3 Splunk ES notables + SentinelOne process tree.
-                    <div className="theme-preview-pill-row mt-1 justify-between">
-                      <div className="flex items-center gap-1">
-                        <span className="theme-preview-pill bg-ok-bg text-ok-bright">splunk_es</span>
-                        <span className="theme-preview-pill bg-cyan-bg text-cyan-bright">s1_dv</span>
-                      </div>
-                      <Select value={previewEnv} onValueChange={setPreviewEnv}>
-                        <SelectTrigger
-                          aria-label="Theme preview dropdown"
-                          className="h-6 w-auto min-w-[140px] px-2 text-[0.625rem]"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="splunk_es">Source: Splunk ES</SelectItem>
-                          <SelectItem value="sentinel_one">Source: SentinelOne</SelectItem>
-                          <SelectItem value="defender_xdr">Source: Defender XDR</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
+                  <Badge variant={contrastSummary.allPassed ? "ok" : "warn"}>
+                    {contrastSummary.allPassed
+                      ? "WCAG AA Verified"
+                      : `${contrastSummary.passingCount}/${contrastSummary.checks.length} Contrast`}
+                  </Badge>
                 </div>
-                <div className="theme-preview-composer">
-                  <span>Ask AI Threat Hunt...</span>
-                  <span className="theme-preview-btn">Send</span>
+                <div className="flex items-center gap-1.5">
+                  <Button type="button" size="xs" variant="outline" onClick={() => void handleCopyJson()}>
+                    {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copied ? "Copied" : "Copy JSON"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setPasteOpen((v) => !v);
+                      setPasteError("");
+                    }}
+                  >
+                    <ClipboardPaste className="h-3 w-3" />
+                    Paste JSON
+                  </Button>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      </Card>
 
-      <Card className="sl-card space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <strong className="text-xs text-bright">Display Zoom &amp; Text Size</strong>
-            <div className="text-[0.6875rem] text-muted-foreground">
-              Scale the entire SOCLens interface (<kbd className="font-mono">Ctrl/Cmd + +/-/0</kbd>) or adjust base text size independently.
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => {
-              if (onResetDisplayScale) {
-                onResetDisplayScale();
-              } else {
-                onChangeUiZoom?.(DEFAULT_UI_ZOOM);
-                onChangeTextScale?.(DEFAULT_TEXT_SCALE);
-              }
-            }}
-            disabled={
-              Math.abs(uiZoom - DEFAULT_UI_ZOOM) < 0.001 &&
-              Math.abs(textScale - DEFAULT_TEXT_SCALE) < 0.001
-            }
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset
-          </Button>
-        </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <div className="space-y-1">
+                  <span className="block text-[11px] font-medium text-muted-foreground">Mode</span>
+                  <div className="flex gap-1">
+                    {(["dark", "light"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        aria-pressed={customSeed.mode === m}
+                        onClick={() => updateSeed({ mode: m })}
+                        className={cn(
+                          "flex-1 rounded border px-2 py-1 text-xs capitalize transition-colors",
+                          customSeed.mode === m
+                            ? "border-accent-brand bg-accent-active font-semibold text-bright"
+                            : "border-border bg-surface text-muted-foreground hover:text-bright",
+                        )}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-        <div className="space-y-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-medium text-muted-foreground">
+                    Base Surface
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      aria-label="Custom base color"
+                      value={customSeed.base}
+                      onChange={(e) => updateSeed({ base: e.target.value })}
+                      className="h-7 w-8 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                    />
+                    <Input
+                      value={customSeed.base}
+                      aria-label="Custom base hex"
+                      onChange={(e) => {
+                        if (isStrictHex6(e.target.value)) updateSeed({ base: e.target.value });
+                      }}
+                      className="h-7 font-mono text-xs"
+                    />
+                  </div>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-medium text-muted-foreground">
+                    Accent Color
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      aria-label="Custom accent color"
+                      value={customSeed.accent}
+                      onChange={(e) => updateSeed({ accent: e.target.value })}
+                      className="h-7 w-8 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                    />
+                    <Input
+                      value={customSeed.accent}
+                      aria-label="Custom accent hex"
+                      onChange={(e) => {
+                        if (isStrictHex6(e.target.value)) updateSeed({ accent: e.target.value });
+                      }}
+                      className="h-7 font-mono text-xs"
+                    />
+                  </div>
+                </label>
+
+                <label className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-muted-foreground">Contrast</span>
+                    <span className="font-mono text-bright">{customSeed.contrast}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    aria-label="Custom theme contrast"
+                    value={customSeed.contrast}
+                    onChange={(e) => updateSeed({ contrast: Number(e.target.value) })}
+                    className="mt-1.5 w-full accent-accent-brand"
+                  />
+                </label>
+              </div>
+
+              {pasteOpen && (
+                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={pasteDraft}
+                      onChange={(e) => setPasteDraft(e.target.value)}
+                      placeholder='{"mode":"dark","base":"#15141b","accent":"#a277ff","contrast":55}'
+                      aria-label="Paste custom theme JSON"
+                      className="h-7 font-mono text-xs"
+                    />
+                    <Button type="button" size="xs" onClick={handleApplyPastedJson}>
+                      Apply
+                    </Button>
+                  </div>
+                  {pasteError && <p className="text-[11px] text-danger-bright">{pasteError}</p>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </SettingsGroup>
+
+      {/* Display Zoom & Text Size */}
+      <SettingsGroup
+        title="Display Zoom & Text Size"
+        description="Scale the desktop interface or text independently. Shortcuts: Ctrl/Cmd +/-/0."
+        actions={
+          <div className="flex items-center gap-1.5">
+            <Badge variant="cyan">
+              Zoom {formatZoomPercent(uiZoom)} · Text {formatZoomPercent(textScale)}
+            </Badge>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={uiZoom === DEFAULT_UI_ZOOM && textScale === DEFAULT_TEXT_SCALE}
+              onClick={() => onResetDisplayScale?.()}
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[0.6875rem] font-semibold text-muted-foreground">UI Zoom</span>
-            <div className="flex items-center gap-1">
+            <span className="text-xs font-medium text-foreground">Interface Zoom</span>
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
-                variant="outline"
                 size="xs"
-                onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, -1))}
-                disabled={uiZoom <= UI_ZOOM_STEPS[0]}
+                variant="outline"
                 aria-label="Zoom out"
+                disabled={uiZoom <= UI_ZOOM_STEPS[0]}
+                onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, -1))}
               >
                 <Minus className="h-3 w-3" />
               </Button>
+              {UI_ZOOM_STEPS.map((step) => (
+                <button
+                  key={step}
+                  type="button"
+                  aria-pressed={Math.abs(uiZoom - step) < 0.005}
+                  onClick={() => onChangeUiZoom?.(step)}
+                  className={cn(
+                    "rounded border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                    Math.abs(uiZoom - step) < 0.005
+                      ? "border-accent-brand bg-accent-active font-semibold text-bright"
+                      : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
+                  )}
+                >
+                  {formatZoomPercent(step)}
+                </button>
+              ))}
               <Button
                 type="button"
-                variant="outline"
                 size="xs"
-                className="min-w-[54px] font-mono"
-                onClick={() => onChangeUiZoom?.(DEFAULT_UI_ZOOM)}
-                title="Reset zoom to 100%"
-              >
-                {formatZoomPercent(uiZoom)}
-              </Button>
-              <Button
-                type="button"
                 variant="outline"
-                size="xs"
-                onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, 1))}
-                disabled={uiZoom >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]}
                 aria-label="Zoom in"
+                disabled={uiZoom >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]}
+                onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, 1))}
               >
                 <Plus className="h-3 w-3" />
               </Button>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {UI_ZOOM_STEPS.map((step) => {
-              const active = Math.abs(uiZoom - step) < 0.001;
-              return (
-                <button
-                  key={step}
-                  type="button"
-                  onClick={() => onChangeUiZoom?.(step)}
-                  className={cn(
-                    "rounded border px-2 py-1 font-mono text-[0.6875rem] transition-colors",
-                    active
-                      ? "border-accent-brand bg-accent-active font-semibold text-bright"
-                      : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
-                  )}
-                >
-                  {Math.round(step * 100)}%
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[0.6875rem] font-semibold text-muted-foreground">Text Size</span>
-            <span className="font-mono text-[0.6875rem] text-muted-foreground">
-              {Math.round(textScale * 100)}%
-            </span>
-          </div>
-          <div className="grid grid-cols-5 gap-1.5">
-            {TEXT_SCALE_PRESETS.map((preset) => {
-              const active = Math.abs(textScale - preset.scale) < 0.001;
-              return (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+            <span className="text-xs font-medium text-foreground">Text Size</span>
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Text size presets">
+              {TEXT_SCALE_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
+                  aria-pressed={Math.abs(textScale - preset.scale) < 0.005}
                   onClick={() => onChangeTextScale?.(preset.scale)}
                   className={cn(
-                    "rounded border px-2 py-1.5 text-center text-[0.6875rem] transition-colors",
-                    active
+                    "rounded border px-2.5 py-0.5 text-[11px] transition-colors",
+                    Math.abs(textScale - preset.scale) < 0.005
                       ? "border-accent-brand bg-accent-active font-semibold text-bright"
                       : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
                   )}
                 >
                   {preset.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
           </div>
         </div>
-      </Card>
-
-      {themeControls && (
-        <Card className="sl-card space-y-3 p-4" data-testid="os-appearance-sync-card">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <strong className="text-xs text-bright">Follow OS Appearance</strong>
-                <div className="text-[0.6875rem] text-muted-foreground">
-                  Automatically switch between your preferred Dark and Light themes when OS mode
-                  changes.
-                </div>
-              </div>
-              <Switch
-                checked={themeControls.followOsAppearance}
-                onCheckedChange={(checked) =>
-                  void themeControls.onUpdateOsSync(
-                    checked,
-                    themeControls.preferredDarkTheme,
-                    themeControls.preferredLightTheme,
-                  )
-                }
-                aria-label="Follow OS Appearance"
-                data-testid="follow-os-appearance-switch"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="space-y-1 text-xs">
-                <span className="text-muted-foreground">Preferred Dark Theme</span>
-                <Select
-                  value={themeControls.preferredDarkTheme}
-                  onValueChange={(v) =>
-                    void themeControls.onUpdateOsSync(
-                      themeControls.followOsAppearance,
-                      v,
-                      themeControls.preferredLightTheme,
-                    )
-                  }
-                >
-                  <SelectTrigger className="text-xs" aria-label="Preferred Dark Theme">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {darkThemes.map((t) => (
-                      <SelectItem key={t.id} value={t.id}>
-                        {t.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </label>
-              <label className="space-y-1 text-xs">
-                <span className="text-muted-foreground">Preferred Light Theme</span>
-                <Select
-                  value={themeControls.preferredLightTheme}
-                  onValueChange={(v) =>
-                    void themeControls.onUpdateOsSync(
-                      themeControls.followOsAppearance,
-                      themeControls.preferredDarkTheme,
-                      v,
-                    )
-                  }
-                >
-                  <SelectTrigger className="text-xs" aria-label="Preferred Light Theme">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {lightThemes.map((t) => (
-                      <SelectItem key={t.id} value={t.id}>
-                        {t.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </label>
-            </div>
-          </Card>
-      )}
+      </SettingsGroup>
     </div>
   );
 }

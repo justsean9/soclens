@@ -141,13 +141,7 @@ function installDevPreviewIpc(): void {
   const sigmaLibrary: SigmaLibraryEntry[] = [{ id: "sig_1", title: "Encoded PowerShell Download Cradle", level: "high", logsource: "windows/process_creation", mitre_tags: ["attack.execution", "attack.t1059.001"], source_path: "rules/ps_cradle.yml", yaml: "title: Encoded PowerShell Download Cradle\nstatus: experimental\nlevel: high" }];
   const tools: ToolDefinition[] = FALLBACK_TOOL_CATALOG;
   const adminSettings: AdminControlledSettingItem[] = [];
-  let uiPrefs: {
-    analyst_theme: string;
-    ui_zoom: number;
-    text_scale: number;
-    queue_prefs?: Partial<QueueUiPrefs>;
-    workspace_ui_state?: Record<string, unknown>;
-  } = {
+  let uiPrefs: { analyst_theme: string; ui_zoom: number; text_scale: number; queue_prefs?: Partial<QueueUiPrefs>; workspace_ui_state?: Record<string, unknown>; follow_os_appearance?: boolean; preferred_dark_theme?: string; preferred_light_theme?: string; custom_theme_seed?: Record<string, unknown>; } = {
     analyst_theme: "default", ui_zoom: 1, text_scale: 1,
   };
   const savedCommands: SavedCommand[] = [
@@ -328,12 +322,13 @@ function installDevPreviewIpc(): void {
     rehydrate_settings: () => structuredClone(bootstrap),
     get_ui_prefs: () => uiPrefs,
     save_ui_prefs: (a) => {
-      uiPrefs = {
-        ...uiPrefs,
-        analyst_theme: String(a.themeId ?? uiPrefs.analyst_theme ?? "default"),
+      uiPrefs = { ...uiPrefs, analyst_theme: String(a.themeId ?? uiPrefs.analyst_theme ?? "default"),
         ui_zoom: a.uiZoom !== undefined ? Number(a.uiZoom) : uiPrefs.ui_zoom,
-        text_scale: a.textScale !== undefined ? Number(a.textScale) : uiPrefs.text_scale,
-      };
+        text_scale: a.textScale !== undefined ? Number(a.textScale) : uiPrefs.text_scale };
+      if (a.followOsAppearance !== undefined) uiPrefs.follow_os_appearance = Boolean(a.followOsAppearance);
+      if (a.preferredDarkTheme !== undefined) uiPrefs.preferred_dark_theme = String(a.preferredDarkTheme);
+      if (a.preferredLightTheme !== undefined) uiPrefs.preferred_light_theme = String(a.preferredLightTheme);
+      if (a.customThemeSeed !== undefined) uiPrefs.custom_theme_seed = a.customThemeSeed as Record<string, unknown>;
       return null;
     },
     save_queue_ui_prefs: (a) => {

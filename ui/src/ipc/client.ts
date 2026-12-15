@@ -663,6 +663,7 @@ export const soclensApi = {
     followOsAppearance?: boolean,
     preferredDarkTheme?: string,
     preferredLightTheme?: string,
+    customThemeSeed?: { mode: "dark" | "light"; base: string; accent: string; contrast: number },
   ) => {
     const payload: Record<string, unknown> = { themeId };
     if (uiZoom !== undefined) payload.uiZoom = uiZoom;
@@ -670,6 +671,7 @@ export const soclensApi = {
     if (followOsAppearance !== undefined) payload.followOsAppearance = followOsAppearance;
     if (preferredDarkTheme !== undefined) payload.preferredDarkTheme = preferredDarkTheme;
     if (preferredLightTheme !== undefined) payload.preferredLightTheme = preferredLightTheme;
+    if (customThemeSeed !== undefined) payload.customThemeSeed = customThemeSeed;
     return ipcInvoke<void>("save_ui_prefs", payload);
   },
   getUiPrefs: () =>
@@ -680,6 +682,7 @@ export const soclensApi = {
       follow_os_appearance?: boolean;
       preferred_dark_theme?: string;
       preferred_light_theme?: string;
+      custom_theme_seed?: { mode: "dark" | "light"; base: string; accent: string; contrast: number };
       queue_prefs?: Partial<QueueUiPrefs>;
       workspace_ui_state?: Partial<WorkspaceUiState>;
     }>("get_ui_prefs"),
