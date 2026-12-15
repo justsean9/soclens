@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
+import { getEffectiveUiZoom } from "../../lib/uiZoom";
 import { cn } from "../../lib/utils";
 
 export interface ContextMenuItem {
@@ -27,15 +28,105 @@ interface ChatContextMenuProps {
   onClose: () => void;
 }
 
+export interface ContextMenuPositionInput {
+  anchorX: number;
+  anchorY: number;
+  menuWidth: number;
+  menuHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  zoom?: number;
+  margin?: number;
+}
+
+export interface ContextMenuPosition {
+  left: number;
+  top: number;
+  maxHeight: number;
+  maxWidth: number;
+}
+
+function readEffectiveZoom(): number {
+  if (typeof document !== "undefined") {
+    const raw = (document.documentElement.style.zoom || "").trim();
+    if (raw) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return raw.endsWith("%") ? parsed / 100 : parsed;
+      }
+    }
+  }
+  const effective = getEffectiveUiZoom();
+  return Number.isFinite(effective) && effective > 0 ? effective : 1;
+}
+
+/**
+ * Computes a viewport-aware fixed position (`left`, `top`, `maxHeight`, `maxWidth`)
+ * for a context menu in CSS-zoom-adjusted coordinates, flipping upward/leftward
+ * when space permits and clamping within viewport bounds otherwise.
+ */
+export function computeContextMenuPosition({
+  anchorX,
+  anchorY,
+  menuWidth,
+  menuHeight,
+  viewportWidth,
+  viewportHeight,
+  zoom = 1,
+  margin = 8,
+}: ContextMenuPositionInput): ContextMenuPosition {
+  const safeZoom = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const safeMargin = Number.isFinite(margin) && margin >= 0 ? margin : 8;
+  const vw = Math.max(0, viewportWidth / safeZoom);
+  const vh = Math.max(0, viewportHeight / safeZoom);
+  const x = anchorX / safeZoom;
+  const y = anchorY / safeZoom;
+
+  const maxWidth = vw > safeMargin * 2 ? Math.floor(vw - safeMargin * 2) : Math.max(0, Math.floor(vw));
+  const maxHeight = vh > safeMargin * 2 ? Math.floor(vh - safeMargin * 2) : Math.max(0, Math.floor(vh));
+
+  const effectiveWidth = Math.min(Math.max(0, menuWidth), maxWidth);
+  const effectiveHeight = Math.min(Math.max(0, menuHeight), maxHeight);
+
+  const maxLeft = Math.max(safeMargin, vw - effectiveWidth - safeMargin);
+  const maxTop = Math.max(safeMargin, vh - effectiveHeight - safeMargin);
+
+  let left: number;
+  if (x + effectiveWidth <= vw - safeMargin) {
+    left = Math.max(safeMargin, x);
+  } else if (x - effectiveWidth >= safeMargin) {
+    left = x - effectiveWidth;
+  } else {
+    left = Math.min(Math.max(safeMargin, x), maxLeft);
+  }
+  left = Math.round(Math.min(Math.max(safeMargin, left), maxLeft));
+
+  let top: number;
+  if (y + effectiveHeight <= vh - safeMargin) {
+    top = Math.max(safeMargin, y);
+  } else if (y - effectiveHeight >= safeMargin) {
+    top = y - effectiveHeight;
+  } else {
+    top = Math.min(Math.max(safeMargin, y), maxTop);
+  }
+  top = Math.round(Math.min(Math.max(safeMargin, top), maxTop));
+
+  return { left, top, maxHeight, maxWidth };
+}
+
 export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
-  const [pos, setPos] = useState({ left: x, top: y });
+  const [pos, setPos] = useState<ContextMenuPosition>(() => ({
+    left: x,
+    top: y,
+    maxHeight: 600,
+    maxWidth: 260,
+  }));
   const [expandedSubmenuId, setExpandedSubmenuId] = useState<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setExpandedSubmenuId(null);
-    setPos({ left: x, top: y });
   }, [open, x, y]);
 
   useEffect(() => {
@@ -43,7 +134,7 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const raf = window.requestAnimationFrame(() => {
       const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([aria-disabled="true"])');
-      first?.focus();
+      first?.focus({ preventScroll: true });
     });
     return () => {
       window.cancelAnimationFrame(raf);
@@ -53,17 +144,57 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
     };
   }, [open]);
 
-  useLayoutEffect(() => {
-    if (!open || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
-    const margin = 8;
-    const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
-    const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
-    setPos({
-      left: Math.min(Math.max(margin, x), maxLeft),
-      top: Math.min(Math.max(margin, y), maxTop),
+  const reposition = useCallback(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const zoom = readEffectiveZoom();
+    const rect = el.getBoundingClientRect();
+    const rectWidth = rect.width / zoom;
+    const rectHeight = rect.height / zoom;
+    const borderY = Math.max(0, el.offsetHeight - el.clientHeight);
+    const borderX = Math.max(0, el.offsetWidth - el.clientWidth);
+    const naturalHeight =
+      el.scrollHeight > 0 ? Math.max(rectHeight, el.scrollHeight + borderY) : rectHeight;
+    const naturalWidth =
+      el.scrollWidth > 0 ? Math.max(rectWidth, el.offsetWidth || el.scrollWidth + borderX) : rectWidth;
+    const next = computeContextMenuPosition({
+      anchorX: x,
+      anchorY: y,
+      menuWidth: naturalWidth,
+      menuHeight: naturalHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      zoom,
+      margin: 8,
     });
-  }, [open, x, y, sections, expandedSubmenuId]);
+    setPos((prev) =>
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.maxHeight === next.maxHeight &&
+      prev.maxWidth === next.maxWidth
+        ? prev
+        : next,
+    );
+  }, [x, y]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    reposition();
+  }, [open, reposition, sections, expandedSubmenuId]);
+
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("resize", reposition);
+    const el = menuRef.current;
+    const ro = typeof ResizeObserver !== "undefined" && el ? new ResizeObserver(reposition) : null;
+    if (ro && el) {
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener("resize", reposition);
+      ro?.disconnect();
+    };
+  }, [open, reposition]);
 
   useEffect(() => {
     if (!open) return;
@@ -134,8 +265,15 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
       role="menu"
       aria-label="Chat actions"
       onKeyDown={handleMenuKeyDown}
-      style={{ position: "fixed", left: pos.left, top: pos.top }}
-      className="sl-scroll-thin z-50 max-h-[calc(100vh-16px)] min-w-[205px] max-w-[260px] overflow-y-auto rounded-xl border border-border-strong bg-popover/95 p-1.5 text-xs shadow-2xl backdrop-blur-md"
+      onContextMenu={(e) => e.preventDefault()}
+      style={{
+        position: "fixed",
+        left: pos.left,
+        top: pos.top,
+        maxHeight: pos.maxHeight > 0 ? pos.maxHeight : undefined,
+        maxWidth: pos.maxWidth > 0 ? Math.min(260, pos.maxWidth) : 260,
+      }}
+      className="sl-popover sl-scroll-thin z-[70] min-w-[min(205px,calc(100%-16px))] overflow-y-auto overscroll-contain rounded-xl border border-border-strong bg-popover/95 p-1.5 text-xs shadow-2xl backdrop-blur-md"
     >
       {sections.map((section, sIdx) => (
         <div
