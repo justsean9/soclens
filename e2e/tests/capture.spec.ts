@@ -182,7 +182,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
 });
 
 test.describe("SOCLens Theme Query Override @themes", () => {
-  for (const theme of ["github-light", "retro-win98", "retro-pipboy"] as const) {
+  for (const theme of ["github-light", "high-contrast", "tokyo-night"] as const) {
     test(`preserves ?theme=${theme} after getUiPrefs() resolves`, async ({ browser }) => {
       const context = await browser.newContext({
         viewport: envCfg.viewport,

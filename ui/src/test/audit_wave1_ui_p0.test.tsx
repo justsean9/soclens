@@ -16,8 +16,7 @@ import {
   useProviderFieldMappings,
   resetProviderFieldMappingsStore,
 } from "../hooks/useProviderFieldMappings";
-import { applyThemeDefinition } from "../themes/themeRegistry";
-import type { ThemeDefinition } from "../themes/themeSchema";
+import { applyThemeDefinition, type ThemeDefinition } from "../themes/themeRegistry";
 import { ChatMarkdown } from "../components/chat/ChatMarkdown";
 import { ChatComposer } from "../components/chat/DualChat";
 import { StatusBar } from "../components/shell/StatusBar";
@@ -132,23 +131,14 @@ describe("Wave 1 ui-p0 TDD suite", () => {
 
   it("Task 3: applyThemeDefinition rejects non-allowlisted keys and unsafe CSS values", () => {
     const evilTheme: ThemeDefinition = {
-      version: 1,
       id: "evil-test",
       name: "Evil",
       mode: "dark",
-      scope: "personal",
       description: "Test",
       tokens: {
         "--custom-arbitrary-var": "#112233",
         "--bg-canvas": "url(javascript:alert(1))",
         "--accent": "#549cff",
-      },
-      structure: {
-        radius_scale: "default",
-        elevation: "subtle",
-        font_preset: "system",
-        high_contrast_borders: false,
-        crt_scanlines: false,
       },
     };
 

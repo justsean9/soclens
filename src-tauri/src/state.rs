@@ -126,7 +126,6 @@ pub struct AppState {
     pub entity_rebuild_pending: Arc<AtomicBool>,
     pub runtime_commit_gate: tokio::sync::Mutex<()>,
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
-    pub custom_themes_gate: tokio::sync::Mutex<()>,
     pub swarm_cancel_tokens: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
     pub swarm_models_cache: Arc<
         Mutex<
@@ -862,7 +861,6 @@ impl AppState {
             entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
-            custom_themes_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
             swarm_models_cache: Arc::new(Mutex::new(None)),
         })
@@ -924,7 +922,6 @@ impl AppState {
             entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
-            custom_themes_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
             swarm_models_cache: Arc::new(Mutex::new(None)),
         }

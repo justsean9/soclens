@@ -36,5 +36,5 @@ Implement a single in-memory `MockOsintProvider` dispatching by normalized feed 
 cargo test -p soclens-connectors
 cargo test -p soclens-core
 cargo test -p soclens-arch-tests
-cargo run -p soclens-cli -- leak-check
+cargo run --locked -p soclens-core --example leak_check
 ```

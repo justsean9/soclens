@@ -8,12 +8,10 @@ use crate::commands::rbac::{
 use crate::commands::swarm_ops::{collect_mission_evidence, resolve_cached_or_probe_swarm_models};
 pub use crate::commands::swarm_ops::{
     create_swarm_schedule_inner, delete_swarm_schedule_inner, list_swarm_accessible_models_inner,
-    request_tier2_swarm_escalation_inner, run_local_model_benchmark_inner,
-    steer_swarm_worker_inner, stop_swarm_mission_inner,
+    request_tier2_swarm_escalation_inner, steer_swarm_worker_inner, stop_swarm_mission_inner,
 };
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use soclens_ai::benchmark::BenchmarkReport;
 use soclens_ai::swarm::{
     plan_swarm_conversation, run_swarm_mission, validate_swarm_assignments, SwarmRunConfig,
     DEFAULT_MAX_CONCURRENT_WORKERS,
@@ -571,14 +569,6 @@ pub async fn delete_swarm_schedule(
     schedule_id: String,
 ) -> Result<(), String> {
     delete_swarm_schedule_inner(&state, workspace_id, tenant_id, schedule_id).await
-}
-
-#[tauri::command]
-pub async fn run_local_model_benchmark(
-    state: State<'_, AppState>,
-    model_id: Option<String>,
-) -> Result<BenchmarkReport, String> {
-    run_local_model_benchmark_inner(&state, model_id).await
 }
 
 #[tauri::command]

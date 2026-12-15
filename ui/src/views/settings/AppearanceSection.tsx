@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { Minus, Plus, RotateCcw, Search, X } from "lucide-react";
+import { Minus, Plus, RotateCcw } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
 import {
   Select,
   SelectContent,
@@ -22,20 +21,7 @@ import {
 } from "../../lib/uiZoom";
 import { cn } from "../../lib/utils";
 import { getAllThemeDefinitions, getThemeById } from "../../themes";
-import type { ThemeCategory } from "../../themes/themeSchema";
 import type { AppPreferences, CustomThemeControls } from "../../types";
-import { CustomThemeBuilder } from "./CustomThemeBuilder";
-
-type StyleFilter = "all" | ThemeCategory | "custom";
-
-const STYLE_FILTERS: ReadonlyArray<{ id: StyleFilter; label: string }> = [
-  { id: "all", label: "All Styles" },
-  { id: "editor", label: "Editor & IDE" },
-  { id: "gaming", label: "Gaming" },
-  { id: "scifi", label: "Sci-Fi & Pop" },
-  { id: "retro", label: "Retro & CRT" },
-  { id: "creative", label: "Originals" },
-];
 
 interface AppearanceSectionProps {
   activeThemeId: string;
@@ -53,7 +39,6 @@ interface AppearanceSectionProps {
 
 export function AppearanceSection({
   activeThemeId,
-  isAdmin = false,
   themeControls,
   uiZoom = DEFAULT_UI_ZOOM,
   textScale = DEFAULT_TEXT_SCALE,
@@ -63,34 +48,14 @@ export function AppearanceSection({
   onResetDisplayScale,
 }: AppearanceSectionProps) {
   const [themeFilter, setThemeFilter] = useState<"all" | "dark" | "light">("all");
-  const [styleFilter, setStyleFilter] = useState<StyleFilter>("all");
-  const [searchQuery, setSearchQuery] = useState("");
   const [previewEnv, setPreviewEnv] = useState("splunk_es");
 
   const activeTheme = getThemeById(activeThemeId);
   const themes = themeControls?.allThemes ?? getAllThemeDefinitions();
   const darkThemes = themes.filter((t) => t.mode === "dark");
   const lightThemes = themes.filter((t) => t.mode === "light");
-  const hasCustomThemes = themes.some((t) => t.scope !== "builtin");
-  const q = searchQuery.trim().toLowerCase();
 
-  const filteredThemes = themes.filter((t) => {
-    if (themeFilter !== "all" && t.mode !== themeFilter) return false;
-    if (styleFilter === "custom") {
-      if (t.scope === "builtin") return false;
-    } else if (styleFilter !== "all") {
-      if ((t.category ?? "editor") !== styleFilter) return false;
-    }
-    if (q) {
-      const hay = `${t.name} ${t.id} ${t.description} ${t.category ?? ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  const visibleStyleFilters = hasCustomThemes
-    ? [...STYLE_FILTERS, { id: "custom" as const, label: "Custom" }]
-    : STYLE_FILTERS;
+  const filteredThemes = themes.filter((t) => themeFilter === "all" || t.mode === themeFilter);
 
   return (
     <div className="space-y-3">
@@ -101,7 +66,7 @@ export function AppearanceSection({
               UI Color Theme ({themes.length} Themes)
             </strong>
             <div className="text-[0.6875rem] text-muted-foreground">
-              Editor, Gaming, Sci-Fi, Retro, Light, High-Contrast, and Original SOCLens themes apply live across all views.
+              Curated WCAG AA/AAA dark, light, and high-contrast themes apply live across all views.
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -133,114 +98,50 @@ export function AppearanceSection({
           </div>
         </div>
 
-        {/* Search + Style Category Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" />
-            <Input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search themes"
-              placeholder="Search themes by name, game, or style..."
-              className="h-7 pl-7 pr-7 text-[0.6875rem] [&::-webkit-search-cancel-button]:hidden"
-            />
-            {searchQuery && (
+        <div className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredThemes.map((t) => {
+            const selected = t.id === activeThemeId;
+            const swatchSurface = t.tokens["--bg-surface"] ?? "#151e31";
+            const swatchAccent = t.tokens["--accent"] ?? "#549cff";
+            const swatchOk = t.tokens["--ok"] ?? "#3fb950";
+            return (
               <button
+                key={t.id}
                 type="button"
-                aria-label="Clear theme search"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-1 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-dim hover:bg-hover hover:text-bright"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter themes by style">
-            {visibleStyleFilters.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                aria-pressed={styleFilter === f.id}
-                onClick={() => setStyleFilter(f.id)}
+                title={t.description}
+                data-testid={`theme-card-${t.id}`}
+                onClick={() => onSelectTheme(t.id)}
                 className={cn(
-                  "rounded border px-2 py-0.5 text-[0.65625rem] font-medium transition-colors",
-                  styleFilter === f.id
-                    ? "border-accent-brand bg-accent-active text-bright"
+                  "flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 text-left text-[0.6875rem] transition-colors",
+                  selected
+                    ? "border-accent-brand bg-accent-active font-semibold text-bright"
                     : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
                 )}
               >
-                {f.label}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="flex shrink-0 items-center -space-x-1" aria-hidden="true">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-border/70"
+                      style={{ backgroundColor: swatchSurface }}
+                    />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-border/70"
+                      style={{ backgroundColor: swatchAccent }}
+                    />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-border/70"
+                      style={{ backgroundColor: swatchOk }}
+                    />
+                  </span>
+                  <span className="truncate">{t.name}</span>
+                </span>
+                <span className="shrink-0 font-mono text-[0.5625rem] uppercase opacity-75">
+                  {t.mode}
+                </span>
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
-
-        {filteredThemes.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border bg-deep/60 py-6 text-center">
-            <span className="text-xs text-muted-foreground">
-              No themes match your current search or filter.
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => {
-                setThemeFilter("all");
-                setStyleFilter("all");
-                setSearchQuery("");
-              }}
-            >
-              Reset filters
-            </Button>
-          </div>
-        ) : (
-          <div className="sl-scroll-thin grid max-h-80 grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredThemes.map((t) => {
-              const selected = t.id === activeThemeId;
-              const swatchSurface = t.tokens["--bg-surface"] ?? "#151e31";
-              const swatchAccent = t.tokens["--accent"] ?? "#549cff";
-              const swatchOk = t.tokens["--ok"] ?? "#3fb950";
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  title={t.description}
-                  data-testid={`theme-card-${t.id}`}
-                  onClick={() => onSelectTheme(t.id)}
-                  className={cn(
-                    "flex items-center justify-between gap-1.5 rounded border px-2 py-1.5 text-left text-[0.6875rem] transition-colors",
-                    selected
-                      ? "border-accent-brand bg-accent-active font-semibold text-bright"
-                      : "border-border bg-deep text-muted-foreground hover:bg-hover hover:text-bright",
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="flex shrink-0 items-center -space-x-1" aria-hidden="true">
-                      <span
-                        className="h-2.5 w-2.5 rounded-full border border-border/70"
-                        style={{ backgroundColor: swatchSurface }}
-                      />
-                      <span
-                        className="h-2.5 w-2.5 rounded-full border border-border/70"
-                        style={{ backgroundColor: swatchAccent }}
-                      />
-                      <span
-                        className="h-2.5 w-2.5 rounded-full border border-border/70"
-                        style={{ backgroundColor: swatchOk }}
-                      />
-                    </span>
-                    <span className="truncate">{t.name}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[0.5625rem] uppercase opacity-75">
-                    {t.scope === "builtin" ? t.mode : t.scope}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {/* Live Theme Preview Card using index.css .theme-preview-* classes */}
         <div className="theme-preview-grid">
@@ -413,8 +314,7 @@ export function AppearanceSection({
       </Card>
 
       {themeControls && (
-        <>
-          <Card className="sl-card space-y-3 p-4" data-testid="os-appearance-sync-card">
+        <Card className="sl-card space-y-3 p-4" data-testid="os-appearance-sync-card">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <strong className="text-xs text-bright">Follow OS Appearance</strong>
@@ -487,21 +387,6 @@ export function AppearanceSection({
               </label>
             </div>
           </Card>
-
-          <CustomThemeBuilder
-            allThemes={themes}
-            activeThemeId={activeThemeId}
-            isAdmin={isAdmin}
-            collapsible
-            defaultExpanded={false}
-            onSavePersonal={themeControls.onSavePersonal}
-            onDeletePersonal={themeControls.onDeletePersonal}
-            onSaveOrg={themeControls.onSaveOrg}
-            onDeleteOrg={themeControls.onDeleteOrg}
-            onPreview={themeControls.onPreview}
-            onRevertPreview={themeControls.onRevertPreview}
-          />
-        </>
       )}
     </div>
   );

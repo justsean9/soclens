@@ -31,13 +31,13 @@ Please include:
 - **External PAM & Memory-Only Credentials:** Prefer external Secret Manager / PAM integrations (**HashiCorp Vault**, **1Password Connect**, **Bitwarden**, **Delinea Secret Server**, or **Akeyless**) so fetched API tokens stay in process memory rather than static files on disk.
 - **Read-Only AI, Redaction & Kill Switch:** SOCLens AI Hunt and Queue Triage workflows enforce secret redaction, tenant isolation, read-only SIEM query validation, forensic audit logging, and an instant **Global AI Kill Switch**.
 - **TLS & Proxy Hardening:** Keep TLS certificate verification enabled (`verify_ssl = true`) and configure your organization's root CA bundle (`ca_bundle`) when operating behind an inspecting corporate proxy. For shared PostgreSQL deployments, require TLS (`sslmode=verify-full` or `require`) and separate read-only analyst roles from admin roles.
-- **Contributor Guardrails:** Enable repository hooks (`git config core.hooksPath .githooks`) and run `cargo test -p soclens-arch-tests` and `cargo run -p soclens-cli -- leak-check` before committing or pushing.
+- **Contributor Guardrails:** Enable repository hooks (`git config core.hooksPath .githooks`) and run `cargo test -p soclens-arch-tests` and `cargo run --locked -p soclens-core --example leak_check` before committing or pushing.
 
 ## Automated Repository & Supply-Chain Security Controls
 
 - **CodeQL SAST (`.github/workflows/codeql.yml`):** Analyzes `rust`, `javascript-typescript`, and `actions` on every push, PR, and weekly schedule with an automated zero-alert SARIF verification gate.
 - **Dependency & Supply-Chain Auditing (`.github/workflows/ci.yml`, `dependency-health.yml`, `deny.toml`):** Enforces `cargo audit`, `cargo deny check`, Google `osv-scanner` v2, `npm audit`, and weekly Dependabot updates with release-age cooldowns.
-- **Secret Scanning & Anti-Leak Gates (`.github/workflows/leak-guard.yml`):** Combines GitHub Secret Scanning + Push Protection with native Rust `soclens leak-check` and `gitleaks`.
+- **Secret Scanning & Anti-Leak Gates (`.github/workflows/leak-guard.yml`):** Combines GitHub Secret Scanning + Push Protection with native Rust `leak_check` (`soclens-core`) and `gitleaks`.
 - **Workflow Hardening & OpenSSF Scorecard (`.github/workflows/ci.yml`, `scorecard.yml`):** All GitHub Actions are pinned to verified 40-character commit SHAs, audited with `actionlint` and `zizmor`, and evaluated continuously via [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/justsean9/soclens).
 - **Live Security Telemetry (`.github/workflows/security-badges.yml`):** Publishes live paginated CodeQL and Dependabot alert counts to the [`badges`](https://github.com/justsean9/soclens/tree/badges) branch.
 

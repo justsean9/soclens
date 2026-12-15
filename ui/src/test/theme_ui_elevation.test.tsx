@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
@@ -8,7 +8,7 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Textarea } from "../components/ui/textarea";
 import { DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_VISIBLE_QUEUE_COLS } from "../lib/alertProviders";
 import { buildInitialSettingsDraft, computeDirtySettingUpdates } from "../lib/settingsUtils";
-import { applyTheme, getThemeById, loadAllBuiltinThemes, SOCLENS_THEMES } from "../themes";
+import { applyTheme, getThemeById, SOCLENS_THEMES } from "../themes";
 import { composite, contrastRatio, parseColor } from "../themes/contrast";
 import type { AlertQueueItem, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
 import { AiTriageCloseoutCard } from "../views/queue/AiTriageCloseoutCard";
@@ -73,13 +73,9 @@ function makeQueueItem(id: string, externalId: string, title: string): AlertQueu
 }
 
 describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security Invariants", () => {
-  beforeAll(async () => {
-    await loadAllBuiltinThemes();
-  });
-
   it("enforces WCAG AA text (>=4.5:1) and UI control (>=3.0:1) contrast across all themes", () => {
     const rootVars = loadRootVars();
-    expect(SOCLENS_THEMES.length).toBeGreaterThanOrEqual(83);
+    expect(SOCLENS_THEMES.length).toBe(9);
 
     const seenIds = new Set<string>();
     for (const theme of SOCLENS_THEMES) {
@@ -199,19 +195,6 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
     );
     expect(hcRatio).toBeGreaterThanOrEqual(7.0);
 
-    const win98 = getThemeById("retro-win98");
-    expect(win98.vars?.["--radius"]).toBe("0px");
-    expect(win98.vars?.["--bg-table"]).toBe("#ffffff");
-    expect(win98.vars?.["--accent"]).toBe("#000080");
-
-    const pipboy = getThemeById("retro-pipboy");
-    expect(pipboy.vars?.["--text"]).toBe("#38ff91");
-    expect(pipboy.vars?.["--accent"]).toBe("#1bff80");
-
-    const greenCrt = getThemeById("retro-green-crt");
-    expect(greenCrt.vars?.["--radius"]).toBe("0px");
-    expect(greenCrt.vars?.["--font-ui"]).toContain("Mono");
-
     applyTheme("high-contrast");
     expect(document.documentElement.getAttribute("data-theme")).toBe("high-contrast");
     expect(document.documentElement.getAttribute("data-theme-mode")).toBe("dark");
@@ -320,22 +303,8 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
     expect(selectTsxRaw).toContain("SelectScrollUpButton");
     expect(selectTsxRaw).toContain("SelectScrollDownButton");
     expect(selectTsxRaw).toContain("data-[highlighted]:bg-accent-active");
-    expect(themeOverridesCssRaw).toContain('[data-theme="retro-win98"] .sl-table-surface');
-    expect(themeOverridesCssRaw).toContain('[data-theme="retro-win98"] .sl-select-content');
     expect(themeOverridesCssRaw).toContain('[data-theme="high-contrast"]');
-    expect(themeOverridesCssRaw).toContain('[data-theme-mode="light"]:not([data-theme="retro-win98"]) .sl-table-surface');
-  });
-
-  it("maintains exact TS <-> Rust BUILTIN_THEME_IDS parity", () => {
-    const rustCustomThemes = readUiSrcFile("../../src-tauri/src/commands/custom_themes.rs");
-    const blockMatch = rustCustomThemes.match(
-      /const BUILTIN_THEME_IDS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
-    );
-    expect(blockMatch, "BUILTIN_THEME_IDS not found in custom_themes.rs").not.toBeNull();
-    const rustIds = Array.from(blockMatch![1].matchAll(/"([a-z0-9_-]+)"/g)).map((m) => m[1]);
-    const tsIds = SOCLENS_THEMES.map((t) => t.id);
-    expect(new Set(rustIds)).toEqual(new Set(tsIds));
-    expect(rustIds.length).toBe(tsIds.length);
+    expect(themeOverridesCssRaw).toContain('[data-theme-mode="light"] .sl-table-surface');
   });
 
   it("enforces Personal vs Admin RBAC lock boundaries, zero masked secret clobbering, and safe DOM/URL hygiene", () => {
@@ -453,15 +422,8 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
       "main.tsx",
       "components/ui/checkbox.tsx",
       "themes/theme_overrides.css",
-      "themes/themes_data_1.ts",
-      "themes/themes_data_2.ts",
-      "themes/themes_data_3.ts",
-      "themes/themes_data_4.ts",
-      "themes/themes_data_5.ts",
-      "themes/themes_data_6.ts",
-      "themes/themes_data_7.ts",
-      "themes/themes_data_8.ts",
-      "themes/themes_data_9.ts",
+      "themes/builtinThemes.ts",
+      "themes/themeRegistry.ts",
       "components/ui/select.tsx",
       "views/settings/AppearanceSection.tsx",
       "views/SettingsView.tsx",

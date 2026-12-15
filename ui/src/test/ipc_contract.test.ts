@@ -152,7 +152,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     );
     await soclensApi.switchOrCreateProfile("staging");
     await soclensApi.importSettingsFromPath("/tmp/settings.example.json");
-    await soclensApi.saveUiPrefs("retro-win98");
+    await soclensApi.saveUiPrefs("github-light");
     await soclensApi.getUiPrefs();
 
     expect(invokeSpy.mock.calls).toEqual([
@@ -168,7 +168,7 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ],
       ["switch_or_create_profile", { profile: "staging" }, undefined],
       ["import_settings_from_path", { path: "/tmp/settings.example.json" }, undefined],
-      ["save_ui_prefs", { themeId: "retro-win98" }, undefined],
+      ["save_ui_prefs", { themeId: "github-light" }, undefined],
       ["get_ui_prefs", {}, undefined],
     ]);
   });

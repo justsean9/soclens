@@ -38,5 +38,5 @@ Model `MockSplunkState` as a pure-Rust struct holding deterministic synthetic da
 cargo test -p soclens-connectors
 cargo test -p soclens-sigma
 cargo test -p soclens-arch-tests
-cargo run -p soclens-cli -- leak-check
+cargo run --locked -p soclens-core --example leak_check
 ```

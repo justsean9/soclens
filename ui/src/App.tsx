@@ -934,7 +934,7 @@ export function App() {
                 {activeView === "settings" && (
                   <SettingsView
                     bootstrap={bootstrap} activeThemeId={activeThemeId}
-                    themeControls={{ ...themeControls, onSaveOrg: isAdmin ? themeControls.onSaveOrg : undefined, onDeleteOrg: isAdmin ? themeControls.onDeleteOrg : undefined }}
+                    themeControls={themeControls}
                     preferences={bootstrap.preferences} policy={bootstrap.policy} branding={bootstrap.branding} settings={bootstrap.settings}
                     isAdmin={isAdmin} personas={personas} providers={queueActions.providers} uiZoom={uiZoom} textScale={textScale}
                     initialSection={settingsSection} initialIntegrationId={settingsIntegrationId} navigationRevision={navRevision}

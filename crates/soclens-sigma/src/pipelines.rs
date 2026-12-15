@@ -1,6 +1,6 @@
 use crate::ast::SigmaLogsource;
+use crate::{Dialect, TranspileOptions};
 use serde::{Deserialize, Serialize};
-use sigma_studio::{Dialect, TranspileOptions};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,5 +211,5 @@ pub fn map_field_for_pipeline(
         field_mappings: custom_map.clone(),
         ..TranspileOptions::default()
     };
-    sigma_studio::pipeline::map_field(field, Dialect::Spl, &options)
+    crate::pipeline::map_field(field, Dialect::Spl, &options)
 }

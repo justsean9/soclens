@@ -26,7 +26,6 @@ import {
   DEFAULT_QUEUE_SLA_CONFIG,
 } from "../lib/queueSla";
 import { caseExportApi } from "../ipc/caseExportApi";
-import { themesApi } from "../ipc/themesApi";
 import { createMinimalBootstrap } from "./helpers/mockTauri";
 
 const mockInvoke = vi.fn();
@@ -50,13 +49,12 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
     // 1. useDisplayPrefs
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_ui_prefs") {
-        return { analyst_theme: "nord-dark", ui_zoom: 1.1, text_scale: 1.0 };
+        return { analyst_theme: "nord", ui_zoom: 1.1, text_scale: 1.0 };
       }
-      if (cmd === "list_custom_themes") return { personal: [], org_themes: [] };
       return null;
     });
     const { result: prefsRes } = renderHook(() => useDisplayPrefs());
-    await waitFor(() => expect(prefsRes.current.activeThemeId).toBe("nord-dark"));
+    await waitFor(() => expect(prefsRes.current.activeThemeId).toBe("nord"));
 
     // 2. useAvailableTools
     const { result: toolsRes } = renderHook(() => useAvailableTools(false, ["splunk_es"]));
@@ -195,10 +193,5 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
       scopeId: "ch_1",
       format: "stix2_json",
     });
-
-    await themesApi.listCustomThemes();
-    expect(mockInvoke).toHaveBeenCalledWith("list_custom_themes", undefined);
-    await themesApi.deleteCustomTheme("theme_1");
-    expect(mockInvoke).toHaveBeenCalledWith("delete_custom_theme", { themeId: "theme_1" });
   });
 });

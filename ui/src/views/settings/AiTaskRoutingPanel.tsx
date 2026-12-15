@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, Cpu, Lock, Play, RefreshCw, Users } from "lucide-react";
+import { Cpu, Lock, RefreshCw, Users } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { MultiSelectCombobox } from "../../components/ui/multi-select-combobox";
 import {
@@ -15,7 +14,6 @@ import type {
   AccessibleSwarmModelsReport,
   AiModelsCatalog,
   AiTaskRoutingConfig,
-  BenchmarkReport,
 } from "../../types";
 import { AI_PROVIDERS } from "./aiProviderConfig";
 
@@ -26,7 +24,7 @@ export interface AiTaskRoutingPanelProps {
   allowLocked: boolean;
   showTechnicalKeys?: boolean;
   onChange: (key: string, value: string) => void;
-  onStatus: (msg: string) => void;
+  onStatus?: (msg: string) => void;
 }
 
 const ACTIVE_DEFAULT_SENTINEL = "__active_default__";
@@ -81,10 +79,6 @@ export function AiTaskRoutingPanel({
   onChange,
   onStatus,
 }: AiTaskRoutingPanelProps) {
-  const [benchmark, setBenchmark] = useState<BenchmarkReport | null>(null);
-  const [benchBusy, setBenchBusy] = useState(false);
-  const [benchError, setBenchError] = useState("");
-
   const [knownAnalysts, setKnownAnalysts] = useState<string[]>([]);
   const [analystsLoading, setAnalystsLoading] = useState(false);
 
@@ -97,11 +91,11 @@ export function AiTaskRoutingPanel({
         : [];
       setKnownAnalysts(cleaned);
       if (notify) {
-        onStatus(`Loaded ${cleaned.length} known analyst(s).`);
+        onStatus?.(`Loaded ${cleaned.length} known analyst(s).`);
       }
     } catch (err) {
       if (notify) {
-        onStatus(`Failed to load known analysts: ${String(err)}`);
+        onStatus?.(`Failed to load known analysts: ${String(err)}`);
       }
     } finally {
       setAnalystsLoading(false);
@@ -253,15 +247,6 @@ export function AiTaskRoutingPanel({
     onChange("ai_task_routing", JSON.stringify(next));
   }
 
-  const tier2Analysts = useMemo(
-    () =>
-      (draft.soclens_tier2_analysts ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [draft.soclens_tier2_analysts],
-  );
-
   const analystOptions = useMemo<ComboboxOption[]>(
     () =>
       knownAnalysts.map((a) => ({
@@ -271,22 +256,6 @@ export function AiTaskRoutingPanel({
       })),
     [knownAnalysts],
   );
-
-  async function handleRunBenchmark() {
-    setBenchBusy(true);
-    setBenchError("");
-    try {
-      const report = await soclensApi.runLocalModelBenchmark(routing.triage_fast_model);
-      setBenchmark(report);
-      onStatus(
-        `Purple-Team Benchmark complete: F1=${(report.metrics.f1 * 100).toFixed(1)}%, p95=${report.metrics.p95_ms}ms`,
-      );
-    } catch (err) {
-      setBenchError(String(err));
-    } finally {
-      setBenchBusy(false);
-    }
-  }
 
   return (
     <Card className="sl-card space-y-4 border-border/70 p-4" data-testid="ai-task-routing-panel">
@@ -389,71 +358,6 @@ export function AiTaskRoutingPanel({
             />
           </Button>
         </div>
-      </div>
-
-      <div className="space-y-3 border-t border-border/50 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-cyan-bright" aria-hidden="true" />
-            <span className="text-xs font-bold text-bright">Purple-Team Triage Benchmark</span>
-          </div>
-          <Button
-            type="button"
-            variant="cyan"
-            size="sm"
-            disabled={benchBusy}
-            onClick={() => void handleRunBenchmark()}
-            data-testid="run-benchmark-btn"
-            className="gap-1.5"
-          >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            {benchBusy ? "Running Benchmark..." : "Run Live Purple-Team Benchmark"}
-          </Button>
-        </div>
-
-        {benchError && (
-          <div className="rounded border border-danger/50 bg-danger-bg px-3 py-2 text-xs text-danger-bright">
-            {benchError}
-          </div>
-        )}
-
-        {benchmark && (
-          <div
-            className="grid grid-cols-2 gap-2 sm:grid-cols-5"
-            data-testid="benchmark-metrics-cards"
-          >
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">Precision</div>
-              <div className="font-mono text-sm font-bold text-ok-bright">
-                {(benchmark.metrics.precision * 100).toFixed(1)}%
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">Recall</div>
-              <div className="font-mono text-sm font-bold text-cyan-bright">
-                {(benchmark.metrics.recall * 100).toFixed(1)}%
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">F1 Score</div>
-              <div className="font-mono text-sm font-bold text-bright">
-                {(benchmark.metrics.f1 * 100).toFixed(1)}%
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">p50 Latency</div>
-              <div className="font-mono text-sm font-bold text-bright">
-                {benchmark.metrics.p50_ms}ms
-              </div>
-            </div>
-            <div className="rounded border border-border/60 bg-surface p-2.5 text-center">
-              <div className="text-[10px] uppercase text-muted-foreground">p95 Latency</div>
-              <div className="font-mono text-sm font-bold text-bright">
-                {benchmark.metrics.p95_ms}ms
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </Card>
   );

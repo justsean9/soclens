@@ -721,12 +721,12 @@ Before running live tests, opening a PR, or sharing screenshots/logs, verify EVE
   - Domains: `example.com`, `example.org`, `example.net`, `*.example.test` (never real employer, customer, or internal domains).
   - IPv4 blocks: `192.0.2.0/24` (TEST-NET-1), `198.51.100.0/24` (TEST-NET-2), `203.0.113.0/24` (TEST-NET-3).
 - [ ] **NEVER upload sensitive files, emails, or internal URLs to public sandboxes (VirusTotal, urlscan.io, MalwareBazaar).** Anything uploaded to public tiers becomes **globally downloadable** by paid subscribers and threat actors. Use passive hash/IOC lookups only, and keep `validate_external_ioc_target` active so private/RFC 1918 IPs never leave your network.
-- [ ] **Never commit local user home directory paths or invisible Unicode characters.** Use `$HOME`, `~`, `%APPDATA%`, or `/path/to/...` in docs and scripts — never hardcoded personal home directories. Both `soclens leak-check` and `.githooks/pre-commit` fail closed on hardcoded user paths, secret patterns, and invisible Unicode / BiDi override characters (`U+200B–U+200D`, `U+202A–U+202E`, `U+2066–U+2069`, `U+E0000–U+E007F`).
+- [ ] **Never commit local user home directory paths or invisible Unicode characters.** Use `$HOME`, `~`, `%APPDATA%`, or `/path/to/...` in docs and scripts — never hardcoded personal home directories. Both `leak_check` (`soclens-core`) and `.githooks/pre-commit` fail closed on hardcoded user paths, secret patterns, and invisible Unicode / BiDi override characters (`U+200B–U+200D`, `U+202A–U+202E`, `U+2066–U+2069`, `U+E0000–U+E007F`).
 - [ ] **Restrict destructive response tests to throwaway sandboxes.** Never run endpoint isolation (`contain`, `isolate`), user suspension (`suspend_user`, `revoke_sessions`), or firewall blocks (`block_ip`, `firewall-drop`) against production assets or your sole admin account.
 - [ ] **Rotate or revoke short-lived dev/trial tokens when finished**, and tear down local lab volumes (`docker compose ... down -v`) once E2E verification completes.
 - [ ] **Run the full deterministic verification suite before every commit/PR:**
   ```bash
-  cargo run -p soclens-cli -- leak-check
+  cargo run --locked -p soclens-core --example leak_check
   gitleaks detect --no-banner --redact
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings

@@ -4,9 +4,7 @@ use soclens_ai::provider_helpers::extract_provider_error;
 use soclens_ai::providers::{
     build_openai_chat_request_body, can_attach_provider_key, discover_ai_models,
     normalize_openai_compat_base_url, stream_llm_completion, validate_openai_compat_base_url,
-    LlmStreamRequest, LocalByoLlmDevConfig, DEFAULT_OPENAI_BASE_URL,
-    HERMES_PROXY_ADVERTISED_MODELS, HERMES_PROXY_DEFAULT_BASE_URL, HERMES_PROXY_DEFAULT_DEV_MODEL,
-    HERMES_PROXY_DEFAULT_REASONING_EFFORT,
+    LlmStreamRequest, DEFAULT_OPENAI_BASE_URL,
 };
 use soclens_ai::tool_exec::{build_native_tool_declarations, convert_declarations_to_openai_tools};
 use soclens_ai::triage::{build_llm_request, TriageLlmConfig};
@@ -26,8 +24,8 @@ fn sample_openai_turn_params(prompt: &str) -> ChatTurnParams {
         persona_system_prompt: "You are a SOC analyst.".into(),
         settings: ConnectorSettings {
             llm_provider: "openai".into(),
-            llm_base_url: HERMES_PROXY_DEFAULT_BASE_URL.into(),
-            llm_model: HERMES_PROXY_DEFAULT_DEV_MODEL.into(),
+            llm_base_url: "http://127.0.0.1:8645/v1".into(),
+            llm_model: "gpt-4o-mini".into(),
             ..ConnectorSettings::default()
         },
         secrets: HashMap::from([("rf_llm_api_key".into(), "local-dev-dummy-token".into())]),
@@ -377,8 +375,8 @@ fn triage_build_llm_request_propagates_reasoning_effort_from_custom_fields() {
     let mut cfg = TriageLlmConfig {
         settings: ConnectorSettings {
             llm_provider: "openai".into(),
-            llm_base_url: HERMES_PROXY_DEFAULT_BASE_URL.into(),
-            llm_model: HERMES_PROXY_DEFAULT_DEV_MODEL.into(),
+            llm_base_url: "http://127.0.0.1:8645/v1".into(),
+            llm_model: "gpt-4o-mini".into(),
             ..ConnectorSettings::default()
         },
         secrets: HashMap::from([("rf_llm_api_key".into(), "demo-local-token".into())]),
@@ -402,119 +400,7 @@ fn triage_build_llm_request_propagates_reasoning_effort_from_custom_fields() {
 }
 
 #[test]
-fn local_byo_llm_dev_config_precedence_redaction_validation_and_untouched_defaults() {
-    assert!(LocalByoLlmDevConfig::from_lookup(|_| None).is_none());
-    assert!(LocalByoLlmDevConfig::from_lookup(|k| {
-        (k == "HERMES_PROXY_API_KEY").then(|| "   ".to_string())
-    })
-    .is_none());
-
-    let cfg_fallback = LocalByoLlmDevConfig::from_lookup(|k| match k {
-        "HERMES_PROXY_API_KEY" => Some("hermes-key-demo".into()),
-        _ => None,
-    })
-    .unwrap();
-    assert_eq!(cfg_fallback.api_key(), "hermes-key-demo");
-    assert_eq!(cfg_fallback.base_url, HERMES_PROXY_DEFAULT_BASE_URL);
-    assert_eq!(cfg_fallback.model, HERMES_PROXY_DEFAULT_DEV_MODEL);
-    assert_eq!(
-        cfg_fallback.reasoning_effort.as_deref(),
-        Some(HERMES_PROXY_DEFAULT_REASONING_EFFORT)
-    );
-    assert!(cfg_fallback.validate().is_ok());
-
-    let cfg_override = LocalByoLlmDevConfig::from_lookup(|k| match k {
-        "SOCLENS_E2E_LLM_API_KEY" => Some("primary-secret-token-xyz".into()),
-        "OPENAI_API_KEY" => Some("secondary-token".into()),
-        "HERMES_PROXY_API_KEY" => Some("tertiary-token".into()),
-        "SOCLENS_E2E_LLM_BASE_URL" => Some("http://127.0.0.1:8645/chat/completions".into()),
-        "SOCLENS_E2E_LLM_MODEL" => Some("gemini-4-neon".into()),
-        "SOCLENS_E2E_LLM_REASONING_EFFORT" => Some("medium".into()),
-        _ => None,
-    })
-    .unwrap();
-    assert_eq!(cfg_override.api_key(), "primary-secret-token-xyz");
-    assert_eq!(cfg_override.base_url, "http://127.0.0.1:8645/v1");
-    assert_eq!(cfg_override.model, "gemini-4-neon");
-    assert_eq!(cfg_override.reasoning_effort.as_deref(), Some("medium"));
-    assert!(cfg_override.validate().is_ok());
-
-    // Debug masks api_key AND embedded base_url credentials.
-    let mut cfg_with_cred_url = cfg_override.clone();
-    cfg_with_cred_url.base_url =
-        ["https://alice", ":SuperPass1234@", "gateway.example.com/v1"].concat();
-    let dbg = format!("{cfg_with_cred_url:?}");
-    assert!(dbg.contains("[REDACTED]"));
-    assert!(!dbg.contains("primary-secret-token-xyz"));
-    assert!(!dbg.contains("SuperPass1234"));
-
-    let cfg_no_effort = LocalByoLlmDevConfig::from_lookup(|k| match k {
-        "OPENAI_API_KEY" => Some("openai-key-demo".into()),
-        "SOCLENS_E2E_LLM_REASONING_EFFORT" => Some("   ".into()),
-        _ => None,
-    })
-    .unwrap();
-    assert!(cfg_no_effort.reasoning_effort.is_none());
-    assert!(!cfg_no_effort
-        .to_connector_settings()
-        .custom_fields
-        .contains_key("rf_llm_reasoning_effort"));
-    assert!(!cfg_no_effort
-        .to_profile_map()
-        .contains_key("rf_llm_reasoning_effort"));
-
-    let settings = cfg_override.to_connector_settings();
-    assert_eq!(settings.llm_provider, "openai");
-    assert_eq!(settings.llm_base_url, "http://127.0.0.1:8645/v1");
-    assert_eq!(settings.llm_model, "gemini-4-neon");
-    assert_eq!(
-        settings
-            .custom_fields
-            .get("rf_llm_reasoning_effort")
-            .map(String::as_str),
-        Some("medium")
-    );
-    assert_eq!(
-        cfg_override
-            .to_secrets_map()
-            .get("rf_llm_api_key")
-            .map(String::as_str),
-        Some("primary-secret-token-xyz")
-    );
-    assert_eq!(
-        cfg_override
-            .to_secrets_map()
-            .get("llm_api_key")
-            .map(String::as_str),
-        Some("primary-secret-token-xyz")
-    );
-    let profile = cfg_override.to_profile_map();
-    assert_eq!(
-        profile.get("rf_llm_provider").map(String::as_str),
-        Some("openai")
-    );
-    assert_eq!(
-        profile.get("rf_llm_model").map(String::as_str),
-        Some("gemini-4-neon")
-    );
-
-    let cfg_remote_http = LocalByoLlmDevConfig::from_lookup(|k| match k {
-        "HERMES_PROXY_API_KEY" => Some("demo-key".into()),
-        "OPENAI_BASE_URL" => Some("http://proxy.example.com:8645/v1".into()),
-        _ => None,
-    })
-    .unwrap();
-    assert!(cfg_remote_http.validate().is_err());
-
-    let cfg_remote_https = LocalByoLlmDevConfig::from_lookup(|k| match k {
-        "HERMES_PROXY_API_KEY" => Some("demo-key".into()),
-        "OPENAI_BASE_URL" => Some("https://gateway.example.com/v1".into()),
-        _ => None,
-    })
-    .unwrap();
-    assert!(cfg_remote_https.validate().is_ok());
-    assert_eq!(HERMES_PROXY_ADVERTISED_MODELS.len(), 5);
-
+fn connector_settings_defaults_remain_empty_and_tls_strict() {
     let prod_default = ConnectorSettings::default();
     assert!(prod_default.llm_provider.is_empty());
     assert!(prod_default.llm_base_url.is_empty());
@@ -522,23 +408,6 @@ fn local_byo_llm_dev_config_precedence_redaction_validation_and_untouched_defaul
     assert!(prod_default.custom_fields.is_empty());
     assert!(prod_default.splunk_verify_ssl);
     assert!(prod_default.s1_verify_ssl);
-
-    let userinfo_url = ["http://alice", ":pass@", "127.0.0.1:8645/v1"].concat();
-    for bad_url in [
-        userinfo_url.as_str(),
-        "http://127.0.0.1:8645/v1?redirect=https://evil.example",
-        "http://127.0.0.1:8645/v1#frag",
-        "file:///etc/passwd",
-        "http://127.0.0.1:8645\\v1",
-        "http://127.0.0.1:8645/v1\r\nX-Inject: 1",
-    ] {
-        let mut bad_cfg = cfg_fallback.clone();
-        bad_cfg.base_url = bad_url.into();
-        assert!(bad_cfg.validate().is_err());
-    }
-    let mut blank_model = cfg_fallback.clone();
-    blank_model.model = "   ".into();
-    assert!(blank_model.validate().is_err());
 }
 
 #[tokio::test]

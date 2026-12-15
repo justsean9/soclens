@@ -50,9 +50,6 @@ jobs:
           npm --prefix ui test
           npm --prefix ui run build
 
-      - name: Run Python peer-pipeline unit tests
-        run: python3 -m unittest discover -s scripts/peer-pipeline/tests -v
-
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31  # v1
         with:
@@ -73,7 +70,7 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo nextest run --workspace --locked
           cargo test --workspace --doc --locked
-          cargo run --locked -p soclens-cli -- leak-check
+          cargo run --locked -p soclens-core --example leak_check
 
   postgres-integration:
     runs-on: ubuntu-latest

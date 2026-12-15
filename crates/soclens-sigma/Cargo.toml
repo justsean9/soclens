@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-sigma-studio = { path = "../sigma-studio" }
+base64 = { workspace = true }
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 yaml-rust2 = { workspace = true }

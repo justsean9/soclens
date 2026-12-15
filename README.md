@@ -73,8 +73,8 @@ Audit every AI tool execution, blocked SPL/KQL query, HTTP wire trace, UI action
 
 ![SOCLens Expanded Forensic Logs with OCSF v1.3.0 Mapping](docs/screenshots/07_forensic_logs_dark.png)
 
-### Modern Dark & Light Themes — 32 Built-In WCAG AA Palettes
-SOCLens ships with **32 offline, WCAG AA contrast-verified themes** (26 dark, 6 light), including **26 modern dark/light themes** (such as **GitHub Light**, shown below) and **6 retro themes** (`Windows 98 Classic`, `Pip-Boy 3000`, `Green Phosphor CRT`, `Amber VT220 CRT`, `DOS / QBasic Blue`, and `Commodore 64`). See **[docs/DESKTOP_UI_GUIDE.md](docs/DESKTOP_UI_GUIDE.md)** for the complete desktop UI walkthrough, keyboard shortcuts, and the full theme gallery including retro theme screenshots.
+### Modern Dark, Light & High-Contrast Themes — 9 Curated WCAG AA/AAA Palettes
+SOCLens ships with **9 curated, offline, WCAG AA/AAA contrast-verified themes** (7 dark including **High Contrast (WCAG AAA)**, and 2 light including **GitHub Light** shown below) with automatic OS appearance sync. See **[docs/DESKTOP_UI_GUIDE.md](docs/DESKTOP_UI_GUIDE.md)** for the complete desktop UI walkthrough, keyboard shortcuts, and theme catalog.
 
 ![SOCLens GitHub Light Modern Theme on Unified Queue](docs/screenshots/08_theme_light_modern.png)
 
@@ -82,15 +82,13 @@ SOCLens ships with **32 offline, WCAG AA contrast-verified themes** (26 dark, 6 
 
 ## Architecture & Zero-Webserver Model
 
-SOCLens v4.0 compiles into a **single native desktop and CLI binary** (`soclens`) with **zero embedded HTTP servers and zero listening TCP ports**. All frontend assets are bundled inside the application via `tauri://localhost`, communicating exclusively with the Rust core over typed, in-memory Tauri v2 IPC. All external traffic is **strictly outbound HTTPS** through one centralized `reqwest` (`rustls-tls`) client builder — your chosen LLM never receives inbound network access to your SIEM, EDR, or secret vault.
+SOCLens v4.0 compiles into a **single native desktop binary** (`soclens`) with **zero embedded HTTP servers and zero listening TCP ports**. All frontend assets are bundled inside the application via `tauri://localhost`, communicating exclusively with the Rust core over typed, in-memory Tauri v2 IPC. All external traffic is **strictly outbound HTTPS** through one centralized `reqwest` (`rustls-tls`) client builder — your chosen LLM never receives inbound network access to your SIEM, EDR, or secret vault.
 
 ```mermaid
 flowchart LR
     subgraph DESKTOP["Analyst Workstation (Single Native Binary — 0 Listening Ports)"]
         UI["`7-View Native Desktop UI
-React 19 + Tailwind + 32 Themes`"]
-        CLI["`Built-in Clap v4 CLI
-sigma · leak-check · doctor`"]
+React 19 + Tailwind + 9 Themes`"]
         IPC["`Tauri v2 Typed IPC
 Least-Privilege Capabilities + Strict CSP`"]
         AI["`soclens-ai Orchestrator
@@ -139,11 +137,10 @@ soclens_v4 · LISTEN/NOTIFY`"]
 | :--- | :--- |
 | **`crates/soclens-core`** | Domain models, analyst identity, timezones, IOC extraction/refanging, `StreamingSecretRedactor`, `leak_scanner`, 31 structured settings categories, and the 73-tool read-only catalog (strictly isolated from storage, connectors, AI, and HTTP). |
 | **`crates/soclens-storage`** | `sqlx` (`tls-rustls`) local SQLite (WAL, `0600`/`0700`) and optional shared PostgreSQL (`soclens_v4` schema, `LISTEN/NOTIFY` on `soclens_events`, fail-closed TLS policy in `pg_tls.rs`, Static Reference Context, Entity Exposure/Drift reconciliation). |
-| **`crates/soclens-sigma`** | Pure-Rust Sigma YAML parser (`yaml-rust2`, zero `serde_yaml`), AST/modifiers, pipelines (`splunk_windows`, `splunk_windows_sysmon`, `splunk_cim`, `sentinelone_dv`), 4 output targets, 3 starter rules, folder scanning, and bulk export. |
+| **`crates/soclens-sigma`** | Pure-Rust Sigma YAML parser (`yaml-rust2`, zero `serde_yaml`), AST/modifiers, multi-dialect transpiler (SPL, KQL, LogQL, S1QL), CIM `tstats`, Splunk ES `savedsearches.conf`, 3 starter rules, folder scanning, and bulk export. |
 | **`crates/soclens-secrets`** | OS keyring (`keyring`: macOS Keychain, Windows Credential Manager, Linux Secret Service), Argon2id + HKDF-SHA512 + AES-256-GCM-SIV vault v4, `zeroize`, atomic `0600`/`0700` I/O, and 5 PAM backends. |
 | **`crates/soclens-connectors`** | Centralized hardened outbound `reqwest` (`rustls-tls`) builder, `HttpJsonTransport`/`MockJsonTransport`, 25 built-in SOC platforms, generic JSON + RFC-5322 `.eml` ingest, 16 passive OSINT feeds, secure event deep-links, and read-only SPL/KQL guards. |
 | **`crates/soclens-ai`** | Streaming LLM & Microsoft Copilot orchestrator, Dual-Chat parity (`channel` & `queue`), 73 read-only tools with `ToolLoopGuard`, 10 slash skills, 6 default `@persona` handles, prompt-injection framing, `KillSwitchController`, and Per-Tenant SOC Knowledge learning. |
-| **`crates/soclens-cli`** | Clap v4 CLI compiled directly into the `soclens` binary (`sigma convert`, `sigma export`, `leak-check`, `doctor`). |
 | **`crates/soclens-arch-tests`** | Mechanical architecture, security fitness, and fuzz/property regression tests enforcing zero webservers, zero CDN URLs, `<= 1,100` LOC ceilings, zero `unsafe`, zero DOM sinks, zero invisible Unicode/BiDi, SHA-pinned CI workflows, RBAC/audit, and cryptographic invariants. |
 | **`src-tauri` (`soclens-app`)** | Tauri v2 native desktop shell (binary `soclens`, `1440x900` window, minimize-to-tray, single-instance guard, native OS notifications, typed IPC commands, `--check-bootstrap [--live] [--sync]` diagnostic mode). |
 
@@ -360,7 +357,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p soclens-arch-tests
-cargo run -p soclens-cli -- leak-check
+cargo run --locked -p soclens-core --example leak_check
 cargo audit
 cargo deny check
 gitleaks detect --no-banner --redact
@@ -409,7 +406,7 @@ cargo test -p soclens-connectors --test live_e2e_phase0 live_e2e_osint -- --igno
 2. **Sanitize every payload before sharing:** Replace all real tenant IDs, org/customer domains, internal hostnames, IPs, emails, and API tokens with RFC 2606 domains (`.example`, `.example.com`) and RFC 5737 documentation IPs (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`).
 3. **Run the built-in anti-leak scanner** before committing fixtures or pasting logs into an issue/PR:
    ```bash
-   cargo run -p soclens-cli -- leak-check
+   cargo run --locked -p soclens-core --example leak_check
    gitleaks detect --no-banner --redact
    ```
 4. **Open a [GitHub Issue](https://github.com/justsean9/soclens/issues) or Pull Request** noting the platform version/SKU, endpoint pagination or auth quirk, redacted response shape, or updated pure-Rust mock fixture in `crates/soclens-connectors/tests/`.
@@ -426,7 +423,7 @@ SOCLens is designed, built, and maintained by a **solo developer (`justsean9`)**
    - **Automated Architecture & Security Fitness Suite (`crates/soclens-arch-tests`):** Mechanical tests verifying zero webservers/`TcpListener`, zero UI CDN URLs, zero DOM sinks, module LOC ceilings, Tauri least-privilege capabilities/CSP, RBAC + forensic audit coverage on privileged IPC commands, hardened outbound HTTP, zero hardcoded fallback keys, strong Argon2id/zeroize settings, zero invisible Unicode/BiDi, and Sigma/SPL/redaction fuzz regressions.
    - **Negative Security & Pure-Rust Contract Tests:** Tests explicitly proving fail-closed rejection on destructive SPL/KQL queries, private-IP OSINT egress, TLS downgrades, path traversal, and secret leakage.
    - **Fresh-Context Adversarial Reviews:** Clean-context security reviews run before merging security-sensitive changes.
-   - **Continuous Supply-Chain Gates:** CodeQL (`rust`, `javascript-typescript`, `actions`), `cargo audit`, `cargo deny`, `osv-scanner`, `npm audit`, `soclens leak-check`, `gitleaks`, `actionlint`, `zizmor`, OpenSSF Scorecard, and cryptographically signed SLSA Level 3 / Cosign / CycloneDX SBOM releases.
+   - **Continuous Supply-Chain Gates:** CodeQL (`rust`, `javascript-typescript`, `actions`), `cargo audit`, `cargo deny`, `osv-scanner`, `npm audit`, `soclens-core` `leak_check`, `gitleaks`, `actionlint`, `zizmor`, OpenSSF Scorecard, and cryptographically signed SLSA Level 3 / Cosign / CycloneDX SBOM releases.
 
 ---
 
@@ -434,7 +431,7 @@ SOCLens is designed, built, and maintained by a **solo developer (`justsean9`)**
 
 Browse the complete documentation hub in **[docs/README.md](docs/README.md)**:
 
-- **[Desktop UI, Shortcuts & Theme Guide](docs/DESKTOP_UI_GUIDE.md)** — Full walkthrough of all 7 native desktop views (`Alt+1`–`Alt+7`), Sigma Studio & OSINT Tools (`Alt+7`), Settings/PAM, keyboard shortcuts, and all 32 WCAG AA themes (including 6 retro themes)
+- **[Desktop UI, Shortcuts & Theme Guide](docs/DESKTOP_UI_GUIDE.md)** — Full walkthrough of all 7 native desktop views (`Alt+1`–`Alt+7`), Sigma Studio & OSINT Tools (`Alt+7`), Settings/PAM, keyboard shortcuts, and 9 curated WCAG AA/AAA themes
 - **[Solo-Developer Free Accounts, Trials & Live E2E Guide](docs/SOLO_DEV_FREE_ACCOUNTS_AND_E2E_GUIDE.md)** — Verified setup, rate limits, and live smoke-test matrix across all 25 SOC platforms, 16 OSINT feeds, and 5 PAM backends
 - **[Free Self-Hosted Local Docker E2E SOC Labs](labs/e2e-free-soc/README.md)** — Loopback-only Compose profiles and live Cargo E2E commands
 - **[SECURITY.md](SECURITY.md)** — Coordinated Vulnerability Disclosure, v4.0 security architecture, and official release verification commands

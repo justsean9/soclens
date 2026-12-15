@@ -1,9 +1,9 @@
 use proptest::prelude::*;
-use sigma_studio::{transpile_yaml_all, Dialect, TranspileOptions};
 use soclens_sigma::parser::{parse_condition, MAX_SIGMA_YAML_BYTES};
 use soclens_sigma::{
     convert_sigma_yaml, export_directory_to_splunk, parse_sigma_collection, sanitize_bucket_name,
-    validate_field_identifier, SigmaConversionProfile,
+    transpile_yaml_all, validate_field_identifier, Dialect, SigmaConversionProfile,
+    TranspileOptions,
 };
 use std::fs;
 use tempfile::TempDir;
@@ -390,7 +390,7 @@ proptest! {
             &[Dialect::Spl, Dialect::S1ql],
             &TranspileOptions::default(),
         )
-        .expect("structurally valid Sigma YAML must compile in sigma-studio");
+        .expect("structurally valid Sigma YAML must compile in soclens-sigma");
         prop_assert_eq!(studio_out.len(), 2);
         assert_s1ql_quotes_balanced(&studio_out[1].query);
     }

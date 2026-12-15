@@ -171,11 +171,10 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
         case "list_knowledge_entities":
         case "list_static_context":
         case "list_entity_suggestions":
-        case "list_custom_themes":
         case "list_salesforce_instances":
         case "list_sigma_library":
         case "sigma_validation_targets":
-          return cmd === "list_custom_themes" ? { personal: [], org_themes: [] } : [];
+          return [];
         case "servicenow_search_records":
           return { records: [] };
         case "list_audit_logs":

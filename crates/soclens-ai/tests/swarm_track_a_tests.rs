@@ -1,4 +1,3 @@
-use soclens_ai::benchmark::evaluate_benchmark_suite_with_config;
 use soclens_ai::embeddings::{cosine_similarity, embed_texts_with_config, rerank_learnings};
 use soclens_ai::orchestrator::{
     execute_dual_chat_turn_with_tools, ChatTurnParams, KillSwitchController,
@@ -646,11 +645,6 @@ async fn embeddings_wiremock_caches_and_reranks_learnings_and_benchmark_runs() {
     .await
     .unwrap();
     assert_eq!(cached.len(), 2);
-
-    let report = evaluate_benchmark_suite_with_config(&[], true, None)
-        .await
-        .expect("benchmark");
-    assert_eq!(report.metrics.total_scenarios, 0);
 }
 
 #[tokio::test]

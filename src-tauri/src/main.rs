@@ -121,9 +121,6 @@ fn main() {
         });
         std::process::exit(code);
     }
-    if let Some(code) = soclens_cli::try_run_cli_from_args() {
-        std::process::exit(code);
-    }
     soclens_app::run();
 }
 

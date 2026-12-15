@@ -322,8 +322,8 @@ export function buildCommandPaletteGroups(opts: {
   const themeItems: PaletteCommand[] = getAllThemeDefinitions().map((t) => ({
     id: `theme-${t.id}`,
     label: `Theme: ${t.name}`,
-    keywords: `theme color ${t.id} ${t.name} ${t.mode} ${t.scope} ${t.description}`,
-    hint: t.scope === "builtin" ? t.mode : `${t.scope} · ${t.mode}`,
+    keywords: `theme color ${t.id} ${t.name} ${t.mode} ${t.description}`,
+    hint: t.mode,
     action: { kind: "theme", themeId: t.id },
   }));
 

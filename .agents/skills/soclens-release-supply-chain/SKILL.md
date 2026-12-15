@@ -23,7 +23,7 @@ Never tag or publish a release until **all** conditions pass on the exact releas
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace && cargo test -p soclens-arch-tests`
    - `cargo audit && cargo deny check`
-   - `cargo run -p soclens-cli -- leak-check && gitleaks detect --no-banner --redact`
+   - `cargo run --locked -p soclens-core --example leak_check && gitleaks detect --no-banner --redact`
    - `actionlint && zizmor .github/workflows`
 3. **Adversarial Review Sign-Off:** Fresh-context adversarial security review (`soclens-adversarial-review` skill) completed with `PASS` on the release diff since the previous tag.
 4. **Signed Tag Creation:** Create an SSH-signed annotated tag (`git tag -s v4.x.y -m "Release v4.x.y"`) only from a clean, CI-green commit on `main`.

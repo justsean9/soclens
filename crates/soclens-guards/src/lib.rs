@@ -1,9 +1,8 @@
 //! Pure-Rust fail-closed `ReadOnlyToolRegistry` and deterministic query guards
 //! for Splunk SPL, Grafana Loki LogQL, and Prometheus/Mimir PromQL.
 //!
-//! This crate has zero Tauri, GUI, HTTP, or database dependencies so it can be
-//! shared as a single source of truth between SOCLens desktop and standalone
-//! `soclens-mcp` servers.
+//! This crate has zero Tauri, GUI, HTTP, or database dependencies so it serves
+//! as a single fail-closed source of truth for SOCLens.
 
 pub mod error;
 pub mod grafana;

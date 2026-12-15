@@ -1,36 +1,22 @@
-import {
-  ALLOWED_THEME_TOKEN_KEYS,
-  DEFAULT_THEME_STRUCTURE,
-  ELEVATION_SHADOW_VARS,
-  FONT_PRESET_STACKS,
-  isSafeCssColorValue,
-  RADIUS_SCALE_VARS,
-  type ThemeCategory,
-  type ThemeDefinition,
-} from "./themeSchema";
+import { BUILTIN_THEMES } from "./builtinThemes";
 
-export interface BuiltinThemeDef {
+export interface ThemeDef {
   id: string;
   name: string;
   mode: "dark" | "light";
-  category?: ThemeCategory;
   description: string;
   vars: Record<string, string> | null;
 }
 
-const DEFAULT_BUILTIN_THEME: BuiltinThemeDef = {
-  id: "default",
-  name: "SOCLens Default",
-  mode: "dark",
-  description: "Original SOCLens deep navy dark palette (respects Admin branding colors)",
-  vars: null,
-};
+export interface ThemeDefinition {
+  id: string;
+  name: string;
+  mode: "dark" | "light";
+  description: string;
+  tokens: Record<string, string>;
+}
 
-export const BUILTIN_THEMES: BuiltinThemeDef[] = [DEFAULT_BUILTIN_THEME];
-
-export const BUILTIN_THEME_ID_SET = new Set<string>(BUILTIN_THEMES.map((t) => t.id));
-
-const DEFAULT_DARK_BASE_TOKENS: Record<string, string> = {
+export const DEFAULT_DARK_BASE_TOKENS: Record<string, string> = {
   "--bg-canvas": "#090d14",
   "--bg-deep": "#06090f",
   "--bg-header": "#0f1523",
@@ -70,127 +56,63 @@ const DEFAULT_DARK_BASE_TOKENS: Record<string, string> = {
   "--cyan-bg": "rgba(57, 197, 207, 0.15)",
 };
 
-function inferBuiltinCategory(b: BuiltinThemeDef): ThemeCategory {
-  if (b.category) return b.category;
-  if (b.id.startsWith("retro-")) return "retro";
-  return "editor";
+export const ALLOWED_THEME_TOKEN_KEYS = new Set<string>([
+  ...Object.keys(DEFAULT_DARK_BASE_TOKENS),
+  "--sev-critical",
+  "--sev-medium",
+  "--sev-low",
+  "--sev-info",
+  "--json-key",
+  "--json-string",
+  "--json-number",
+  "--json-boolean",
+  "--json-null",
+  "--json-punct",
+]);
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const RGB_COLOR_RE =
+  /^rgba?\(\s*(?:\d{1,3}%?\s*[,\s]\s*){2}\d{1,3}%?(?:\s*[,/]\s*(?:0?\.\d+|1(?:\.0+)?|0|\d{1,3}%))?\s*\)$/;
+const HSL_COLOR_RE =
+  /^hsla?\(\s*\d{1,3}(?:deg|rad|grad|turn)?\s*[,\s]\s*\d{1,3}%\s*[,\s]\s*\d{1,3}%(?:\s*[,/]\s*(?:0?\.\d+|1(?:\.0+)?|0|\d{1,3}%))?\s*\)$/;
+
+/** Allowlist-only CSS color check to prevent CSS injection via theme tokens. */
+export function isSafeCssColorValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  if (/[;{}()\\<>'"`]|url\s*\(|expression|var\s*\(/i.test(trimmed)) {
+    // Permit safe rgb()/rgba()/hsl()/hsla() parens matched below; block everything else.
+    if (!RGB_COLOR_RE.test(trimmed) && !HSL_COLOR_RE.test(trimmed)) {
+      return false;
+    }
+  }
+  return HEX_COLOR_RE.test(trimmed) || RGB_COLOR_RE.test(trimmed) || HSL_COLOR_RE.test(trimmed);
 }
 
-export function builtinToThemeDefinition(b: BuiltinThemeDef): ThemeDefinition {
-  return {
-    version: 1,
-    id: b.id,
-    name: b.name,
-    mode: b.mode,
-    scope: "builtin",
-    category: inferBuiltinCategory(b),
-    description: b.description,
-    tokens: b.vars ? { ...b.vars } : { ...DEFAULT_DARK_BASE_TOKENS },
-    structure: {
-      ...DEFAULT_THEME_STRUCTURE,
-      radius_scale: [
-        "retro-win98",
-        "retro-dos-blue",
-        "retro-green-crt",
-        "retro-amber-crt",
-        "gameboy-dmg",
-      ].includes(b.id)
-        ? "sharp"
-        : "default",
-      high_contrast_borders: b.id === "high-contrast",
-      crt_scanlines: ["retro-green-crt", "retro-amber-crt", "matrix"].includes(b.id),
-    },
-  };
-}
+export { BUILTIN_THEMES };
 
-let customPersonalThemes: ThemeDefinition[] = [];
-let customOrgThemes: ThemeDefinition[] = [];
-let builtinThemesLoaded = false;
-let builtinThemesPromise: Promise<BuiltinThemeDef[]> | null = null;
+export const BUILTIN_THEME_ID_SET = new Set<string>(BUILTIN_THEMES.map((t) => t.id));
+
+const ALL_THEME_DEFINITIONS: ThemeDefinition[] = BUILTIN_THEMES.map((b) => ({
+  id: b.id,
+  name: b.name,
+  mode: b.mode,
+  description: b.description,
+  tokens: b.vars ? { ...b.vars } : { ...DEFAULT_DARK_BASE_TOKENS },
+}));
+
+const THEME_BY_ID = new Map<string, ThemeDefinition>(
+  ALL_THEME_DEFINITIONS.map((t) => [t.id, t]),
+);
 
 const ALL_MANAGED_KEYS = new Set<string>(ALLOWED_THEME_TOKEN_KEYS);
 
-const themeById = new Map<string, ThemeDefinition>();
-let cachedAllThemes: ThemeDefinition[] = [];
-
-function rebuildThemeCache(): void {
-  const builtins = BUILTIN_THEMES.map(builtinToThemeDefinition);
-  cachedAllThemes = [...builtins, ...customOrgThemes, ...customPersonalThemes];
-  themeById.clear();
-  for (const t of cachedAllThemes) {
-    if (!themeById.has(t.id)) {
-      themeById.set(t.id, t);
-    }
-  }
-}
-
-rebuildThemeCache();
-
-export async function loadAllBuiltinThemes(): Promise<BuiltinThemeDef[]> {
-  if (builtinThemesLoaded) return BUILTIN_THEMES;
-  if (!builtinThemesPromise) {
-    builtinThemesPromise = Promise.all([
-      import("./themes_data_1"),
-      import("./themes_data_2"),
-      import("./themes_data_3"),
-      import("./themes_data_4"),
-      import("./themes_data_5"),
-      import("./themes_data_6"),
-      import("./themes_data_7"),
-      import("./themes_data_8"),
-      import("./themes_data_9"),
-    ]).then(([p1, p2, p3, p4, p5, p6, p7, p8, p9]) => {
-      const merged = [
-        ...p1.THEMES_PART_1,
-        ...p2.THEMES_PART_2,
-        ...p3.THEMES_PART_3,
-        ...p4.THEMES_PART_4,
-        ...p5.THEMES_PART_5,
-        ...p6.THEMES_PART_6,
-        ...p7.THEMES_PART_7,
-        ...p8.THEMES_PART_8,
-        ...p9.THEMES_PART_9,
-      ];
-      BUILTIN_THEMES.splice(0, BUILTIN_THEMES.length, ...merged);
-      BUILTIN_THEME_ID_SET.clear();
-      for (const t of BUILTIN_THEMES) {
-        BUILTIN_THEME_ID_SET.add(t.id);
-        if (t.vars) {
-          for (const k of Object.keys(t.vars)) {
-            ALL_MANAGED_KEYS.add(k);
-          }
-        }
-      }
-      builtinThemesLoaded = true;
-      rebuildThemeCache();
-      return BUILTIN_THEMES;
-    });
-  }
-  return builtinThemesPromise;
-}
-
-export async function ensureThemeLoaded(themeId: string): Promise<ThemeDefinition> {
-  if (!themeById.has(themeId) && !builtinThemesLoaded) {
-    await loadAllBuiltinThemes();
-  }
-  return getThemeDefinitionById(themeId);
-}
-
-export function setCustomThemesInRegistry(
-  personal: ThemeDefinition[],
-  org: ThemeDefinition[],
-): void {
-  customPersonalThemes = personal.map((t) => ({ ...t, scope: "personal" }));
-  customOrgThemes = org.map((t) => ({ ...t, scope: "org" }));
-  rebuildThemeCache();
-}
-
 export function getAllThemeDefinitions(): ThemeDefinition[] {
-  return cachedAllThemes;
+  return ALL_THEME_DEFINITIONS;
 }
 
 export function getThemeDefinitionById(themeId: string): ThemeDefinition {
-  return themeById.get(themeId) ?? cachedAllThemes[0];
+  return THEME_BY_ID.get(themeId) ?? ALL_THEME_DEFINITIONS[0];
 }
 
 export function applyThemeDefinition(theme: ThemeDefinition): void {
@@ -198,31 +120,13 @@ export function applyThemeDefinition(theme: ThemeDefinition): void {
   for (const k of ALL_MANAGED_KEYS) {
     root.style.removeProperty(k);
   }
-  root.style.removeProperty("--radius");
-  root.style.removeProperty("--radius-sm");
-  root.style.removeProperty("--sl-card-shadow");
-  root.style.removeProperty("--font-ui");
-  root.style.removeProperty("--font-mono");
 
-  if (theme.scope !== "builtin" || theme.id !== "default") {
+  if (theme.id !== "default") {
     for (const [k, v] of Object.entries(theme.tokens)) {
       if (ALLOWED_THEME_TOKEN_KEYS.has(k) && typeof v === "string" && isSafeCssColorValue(v)) {
         root.style.setProperty(k, v.trim());
       }
     }
-  }
-
-  if (theme.scope !== "builtin") {
-    const r = RADIUS_SCALE_VARS[theme.structure.radius_scale] ?? RADIUS_SCALE_VARS.default;
-    root.style.setProperty("--radius", r.radius);
-    root.style.setProperty("--radius-sm", r.radiusSm);
-    root.style.setProperty(
-      "--sl-card-shadow",
-      ELEVATION_SHADOW_VARS[theme.structure.elevation] ?? ELEVATION_SHADOW_VARS.subtle,
-    );
-    const font = FONT_PRESET_STACKS[theme.structure.font_preset] ?? FONT_PRESET_STACKS.system;
-    root.style.setProperty("--font-ui", font.ui);
-    root.style.setProperty("--font-mono", font.mono);
   }
 
   if (theme.id && theme.id !== "default") {
@@ -232,15 +136,9 @@ export function applyThemeDefinition(theme: ThemeDefinition): void {
   }
   root.setAttribute("data-theme-mode", theme.mode);
 
-  if (theme.structure.high_contrast_borders) {
+  if (theme.id === "high-contrast") {
     root.setAttribute("data-theme-hc", "true");
   } else {
     root.removeAttribute("data-theme-hc");
-  }
-
-  if (theme.structure.crt_scanlines) {
-    root.setAttribute("data-theme-effect", "crt");
-  } else {
-    root.removeAttribute("data-theme-effect");
   }
 }
