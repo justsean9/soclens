@@ -132,7 +132,19 @@ pub(crate) fn validate_notification_setting_value(key: &str, raw: &str) -> Resul
         "salesforce_instances_json" => {
             soclens_connectors::salesforce::validate_salesforce_instances_json(trimmed).map(|_| ())
         }
-        _ => return Ok(()),
+        other => {
+            if let Some(integ_id) =
+                soclens_core::multi_instance::integration_id_for_instances_json_key(other)
+            {
+                return soclens_core::multi_instance::validate_integration_instances_json(
+                    integ_id, trimmed,
+                )
+                .map(|_| ())
+                .map_err(|e| format!("Validation error: {e}"));
+            } else {
+                return Ok(());
+            }
+        }
     };
     res.map_err(|e| format!("Validation error: {e}"))
 }
@@ -199,7 +211,23 @@ pub(crate) fn canonicalize_structured_json_setting(
                     .map_err(|e| format!("Validation error: {e}"))
             }
         }
-        _ => Ok(None),
+        other => {
+            if let Some(integ_id) =
+                soclens_core::multi_instance::integration_id_for_instances_json_key(other)
+            {
+                if trimmed.is_empty() || trimmed == "********" {
+                    Ok(Some(trimmed.to_string()))
+                } else {
+                    soclens_core::multi_instance::canonicalize_integration_instances_json(
+                        integ_id, trimmed,
+                    )
+                    .map(Some)
+                    .map_err(|e| format!("Validation error: {e}"))
+                }
+            } else {
+                Ok(None)
+            }
+        }
     }
 }
 

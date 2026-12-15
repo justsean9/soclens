@@ -1,4 +1,6 @@
-use crate::commands::connectors::get_or_fetch_es_closing_schema;
+use crate::commands::connectors::{
+    get_or_fetch_es_closing_schema, get_or_fetch_es_closing_schema_for_instance,
+};
 use crate::commands::connectors_extra::configured_builtin_provider_ids;
 use crate::commands::queue_v2_ops::{
     append_audit, dispatch_add_alert_note, dispatch_fetch_alert_notes,
@@ -543,7 +545,21 @@ pub(crate) async fn execute_provider_action_core(
         let settings = state.snapshot().ok().map(|s| s.settings.clone());
         let secrets = state.effective_secrets_snapshot().ok();
         match (settings, secrets) {
-            (Some(st), Some(sc)) => get_or_fetch_es_closing_schema(state, &st, &sc).await,
+            (Some(st), Some(sc)) => {
+                if let Ok(inst) = soclens_core::multi_instance::pick_integration_instance_for_alert(
+                    "splunk", &st, &sc, &alert,
+                ) {
+                    get_or_fetch_es_closing_schema_for_instance(
+                        state,
+                        &inst.instance_id,
+                        &inst.settings,
+                        &inst.secrets,
+                    )
+                    .await
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     } else {
@@ -630,6 +646,8 @@ pub(crate) async fn execute_provider_action_core(
         false
     };
 
+    let inst_audit = soclens_core::multi_instance::alert_instance_id(&updated)
+        .unwrap_or_else(|| soclens_core::multi_instance::DEFAULT_INSTANCE_ID.to_string());
     append_audit(
         state,
         &actor,
@@ -637,7 +655,7 @@ pub(crate) async fn execute_provider_action_core(
         &updated.id,
         &format!("{eff_status}/{eff_disp}"),
         &format!(
-            "action={} upstream_synced={upstream_synced} learning={learning_created} note={clean_comment}",
+            "instance_id={inst_audit} action={} upstream_synced={upstream_synced} learning={learning_created} note={clean_comment}",
             action_id.trim()
         ),
     )
@@ -895,13 +913,15 @@ pub async fn add_alert_note_inner(
             next
         });
 
+    let inst_audit = soclens_core::multi_instance::alert_instance_id(&updated)
+        .unwrap_or_else(|| soclens_core::multi_instance::DEFAULT_INSTANCE_ID.to_string());
     append_audit(
         state,
         &actor,
         "alert_note_added",
         &updated.id,
         if upstream_synced { "synced" } else { "local" },
-        &format!("upstream_synced={upstream_synced} note={clean_note}"),
+        &format!("instance_id={inst_audit} upstream_synced={upstream_synced} note={clean_note}"),
     )
     .await;
     state

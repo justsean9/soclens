@@ -79,8 +79,9 @@ pub fn build_rf_connector(
     }
 }
 
-pub async fn get_or_fetch_es_closing_schema(
+pub async fn get_or_fetch_es_closing_schema_for_instance(
     state: &AppState,
+    instance_id: &str,
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> Option<EsClosingSchema> {
@@ -93,7 +94,8 @@ pub async fn get_or_fetch_es_closing_schema(
         return None;
     }
     let app_key = splunk.app.as_deref().unwrap_or("").trim();
-    if let Some(cached) = state.get_cached_es_schema(base, app_key) {
+    let cache_key = format!("{}::{base}", instance_id.trim().to_ascii_lowercase());
+    if let Some(cached) = state.get_cached_es_schema(&cache_key, app_key) {
         return Some(cached);
     }
     let (ca_bundle, https_proxy) = resolve_connector_http_options(settings);
@@ -102,11 +104,25 @@ pub async fn get_or_fetch_es_closing_schema(
         .await
     {
         Ok(schema) => {
-            state.set_cached_es_schema(base, app_key, schema.clone());
+            state.set_cached_es_schema(&cache_key, app_key, schema.clone());
             Some(schema)
         }
         Err(_) => None,
     }
+}
+
+pub async fn get_or_fetch_es_closing_schema(
+    state: &AppState,
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+) -> Option<EsClosingSchema> {
+    get_or_fetch_es_closing_schema_for_instance(
+        state,
+        soclens_core::multi_instance::DEFAULT_INSTANCE_ID,
+        settings,
+        secrets,
+    )
+    .await
 }
 
 fn collect_tenant_fields(settings: &ConnectorSettings, policy_fields: &[String]) -> Vec<String> {
@@ -187,227 +203,293 @@ pub async fn sync_connectors_detailed_inner(
         .cloned()
         .unwrap_or_else(|| "tenant".into());
 
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
-    let splunk = build_splunk_connector(&settings, &secrets);
-    let s1 = build_s1_connector(&settings, &secrets);
-    let rf = build_rf_connector(&settings, &secrets);
-    let cp = build_checkpoint_email_connector(&settings, &secrets);
-    let kb4 = build_knowbe4_connector(&settings, &secrets);
-    let splunk_on = !splunk.base_url.trim().is_empty()
-        && splunk.has_auth()
-        && is_connector_enabled("splunk", &settings, &secrets);
-    let s1_on = !s1.base_url.trim().is_empty()
-        && !s1.api_token.trim().is_empty()
-        && is_connector_enabled("sentinelone", &settings, &secrets);
-    let rf_on = !rf.api_token.trim().is_empty()
-        && is_connector_enabled("recorded_future", &settings, &secrets);
-    let cp_on = cp.config.has_credentials()
-        && is_connector_enabled("checkpoint_email", &settings, &secrets);
-    let kb4_on = kb4.config.has_phisher() && is_connector_enabled("knowbe4", &settings, &secrets);
-    let site_map = admin_settings_repo::load_s1_site_tenant_map(&state.pool()).await;
-
-    let (mut splunk_res, mut s1_res, s1_sites_res, rf_res, rf_pb_res, cp_res, kb4_res, _es_schema) = tokio::join!(
-        async {
-            if !splunk_on {
-                None
-            } else {
-                Some(
-                    splunk
-                        .fetch_es_notables_with_http_options(
-                            "ws_default",
-                            50,
-                            &tenant_fields,
-                            https_proxy.as_deref(),
-                        )
-                        .await,
-                )
-            }
-        },
-        async {
-            if !s1_on {
-                None
-            } else {
-                Some(
-                    s1.fetch_threats_with_site_map_and_http_options(
-                        "ws_default",
-                        50,
-                        &site_map,
-                        ca_bundle.as_deref(),
-                        https_proxy.as_deref(),
-                    )
-                    .await,
-                )
-            }
-        },
-        async {
-            if !s1_on {
-                None
-            } else {
-                Some(
-                    s1.fetch_sites_with_http_options(
-                        100,
-                        ca_bundle.as_deref(),
-                        https_proxy.as_deref(),
-                    )
-                    .await,
-                )
-            }
-        },
-        async {
-            if !rf_on {
-                None
-            } else {
-                Some(
-                    rf.fetch_alerts_with_http_options(
-                        "ws_default",
-                        50,
-                        ca_bundle.as_deref(),
-                        https_proxy.as_deref(),
-                    )
-                    .await,
-                )
-            }
-        },
-        async {
-            if !rf_on {
-                None
-            } else {
-                Some(
-                    rf.fetch_playbook_alerts_with_http_options(
-                        "ws_default",
-                        50,
-                        ca_bundle.as_deref(),
-                        https_proxy.as_deref(),
-                    )
-                    .await,
-                )
-            }
-        },
-        async {
-            if cp_on {
-                Some(cp.fetch_events("ws_default", 50).await)
-            } else {
-                None
-            }
-        },
-        async {
-            if kb4_on {
-                Some(kb4.fetch_phisher_messages("ws_default", 50).await)
-            } else {
-                None
-            }
-        },
-        async {
-            if splunk_on {
-                get_or_fetch_es_closing_schema(state, &settings, &secrets).await
-            } else {
-                None
-            }
-        },
-    );
-
-    if let Some(Ok(ref mut notables)) = splunk_res {
-        let eids: Vec<String> = notables
-            .iter()
-            .map(|n| n.external_id.trim().to_string())
-            .filter(|id| !id.is_empty())
-            .collect();
-        if let Ok(mut notes_map) = splunk
-            .fetch_notes_bulk_with_http_options(&eids, ca_bundle.as_deref(), https_proxy.as_deref())
-            .await
-        {
-            for item in notables.iter_mut() {
-                if let Some(fetched) = notes_map.remove(item.external_id.trim()) {
-                    let mut combined = std::mem::take(&mut item.notes);
-                    combined.extend(fetched);
-                    item.notes = normalize_and_dedupe_notes(combined);
-                }
-            }
+    let instance_source = |base: &str, inst_id: &str| {
+        if inst_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID {
+            base.to_string()
+        } else {
+            format!("{base}:{inst_id}")
         }
-    }
-
-    if let Some(Ok(ref mut threats)) = s1_res {
-        for chunk in threats.chunks_mut(6) {
-            let mut set = tokio::task::JoinSet::new();
-            for (idx, item) in chunk.iter().enumerate() {
-                let conn = s1.clone();
-                let tid = item.external_id.clone();
-                let ca = ca_bundle.clone();
-                let px = https_proxy.clone();
-                set.spawn(async move {
-                    let notes = conn
-                        .list_threat_notes_with_http_options(&tid, ca.as_deref(), px.as_deref())
-                        .await
-                        .ok();
-                    (idx, notes)
-                });
+    };
+    let stamp_batch = |res: Result<Vec<AlertQueueItem>, ConnectorError>,
+                       integ: &str,
+                       inst_id: &str,
+                       inst_name: &str| {
+        res.map(|mut items| {
+            for item in &mut items {
+                soclens_core::multi_instance::stamp_alert_instance_provenance(
+                    item, integ, inst_id, inst_name,
+                );
             }
-            while let Some(res) = set.join_next().await {
-                if let Ok((idx, Some(notes))) = res {
-                    if !notes.is_empty() {
-                        chunk[idx].notes = notes;
-                    }
-                }
-            }
-        }
-    }
+            items
+        })
+    };
 
     let mut total_synced = 0usize;
     let mut discovered_set: HashSet<(String, String, String)> = HashSet::new();
     let mut sources = Vec::new();
     let pool = &state.pool();
+    let site_map = admin_settings_repo::load_s1_site_tenant_map(pool).await;
 
-    if let Some(Ok(sites)) = s1_sites_res {
-        for site in sites {
-            let tid = if !site.tenant_id.trim().is_empty() {
-                site.tenant_id
-            } else {
-                site.site_name
-            };
-            if !tid.trim().is_empty() && !tid.eq_ignore_ascii_case("global") {
-                discovered_set.insert((tid, "s1_site".into(), "sentinelone".into()));
+    for inst in
+        soclens_core::multi_instance::resolve_integration_instances("splunk", &settings, &secrets)
+            .into_iter()
+            .filter(|i| i.enabled)
+    {
+        let splunk = build_splunk_connector(&inst.settings, &inst.secrets);
+        if splunk.base_url.trim().is_empty() || !splunk.has_auth() {
+            continue;
+        }
+        let inst_tf = collect_tenant_fields(&inst.settings, &policy.env_tenant_fields);
+        let inst_primary_tf = inst_tf
+            .first()
+            .cloned()
+            .unwrap_or_else(|| primary_tf.clone());
+        let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
+        let (mut splunk_res, _es_schema) = tokio::join!(
+            splunk.fetch_es_notables_with_http_options(
+                "ws_default",
+                50,
+                &inst_tf,
+                inst_px.as_deref(),
+            ),
+            get_or_fetch_es_closing_schema_for_instance(
+                state,
+                &inst.instance_id,
+                &inst.settings,
+                &inst.secrets,
+            ),
+        );
+        if let Ok(ref mut notables) = splunk_res {
+            let eids: Vec<String> = notables
+                .iter()
+                .map(|n| n.external_id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect();
+            if let Ok(mut notes_map) = splunk
+                .fetch_notes_bulk_with_http_options(&eids, inst_ca.as_deref(), inst_px.as_deref())
+                .await
+            {
+                for item in notables.iter_mut() {
+                    if let Some(fetched) = notes_map.remove(item.external_id.trim()) {
+                        let mut combined = std::mem::take(&mut item.notes);
+                        combined.extend(fetched);
+                        item.notes = normalize_and_dedupe_notes(combined);
+                    }
+                }
             }
         }
+        let src = instance_source("splunk_es", &inst.instance_id);
+        record_sync_batch(
+            pool,
+            &src,
+            Some(inst_primary_tf.as_str()),
+            Some("splunk_es"),
+            stamp_batch(splunk_res, "splunk", &inst.instance_id, &inst.instance_name),
+            &mut total_synced,
+            &mut discovered_set,
+            &mut sources,
+        )
+        .await;
     }
 
-    let batches = [
-        (
-            "splunk_es",
-            Some(primary_tf.as_str()),
-            Some("splunk_es"),
-            splunk_res,
-        ),
-        ("sentinel_one", Some("s1_site"), Some("sentinelone"), s1_res),
-        ("recorded_future", None, None, rf_res),
-        ("recorded_future_playbooks", None, None, rf_pb_res),
-        (
-            "checkpoint_harmony_email",
+    for inst in soclens_core::multi_instance::resolve_integration_instances(
+        "sentinelone",
+        &settings,
+        &secrets,
+    )
+    .into_iter()
+    .filter(|i| i.enabled)
+    {
+        let s1 = build_s1_connector(&inst.settings, &inst.secrets);
+        if s1.base_url.trim().is_empty() || s1.api_token.trim().is_empty() {
+            continue;
+        }
+        let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
+        let (mut s1_res, s1_sites_res) = tokio::join!(
+            s1.fetch_threats_with_site_map_and_http_options(
+                "ws_default",
+                50,
+                &site_map,
+                inst_ca.as_deref(),
+                inst_px.as_deref(),
+            ),
+            s1.fetch_sites_with_http_options(100, inst_ca.as_deref(), inst_px.as_deref()),
+        );
+        if let Ok(sites) = s1_sites_res {
+            for site in sites {
+                let tid = if !site.tenant_id.trim().is_empty() {
+                    site.tenant_id
+                } else {
+                    site.site_name
+                };
+                if !tid.trim().is_empty() && !tid.eq_ignore_ascii_case("global") {
+                    discovered_set.insert((tid, "s1_site".into(), "sentinelone".into()));
+                }
+            }
+        }
+        if let Ok(ref mut threats) = s1_res {
+            for chunk in threats.chunks_mut(6) {
+                let mut set = tokio::task::JoinSet::new();
+                for (idx, item) in chunk.iter().enumerate() {
+                    let conn = s1.clone();
+                    let tid = item.external_id.clone();
+                    let ca = inst_ca.clone();
+                    let px = inst_px.clone();
+                    set.spawn(async move {
+                        let notes = conn
+                            .list_threat_notes_with_http_options(&tid, ca.as_deref(), px.as_deref())
+                            .await
+                            .ok();
+                        (idx, notes)
+                    });
+                }
+                while let Some(res) = set.join_next().await {
+                    if let Ok((idx, Some(notes))) = res {
+                        if !notes.is_empty() {
+                            chunk[idx].notes = notes;
+                        }
+                    }
+                }
+            }
+        }
+        let src = instance_source("sentinel_one", &inst.instance_id);
+        record_sync_batch(
+            pool,
+            &src,
+            Some("s1_site"),
+            Some("sentinelone"),
+            stamp_batch(
+                s1_res,
+                "sentinelone",
+                &inst.instance_id,
+                &inst.instance_name,
+            ),
+            &mut total_synced,
+            &mut discovered_set,
+            &mut sources,
+        )
+        .await;
+    }
+
+    for inst in soclens_core::multi_instance::resolve_integration_instances(
+        "recorded_future",
+        &settings,
+        &secrets,
+    )
+    .into_iter()
+    .filter(|i| i.enabled)
+    {
+        let rf = build_rf_connector(&inst.settings, &inst.secrets);
+        if rf.api_token.trim().is_empty() {
+            continue;
+        }
+        let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
+        let (rf_res, rf_pb_res) = tokio::join!(
+            rf.fetch_alerts_with_http_options(
+                "ws_default",
+                50,
+                inst_ca.as_deref(),
+                inst_px.as_deref(),
+            ),
+            rf.fetch_playbook_alerts_with_http_options(
+                "ws_default",
+                50,
+                inst_ca.as_deref(),
+                inst_px.as_deref(),
+            ),
+        );
+        let src_alerts = instance_source("recorded_future", &inst.instance_id);
+        let src_pb = instance_source("recorded_future_playbooks", &inst.instance_id);
+        record_sync_batch(
+            pool,
+            &src_alerts,
+            None,
+            None,
+            stamp_batch(
+                rf_res,
+                "recorded_future",
+                &inst.instance_id,
+                &inst.instance_name,
+            ),
+            &mut total_synced,
+            &mut discovered_set,
+            &mut sources,
+        )
+        .await;
+        record_sync_batch(
+            pool,
+            &src_pb,
+            None,
+            None,
+            stamp_batch(
+                rf_pb_res,
+                "recorded_future",
+                &inst.instance_id,
+                &inst.instance_name,
+            ),
+            &mut total_synced,
+            &mut discovered_set,
+            &mut sources,
+        )
+        .await;
+    }
+
+    for inst in soclens_core::multi_instance::resolve_integration_instances(
+        "checkpoint_email",
+        &settings,
+        &secrets,
+    )
+    .into_iter()
+    .filter(|i| i.enabled)
+    {
+        let cp = build_checkpoint_email_connector(&inst.settings, &inst.secrets);
+        if !cp.config.has_credentials() {
+            continue;
+        }
+        let cp_res = cp.fetch_events("ws_default", 50).await;
+        let src = instance_source("checkpoint_harmony_email", &inst.instance_id);
+        record_sync_batch(
+            pool,
+            &src,
             Some("checkpoint_tenant"),
             Some("checkpoint_harmony_email"),
-            cp_res,
-        ),
-        (
-            "knowbe4_phisher",
+            stamp_batch(
+                cp_res,
+                "checkpoint_email",
+                &inst.instance_id,
+                &inst.instance_name,
+            ),
+            &mut total_synced,
+            &mut discovered_set,
+            &mut sources,
+        )
+        .await;
+    }
+
+    for inst in
+        soclens_core::multi_instance::resolve_integration_instances("knowbe4", &settings, &secrets)
+            .into_iter()
+            .filter(|i| i.enabled)
+    {
+        let kb4 = build_knowbe4_connector(&inst.settings, &inst.secrets);
+        if !kb4.config.has_phisher() {
+            continue;
+        }
+        let kb4_res = kb4.fetch_phisher_messages("ws_default", 50).await;
+        let src = instance_source("knowbe4_phisher", &inst.instance_id);
+        record_sync_batch(
+            pool,
+            &src,
             Some("knowbe4_tenant"),
             Some("knowbe4_phisher"),
-            kb4_res,
-        ),
-    ];
-    for (src, tf, ts, res_opt) in batches {
-        if let Some(res) = res_opt {
-            record_sync_batch(
-                pool,
-                src,
-                tf,
-                ts,
-                res,
-                &mut total_synced,
-                &mut discovered_set,
-                &mut sources,
-            )
-            .await;
-        }
+            stamp_batch(kb4_res, "knowbe4", &inst.instance_id, &inst.instance_name),
+            &mut total_synced,
+            &mut discovered_set,
+            &mut sources,
+        )
+        .await;
     }
+    let _ = &policy;
     crate::commands::connectors_top25::sync_top25_connectors(
         pool,
         &settings,
@@ -583,17 +665,6 @@ pub async fn test_connector_health_mode_inner(
         0
     };
 
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
-    let splunk = build_splunk_connector(&settings, &secrets);
-    let s1 = build_s1_connector(&settings, &secrets);
-    let rf = build_rf_connector(&settings, &secrets);
-
-    let rf_en = is_connector_enabled("recorded_future", &settings, &secrets);
-    let sp_en = is_connector_enabled("splunk", &settings, &secrets);
-    let s1_en = is_connector_enabled("sentinelone", &settings, &secrets);
-    let rf_cfg = rf_en && !rf.api_token.trim().is_empty();
-    let sp_cfg = sp_en && !splunk.base_url.trim().is_empty() && splunk.has_auth();
-    let s1_cfg = s1_en && !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty();
     let db_dialect = match &state.pool() {
         DbPool::Sqlite(_) => "sqlite",
         DbPool::Postgres(_) => "postgres",
@@ -606,6 +677,43 @@ pub async fn test_connector_health_mode_inner(
             .get(key)
             .cloned()
             .unwrap_or_else(|| "unset".into())
+    };
+    let inst_src_of = |integ: &str, inst_id: &str, canon_key: &str| {
+        let k = soclens_core::multi_instance::integration_instance_secret_key(
+            integ, inst_id, canon_key,
+        );
+        secret_sources
+            .get(&k)
+            .or_else(|| {
+                (inst_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID)
+                    .then(|| secret_sources.get(canon_key))
+                    .flatten()
+            })
+            .cloned()
+            .unwrap_or_else(|| "unset".into())
+    };
+    let inst_card_id = |base: &str, inst_id: &str| {
+        if inst_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID {
+            base.to_string()
+        } else {
+            format!("{base}:{inst_id}")
+        }
+    };
+    let inst_card_label = |base_label: &str, inst_id: &str, inst_name: &str| {
+        if inst_id == soclens_core::multi_instance::DEFAULT_INSTANCE_ID {
+            base_label.to_string()
+        } else {
+            format!("{base_label} · {inst_name}")
+        }
+    };
+    let cfg_st = |b: bool, en: bool| {
+        if !en {
+            "disabled"
+        } else if b {
+            "configured"
+        } else {
+            "unconfigured"
+        }
     };
     let ai_src = match llm_prov.as_str() {
         "gemini" => src_of("gemini_api_key"),
@@ -622,16 +730,7 @@ pub async fn test_connector_health_mode_inner(
         (true, String::new())
     };
 
-    let (rf_st, sp_st, es_st, s1_st, ai_st) = if !live {
-        let rf_dt = if !rf_en {
-            "Recorded Future integration is disabled".into()
-        } else if !rf_cfg {
-            "No RF token configured".into()
-        } else if settings.rf_base_url.is_empty() {
-            "RF API token configured".into()
-        } else {
-            settings.rf_base_url.clone()
-        };
+    let ai_st = if !live {
         let ai_dt = if !ai_cfg {
             "No LLM provider configured".into()
         } else if settings.llm_model.trim().is_empty() {
@@ -639,231 +738,312 @@ pub async fn test_connector_health_mode_inner(
         } else {
             format!("{llm_prov}/{}", settings.llm_model)
         };
-        let cfg_st = |b: bool, en: bool| {
-            if !en {
-                "disabled"
-            } else if b {
-                "configured"
-            } else {
-                "unconfigured"
-            }
-        };
+        (ai_cfg, cfg_st(ai_cfg, true), ai_dt, String::new())
+    } else if !ai_cfg {
         (
-            (rf_cfg, cfg_st(rf_cfg, rf_en), rf_dt, String::new()),
-            (
-                sp_cfg,
-                cfg_st(sp_cfg, sp_en),
-                if !sp_en {
+            false,
+            "unconfigured",
+            "No LLM provider configured".into(),
+            String::new(),
+        )
+    } else {
+        let cat = discover_ai_models(&settings, &secrets, Some(&llm_prov), None, true).await;
+        if let Some(e) = cat
+            .get("providers")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+        {
+            let ok = e.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cnt = e
+                .get("models")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
+            let err = e
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if ok {
+                let lbl = if settings.llm_model.trim().is_empty() {
+                    format!("{llm_prov} ({cnt} models)")
+                } else {
+                    format!("{llm_prov}/{} ({cnt} models)", settings.llm_model)
+                };
+                (true, "healthy", lbl, String::new())
+            } else {
+                (false, "error", err.clone(), err)
+            }
+        } else {
+            (true, "configured", llm_prov.clone(), String::new())
+        }
+    };
+
+    let mut cards = Vec::new();
+
+    let rf_instances = soclens_core::multi_instance::resolve_integration_instances(
+        "recorded_future",
+        &settings,
+        &secrets,
+    );
+    if rf_instances.is_empty() {
+        let rf_en = is_connector_enabled("recorded_future", &settings, &secrets);
+        let rf_dt = if !rf_en {
+            "Recorded Future integration is disabled".into()
+        } else {
+            "No RF token configured".into()
+        };
+        cards.push(health_card(
+            "recorded_future",
+            "Recorded Future",
+            false,
+            false,
+            cfg_st(false, rf_en),
+            rf_dt,
+            String::new(),
+            src_of("rf_api_token"),
+        ));
+    } else {
+        for inst in rf_instances {
+            let rf = build_rf_connector(&inst.settings, &inst.secrets);
+            let rf_cfg = inst.enabled && !rf.api_token.trim().is_empty();
+            let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
+            let (ok, st, dt, er) = if !live {
+                let dt = if !inst.enabled {
+                    "Recorded Future integration is disabled".into()
+                } else if !rf_cfg {
+                    "No RF token configured".into()
+                } else if inst.settings.rf_base_url.is_empty() {
+                    "RF API token configured".into()
+                } else {
+                    inst.settings.rf_base_url.clone()
+                };
+                (rf_cfg, cfg_st(rf_cfg, inst.enabled), dt, String::new())
+            } else if rf_cfg {
+                probe_res(
+                    rf.check_connection_with_http_options(inst_ca.as_deref(), inst_px.as_deref())
+                        .await,
+                )
+            } else {
+                (
+                    false,
+                    cfg_st(false, inst.enabled),
+                    "No RF token configured".into(),
+                    String::new(),
+                )
+            };
+            cards.push(health_card(
+                &inst_card_id("recorded_future", &inst.instance_id),
+                &inst_card_label("Recorded Future", &inst.instance_id, &inst.instance_name),
+                rf_cfg,
+                ok,
+                st,
+                dt,
+                er,
+                inst_src_of("recorded_future", &inst.instance_id, "rf_api_token"),
+            ));
+        }
+    }
+
+    let sp_instances =
+        soclens_core::multi_instance::resolve_integration_instances("splunk", &settings, &secrets);
+    if sp_instances.is_empty() {
+        let sp_en = is_connector_enabled("splunk", &settings, &secrets);
+        let sp_st_str = cfg_st(false, sp_en);
+        let sp_dt = if !sp_en {
+            "Splunk integration is disabled"
+        } else {
+            "Splunk host/token unset"
+        };
+        let es_dt = if !sp_en {
+            "Splunk integration is disabled"
+        } else {
+            "Splunk ES host/token unset"
+        };
+        cards.push(health_card(
+            "splunk",
+            "Splunk Core",
+            false,
+            false,
+            sp_st_str,
+            sp_dt.into(),
+            String::new(),
+            src_of("splunk_token"),
+        ));
+        cards.push(health_card(
+            "splunk_es",
+            "Splunk ES",
+            false,
+            false,
+            sp_st_str,
+            es_dt.into(),
+            String::new(),
+            src_of("splunk_token"),
+        ));
+    } else {
+        for inst in sp_instances {
+            let splunk = build_splunk_connector(&inst.settings, &inst.secrets);
+            let sp_cfg = inst.enabled && !splunk.base_url.trim().is_empty() && splunk.has_auth();
+            let (_, inst_px) = resolve_connector_http_options(&inst.settings);
+            let (sp_st, es_st) = if !live {
+                let sp_dt = if !inst.enabled {
                     "Splunk integration is disabled".into()
                 } else if sp_cfg {
-                    settings.splunk_base_url.clone()
+                    inst.settings.splunk_base_url.clone()
                 } else {
                     "Splunk host/token unset".into()
-                },
-                String::new(),
-            ),
-            (
-                sp_cfg,
-                cfg_st(sp_cfg, sp_en),
-                if !sp_en {
+                };
+                let es_dt = if !inst.enabled {
                     "Splunk integration is disabled".into()
                 } else if sp_cfg {
                     "Enterprise Security notables ready".into()
                 } else {
                     "Splunk ES host/token unset".into()
-                },
-                String::new(),
-            ),
-            (
-                s1_cfg,
-                cfg_st(s1_cfg, s1_en),
-                if !s1_en {
-                    "SentinelOne integration is disabled".into()
-                } else if s1_cfg {
-                    settings.s1_base_url.clone()
-                } else {
-                    "S1 URL/token unset".into()
-                },
-                String::new(),
-            ),
-            (ai_cfg, cfg_st(ai_cfg, true), ai_dt, String::new()),
-        )
-    } else {
-        tokio::join!(
-            async {
-                if rf_cfg {
-                    probe_res(
-                        rf.check_connection_with_http_options(
-                            ca_bundle.as_deref(),
-                            https_proxy.as_deref(),
+                };
+                (
+                    (sp_cfg, cfg_st(sp_cfg, inst.enabled), sp_dt, String::new()),
+                    (sp_cfg, cfg_st(sp_cfg, inst.enabled), es_dt, String::new()),
+                )
+            } else if sp_cfg {
+                tokio::join!(
+                    async {
+                        probe_res(
+                            splunk
+                                .check_connection_with_http_options(inst_px.as_deref())
+                                .await,
                         )
-                        .await,
-                    )
-                } else {
+                    },
+                    async {
+                        probe_res(
+                            splunk
+                                .check_es_access_with_http_options(inst_px.as_deref())
+                                .await,
+                        )
+                    },
+                )
+            } else {
+                (
                     (
                         false,
-                        "unconfigured",
-                        "No RF token configured".into(),
-                        String::new(),
-                    )
-                }
-            },
-            async {
-                if sp_cfg {
-                    probe_res(
-                        splunk
-                            .check_connection_with_http_options(https_proxy.as_deref())
-                            .await,
-                    )
-                } else {
-                    (
-                        false,
-                        "unconfigured",
+                        cfg_st(false, inst.enabled),
                         "Splunk host/token unset".into(),
                         String::new(),
-                    )
-                }
-            },
-            async {
-                if sp_cfg {
-                    probe_res(
-                        splunk
-                            .check_es_access_with_http_options(https_proxy.as_deref())
-                            .await,
-                    )
-                } else {
+                    ),
                     (
                         false,
-                        "unconfigured",
+                        cfg_st(false, inst.enabled),
                         "Splunk ES host/token unset".into(),
                         String::new(),
-                    )
-                }
-            },
-            async {
-                if s1_cfg {
-                    probe_res(
-                        s1.check_connection_with_http_options(
-                            ca_bundle.as_deref(),
-                            https_proxy.as_deref(),
-                        )
-                        .await,
-                    )
-                } else {
-                    (
-                        false,
-                        "unconfigured",
-                        "S1 URL/token unset".into(),
-                        String::new(),
-                    )
-                }
-            },
-            async {
-                if !ai_cfg {
-                    return (
-                        false,
-                        "unconfigured",
-                        "No LLM provider configured".into(),
-                        String::new(),
-                    );
-                }
-                let cat =
-                    discover_ai_models(&settings, &secrets, Some(&llm_prov), None, true).await;
-                if let Some(e) = cat
-                    .get("providers")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
-                {
-                    let ok = e.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let cnt = e
-                        .get("models")
-                        .and_then(|v| v.as_array())
-                        .map(Vec::len)
-                        .unwrap_or(0);
-                    let err = e
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if ok {
-                        let lbl = if settings.llm_model.trim().is_empty() {
-                            format!("{llm_prov} ({cnt} models)")
-                        } else {
-                            format!("{llm_prov}/{} ({cnt} models)", settings.llm_model)
-                        };
-                        (true, "healthy", lbl, String::new())
-                    } else {
-                        (false, "error", err.clone(), err)
-                    }
-                } else {
-                    (true, "configured", llm_prov.clone(), String::new())
-                }
-            }
-        )
-    };
+                    ),
+                )
+            };
+            let src = inst_src_of("splunk", &inst.instance_id, "splunk_token");
+            cards.push(health_card(
+                &inst_card_id("splunk", &inst.instance_id),
+                &inst_card_label("Splunk Core", &inst.instance_id, &inst.instance_name),
+                sp_cfg,
+                sp_st.0,
+                sp_st.1,
+                sp_st.2,
+                sp_st.3,
+                src.clone(),
+            ));
+            cards.push(health_card(
+                &inst_card_id("splunk_es", &inst.instance_id),
+                &inst_card_label("Splunk ES", &inst.instance_id, &inst.instance_name),
+                sp_cfg,
+                es_st.0,
+                es_st.1,
+                es_st.2,
+                es_st.3,
+                src,
+            ));
+        }
+    }
 
-    let mut cards = vec![
-        health_card(
-            "recorded_future",
-            "Recorded Future",
-            rf_cfg,
-            rf_st.0,
-            rf_st.1,
-            rf_st.2,
-            rf_st.3,
-            src_of("rf_api_token"),
-        ),
-        health_card(
-            "splunk",
-            "Splunk Core",
-            sp_cfg,
-            sp_st.0,
-            sp_st.1,
-            sp_st.2,
-            sp_st.3,
-            src_of("splunk_token"),
-        ),
-        health_card(
-            "splunk_es",
-            "Splunk ES",
-            sp_cfg,
-            es_st.0,
-            es_st.1,
-            es_st.2,
-            es_st.3,
-            src_of("splunk_token"),
-        ),
-        health_card(
+    let s1_instances = soclens_core::multi_instance::resolve_integration_instances(
+        "sentinelone",
+        &settings,
+        &secrets,
+    );
+    if s1_instances.is_empty() {
+        let s1_en = is_connector_enabled("sentinelone", &settings, &secrets);
+        let s1_dt = if !s1_en {
+            "SentinelOne integration is disabled"
+        } else {
+            "S1 URL/token unset"
+        };
+        cards.push(health_card(
             "sentinelone",
             "SentinelOne",
-            s1_cfg,
-            s1_st.0,
-            s1_st.1,
-            s1_st.2,
-            s1_st.3,
+            false,
+            false,
+            cfg_st(false, s1_en),
+            s1_dt.into(),
+            String::new(),
             src_of("s1_api_token"),
-        ),
-        health_card(
-            "database",
-            "Database",
-            true,
-            db_ok,
-            if db_ok { "healthy" } else { "error" },
-            format!("{db_dialect} active pool ({db_ctrl_count} DB-controlled keys)"),
-            db_err,
-            db_dialect.into(),
-        ),
-        health_card(
-            "ai",
-            "LLM Provider",
-            ai_cfg,
-            ai_st.0,
-            ai_st.1,
-            ai_st.2,
-            ai_st.3,
-            ai_src,
-        ),
-    ];
+        ));
+    } else {
+        for inst in s1_instances {
+            let s1 = build_s1_connector(&inst.settings, &inst.secrets);
+            let s1_cfg =
+                inst.enabled && !s1.base_url.trim().is_empty() && !s1.api_token.trim().is_empty();
+            let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
+            let (ok, st, dt, er) = if !live {
+                let dt = if !inst.enabled {
+                    "SentinelOne integration is disabled".into()
+                } else if s1_cfg {
+                    inst.settings.s1_base_url.clone()
+                } else {
+                    "S1 URL/token unset".into()
+                };
+                (s1_cfg, cfg_st(s1_cfg, inst.enabled), dt, String::new())
+            } else if s1_cfg {
+                probe_res(
+                    s1.check_connection_with_http_options(inst_ca.as_deref(), inst_px.as_deref())
+                        .await,
+                )
+            } else {
+                (
+                    false,
+                    cfg_st(false, inst.enabled),
+                    "S1 URL/token unset".into(),
+                    String::new(),
+                )
+            };
+            cards.push(health_card(
+                &inst_card_id("sentinelone", &inst.instance_id),
+                &inst_card_label("SentinelOne", &inst.instance_id, &inst.instance_name),
+                s1_cfg,
+                ok,
+                st,
+                dt,
+                er,
+                inst_src_of("sentinelone", &inst.instance_id, "s1_api_token"),
+            ));
+        }
+    }
+
+    cards.push(health_card(
+        "database",
+        "Database",
+        true,
+        db_ok,
+        if db_ok { "healthy" } else { "error" },
+        format!("{db_dialect} active pool ({db_ctrl_count} DB-controlled keys)"),
+        db_err,
+        db_dialect.into(),
+    ));
+    cards.push(health_card(
+        "ai",
+        "LLM Provider",
+        ai_cfg,
+        ai_st.0,
+        ai_st.1,
+        ai_st.2,
+        ai_st.3,
+        ai_src,
+    ));
     append_extended_health_cards(
         &state.pool(),
         &settings,

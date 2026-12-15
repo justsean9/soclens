@@ -1,7 +1,7 @@
 use crate::commands::connectors::{
     build_checkpoint_email_connector, build_knowbe4_connector, build_rf_connector,
-    build_s1_connector, build_splunk_connector, connector_not_disabled,
-    get_or_fetch_es_closing_schema, is_connector_enabled, resolve_connector_http_options,
+    build_s1_connector, build_splunk_connector, get_or_fetch_es_closing_schema_for_instance,
+    resolve_connector_http_options,
 };
 pub(crate) use crate::commands::platform_notes::{
     dispatch_add_alert_note, dispatch_fetch_alert_notes,
@@ -16,6 +16,7 @@ use soclens_ai::prompt_safety::contains_prompt_injection;
 use soclens_connectors::recorded_future::is_rf_playbook_alert;
 use soclens_connectors::splunk::EsClosingSchema;
 use soclens_connectors::transport::HttpJsonTransport;
+use soclens_core::multi_instance::pick_integration_instance_for_alert;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AlertQueueItem, AlertSource, CustomProviderConfig, ForensicAuditLog, SocLearningEntry,
@@ -328,23 +329,28 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
             ),
         )
     };
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let confirmed = has_destructive_confirmation(extra_params);
     let ext_id = alert.external_id.trim();
     match &alert.source {
         AlertSource::SplunkEs => {
-            if !is_connector_enabled("splunk", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved locally (Splunk integration is disabled).".into(),
-                );
-            }
-            let conn = build_splunk_connector(&settings, &secrets);
+            let inst =
+                match pick_integration_instance_for_alert("splunk", &settings, &secrets, alert) {
+                    Ok(i) => i,
+                    Err(msg) => return (false, format!("Saved locally ({msg})")),
+                };
+            let conn = build_splunk_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
                 return (false, "Saved locally (Splunk ES not configured).".into());
             }
+            let (_, inst_px) = resolve_connector_http_options(&inst.settings);
             let fetched_schema = if es_schema.is_none() {
-                get_or_fetch_es_closing_schema(state, &settings, &secrets).await
+                get_or_fetch_es_closing_schema_for_instance(
+                    state,
+                    &inst.instance_id,
+                    &inst.settings,
+                    &inst.secrets,
+                )
+                .await
             } else {
                 None
             };
@@ -360,7 +366,7 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
                         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
                 })
                 .or_else(|| {
-                    settings
+                    inst.settings
                         .custom_fields
                         .get("splunk_es_user")
                         .map(String::as_str)
@@ -380,52 +386,60 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
                 clean_comment,
                 owner,
                 eff_schema,
-                https_proxy.as_deref(),
+                inst_px.as_deref(),
             )
             .await
             .map(|()| (true, "Synced closeout to Splunk ES notable.".into()))
             .unwrap_or_else(|e| wb_err("Splunk ES", e))
         }
         AlertSource::SentinelOne => {
-            if !is_connector_enabled("sentinelone", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved locally (SentinelOne integration is disabled).".into(),
-                );
-            }
-            let conn = build_s1_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert(
+                "sentinelone",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => return (false, format!("Saved locally ({msg})")),
+            };
+            let conn = build_s1_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty()
                 || conn.api_token.trim().is_empty()
                 || ext_id.is_empty()
             {
                 return (false, "Saved locally (SentinelOne not configured).".into());
             }
+            let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
             conn.resolve_threat_with_http_options(
                 ext_id,
                 disposition,
                 status,
                 clean_comment,
-                ca_bundle.as_deref(),
-                https_proxy.as_deref(),
+                inst_ca.as_deref(),
+                inst_px.as_deref(),
             )
             .await
             .map(|r| (r.synced, r.message))
             .unwrap_or_else(|e| wb_err("SentinelOne", e))
         }
         AlertSource::RecordedFuture => {
-            if !is_connector_enabled("recorded_future", &settings, &secrets) {
-                return (
-                    false,
-                    "Saved locally (Recorded Future integration is disabled).".into(),
-                );
-            }
-            let conn = build_rf_connector(&settings, &secrets);
+            let inst = match pick_integration_instance_for_alert(
+                "recorded_future",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => return (false, format!("Saved locally ({msg})")),
+            };
+            let conn = build_rf_connector(&inst.settings, &inst.secrets);
             if conn.api_token.trim().is_empty() || ext_id.is_empty() {
                 return (
                     false,
                     "Saved locally (Recorded Future not configured).".into(),
                 );
             }
+            let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
             let is_playbook = is_rf_playbook_alert(&alert.id, ext_id, &alert.raw_json);
             let rf_owner = extra_params
                 .and_then(|v| v.get("owner"))
@@ -443,19 +457,25 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
                 status,
                 clean_comment,
                 rf_owner,
-                ca_bundle.as_deref(),
-                https_proxy.as_deref(),
+                inst_ca.as_deref(),
+                inst_px.as_deref(),
             )
             .await
             .map(|r| (r.synced, r.message))
             .unwrap_or_else(|e| wb_err("Recorded Future", e))
         }
         AlertSource::CheckpointHarmonyEmail => {
-            let conn = build_checkpoint_email_connector(&settings, &secrets);
-            if !conn.config.has_credentials()
-                || !connector_not_disabled(&settings, "checkpoint_email_enabled")
-                || ext_id.is_empty()
-            {
+            let inst = match pick_integration_instance_for_alert(
+                "checkpoint_email",
+                &settings,
+                &secrets,
+                alert,
+            ) {
+                Ok(i) => i,
+                Err(msg) => return (false, format!("Saved locally ({msg})")),
+            };
+            let conn = build_checkpoint_email_connector(&inst.settings, &inst.secrets);
+            if !conn.config.has_credentials() || ext_id.is_empty() {
                 return (
                     false,
                     "Saved locally (Check Point Harmony Email not configured).".into(),
@@ -488,11 +508,13 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
                 .unwrap_or_else(|e| wb_err("Check Point", e))
         }
         AlertSource::KnowBe4Phisher => {
-            let conn = build_knowbe4_connector(&settings, &secrets);
-            if !conn.config.has_phisher()
-                || !connector_not_disabled(&settings, "knowbe4_enabled")
-                || ext_id.is_empty()
-            {
+            let inst =
+                match pick_integration_instance_for_alert("knowbe4", &settings, &secrets, alert) {
+                    Ok(i) => i,
+                    Err(msg) => return (false, format!("Saved locally ({msg})")),
+                };
+            let conn = build_knowbe4_connector(&inst.settings, &inst.secrets);
+            if !conn.config.has_phisher() || ext_id.is_empty() {
                 return (
                     false,
                     "Saved locally (KnowBe4 PhishER not configured).".into(),
@@ -535,11 +557,41 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
         }
         AlertSource::Demo => (false, "Saved locally (demo alert).".into()),
         _ => {
+            let top25_integ = match &alert.source {
+                AlertSource::ServiceNow => Some("servicenow"),
+                AlertSource::XMatters => Some("xmatters"),
+                AlertSource::Wazuh => Some("wazuh"),
+                AlertSource::ElasticSecurity => Some("elastic_security"),
+                AlertSource::OpenSearchSiem => Some("opensearch_siem"),
+                AlertSource::Misp => Some("misp"),
+                AlertSource::OpenCti => Some("opencti"),
+                AlertSource::DfirIris => Some("dfir_iris"),
+                AlertSource::JiraCloud => Some("jira_cloud"),
+                AlertSource::Okta => Some("okta"),
+                AlertSource::Cloudflare => Some("cloudflare"),
+                AlertSource::GitHubSecurity => Some("github_security"),
+                AlertSource::CrowdStrike => Some("crowdstrike"),
+                AlertSource::MicrosoftDefenderXdr => Some("ms_defender_xdr"),
+                AlertSource::MicrosoftSentinel => Some("ms_sentinel"),
+                AlertSource::CortexXdr => Some("cortex_xdr"),
+                AlertSource::Wiz => Some("wiz"),
+                AlertSource::TenableVm => Some("tenable_vm"),
+                AlertSource::ProofpointTap => Some("proofpoint_tap"),
+                _ => None,
+            };
+            let (eff_settings, eff_secrets) = if let Some(integ_id) = top25_integ {
+                match pick_integration_instance_for_alert(integ_id, &settings, &secrets, alert) {
+                    Ok(inst) => (inst.settings, inst.secrets),
+                    Err(msg) => return (false, format!("Saved locally ({msg})")),
+                }
+            } else {
+                (settings, secrets)
+            };
             if let Some(res) =
                 crate::commands::closeout_top25::dispatch_top25_writeback_with_transport(
                     state,
-                    &settings,
-                    &secrets,
+                    &eff_settings,
+                    &eff_secrets,
                     alert,
                     action_id,
                     status,
@@ -649,4 +701,152 @@ pub(crate) async fn close_queue_item_internal(
         extra_params,
     )
     .await
+}
+
+#[cfg(test)]
+mod multi_instance_writeback_tests {
+    use super::*;
+    use crate::commands::test_support::TestWorkspace;
+    use soclens_core::multi_instance::resolve_integration_instances;
+
+    #[tokio::test]
+    async fn t01_closeout_refuses_disabled_missing_or_ambiguous_instance_without_fallback() {
+        let ws = TestWorkspace::new("writeback_t01");
+        let state = ws.state().await;
+        let base_url = "https://default-should-not-be-called.example.test".to_string();
+        state
+            .update_snapshot(|snap| {
+                snap.settings.s1_base_url = base_url.clone();
+                snap.settings.splunk_base_url = base_url.clone();
+                snap.settings.rf_base_url = base_url.clone();
+                snap.settings.custom_fields.insert(
+                    "servicenow_instance_url".into(),
+                    base_url.clone(),
+                );
+                snap.settings.custom_fields.insert(
+                    "servicenow_username".into(),
+                    "admin".into(),
+                );
+                snap.settings.custom_fields.insert(
+                    "sentinelone_instances_json".into(),
+                    r#"[{"id":"s1-mssp","name":"MSSP","enabled":false,"settings":{"s1_console_url":"https://s1-mssp.example.test"}}]"#.into(),
+                );
+                for (k, v) in [
+                    ("s1_token", "tok-s1"),
+                    ("splunk_token", "tok-sp"),
+                    ("rf_token", "tok-rf"),
+                    ("servicenow_password", "tok-snow"),
+                ] {
+                    snap.secrets.insert(k.into(), zeroize::Zeroizing::new(v.into()));
+                }
+            })
+            .unwrap();
+
+        for (src, inst_id) in [
+            (AlertSource::SentinelOne, "s1-mssp"),
+            (AlertSource::SplunkEs, "missing-splunk"),
+            (AlertSource::RecordedFuture, "missing-rf"),
+            (AlertSource::ServiceNow, "missing-snow"),
+        ] {
+            let alert = AlertQueueItem {
+                id: format!("alert_{inst_id}"),
+                source: src,
+                external_id: "EXT-100".into(),
+                instance_id: inst_id.into(),
+                ..AlertQueueItem::default()
+            };
+            let (synced, msg) = dispatch_upstream_writeback(
+                &state,
+                &alert,
+                "close_true_positive",
+                "closed",
+                "true_positive",
+                "Closing",
+                None,
+                None,
+            )
+            .await;
+            assert!(!synced, "writeback must fail closed for {inst_id}");
+            assert!(
+                msg.contains("refusing cross-instance writeback"),
+                "unexpected message for {inst_id}: {msg}"
+            );
+        }
+
+        // Ambiguous legacy alert with no primary and 2 enabled named instances
+        state
+            .update_snapshot(|snap| {
+                snap.settings.s1_base_url.clear();
+                snap.secrets.remove("s1_token");
+                snap.secrets.remove("s1_api_token");
+                snap.settings.custom_fields.insert(
+                    "sentinelone_instances_json".into(),
+                    r#"[{"id":"prod","name":"Prod","enabled":true,"settings":{"s1_console_url":"https://s1-prod.example.test"}},{"id":"mssp","name":"MSSP","enabled":true,"settings":{"s1_console_url":"https://s1-mssp.example.test"}}]"#.into(),
+                );
+            })
+            .unwrap();
+        let legacy_alert = AlertQueueItem {
+            id: "s1_legacy".into(),
+            source: AlertSource::SentinelOne,
+            external_id: "EXT-LEG".into(),
+            ..AlertQueueItem::default()
+        };
+        let (synced, msg) = dispatch_upstream_writeback(
+            &state,
+            &legacy_alert,
+            "close_true_positive",
+            "closed",
+            "true_positive",
+            "Closing",
+            None,
+            None,
+        )
+        .await;
+        assert!(!synced);
+        assert!(
+            msg.contains("ambiguous"),
+            "expected ambiguity error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn t02_resolved_instance_strips_other_instance_secrets() {
+        let mut settings = soclens_core::ConnectorSettings {
+            s1_base_url: "https://s1-primary.example.test".into(),
+            ..Default::default()
+        };
+        settings.custom_fields.insert(
+            "sentinelone_instances_json".into(),
+            r#"[{"id":"mssp","name":"MSSP","enabled":true,"settings":{"s1_console_url":"https://s1-mssp.example.test"}}]"#.into(),
+        );
+        let mut secrets = std::collections::HashMap::new();
+        secrets.insert("s1_api_token".into(), "primary-secret".into());
+        secrets.insert(
+            "sentinelone_instance_mssp_s1_api_token".into(),
+            "mssp-secret".into(),
+        );
+        secrets.insert(
+            "sentinelone_instance_other_s1_api_token".into(),
+            "other-secret".into(),
+        );
+        let resolved = resolve_integration_instances("sentinelone", &settings, &secrets);
+        let primary = resolved
+            .iter()
+            .find(|r| r.instance_id == "default")
+            .unwrap();
+        assert_eq!(
+            primary.secrets.get("s1_api_token").unwrap(),
+            "primary-secret"
+        );
+        assert!(!primary
+            .secrets
+            .values()
+            .any(|v| v == "mssp-secret" || v == "other-secret"));
+        let mssp = resolved.iter().find(|r| r.instance_id == "mssp").unwrap();
+        assert_eq!(mssp.secrets.get("s1_api_token").unwrap(), "mssp-secret");
+        assert!(!mssp
+            .secrets
+            .values()
+            .any(|v| v == "primary-secret" || v == "other-secret"));
+    }
 }

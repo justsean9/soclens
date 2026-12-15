@@ -58,6 +58,11 @@ pub async fn save_settings_inner(
         }
     }
 
+    let mut multi_instance_json_keys: Vec<String> =
+        soclens_core::multi_instance::MULTI_INSTANCE_INTEGRATIONS
+            .iter()
+            .filter_map(|id| soclens_core::multi_instance::instances_json_setting_key(id))
+            .collect();
     for special_key in [
         "grafana_instances_json",
         "salesforce_instances_json",
@@ -66,12 +71,16 @@ pub async fn save_settings_inner(
         "salesforce_web_base_url",
         "slack_targets_json",
         "teams_targets_json",
-    ] {
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .chain(multi_instance_json_keys.iter().cloned())
+    {
         let count = payload
             .settings
             .custom_fields
             .keys()
-            .filter(|k| k.trim().eq_ignore_ascii_case(special_key))
+            .filter(|k| k.trim().eq_ignore_ascii_case(&special_key))
             .count();
         if count > 1 {
             return Err(format!(
@@ -133,14 +142,16 @@ pub async fn save_settings_inner(
         "salesforce_web_base_url",
         "slack_targets_json",
         "teams_targets_json",
-    ] {
-        if let Some(raw) = clean_settings.custom_fields.remove(special_key) {
-            if let Some(canonical) = canonicalize_structured_json_setting(special_key, raw.trim())?
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .chain(multi_instance_json_keys.drain(..))
+    {
+        if let Some(raw) = clean_settings.custom_fields.remove(&special_key) {
+            if let Some(canonical) = canonicalize_structured_json_setting(&special_key, raw.trim())?
             {
                 if !canonical.is_empty() {
-                    clean_settings
-                        .custom_fields
-                        .insert(special_key.to_string(), canonical);
+                    clean_settings.custom_fields.insert(special_key, canonical);
                 }
             }
         }
@@ -689,4 +700,58 @@ pub async fn save_settings_inner(
 
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     get_bootstrap_state_inner(state).await
+}
+
+#[cfg(test)]
+mod multi_instance_tests {
+    use super::*;
+    use crate::commands::test_support::TestWorkspace;
+    use crate::secret_keys::summarize_configured_secrets;
+    use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+
+    #[tokio::test]
+    async fn t03_save_settings_rejects_inline_secrets_in_instances_json() {
+        let ws = TestWorkspace::new("save_t03");
+        let state = ws.state().await;
+        let mut settings = ConnectorSettings::default();
+        settings.custom_fields.insert(
+            "sentinelone_instances_json".into(),
+            r#"[{"id":"mssp","name":"MSSP","enabled":true,"settings":{"s1_console_url":"https://s1-mssp.example.test","s1_api_token":"leaked-token"}}]"#.into(),
+        );
+        let payload = SaveSettingsPayload {
+            settings,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        };
+        let err = save_settings_inner(&state, payload).await.unwrap_err();
+        assert!(
+            err.contains("secret") || err.contains("Secret"),
+            "expected secret rejection, got: {err}"
+        );
+    }
+
+    #[test]
+    fn dynamic_instance_secret_keys_are_summarized_without_raw_values() {
+        let mut secrets = HashMap::new();
+        secrets.insert(
+            "sentinelone_instance_mssp_s1_api_token".to_string(),
+            "super-secret-value".to_string(),
+        );
+        let mut sources = HashMap::new();
+        sources.insert(
+            "sentinelone_instance_mssp_s1_api_token".to_string(),
+            "vault".to_string(),
+        );
+        let (keys, out_sources) = summarize_configured_secrets(&secrets, &sources);
+        assert!(keys.contains(&"sentinelone_instance_mssp_s1_api_token".to_string()));
+        assert_eq!(
+            out_sources
+                .get("sentinelone_instance_mssp_s1_api_token")
+                .map(String::as_str),
+            Some("vault")
+        );
+    }
 }

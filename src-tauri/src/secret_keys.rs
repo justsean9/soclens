@@ -91,7 +91,9 @@ pub fn summarize_configured_secrets(
     for (k, v) in secrets {
         let key = k.trim().to_ascii_lowercase();
         if !v.trim().is_empty()
-            && crate::hydration::is_dynamic_secret_key(&key)
+            && (crate::hydration::is_dynamic_secret_key(&key)
+                || soclens_core::multi_instance::parse_integration_instance_secret_key(&key)
+                    .is_some())
             && !keys.iter().any(|existing| existing == &key)
         {
             let src = lookup_ci(secret_sources, &key)
@@ -103,7 +105,8 @@ pub fn summarize_configured_secrets(
     }
     for (k, src) in secret_sources {
         let key = k.trim().to_ascii_lowercase();
-        if crate::hydration::is_dynamic_secret_key(&key)
+        if (crate::hydration::is_dynamic_secret_key(&key)
+            || soclens_core::multi_instance::parse_integration_instance_secret_key(&key).is_some())
             && !keys.iter().any(|existing| existing == &key)
         {
             sources.insert(key.clone(), src.clone());

@@ -9,8 +9,12 @@ use crate::recorded_future::is_rf_playbook_alert;
 use crate::splunk::notes::validate_notable_event_id;
 use crate::splunk::validate_splunk_app;
 use crate::ConnectorError;
+use soclens_core::multi_instance::{
+    alert_instance_id, resolve_integration_instances, DEFAULT_INSTANCE_ID,
+};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{AlertQueueItem, AlertSource, ConnectorSettings, CustomProviderConfig};
+use std::collections::HashMap;
 use url::{form_urlencoded, Url};
 
 const MAX_EVENT_URL_LEN: usize = 2048;
@@ -503,6 +507,44 @@ fn build_grafana_alert_url(
     validate_event_deep_link(&url)
 }
 
+fn resolve_settings_for_alert_instance(
+    integ_id: &str,
+    alert: &AlertQueueItem,
+    settings: &ConnectorSettings,
+) -> Result<ConnectorSettings, ConnectorError> {
+    let empty = HashMap::new();
+    let instances = resolve_integration_instances(integ_id, settings, &empty);
+    if let Some(wanted_id) = alert_instance_id(alert) {
+        if let Some(found) = instances
+            .into_iter()
+            .find(|i| i.instance_id.eq_ignore_ascii_case(&wanted_id))
+        {
+            if found.enabled {
+                return Ok(found.settings);
+            }
+        }
+        return Err(ConnectorError::NotConfigured(format!(
+            "{integ_id} instance '{wanted_id}' is not configured or disabled (refusing cross-instance deep-link)."
+        )));
+    }
+    let enabled: Vec<_> = instances.into_iter().filter(|i| i.enabled).collect();
+    if let Some(primary) = enabled
+        .iter()
+        .find(|i| i.instance_id == DEFAULT_INSTANCE_ID)
+    {
+        return Ok(primary.settings.clone());
+    }
+    if enabled.len() == 1 {
+        return Ok(enabled.into_iter().next().unwrap().settings);
+    }
+    if enabled.len() > 1 {
+        return Err(ConnectorError::NotConfigured(format!(
+            "{integ_id} has multiple enabled instances and alert has no instance_id."
+        )));
+    }
+    Ok(settings.clone())
+}
+
 /// Construct a verified, canonical end-system deep-link URL for a queue alert strictly
 /// from trusted configured connector settings.
 pub fn build_alert_event_url(
@@ -510,6 +552,32 @@ pub fn build_alert_event_url(
     settings: &ConnectorSettings,
     custom_providers: &[CustomProviderConfig],
 ) -> Result<String, ConnectorError> {
+    let inst_integ = match &alert.source {
+        AlertSource::SplunkEs => Some("splunk"),
+        AlertSource::SentinelOne => Some("sentinelone"),
+        AlertSource::RecordedFuture => Some("recorded_future"),
+        AlertSource::CheckpointHarmonyEmail => Some("checkpoint_email"),
+        AlertSource::KnowBe4Phisher => Some("knowbe4"),
+        AlertSource::ServiceNow => Some("servicenow"),
+        AlertSource::XMatters => Some("xmatters"),
+        AlertSource::Wazuh => Some("wazuh"),
+        AlertSource::ElasticSecurity => Some("elastic_security"),
+        AlertSource::OpenSearchSiem => Some("opensearch_siem"),
+        AlertSource::Misp => Some("misp"),
+        AlertSource::OpenCti => Some("opencti"),
+        AlertSource::DfirIris => Some("dfir_iris"),
+        AlertSource::JiraCloud => Some("jira_cloud"),
+        AlertSource::Okta => Some("okta"),
+        AlertSource::TenableVm => Some("tenable_vm"),
+        _ => None,
+    };
+    let eff_owned;
+    let settings = if let Some(integ_id) = inst_integ {
+        eff_owned = resolve_settings_for_alert_instance(integ_id, alert, settings)?;
+        &eff_owned
+    } else {
+        settings
+    };
     match &alert.source {
         AlertSource::SplunkEs => build_splunk_es_url(alert, settings),
         AlertSource::SentinelOne => build_sentinelone_url(alert, settings),
@@ -937,5 +1005,37 @@ mod tests {
             "https://eu-grafana.sim-corp.test/alerting/list?search=fp-eu-002&orgId=9"
         );
         assert!(!eu_url.contains("evil"));
+    }
+
+    #[test]
+    fn multi_instance_event_links_target_instance_and_refuse_fallback() {
+        let mut s_mssp = base_settings();
+        s_mssp.custom_fields.insert(
+            "sentinelone_instances_json".into(),
+            r#"[{"id":"mssp","name":"MSSP","enabled":true,"settings":{"s1_console_url":"https://s1-mssp.example.com"}},{"id":"off","name":"Off","enabled":false,"settings":{"s1_console_url":"https://s1-off.example.com"}}]"#.into(),
+        );
+        let ts = Utc.with_ymd_and_hms(2026, 12, 6, 12, 0, 0).unwrap();
+        let mssp_alert = AlertQueueItem {
+            id: "s1_mssp_99".into(),
+            source: AlertSource::SentinelOne,
+            external_id: "99".into(),
+            instance_id: "mssp".into(),
+            occurred_at: ts,
+            ..AlertQueueItem::default()
+        };
+        assert_eq!(
+            build_alert_event_url(&mssp_alert, &s_mssp, &[]).unwrap(),
+            "https://s1-mssp.example.com/incidents/threats/99/overview"
+        );
+        let disabled_alert = AlertQueueItem {
+            instance_id: "off".into(),
+            ..mssp_alert.clone()
+        };
+        assert!(build_alert_event_url(&disabled_alert, &s_mssp, &[]).is_err());
+        let missing_alert = AlertQueueItem {
+            instance_id: "nonexistent".into(),
+            ..mssp_alert
+        };
+        assert!(build_alert_event_url(&missing_alert, &s_mssp, &[]).is_err());
     }
 }
