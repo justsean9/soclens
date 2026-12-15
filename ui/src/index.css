@@ -594,4 +594,9 @@ dialog.sl-native-dialog::backdrop {
     align-items: start;
     gap: 1.5rem;
   }
+
+  .sl-onboarding-rail {
+    position: sticky;
+    top: 0;
+  }
 }

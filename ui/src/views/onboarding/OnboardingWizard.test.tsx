@@ -561,4 +561,29 @@ describe("OnboardingWizard", () => {
     });
     expect(onComplete).toHaveBeenCalledWith(MOCK_BOOTSTRAP);
   });
+
+  it("bounds onboarding shell to viewport height with a scrollable body and pinned footer", () => {
+    render(
+      <OnboardingWizard authStatus={makeAuthStatus()} onComplete={vi.fn()} />,
+    );
+
+    const viewport = screen.getByTestId("onboarding-viewport");
+    const shell = screen.getByTestId("onboarding-shell");
+    const scrollBody = screen.getByTestId("onboarding-scroll-body");
+    const footer = screen.getByTestId("onboarding-footer");
+
+    expect(viewport.className).toContain("h-full");
+    expect(viewport.className).toContain("overflow-hidden");
+    expect(viewport.className).not.toContain("min-h-screen");
+
+    expect(shell.className).toContain("max-h-full");
+    expect(shell.className).toContain("overflow-hidden");
+
+    expect(scrollBody.className).toContain("min-h-0");
+    expect(scrollBody.className).toContain("flex-1");
+    expect(scrollBody.className).toContain("overflow-y-auto");
+
+    expect(footer.className).toContain("shrink-0");
+    expect(scrollBody.contains(footer)).toBe(false);
+  });
 });

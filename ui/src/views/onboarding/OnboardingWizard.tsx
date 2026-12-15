@@ -128,6 +128,7 @@ export function OnboardingWizard({
   const [liveMessage, setLiveMessage] = useState("");
 
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const scrollContainerRef = useRef<HTMLElement | null>(null);
   const hasNavigatedRef = useRef(false);
 
   useEffect(() => {
@@ -148,6 +149,7 @@ export function OnboardingWizard({
   );
 
   useEffect(() => {
+    scrollContainerRef.current?.scrollTo?.({ top: 0 });
     if (hasNavigatedRef.current) headingRef.current?.focus();
   }, [activeStepId]);
 
@@ -333,10 +335,16 @@ export function OnboardingWizard({
   }
 
   return (
-    <div className="flex min-h-screen w-full items-start justify-center overflow-y-auto bg-canvas p-4 sm:p-6">
-      <div className="sl-onboarding-shell my-auto w-full max-w-5xl rounded-xl border border-border bg-panel shadow-2xl">
+    <div
+      data-testid="onboarding-viewport"
+      className="flex h-full w-full items-center justify-center overflow-hidden bg-canvas p-3 sm:p-5"
+    >
+      <div
+        data-testid="onboarding-shell"
+        className="sl-onboarding-shell flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-2xl"
+      >
         {/* Compact Browserbase-style top bar: Back link + Step X of Y + Brand */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary-border bg-primary/20 text-accent-bright">
               <Shield className="h-4 w-4" aria-hidden="true" />
@@ -381,25 +389,30 @@ export function OnboardingWizard({
           </nav>
         </header>
 
-        <main className="p-5 sm:p-6">
-          <div aria-live="polite" className="sr-only">
-            {liveMessage}
-          </div>
+        <form
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (activeStep.id === "review") {
+              void handleCompleteSetup();
+            } else {
+              handleNext();
+            }
+          }}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <main
+            ref={scrollContainerRef}
+            data-testid="onboarding-scroll-body"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6"
+          >
+            <div aria-live="polite" className="sr-only">
+              {liveMessage}
+            </div>
 
-          <div className="sl-onboarding-layout">
-            {/* Left Primary Focused Column */}
-            <form
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (activeStep.id === "review") {
-                  void handleCompleteSetup();
-                } else {
-                  handleNext();
-                }
-              }}
-              className="min-w-0 space-y-5"
-            >
+            <div className="sl-onboarding-layout">
+              {/* Left Primary Focused Column */}
+              <div className="min-w-0 space-y-5">
               <div className="space-y-1.5">
                 {activeIndex > 0 && (
                   <button
@@ -596,60 +609,65 @@ export function OnboardingWizard({
                 />
               )}
 
-              <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleBack}
-                  disabled={activeIndex === 0 || completing}
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  Back
-                </Button>
+              </div>
 
-                {activeStep.id !== "review" && (
-                  <div className="flex items-center gap-2">
-                    {activeStep.optional && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={handleSkipStep}
-                        disabled={completing}
-                      >
-                        Skip for now
-                      </Button>
-                    )}
-                    <Button type="submit" variant="default">
-                      Continue
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
+              {/* Right Contextual Setup Checklist Rail */}
+              <OnboardingChecklistRail
+                activeStepId={activeStep.id}
+                setupMode={setupMode}
+                unlockMode={unlockMode}
+                osIdentity={currentAuthStatus.os_identity}
+                pgFields={pgFields}
+                seedDemoAlerts={seedDemoAlerts}
+                probeResult={probeResult}
+                hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
+                hasTier2Password={Boolean(initialTier2Password.trim())}
+                hasAdminPassword={Boolean(initialAdminPassword.trim())}
+                networkDraft={networkDraft}
+                pamDraft={pamDraft}
+                configuredIntegrations={configuredIntegrations}
+                aiDraft={aiDraft}
+                displayName={displayName}
+                timezone={timezone}
+                skippedSteps={skippedSteps}
+              />
+            </div>
+          </main>
+
+          <footer
+            data-testid="onboarding-footer"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-panel px-5 py-3.5"
+          >
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleBack}
+              disabled={activeIndex === 0 || completing}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              Back
+            </Button>
+
+            {activeStep.id !== "review" && (
+              <div className="flex items-center gap-2">
+                {activeStep.optional && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={handleSkipStep}
+                    disabled={completing}
+                  >
+                    Skip for now
+                  </Button>
                 )}
-              </footer>
-            </form>
-
-            {/* Right Contextual Setup Checklist Rail */}
-            <OnboardingChecklistRail
-              activeStepId={activeStep.id}
-              setupMode={setupMode}
-              unlockMode={unlockMode}
-              osIdentity={currentAuthStatus.os_identity}
-              pgFields={pgFields}
-              seedDemoAlerts={seedDemoAlerts}
-              probeResult={probeResult}
-              hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
-              hasTier2Password={Boolean(initialTier2Password.trim())}
-              hasAdminPassword={Boolean(initialAdminPassword.trim())}
-              networkDraft={networkDraft}
-              pamDraft={pamDraft}
-              configuredIntegrations={configuredIntegrations}
-              aiDraft={aiDraft}
-              displayName={displayName}
-              timezone={timezone}
-              skippedSteps={skippedSteps}
-            />
-          </div>
-        </main>
+                <Button type="submit" variant="default">
+                  Continue
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            )}
+          </footer>
+        </form>
       </div>
     </div>
   );

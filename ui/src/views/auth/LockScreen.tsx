@@ -117,9 +117,9 @@ export function LockScreen({
   return (
     <main
       data-testid="lock-screen"
-      className="flex min-h-screen w-full items-center justify-center bg-background p-4 text-foreground"
+      className="flex h-full w-full items-center justify-center overflow-y-auto bg-background p-4 text-foreground"
     >
-      <Card className="sl-card w-full max-w-md space-y-5 border-border-strong bg-card p-6 shadow-2xl">
+      <Card className="sl-card my-auto w-full max-w-md space-y-5 border-border-strong bg-card p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <span className="sl-btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-primary-border bg-primary text-sm font-bold text-primary-foreground">

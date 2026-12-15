@@ -181,7 +181,7 @@ export function OnboardingChecklistRail({
     <aside
       aria-label="Live setup checklist"
       data-testid="onboarding-checklist-rail"
-      className="space-y-4 rounded-xl border border-border bg-surface-subtle/90 p-4"
+      className="sl-onboarding-rail space-y-4 rounded-xl border border-border bg-surface-subtle/90 p-4"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2.5">
         <div className="flex items-center gap-2">
