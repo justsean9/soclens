@@ -575,26 +575,29 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
     // list_chat_skills (10 core skills + 3 swarm/research/watch skills)
     assert_eq!(list_chat_skills_inner().len(), 13);
 
-    // UI prefs zoom & text_scale clamping + preservation
-    let defaults = get_ui_prefs_inner(&state).await.unwrap();
-    assert_eq!(defaults["ui_zoom"], serde_json::json!(1.0));
-    assert_eq!(defaults["text_scale"], serde_json::json!(1.0));
-
-    save_ui_prefs_inner(
-        &state,
-        "nord".into(),
-        "vertical".into(),
-        Some(2.5),
-        Some(0.2),
+    // UI prefs zoom & text_scale clamping + preservation + stale nav_layout stripping
+    soclens_storage::audit_repo::set_kv_setting(
+        &state.pool(),
+        "ui_prefs",
+        r#"{"analyst_theme":"default","nav_layout":"vertical","ui_zoom":1.0,"text_scale":1.0}"#,
     )
     .await
     .unwrap();
+    let defaults = get_ui_prefs_inner(&state).await.unwrap();
+    assert!(defaults.get("nav_layout").is_none());
+    assert_eq!(defaults["ui_zoom"], serde_json::json!(1.0));
+    assert_eq!(defaults["text_scale"], serde_json::json!(1.0));
+
+    save_ui_prefs_inner(&state, "nord".into(), Some(2.5), Some(0.2))
+        .await
+        .unwrap();
     let clamped = get_ui_prefs_inner(&state).await.unwrap();
+    assert!(clamped.get("nav_layout").is_none());
     assert_eq!(clamped["ui_zoom"], serde_json::json!(1.5));
     assert_eq!(clamped["text_scale"], serde_json::json!(0.85));
 
     // Omitting zoom/scale preserves existing values
-    save_ui_prefs_inner(&state, "dark".into(), "horizontal".into(), None, None)
+    save_ui_prefs_inner(&state, "dark".into(), None, None)
         .await
         .unwrap();
     let preserved = get_ui_prefs_inner(&state).await.unwrap();

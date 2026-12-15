@@ -174,7 +174,7 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
           return state;
         }
         case "get_ui_prefs":
-          return { analyst_theme: "default", nav_layout: "horizontal", ui_zoom: 1, text_scale: 1 };
+          return { analyst_theme: "default", ui_zoom: 1, text_scale: 1 };
         case "list_personas":
           return [];
         case "list_chat_skills":
@@ -391,7 +391,7 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
     const user = userEvent.setup();
     render(<App />);
 
-    await screen.findByTestId("hunt-sidebar");
+    await screen.findByTestId("app-sidebar-hunt-tree");
     await user.click(screen.getByText("Queue & Closeout"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });

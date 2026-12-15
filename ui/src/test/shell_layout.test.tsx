@@ -5,7 +5,8 @@ import App from "../App";
 import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 import { StatusBar } from "../components/shell/StatusBar";
 import { Topbar } from "../components/shell/Topbar";
-import type { ActiveRunInfo, AnalystIdentity, UiBranding, WorkspaceProfile } from "../types";
+import { resetWorkspaceUiStateStore } from "../lib/workspaceUiState";
+import type { ActiveRunInfo, AnalystIdentity, Persona, UiBranding, WorkspaceProfile } from "../types";
 import {
   clampFloatingRect,
   computeExpandedFloatingRect,
@@ -60,9 +61,13 @@ function makeAppMocks(opts?: {
   activeRuns?: ActiveRunInfo[];
   killSwitch?: boolean;
   configuredSecrets?: string[];
+  personas?: Persona[];
+  messages?: Array<{ id: string; role: string; author: string; content: string; created_at: string }>;
 }) {
   let killSwitchEngaged = opts?.killSwitch ?? false;
   let activeRuns = [...(opts?.activeRuns ?? [])];
+  const personas = opts?.personas ?? [];
+  const chatMessages = opts?.messages ?? [];
   const configuredSecrets = opts?.configuredSecrets ?? [
     "llm_api_key",
     "splunk_token",
@@ -164,16 +169,32 @@ function makeAppMocks(opts?: {
       case "get_ui_prefs":
         return {
           analyst_theme: "default",
-          nav_layout: "horizontal",
           ui_zoom: 1.0,
           text_scale: 1.0,
         };
       case "save_ui_prefs":
       case "mark_channel_read":
+      case "save_workspace_ui_state":
         return true;
+      case "create_channel":
+        return {
+          id: "ch_hunt_new",
+          workspace_id: "ws_default",
+          slug: "new-chat",
+          name: String(args?.name ?? "New Chat"),
+          kind: "hunt_channel",
+          is_shared: false,
+          owner: "alice.soc",
+          topic: "",
+          unread_count: 0,
+          created_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        };
       case "list_personas":
-      case "list_chat_skills":
+        return personas;
       case "get_chat_messages":
+        return chatMessages;
+      case "list_chat_skills":
       case "get_live_chat_states":
       case "get_alert_threads":
       case "list_audit_logs":
@@ -239,50 +260,56 @@ function makeAppMocks(opts?: {
   });
 }
 
-describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
+describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    resetWorkspaceUiStateStore();
     document.documentElement.style.zoom = "";
     document.documentElement.style.fontSize = "";
   });
 
-  it("renders a strictly single-row Topbar and slim bottom StatusBar with cleanly separated responsibilities", async () => {
+  it("renders unified AppSidebar, slim 40px Topbar with portal slot, and StatusBar without nav orientation toggle", async () => {
     makeAppMocks();
     render(<App />);
 
+    const sidebar = await screen.findByTestId("app-sidebar");
     const header = await screen.findByRole("banner");
     const footer = await screen.findByRole("contentinfo", { name: "Workspace Status Bar" });
 
-    // Topbar enforces single-row nowrap and <= 44px height constraints
+    // Slim 40px single-row Topbar with #topbar-view-slot portal host and NO horizontal nav tabs
     expect(header.className).toContain("flex-nowrap");
     expect(header.className).not.toContain("flex-wrap");
-    expect(header.className).toContain("h-11");
-    expect(header.className).toContain("max-h-[44px]");
+    expect(header.className).toContain("h-10");
+    expect(header.className).toContain("max-h-[40px]");
+    expect(within(header).queryByRole("navigation", { name: "Primary Views" })).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Menu" })).toBeNull();
+    expect(document.getElementById("topbar-view-slot")).toBeInTheDocument();
 
-    const nav = within(header).getByRole("navigation", { name: "Primary Views" });
-    expect(nav.className).toContain("flex-nowrap");
-    expect(nav.className).not.toContain("flex-wrap");
+    // Brand + primary views + quick actions live in AppSidebar
+    const nav = within(sidebar).getByRole("navigation", { name: "Primary Views" });
+    expect(within(sidebar).getByText("SL")).toBeInTheDocument();
+    expect(within(sidebar).getByText("SOCLens")).toBeInTheDocument();
+    expect(within(sidebar).getByTestId("sidebar-new-hunt")).toBeInTheDocument();
+    expect(within(sidebar).getByTestId("sidebar-search")).toBeInTheDocument();
+    expect(within(nav).getByTitle("AI Threat Hunt (Alt+1)")).toHaveAttribute("aria-current", "page");
+    expect(within(nav).getByTitle("Queue & Closeout (Alt+2)")).toBeInTheDocument();
+    expect(within(nav).getByTitle("Knowledge (Alt+3)")).toBeInTheDocument();
+    expect(within(nav).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
+    expect(within(nav).getByTitle("Settings (Alt+5)")).toBeInTheDocument();
+    expect(within(nav).getByTitle("Swarm (Alt+6)")).toBeInTheDocument();
+    expect(within(nav).getByTestId("sidebar-saved-commands")).toBeInTheDocument();
+    expect(within(sidebar).queryByTitle(/Admin/i)).toBeNull();
+    expect(within(sidebar).queryByTitle(/Expanded Logs/i)).toBeNull();
 
-    // Brand + 5 views + right controls in Topbar
-    expect(within(header).getByText("SL")).toBeInTheDocument();
-    expect(within(header).getByText("SOCLens")).toBeInTheDocument();
-    expect(within(header).getByTitle("AI Threat Hunt (Alt+1)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Queue & Closeout (Alt+2)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Knowledge (Alt+3)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
-    expect(within(header).getByTitle("Settings (Alt+5)")).toBeInTheDocument();
-    expect(within(header).queryByTitle(/Admin/i)).toBeNull();
-    expect(within(header).queryByTitle(/Expanded Logs/i)).toBeNull();
+    // Right utility cluster remains in Topbar
     expect(within(header).getByTitle("Open Command Palette (Ctrl/Cmd+K)")).toBeInTheDocument();
     expect(within(header).getByTitle("AI Kill Switch: OFF — click to engage")).toBeInTheDocument();
     expect(within(header).getByRole("button", { name: /alice/i })).toBeInTheDocument();
-
-    // Removed items must NOT be in Topbar
     expect(within(header).queryByText("v4.0")).toBeNull();
     expect(within(header).queryByText(/default · sqlite/i)).toBeNull();
     expect(within(header).queryByText(/Keys Ready/i)).toBeNull();
     expect(within(header).queryByRole("button", { name: /^Refresh$/i })).toBeNull();
-    expect(within(header).queryByTitle(/Keyboard Shortcuts/i)).toBeNull();
     expect(within(header).queryByText(/AI Active/i)).toBeNull();
 
     // StatusBar hosts workspace/storage, keys, AI idle, clock, zoom, version, global Refresh
@@ -294,6 +321,68 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(within(footer).getByTitle(/Display zoom, text size/i)).toBeInTheDocument();
     expect(within(footer).getByText("v4.0")).toBeInTheDocument();
     expect(within(footer).getByRole("button", { name: /^Refresh$/i })).toBeInTheDocument();
+  });
+
+  it("toggles AppSidebar between expanded and 52px icon rail via button & Ctrl+B, and swaps cleanly into Settings with Back to app", async () => {
+    const user = userEvent.setup();
+    makeAppMocks();
+    render(<App />);
+
+    const sidebar = await screen.findByTestId("app-sidebar");
+    expect(sidebar).toHaveAttribute("data-collapsed", "false");
+
+    // Collapse via button -> 52px icon rail retaining nav-tab-* & aria-current
+    await user.click(within(sidebar).getByTestId("sidebar-toggle-btn"));
+    expect(sidebar).toHaveAttribute("data-collapsed", "true");
+    expect(sidebar.style.width).toBe("52px");
+    expect(within(sidebar).getByTestId("nav-tab-free-chat")).toHaveAttribute("aria-current", "page");
+
+    // Re-expand via Ctrl+B
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(sidebar).toHaveAttribute("data-collapsed", "false");
+
+    // Switch to Queue first, then Settings -> sidebar swaps to < Back to app + SettingsSidebar with no duplicate Settings aside
+    await user.click(within(sidebar).getByTestId("nav-tab-queue-chat"));
+    expect(within(screen.getByRole("banner")).getByTestId("topbar-view-title")).toHaveTextContent("Queue & Closeout");
+
+    await user.click(within(sidebar).getByTestId("nav-tab-settings"));
+    await waitFor(() => {
+      expect(within(sidebar).getByTestId("sidebar-back-to-app")).toBeInTheDocument();
+      expect(within(sidebar).getByTestId("settings-nav-profile")).toBeInTheDocument();
+    });
+    expect(screen.getAllByTestId("settings-nav-profile")).toHaveLength(1);
+
+    // Back to app returns to Queue & Closeout
+    await user.click(within(sidebar).getByTestId("sidebar-back-to-app"));
+    await waitFor(() => {
+      expect(within(sidebar).getByTestId("nav-tab-queue-chat")).toHaveAttribute("aria-current", "page");
+    });
+  });
+
+  it("clicking a Persona in AppSidebarHuntTree switches to free-chat and reuses empty hunt or creates new hunt", async () => {
+    const user = userEvent.setup();
+    const persona: Persona = {
+      id: "p_hunter",
+      name: "Threat Hunter",
+      handle: "threat-hunter",
+      role_title: "Lead Hunter",
+      system_prompt: "Hunt proactively",
+      avatar_badge: "TH",
+    };
+    makeAppMocks({
+      personas: [persona],
+      messages: [{ id: "m1", role: "user", author: "alice", content: "hi", created_at: NOW_ISO }],
+    });
+    render(<App />);
+
+    const sidebar = await screen.findByTestId("app-sidebar");
+    await user.click(within(sidebar).getByTestId("nav-tab-tools"));
+    await user.click(await within(sidebar).findByTestId("sidebar-persona-p_hunter"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "free-chat");
+      expect(mockInvoke).toHaveBeenCalledWith("create_channel", expect.objectContaining({ kind: "hunt_channel" }));
+    });
   });
 
   it("opens User dropdown, closes on Escape, and triggers Analyst Identity & Timezone dialogs", async () => {
@@ -354,14 +443,12 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     await user.click(within(header).getByRole("button", { name: /alice/i }));
     await user.click(screen.getByRole("menuitem", { name: /^Settings\b/i }));
     await waitFor(() => {
-      expect(within(header).getByTitle("Settings (Alt+5)")).toHaveAttribute(
-        "aria-current",
-        "page",
-      );
+      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "settings");
+      expect(screen.getByTestId("sidebar-back-to-app")).toBeInTheDocument();
     });
   });
 
-  it("wires StatusBar keys link, live clock timezone dialog, upward Display & Zoom popover, and global Refresh", async () => {
+  it("wires StatusBar keys link, live clock timezone dialog, upward Display & Zoom popover without Navigation toggle, and global Refresh", async () => {
     const user = userEvent.setup();
     makeAppMocks();
     render(<App />);
@@ -371,7 +458,7 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     // Keys Ready navigates to Settings
     await user.click(within(footer).getByText("Keys Ready (4)"));
     await waitFor(() => {
-      expect(screen.getByTitle("Settings (Alt+5)")).toHaveAttribute("aria-current", "page");
+      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "settings");
     });
 
     // Live clock opens shared Display Timezone dialog
@@ -380,20 +467,19 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(tzDialog).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
-    // Upward Display & Zoom popover controls zoom, text size, and nav layout
+    // Upward Display & Zoom popover controls zoom and text size only (Horizontal/Vertical removed)
     await user.click(within(footer).getByTitle(/Display zoom, text size/i));
     const displayPop = await screen.findByRole("dialog", { name: "Display & Zoom" });
     expect(displayPop.id).toBe("statusbarDisplayPopover");
     expect(displayPop.className).toContain("bottom-full");
+    expect(within(displayPop).queryByRole("button", { name: "Horizontal" })).toBeNull();
+    expect(within(displayPop).queryByRole("button", { name: "Vertical" })).toBeNull();
 
     await user.click(within(displayPop).getByRole("button", { name: "Zoom in" }));
     await waitFor(() => expect(document.documentElement.style.zoom).toBe("1.1"));
 
     await user.click(within(displayPop).getByRole("button", { name: "XL" }));
     await waitFor(() => expect(document.documentElement.style.fontSize).toBe("19.2px"));
-
-    await user.click(within(displayPop).getByRole("button", { name: "Vertical" }));
-    expect(screen.getByRole("button", { name: "Menu" })).toBeInTheDocument();
 
     // Global Refresh triggers rehydrate_settings
     await user.click(within(footer).getByRole("button", { name: /^Refresh$/i }));
@@ -411,17 +497,11 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
       <>
         <Topbar
           activeView="free-chat"
-          navLayout="horizontal"
-          verticalNavOpen={false}
           branding={SAMPLE_BRANDING}
           identity={SAMPLE_IDENTITY}
-          queueCount={2}
-          pendingKnowledgeCount={1}
           killSwitchEngaged={false}
           activeRuns={[]}
           onSelectView={vi.fn()}
-          onToggleNavOrientation={vi.fn()}
-          onToggleVerticalMenu={vi.fn()}
           onToggleKillSwitch={vi.fn()}
           onStopRun={onStopRun}
           onJumpToRun={onJumpToRun}
@@ -433,12 +513,10 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
         <StatusBar
           workspace={SAMPLE_WORKSPACE}
           timezone="UTC"
-          navLayout="horizontal"
           activeRuns={[]}
           keysConfigured={true}
           configuredSecretsCount={3}
           onSelectView={vi.fn()}
-          onToggleNavOrientation={vi.fn()}
           onOpenTimezoneDialog={vi.fn()}
           onStopRun={onStopRun}
           onJumpToRun={onJumpToRun}
@@ -456,17 +534,11 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
       <>
         <Topbar
           activeView="free-chat"
-          navLayout="horizontal"
-          verticalNavOpen={false}
           branding={SAMPLE_BRANDING}
           identity={SAMPLE_IDENTITY}
-          queueCount={2}
-          pendingKnowledgeCount={1}
           killSwitchEngaged={false}
           activeRuns={[SAMPLE_RUN]}
           onSelectView={vi.fn()}
-          onToggleNavOrientation={vi.fn()}
-          onToggleVerticalMenu={vi.fn()}
           onToggleKillSwitch={vi.fn()}
           onStopRun={onStopRun}
           onJumpToRun={onJumpToRun}
@@ -478,12 +550,10 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
         <StatusBar
           workspace={SAMPLE_WORKSPACE}
           timezone="UTC"
-          navLayout="horizontal"
           activeRuns={[SAMPLE_RUN]}
           keysConfigured={true}
           configuredSecretsCount={3}
           onSelectView={vi.fn()}
-          onToggleNavOrientation={vi.fn()}
           onOpenTimezoneDialog={vi.fn()}
           onStopRun={onStopRun}
           onJumpToRun={onJumpToRun}
@@ -514,17 +584,11 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     const onToggleKillSwitch = vi.fn();
     const baseProps = {
       activeView: "free-chat" as const,
-      navLayout: "horizontal" as const,
-      verticalNavOpen: false,
       branding: SAMPLE_BRANDING,
       identity: SAMPLE_IDENTITY,
-      queueCount: 0,
-      pendingKnowledgeCount: 0,
       isAdmin: true,
       activeRuns: [],
       onSelectView: vi.fn(),
-      onToggleNavOrientation: vi.fn(),
-      onToggleVerticalMenu: vi.fn(),
       onToggleKillSwitch,
       onStopRun: vi.fn(),
       onOpenCommandPalette: vi.fn(),
@@ -568,23 +632,33 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     makeAppMocks();
     render(<App />);
 
-    const header = await screen.findByRole("banner");
+    const sidebar = await screen.findByTestId("app-sidebar");
     const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
 
-    // Alt+1..5 view navigation
-    const viewChecks: Array<[string, string]> = [
-      ["2", "Queue & Closeout (Alt+2)"],
-      ["3", "Knowledge (Alt+3)"],
-      ["4", "Tools (Alt+4)"],
-      ["5", "Settings (Alt+5)"],
-      ["1", "AI Threat Hunt (Alt+1)"],
+    // Alt+1..6 view navigation
+    const viewChecks: Array<[string, string, string]> = [
+      ["2", "queue-chat", "Queue & Closeout (Alt+2)"],
+      ["3", "knowledge", "Knowledge (Alt+3)"],
+      ["4", "tools", "Tools (Alt+4)"],
+      ["6", "swarm", "Swarm (Alt+6)"],
+      ["1", "free-chat", "AI Threat Hunt (Alt+1)"],
     ];
-    for (const [key, title] of viewChecks) {
+    for (const [key, viewId, title] of viewChecks) {
       fireEvent.keyDown(window, { key, altKey: true });
       await waitFor(() => {
-        expect(within(header).getByTitle(title)).toHaveAttribute("aria-current", "page");
+        expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", viewId);
+        expect(within(sidebar).getByTitle(title)).toHaveAttribute("aria-current", "page");
       });
     }
+    fireEvent.keyDown(window, { key: "5", altKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "settings");
+      expect(within(sidebar).getByTestId("sidebar-back-to-app")).toBeInTheDocument();
+    });
+    fireEvent.keyDown(window, { key: "1", altKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "free-chat");
+    });
 
     // Scoped Refresh tooltips on Queue, Logs, and Knowledge
     expect(within(footer).getByRole("button", { name: /^Refresh$/i })).toHaveAttribute(
@@ -632,16 +706,11 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     const user = userEvent.setup();
     const baseTopbarProps = {
       activeView: "queue-chat" as const,
-      navLayout: "vertical" as const,
       branding: SAMPLE_BRANDING,
       identity: SAMPLE_IDENTITY,
-      queueCount: 2,
-      pendingKnowledgeCount: 1,
       killSwitchEngaged: false,
       activeRuns: [SAMPLE_RUN],
       onSelectView: vi.fn(),
-      onToggleNavOrientation: vi.fn(),
-      onToggleVerticalMenu: vi.fn(),
       onToggleKillSwitch: vi.fn(),
       onStopRun: vi.fn(),
       onJumpToRun: vi.fn(),
@@ -651,18 +720,16 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
       onOpenTimezoneDialog: vi.fn(),
     };
 
-    const { rerender } = render(
+    render(
       <>
-        <Topbar {...baseTopbarProps} verticalNavOpen={false} />
+        <Topbar {...baseTopbarProps} />
         <StatusBar
           workspace={SAMPLE_WORKSPACE}
           timezone="UTC"
-          navLayout="vertical"
           activeRuns={[SAMPLE_RUN]}
           keysConfigured={true}
           configuredSecretsCount={3}
           onSelectView={vi.fn()}
-          onToggleNavOrientation={vi.fn()}
           onOpenTimezoneDialog={vi.fn()}
           onStopRun={vi.fn()}
           onJumpToRun={vi.fn()}
@@ -690,28 +757,6 @@ describe("Single-Row Topbar + Slim StatusBar Shell Layout", () => {
     expect(header.className).toContain("z-[45]");
     await user.keyboard("{Escape}");
     expect(header.className).toContain("z-30");
-
-    // Vertical nav menu opens -> header elevates to z-[45]
-    rerender(
-      <>
-        <Topbar {...baseTopbarProps} verticalNavOpen={true} />
-        <StatusBar
-          workspace={SAMPLE_WORKSPACE}
-          timezone="UTC"
-          navLayout="vertical"
-          activeRuns={[SAMPLE_RUN]}
-          keysConfigured={true}
-          configuredSecretsCount={3}
-          onSelectView={vi.fn()}
-          onToggleNavOrientation={vi.fn()}
-          onOpenTimezoneDialog={vi.fn()}
-          onStopRun={vi.fn()}
-          onJumpToRun={vi.fn()}
-          onRefresh={vi.fn()}
-        />
-      </>,
-    );
-    expect(header.className).toContain("z-[45]");
 
     // StatusBar Display popover opens -> footer elevates to z-[45] (stays below z-50 modals)
     await user.click(within(footer).getByTitle(/Display zoom, text size/i));

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppModals } from "./components/shell/AppModals";
+import { AppSidebar } from "./components/shell/AppSidebar";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
 import { Button } from "./components/ui/button";
@@ -24,9 +25,18 @@ import { AppBootstrapGate } from "./hooks/AppBootstrapGate";
 import { parseSwarmSlashPrompt, useAppSwarmState } from "./hooks/useAppSwarmState";
 import { useWorkspaceSyncEvents } from "./hooks/useWorkspaceSyncEvents";
 import { formatIpcError, soclensApi } from "./ipc/client";
+import {
+  deleteSavedCommand,
+  listSavedCommands,
+  recordSavedCommandUse,
+  saveSavedCommand,
+  type SaveSavedCommandInput,
+  type SavedCommand,
+} from "./ipc/savedCommandsApi";
 import { LockScreen } from "./views/auth/LockScreen";
 import { RoleElevationModal } from "./views/auth/RoleElevationModal";
 import {
+  isAdminSettingsSection,
   resolveNavigationForRole,
   VIEW_TITLES,
   type NavigationTarget,
@@ -35,6 +45,7 @@ import {
 } from "./lib/navigation";
 import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
 import { DEFAULT_UI_ZOOM, stepUiZoom } from "./lib/uiZoom";
+import { loadWorkspaceUiState, saveWorkspaceUiStatePatch } from "./lib/workspaceUiState";
 import type {
   ActiveRunInfo,
   AIPolicyConfig,
@@ -79,27 +90,48 @@ export function App() {
   );
   const initialViewInfo = useRef(resolveInitialView());
   const [activeView, setActiveView] = useState<ViewId>(() => initialViewInfo.current.activeView);
+  const [previousNonSettingsView, setPreviousNonSettingsView] = useState<ViewId>(() =>
+    initialViewInfo.current.activeView === "settings" ? "free-chat" : initialViewInfo.current.activeView,
+  );
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => getInitialShellUiState().sidebarCollapsed);
+  const [sidebarWidth, setSidebarWidthState] = useState<number>(() => getInitialShellUiState().sidebarWidth);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
+  const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>(
+    () => loadWorkspaceUiState().settings.selectedSection,
+  );
+  const [settingsSearchQuery, setSettingsSearchQuery] = useState("");
+  const [settingsSidebarStats, setSettingsSidebarStats] = useState({ connectedOrgCount: 0, dbManagedCount: 0 });
+  const settingsSectionNavRef = useRef<((sec: SettingsSectionId) => void) | null>(null);
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
   const [toolsTab, setToolsTab] = useState<ToolsTabId | undefined>(undefined);
   const [osintIndicator, setOsintIndicator] = useState<string | undefined>(undefined);
   const [navRevision, setNavRevision] = useState(0);
+  const [externalPersona, setExternalPersona] = useState<Persona | null>(null);
+  const [huntTenantId, setHuntTenantId] = useState<string>(() => loadWorkspaceUiState().chat.tenantId);
   const {
-    navLayout,
-    verticalNavOpen,
-    setVerticalNavOpen,
-    activeThemeId,
-    themeControls,
-    uiZoom,
-    uiZoomRef,
-    textScale,
-    initialQueuePrefs,
-    handleSelectTheme,
-    handleToggleNavOrientation,
-    handleChangeUiZoom,
-    handleChangeTextScale,
-    handleResetDisplayScale,
+    activeThemeId, themeControls, uiZoom, uiZoomRef, textScale, initialQueuePrefs,
+    handleSelectTheme, handleChangeUiZoom, handleChangeTextScale, handleResetDisplayScale,
   } = useDisplayPrefs();
+
+  const setSidebarCollapsed = useCallback((collapsed: boolean) => {
+    setSidebarCollapsedState(collapsed);
+    saveWorkspaceUiStatePatch("shell", { sidebarCollapsed: collapsed });
+  }, []);
+  const handleToggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsedState((prev) => {
+      const next = !prev;
+      saveWorkspaceUiStatePatch("shell", { sidebarCollapsed: next });
+      return next;
+    });
+  }, []);
+  const handleResizeSidebarWidth = useCallback((nextWidth: number) => {
+    setSidebarWidthState(nextWidth);
+    saveWorkspaceUiStatePatch("shell", { sidebarWidth: nextWidth });
+  }, []);
+  const handleTenantIdChange = useCallback((nextTenantId: string) => {
+    setHuntTenantId(nextTenantId);
+    saveWorkspaceUiStatePatch("chat", { tenantId: nextTenantId });
+  }, []);
 
   useE2eCaptureDataset();
   const [commandOpen, setCommandOpen] = useState(false);
@@ -111,6 +143,8 @@ export function App() {
   const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
   const [pendingKnowledgeCount, setPendingKnowledgeCount] = useState(0);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [savedCommands, setSavedCommands] = useState<SavedCommand[]>([]);
+  const [pendingOpenSavedCommands, setPendingOpenSavedCommands] = useState(false);
   const [chatSkills, setChatSkills] = useState<ChatSkillDefinition[]>([]);
   const [activeRuns, setActiveRuns] = useState<ActiveRunInfo[]>([]);
   const [logsRunFilter, setLogsRunFilter] = useState<string | undefined>(undefined);
@@ -163,6 +197,13 @@ export function App() {
     try {
       const list = await soclensApi.listPersonas();
       if (Array.isArray(list)) setPersonas(list);
+    } catch { /* ignore */ }
+  }, []);
+
+  const refreshSavedCommands = useCallback(async () => {
+    try {
+      const list = await listSavedCommands();
+      if (mountedRef.current && Array.isArray(list)) setSavedCommands(list);
     } catch { /* ignore */ }
   }, []);
 
@@ -255,38 +296,22 @@ export function App() {
       }
       await runLiveConnectorSync(false);
       await loadBootstrap();
-      await Promise.all([refreshActiveRuns(), refreshPersonas(), loadPendingKnowledge()]);
+      await Promise.all([refreshActiveRuns(), refreshPersonas(), refreshSavedCommands(), loadPendingKnowledge()]);
     } catch (err) {
       setStatusBanner(`Workspace refresh failed: ${formatIpcError(err)}`);
     } finally {
       setRefreshingWorkspace(false);
     }
-  }, [applyBootstrap, loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshPersonas, runLiveConnectorSync]);
+  }, [applyBootstrap, loadBootstrap, loadPendingKnowledge, refreshActiveRuns, refreshPersonas, refreshSavedCommands, runLiveConnectorSync]);
 
   const {
-    freeMessages,
-    setFreeMessages,
-    freeLiveStates,
-    setFreeLiveStates,
-    queueMessages,
-    setQueueMessages,
-    queueLiveStates,
-    setQueueLiveStates,
-    chatErrors,
-    refreshFreeChat,
-    refreshQueueChat,
-    handleSendScopedMessage: rawSendScopedMessage,
-    handleStopRun,
+    freeMessages, setFreeMessages, freeLiveStates, setFreeLiveStates,
+    queueMessages, setQueueMessages, queueLiveStates, setQueueLiveStates,
+    chatErrors, refreshFreeChat, refreshQueueChat,
+    handleSendScopedMessage: rawSendScopedMessage, handleStopRun,
   } = useChatMessaging({
-    mountedRef,
-    bootstrap,
-    activeChannelRef,
-    selectedAlertIdRef,
-    activeQueueThreadRef,
-    setStatusBanner,
-    setSyncRevision,
-    loadBootstrap,
-    refreshActiveRuns,
+    mountedRef, bootstrap, activeChannelRef, selectedAlertIdRef, activeQueueThreadRef,
+    setStatusBanner, setSyncRevision, loadBootstrap, refreshActiveRuns,
   });
 
   const {
@@ -349,17 +374,19 @@ export function App() {
     setSelectedAlert(null);
     setAlertThreads([]);
     setPersonas([]);
+    setSavedCommands([]);
     setActiveRuns([]);
   }, [setFreeMessages, setQueueMessages]);
 
   const loadUnlockedWorkspace = useCallback(async () => {
     await loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
     void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${formatIpcError(err)}`));
+    void refreshSavedCommands().catch(() => { /* non-fatal */ });
     void refreshActiveRuns().catch(() => { /* non-fatal */ });
     void soclensApi.listChatSkills().then((skills) => {
       if (mountedRef.current && Array.isArray(skills)) setChatSkills(skills);
     }).catch(() => { /* ignore */ });
-  }, [loadBootstrap, refreshActiveRuns, refreshPersonas]);
+  }, [loadBootstrap, refreshActiveRuns, refreshPersonas, refreshSavedCommands]);
 
   const {
     authStatus, setAuthStatus, authLoading,
@@ -419,23 +446,11 @@ export function App() {
   }, [selectedAlert?.id, activeQueueThreadId, refreshQueueChat]);
 
   useWorkspaceSyncEvents({
-    mountedRef,
-    activeViewRef,
-    activeChannelRef,
-    focusedQueueContextRef,
-    selectedAlertIdRef,
-    activeQueueThreadRef,
-    alertThreadsSeqRef,
-    setBootstrap,
-    setAlertThreads,
-    setSyncRevision,
-    setToolConfigRevision,
-    setStatusBanner,
-    loadBootstrap,
-    loadPendingKnowledge,
-    refreshActiveRuns,
-    refreshFreeChat,
-    refreshQueueChat,
+    mountedRef, activeViewRef, activeChannelRef, focusedQueueContextRef,
+    selectedAlertIdRef, activeQueueThreadRef, alertThreadsSeqRef,
+    setBootstrap, setAlertThreads, setSyncRevision, setToolConfigRevision,
+    setStatusBanner, loadBootstrap, loadPendingKnowledge,
+    refreshSavedCommands, refreshActiveRuns, refreshFreeChat, refreshQueueChat,
   });
 
   const handleNavigate = useCallback((target: NavigationTarget) => {
@@ -444,12 +459,15 @@ export function App() {
     if (resolved.view === "settings") {
       if (resolved.settingsSection !== undefined || resolved.integrationId !== undefined) {
         setSettingsSection(resolved.settingsSection);
+        if (resolved.settingsSection) setActiveSettingsSection(resolved.settingsSection);
         setSettingsIntegrationId(resolved.integrationId ?? null);
         setNavRevision((v) => v + 1);
       } else {
         setSettingsSection(undefined);
         setSettingsIntegrationId(null);
       }
+    } else {
+      setPreviousNonSettingsView(resolved.view);
     }
     if (resolved.view === "tools") {
       if (resolved.toolsTab !== undefined || resolved.osintIndicator !== undefined) {
@@ -461,8 +479,7 @@ export function App() {
       }
     }
     setActiveView(resolved.view);
-    setVerticalNavOpen(false);
-  }, [setVerticalNavOpen]);
+  }, []);
 
   useAppKeyboardShortcuts({
     isAdminRef,
@@ -471,11 +488,7 @@ export function App() {
     onSelectView: (v) => handleNavigate({ view: v }),
     onToggleCommandPalette: () => setCommandOpen((prev) => !prev),
     onToggleShortcuts: () => setShortcutsOpen((prev) => !prev),
-    onCloseModals: () => {
-      setCommandOpen(false);
-      setShortcutsOpen(false);
-      setVerticalNavOpen(false);
-    },
+    onCloseModals: () => { setCommandOpen(false); setShortcutsOpen(false); },
     onChangeUiZoom: (z) => void handleChangeUiZoom(z),
     onResetUiZoom: () => void handleChangeUiZoom(DEFAULT_UI_ZOOM),
     onLockWorkspace: () => void handleLockWorkspace(),
@@ -509,8 +522,8 @@ export function App() {
       }
     }
     setActiveView("queue-chat");
-    setVerticalNavOpen(false);
-  }, [bootstrap, focusedQueueContext, setVerticalNavOpen]);
+    setPreviousNonSettingsView("queue-chat");
+  }, [bootstrap, focusedQueueContext]);
 
   const handleSelectFreeChannel = useCallback((id: string) => {
     setActiveChannelId(id);
@@ -592,38 +605,14 @@ export function App() {
   }, [activeQueueThreadId, handleSendScopedMessage, selectedAlert]);
 
   const {
-    handleNewThread,
-    handleDeleteThread,
-    handleClearThread,
-    handleDuplicateThread,
-    handlePinThread,
-    handleCreateQueueThread,
-    handleDeleteQueueThread,
-    handleAssignToSelf,
-    handlePivotToHunt,
-    handleTeachFromAlert,
-    handleUseInThreatHunt,
+    handleNewThread, handleDeleteThread, handleClearThread, handleDuplicateThread,
+    handlePinThread, handleCreateQueueThread, handleDeleteQueueThread,
+    handleAssignToSelf, handlePivotToHunt, handleTeachFromAlert, handleUseInThreatHunt,
   } = useAppChannelActions({
-    bootstrap,
-    activeChannelId,
-    activeChannelRef,
-    selectedAlert,
-    alertThreads,
-    activeQueueThreadRef,
-    setActiveChannelId,
-    setFreeMessages,
-    setFreeLiveStates,
-    setSyncRevision,
-    setAlertThreads,
-    setActiveQueueThreadId,
-    setStatusBanner,
-    setActiveView,
-    loadBootstrap,
-    refreshFreeChat,
-    refreshQueueChat,
-    handleAlertMutated,
-    loadPendingKnowledge,
-    handleSendFreeChat,
+    bootstrap, activeChannelId, activeChannelRef, selectedAlert, alertThreads, activeQueueThreadRef,
+    setActiveChannelId, setFreeMessages, setFreeLiveStates, setSyncRevision, setAlertThreads,
+    setActiveQueueThreadId, setStatusBanner, setActiveView, loadBootstrap, refreshFreeChat,
+    refreshQueueChat, handleAlertMutated, loadPendingKnowledge, handleSendFreeChat,
   });
 
   channelActionsRef.current = async () => {
@@ -635,82 +624,76 @@ export function App() {
     return null;
   };
 
+  const handleSelectPersonaForHunt = useCallback(async (persona: Persona) => {
+    setExternalPersona(persona);
+    saveWorkspaceUiStatePatch("chat", { activePersonaId: persona.id });
+    setPreviousNonSettingsView("free-chat");
+    setActiveView("free-chat");
+    if (!activeChannelRef.current || freeMessages.length > 0) {
+      await handleNewThread();
+    }
+  }, [freeMessages.length, handleNewThread]);
+
+  const handleOpenSavedCommands = useCallback(() => {
+    setPreviousNonSettingsView("free-chat");
+    setActiveView("free-chat");
+    setPendingOpenSavedCommands(true);
+  }, []);
+
+  const handleSaveSavedCommand = useCallback(async (input: SaveSavedCommandInput) => {
+    const saved = await saveSavedCommand(input);
+    await refreshSavedCommands();
+    return saved;
+  }, [refreshSavedCommands]);
+
+  const handleDeleteSavedCommand = useCallback(async (commandId: string) => {
+    await deleteSavedCommand(commandId);
+    await refreshSavedCommands();
+  }, [refreshSavedCommands]);
+
+  const handleRecordSavedCommandUse = useCallback(async (commandId: string) => {
+    await recordSavedCommandUse(commandId);
+    await refreshSavedCommands();
+  }, [refreshSavedCommands]);
+
+  const registerSettingsSectionNavigate = useCallback((fn: ((sec: SettingsSectionId) => void) | null) => {
+    settingsSectionNavRef.current = fn;
+  }, []);
+
   const isAdmin = bootstrap?.is_admin === true;
 
   const shellContextValue = useMemo(
     () =>
       bootstrap
         ? {
-            bootstrap,
-            isAdmin,
-            activeView,
-            navLayout,
-            verticalNavOpen,
-            activeThemeId,
-            themeControls,
-            uiZoom,
-            textScale,
-            statusBanner,
-            refreshingWorkspace,
-            pendingKnowledgeCount,
-            personas,
-            chatSkills,
-            activeRuns,
-            availableTools,
-            setStatusBanner,
-            setActiveView,
-            handleNavigate,
-            loadBootstrap,
-            applyBootstrap,
-            handleWorkspaceRefresh,
-            handleSelectTheme,
-            handleToggleNavOrientation,
-            handleChangeUiZoom,
-            handleChangeTextScale,
-            handleResetDisplayScale,
-            handleSaveDesktopPrefs,
-            handleUpdatePolicy,
-            handleToggleChatVisibility,
-            refreshPersonas,
-            refreshActiveRuns,
-            loadPendingKnowledge,
+            bootstrap, isAdmin, activeView, sidebarCollapsed, setSidebarCollapsed,
+            activeThemeId, themeControls, uiZoom, textScale, statusBanner,
+            refreshingWorkspace, pendingKnowledgeCount, personas, chatSkills, activeRuns,
+            availableTools, setStatusBanner, setActiveView, handleNavigate, loadBootstrap,
+            applyBootstrap, handleWorkspaceRefresh, handleSelectTheme, handleChangeUiZoom,
+            handleChangeTextScale, handleResetDisplayScale, handleSaveDesktopPrefs,
+            handleUpdatePolicy, handleToggleChatVisibility, refreshPersonas,
+            refreshActiveRuns, loadPendingKnowledge,
           }
         : null,
     [
       activeRuns, activeThemeId, activeView, applyBootstrap, availableTools, bootstrap,
       chatSkills, handleChangeTextScale, handleChangeUiZoom, handleNavigate,
       handleResetDisplayScale, handleSaveDesktopPrefs, handleSelectTheme,
-      handleToggleChatVisibility, handleToggleNavOrientation, handleUpdatePolicy,
-      handleWorkspaceRefresh, isAdmin, loadBootstrap, loadPendingKnowledge, navLayout,
-      pendingKnowledgeCount, personas, refreshActiveRuns, refreshPersonas,
-      refreshingWorkspace, statusBanner, textScale, themeControls, uiZoom, verticalNavOpen,
+      handleToggleChatVisibility, handleUpdatePolicy, handleWorkspaceRefresh, isAdmin,
+      loadBootstrap, loadPendingKnowledge, pendingKnowledgeCount, personas,
+      refreshActiveRuns, refreshPersonas, refreshingWorkspace, setSidebarCollapsed,
+      sidebarCollapsed, statusBanner, textScale, themeControls, uiZoom,
     ],
   );
 
   const chatSyncContextValue = useMemo(
     () => ({
-      activeChannelId,
-      freeMessages,
-      freeLiveStates,
-      syncRevision,
-      toolConfigRevision,
-      pendingTileTarget,
-      focusedQueueContext,
-      chatErrors,
-      setActiveChannelId,
-      setPendingTileTarget,
-      setFocusedQueueContext,
-      handleSelectFreeChannel,
-      refreshFreeChat,
-      handleSendScopedMessage,
-      handleSendFreeChat,
-      handleStopRun,
-      handleJumpToRun,
-      handleNewThread,
-      handleDeleteThread,
-      handleClearThread,
-      handleDuplicateThread,
-      handlePinThread,
+      activeChannelId, freeMessages, freeLiveStates, syncRevision, toolConfigRevision,
+      pendingTileTarget, focusedQueueContext, chatErrors, setActiveChannelId,
+      setPendingTileTarget, setFocusedQueueContext, handleSelectFreeChannel, refreshFreeChat,
+      handleSendScopedMessage, handleSendFreeChat, handleStopRun, handleJumpToRun,
+      handleNewThread, handleDeleteThread, handleClearThread, handleDuplicateThread, handlePinThread,
     }),
     [
       activeChannelId, chatErrors, focusedQueueContext, freeLiveStates, freeMessages,
@@ -723,24 +706,10 @@ export function App() {
 
   const queueContextValue = useMemo(
     () => ({
-      selectedAlert,
-      alertThreads,
-      activeQueueThreadId,
-      queueMessages,
-      queueLiveStates,
-      queueActions,
-      setSelectedAlert,
-      setActiveQueueThreadId,
-      refreshQueueChat,
-      handleSendQueueChat,
-      handleReturnToQueue,
-      handleCreateQueueThread,
-      handleDeleteQueueThread,
-      handleAssignToSelf,
-      handlePivotToHunt,
-      handleTeachFromAlert,
-      handleUseInThreatHunt,
-      handleAlertMutated,
+      selectedAlert, alertThreads, activeQueueThreadId, queueMessages, queueLiveStates,
+      queueActions, setSelectedAlert, setActiveQueueThreadId, refreshQueueChat,
+      handleSendQueueChat, handleReturnToQueue, handleCreateQueueThread, handleDeleteQueueThread,
+      handleAssignToSelf, handlePivotToHunt, handleTeachFromAlert, handleUseInThreatHunt, handleAlertMutated,
     }),
     [
       activeQueueThreadId, alertThreads, handleAlertMutated, handleAssignToSelf,
@@ -773,23 +742,55 @@ export function App() {
             data-active-theme={activeThemeId}
             className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
           >
-            <Topbar
-              activeView={activeView} navLayout={navLayout} verticalNavOpen={verticalNavOpen}
-              branding={bootstrap.branding} identity={bootstrap.identity}
-              queueCount={bootstrap.queue_items.length} pendingKnowledgeCount={pendingKnowledgeCount}
-              isAdmin={isAdmin} callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
-              killSwitchEngaged={bootstrap.policy.kill_switch_engaged} activeRuns={activeRuns}
-              focusedQueueContext={focusedQueueContext} onReturnToQueue={() => handleReturnToQueue()}
-              onSelectView={(v) => handleNavigate({ view: v })}
-              onToggleNavOrientation={() => void handleToggleNavOrientation()}
-              onToggleVerticalMenu={() => setVerticalNavOpen((prev) => !prev)}
-              onToggleKillSwitch={() => killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)}
-              onStopRun={handleStopRun} onJumpToRun={handleJumpToRun}
-              onOpenCommandPalette={() => setCommandOpen(true)} onOpenShortcuts={() => setShortcutsOpen(true)}
-              onOpenAnalystDialog={() => setAnalystDialogOpen(true)} onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
-              authStatus={authStatus} onOpenRoleElevation={(role) => setRoleElevationTarget(role)}
-              onDropElevatedRole={handleDropElevatedRole} onLockWorkspace={handleLockWorkspace}
-            />
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <AppSidebar
+                activeView={activeView} previousNonSettingsView={previousNonSettingsView}
+                branding={bootstrap.branding} collapsed={sidebarCollapsed} width={sidebarWidth}
+                queueCount={bootstrap.queue_items.length} pendingKnowledgeCount={pendingKnowledgeCount}
+                isAdmin={isAdmin} callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
+                onToggleCollapsed={handleToggleSidebarCollapsed} onResizeWidth={handleResizeSidebarWidth}
+                onSelectView={(v) => handleNavigate({ view: v })}
+                onNewHunt={(gid) => { setPreviousNonSettingsView("free-chat"); setActiveView("free-chat"); return handleNewThread(gid); }}
+                onOpenCommandPalette={() => setCommandOpen(true)} onOpenSavedCommands={handleOpenSavedCommands}
+                settingsSection={activeSettingsSection} settingsSearchQuery={settingsSearchQuery}
+                settingsConnectedOrgCount={settingsSidebarStats.connectedOrgCount} settingsDbManagedCount={settingsSidebarStats.dbManagedCount}
+                onSettingsSearchChange={setSettingsSearchQuery}
+                onSelectSettingsSection={(sec) => {
+                  const safeSec = isAdminSettingsSection(sec) && !isAdmin ? "profile" : sec;
+                  if (settingsSectionNavRef.current) settingsSectionNavRef.current(safeSec);
+                  else {
+                    setSettingsSection(safeSec);
+                    setActiveSettingsSection(safeSec);
+                    setNavRevision((v) => v + 1);
+                    saveWorkspaceUiStatePatch("settings", { selectedSection: safeSec, selectedIntegrationId: null });
+                  }
+                }}
+                channels={bootstrap.channels ?? []} chatGroups={bootstrap.chat_groups ?? []}
+                currentAnalystId={bootstrap.identity?.analyst_id ?? ""} activeChannelId={activeChannelId}
+                personas={personas} activePersonaId={externalPersona?.id ?? loadWorkspaceUiState().chat.activePersonaId}
+                activeRuns={activeRuns} availableTools={availableTools}
+                onSelectChannel={(id) => { handleSelectFreeChannel(id); if (activeView !== "free-chat") { setPreviousNonSettingsView("free-chat"); setActiveView("free-chat"); } }}
+                onOpenChannelInNewTile={(id) => { setPendingTileTarget({ scopeType: "channel", scopeId: id, subId: "default" }); setPreviousNonSettingsView("free-chat"); setActiveView("free-chat"); }}
+                onSelectPersonaForHunt={handleSelectPersonaForHunt}
+                onDeleteThread={handleDeleteThread} onClearThread={handleClearThread}
+                onDuplicateThread={handleDuplicateThread} onPinThread={handlePinThread}
+                onBootstrapRefresh={loadBootstrap} onToolConfigChanged={() => setToolConfigRevision((v) => v + 1)}
+              />
+
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                <Topbar
+                  activeView={activeView} branding={bootstrap.branding} identity={bootstrap.identity}
+                  isAdmin={isAdmin} callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
+                  killSwitchEngaged={bootstrap.policy.kill_switch_engaged} activeRuns={activeRuns}
+                  focusedQueueContext={focusedQueueContext} onReturnToQueue={() => handleReturnToQueue()}
+                  onSelectView={(v) => handleNavigate({ view: v })}
+                  onToggleKillSwitch={() => killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)}
+                  onStopRun={handleStopRun} onJumpToRun={handleJumpToRun}
+                  onOpenCommandPalette={() => setCommandOpen(true)} onOpenShortcuts={() => setShortcutsOpen(true)}
+                  onOpenAnalystDialog={() => setAnalystDialogOpen(true)} onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+                  authStatus={authStatus} onOpenRoleElevation={(role) => setRoleElevationTarget(role)}
+                  onDropElevatedRole={handleDropElevatedRole} onLockWorkspace={handleLockWorkspace}
+                />
 
             {authStatus?.db_connection_error && (
               <div
@@ -843,86 +844,58 @@ export function App() {
               <Suspense fallback={<ViewLoadingFallback />}>
                 {activeView === "free-chat" && (
                   <FreeChatView
-                    channels={bootstrap.channels ?? []}
-                    chatGroups={bootstrap.chat_groups ?? []}
-                    currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
-                    activeThreadId={activeChannelId}
-                    messages={freeMessages}
-                    liveStates={freeLiveStates}
-                    showThinking={bootstrap.preferences.show_thinking}
-                    showTools={bootstrap.preferences.show_tools}
+                    channels={bootstrap.channels ?? []} chatGroups={bootstrap.chat_groups ?? []}
+                    currentAnalystId={bootstrap.identity?.analyst_id ?? ""} activeThreadId={activeChannelId}
+                    messages={freeMessages} liveStates={freeLiveStates}
+                    showThinking={bootstrap.preferences.show_thinking} showTools={bootstrap.preferences.show_tools}
                     showMatchedFindings={bootstrap.preferences.show_matched_findings}
                     killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
-                    pendingKnowledgeCount={pendingKnowledgeCount}
-                    discoveredTenants={bootstrap.discovered_tenants}
-                    settings={bootstrap.settings}
-                    personas={personas}
-                    chatSkills={chatSkills}
-                    activeRuns={activeRuns}
-                    availableTools={availableTools}
-                    enabledIntegrations={bootstrap.enabled_integrations ?? []}
-                    configuredSecrets={bootstrap.configured_secrets}
-                    syncRevision={syncRevision}
-                    toolConfigRevision={toolConfigRevision}
+                    pendingKnowledgeCount={pendingKnowledgeCount} discoveredTenants={bootstrap.discovered_tenants}
+                    settings={bootstrap.settings} personas={personas} chatSkills={chatSkills}
+                    activeRuns={activeRuns} availableTools={availableTools}
+                    enabledIntegrations={bootstrap.enabled_integrations ?? []} configuredSecrets={bootstrap.configured_secrets}
+                    syncRevision={syncRevision} toolConfigRevision={toolConfigRevision}
                     pendingTileTarget={pendingTileTarget}
-                    inlineError={chatErrors[`channel:${activeChannelId}:default`] ?? null}
-                    chatErrors={chatErrors}
+                    inlineError={chatErrors[`channel:${activeChannelId}:default`] ?? null} chatErrors={chatErrors}
                     onConsumePendingTile={() => setPendingTileTarget(null)}
-                    onFocusedQueueContextChange={setFocusedQueueContext}
-                    onReturnToQueue={handleReturnToQueue}
-                    onSelectThread={handleSelectFreeChannel}
-                    onNewThread={(gid) => handleNewThread(gid)}
-                    onDeleteThread={handleDeleteThread}
-                    onClearThread={handleClearThread}
-                    onDuplicateThread={handleDuplicateThread}
-                    onPinThread={handlePinThread}
+                    onFocusedQueueContextChange={setFocusedQueueContext} onReturnToQueue={handleReturnToQueue}
+                    onSelectThread={handleSelectFreeChannel} onNewThread={(gid) => handleNewThread(gid)}
+                    onDeleteThread={handleDeleteThread} onClearThread={handleClearThread}
+                    onDuplicateThread={handleDuplicateThread} onPinThread={handlePinThread}
                     onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendFreeChat(prompt, opts)}
-                    onSendScopedMessage={handleSendScopedMessage}
-                    onStopRun={(runId: string) => handleStopRun(runId)}
+                    onSendScopedMessage={handleSendScopedMessage} onStopRun={(runId: string) => handleStopRun(runId)}
                     onTyping={(active) => { if (activeChannelId) void soclensApi.updateTypingPresence("channel", activeChannelId, "default", active); }}
-                    onScopedTyping={(st, sid, sub, active) => {
-                      if (sid) void soclensApi.updateTypingPresence(st, sid, sub, active);
-                    }}
+                    onScopedTyping={(st, sid, sub, active) => { if (sid) void soclensApi.updateTypingPresence(st, sid, sub, active); }}
                     onToggleVisibility={(k, v) => void handleToggleChatVisibility(k, v)}
-                    onBootstrapRefresh={loadBootstrap}
-                    onOpenView={(v) => handleNavigate({ view: v })}
+                    onBootstrapRefresh={loadBootstrap} onOpenView={(v) => handleNavigate({ view: v })}
                     onEscalateToSwarm={handleEscalateToSwarm}
-                    onInspectRunInLogs={(runId?: string) => {
-                      setLogsRunFilter(runId);
-                      handleNavigate({ view: "settings", settingsSection: "forensic_logs" });
-                    }}
+                    onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); handleNavigate({ view: "settings", settingsSection: "forensic_logs" }); }}
+                    hideSidebar isAdmin={isAdmin} externalPersona={externalPersona}
+                    externalPersonaId={externalPersona?.id ?? null}
+                    tenantId={huntTenantId} onTenantIdChange={handleTenantIdChange}
+                    savedCommands={savedCommands}
+                    onSaveSavedCommand={handleSaveSavedCommand}
+                    onDeleteSavedCommand={handleDeleteSavedCommand}
+                    onRecordSavedCommandUse={handleRecordSavedCommandUse}
+                    onOpenSavedCommandsModal={handleOpenSavedCommands}
+                    pendingOpenSavedCommands={pendingOpenSavedCommands}
+                    onConsumeOpenSavedCommands={() => setPendingOpenSavedCommands(false)}
                   />
                 )}
 
                 {activeView === "queue-chat" && (
                   <QueueCloseoutView
-                    items={bootstrap.queue_items}
-                    availableTools={availableTools}
-                    enabledIntegrations={bootstrap.enabled_integrations ?? []}
-                    configuredSecrets={bootstrap.configured_secrets}
-                    selectedAlert={selectedAlert}
-                    threads={alertThreads}
-                    activeThreadId={activeQueueThreadId}
-                    messages={queueMessages}
-                    liveStates={queueLiveStates}
-                    showThinking={bootstrap.preferences.show_thinking}
-                    showTools={bootstrap.preferences.show_tools}
+                    items={bootstrap.queue_items} availableTools={availableTools}
+                    enabledIntegrations={bootstrap.enabled_integrations ?? []} configuredSecrets={bootstrap.configured_secrets}
+                    selectedAlert={selectedAlert} threads={alertThreads} activeThreadId={activeQueueThreadId}
+                    messages={queueMessages} liveStates={queueLiveStates}
+                    showThinking={bootstrap.preferences.show_thinking} showTools={bootstrap.preferences.show_tools}
                     showMatchedFindings={bootstrap.preferences.show_matched_findings}
-                    killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
-                    settings={bootstrap.settings}
-                    personas={personas}
-                    chatSkills={chatSkills}
-                    activeRuns={activeRuns}
-                    toolConfigRevision={toolConfigRevision}
-                    inlineError={
-                      selectedAlert
-                        ? (chatErrors[`queue:${selectedAlert.id}:${activeQueueThreadId}`] ?? null)
-                        : null
-                    }
-                    onSelectAlert={setSelectedAlert}
-                    onCloseDrawer={() => setSelectedAlert(null)}
-                    onSelectThread={setActiveQueueThreadId}
-                    onCreateThread={() => void handleCreateQueueThread()}
+                    killSwitchEngaged={bootstrap.policy.kill_switch_engaged} settings={bootstrap.settings}
+                    personas={personas} chatSkills={chatSkills} activeRuns={activeRuns} toolConfigRevision={toolConfigRevision}
+                    inlineError={selectedAlert ? (chatErrors[`queue:${selectedAlert.id}:${activeQueueThreadId}`] ?? null) : null}
+                    onSelectAlert={setSelectedAlert} onCloseDrawer={() => setSelectedAlert(null)}
+                    onSelectThread={setActiveQueueThreadId} onCreateThread={() => void handleCreateQueueThread()}
                     onDeleteThread={handleDeleteQueueThread}
                     onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendQueueChat(prompt, opts)}
                     onSendAlertMessage={(alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) =>
@@ -936,32 +909,25 @@ export function App() {
                       await loadBootstrap();
                       setStatusBanner(`Alert ${alertId} updated (${status} / ${disposition}).`);
                     }}
-                    onAssignToSelf={handleAssignToSelf}
-                    onPivotToHunt={handlePivotToHunt}
-                    onTeachFromAlert={handleTeachFromAlert}
-                    onSynced={() => void loadBootstrap()}
+                    onAssignToSelf={handleAssignToSelf} onPivotToHunt={handlePivotToHunt}
+                    onTeachFromAlert={handleTeachFromAlert} onSynced={() => void loadBootstrap()}
                     onStatus={setStatusBanner}
                     onOpenInTileWorkspace={(alertId, threadId, title) => {
                       setPendingTileTarget({ scopeType: "queue", scopeId: alertId, subId: threadId, title });
                       setActiveView("free-chat");
                     }}
-                    onOpenView={(v) => handleNavigate({ view: v })}
-                    onEscalateToSwarm={handleEscalateToSwarm}
+                    onOpenView={(v) => handleNavigate({ view: v })} onEscalateToSwarm={handleEscalateToSwarm}
                     onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
-                    uiZoom={uiZoom}
-                    currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
-                    providers={queueActions.providers}
-                    queueUiPrefs={queueActions.queueUiPrefs}
-                    onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs}
-                    triagingAlertIds={queueActions.triagingAlertIds}
-                    onRunAiTriage={queueActions.runAiTriage}
-                    onRefineCloseoutNote={queueActions.refineCloseoutNote}
-                    onExecuteProviderAction={queueActions.executeProviderAction}
-                    onBulkCloseout={queueActions.bulkCloseoutAlerts}
-                    onFindSimilarAlerts={queueActions.findSimilarAlerts}
-                    onRefreshProviders={queueActions.refreshProviders}
-                    onFetchAlertNotes={queueActions.fetchAlertNotes}
-                    onAddAlertNote={queueActions.addAlertNote}
+                    uiZoom={uiZoom} currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
+                    providers={queueActions.providers} queueUiPrefs={queueActions.queueUiPrefs}
+                    onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs} triagingAlertIds={queueActions.triagingAlertIds}
+                    onRunAiTriage={queueActions.runAiTriage} onRefineCloseoutNote={queueActions.refineCloseoutNote}
+                    onExecuteProviderAction={queueActions.executeProviderAction} onBulkCloseout={queueActions.bulkCloseoutAlerts}
+                    onFindSimilarAlerts={queueActions.findSimilarAlerts} onRefreshProviders={queueActions.refreshProviders}
+                    onFetchAlertNotes={queueActions.fetchAlertNotes} onAddAlertNote={queueActions.addAlertNote}
+                    savedCommands={savedCommands}
+                    onRecordSavedCommandUse={handleRecordSavedCommandUse}
+                    onOpenSavedCommandsModal={handleOpenSavedCommands}
                   />
                 )}
 
@@ -972,6 +938,11 @@ export function App() {
                     preferences={bootstrap.preferences} policy={bootstrap.policy} branding={bootstrap.branding} settings={bootstrap.settings}
                     isAdmin={isAdmin} personas={personas} providers={queueActions.providers} uiZoom={uiZoom} textScale={textScale}
                     initialSection={settingsSection} initialIntegrationId={settingsIntegrationId} navigationRevision={navRevision}
+                    hideSidebar
+                    externalSearchQuery={settingsSearchQuery} onExternalSearchQueryChange={setSettingsSearchQuery}
+                    onSelectedSectionChange={setActiveSettingsSection}
+                    onSidebarStatsChange={setSettingsSidebarStats}
+                    registerSectionNavigate={registerSettingsSectionNavigate}
                     logsRunFilter={logsRunFilter} onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
                     onSelectTheme={(id) => void handleSelectTheme(id)}
                     onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
@@ -1030,27 +1001,18 @@ export function App() {
                 )}
               </Suspense>
             </main>
+              </div>
+            </div>
 
             <StatusBar
-              workspace={bootstrap.active_workspace}
-              timezone={bootstrap.preferences.timezone}
-              navLayout={navLayout}
-              activeRuns={activeRuns}
-              keysConfigured={keyReadiness.keysReady}
-              configuredSecretsCount={keyReadiness.configuredSecretCount}
-              keysTooltip={keyReadiness.tooltip}
-              refreshing={refreshingWorkspace}
-              uiZoom={uiZoom}
-              textScale={textScale}
-              onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
-              onChangeTextScale={(s) => void handleChangeTextScale(s)}
+              workspace={bootstrap.active_workspace} timezone={bootstrap.preferences.timezone}
+              activeRuns={activeRuns} keysConfigured={keyReadiness.keysReady}
+              configuredSecretsCount={keyReadiness.configuredSecretCount} keysTooltip={keyReadiness.tooltip}
+              refreshing={refreshingWorkspace} uiZoom={uiZoom} textScale={textScale}
+              onChangeUiZoom={(z) => void handleChangeUiZoom(z)} onChangeTextScale={(s) => void handleChangeTextScale(s)}
               onResetDisplayScale={() => void handleResetDisplayScale()}
-              onSelectView={(v) => handleNavigate({ view: v })}
-              onToggleNavOrientation={() => void handleToggleNavOrientation()}
-              onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
-              onStopRun={handleStopRun}
-              onJumpToRun={handleJumpToRun}
-              onRefresh={() => void handleWorkspaceRefresh()}
+              onSelectView={(v) => handleNavigate({ view: v })} onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+              onStopRun={handleStopRun} onJumpToRun={handleJumpToRun} onRefresh={() => void handleWorkspaceRefresh()}
             />
 
             <AppModals

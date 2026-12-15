@@ -49,6 +49,7 @@ export function QueueCloseoutView(
     onDeleteThread, onSendMessage, onStopRun, onTyping, onToggleVisibility,
     onCloseout, onAssignToSelf, onPivotToHunt, onTeachFromAlert, onSynced, onStatus,
     onOpenInTileWorkspace, onOpenView, onEscalateToSwarm, onPivotToOsint,
+    savedCommands, onRecordSavedCommandUse, onOpenSavedCommandsModal,
   } = props;
 
   const providers = useMemo(() => (propProviders?.length ? propProviders : DEFAULT_BUILT_IN_PROVIDERS), [propProviders]);
@@ -577,6 +578,9 @@ export function QueueCloseoutView(
       }
     },
     onTeachKnowledge: (a) => void onTeachFromAlert({ tenantId: a.tenant_id || "global", title: `Triage Pattern: ${a.title}`, lesson: `${a.ai_triage?.executive_summary || a.summary || a.title}` }),
+    savedCommands,
+    onRecordSavedCommandUse,
+    onOpenSavedCommandsModal,
   };
 
   const copilotBaseProps: CopilotBaseProps = {

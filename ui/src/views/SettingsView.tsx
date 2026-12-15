@@ -33,6 +33,12 @@ const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "
 const HEALTH_SECTIONS = new Set<SettingsSectionId>(["diagnostics", "integrations", "connected_services"]);
 
 type ExtendedSettingsViewProps = SettingsViewProps & {
+  hideSidebar?: boolean;
+  externalSearchQuery?: string;
+  onExternalSearchQueryChange?: (q: string) => void;
+  onSelectedSectionChange?: (section: SettingsSectionId) => void;
+  onSidebarStatsChange?: (stats: { connectedOrgCount: number; dbManagedCount: number }) => void;
+  registerSectionNavigate?: (fn: ((section: SettingsSectionId) => void) | null) => void;
   logsRunFilter?: string;
   onClearLogsRunFilter?: () => void;
 };
@@ -53,6 +59,12 @@ export function SettingsView({
   initialSection,
   initialIntegrationId = null,
   navigationRevision = 0,
+  hideSidebar = false,
+  externalSearchQuery,
+  onExternalSearchQueryChange,
+  onSelectedSectionChange,
+  onSidebarStatsChange,
+  registerSectionNavigate,
   logsRunFilter,
   onClearLogsRunFilter,
   onSelectTheme,
@@ -94,7 +106,15 @@ export function SettingsView({
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [initialValues, setInitialValues] = useState<Record<string, string>>({});
   const [clearKeys, setClearKeys] = useState<string[]>([]);
-  const [searchQuery, setSearchQuery] = useState(() => getEphemeralUiState().settingsSearch);
+  const [localSearchQuery, setLocalSearchQuery] = useState(() => getEphemeralUiState().settingsSearch);
+  const searchQuery = externalSearchQuery ?? localSearchQuery;
+  const setSearchQuery = useCallback(
+    (q: string) => {
+      setLocalSearchQuery(q);
+      onExternalSearchQueryChange?.(q);
+    },
+    [onExternalSearchQueryChange],
+  );
   const [showSecrets, setShowSecrets] = useState(false);
   const [showTechnicalKeys, setShowTechnicalKeys] = useState(() => savedSettingsRef.current.showTechnicalKeys);
   const [pamOpen, setPamOpen] = useState(false);
@@ -150,6 +170,10 @@ export function SettingsView({
       setSelectedIntegrationId(null);
     }
   }, [isAdmin, selectedSection]);
+
+  useEffect(() => {
+    onSelectedSectionChange?.(selectedSection);
+  }, [onSelectedSectionChange, selectedSection]);
 
   const settingsMountedRef = useRef(false);
   useEffect(() => {
@@ -232,6 +256,26 @@ export function SettingsView({
       data.db_controlled_count ?? data.settings.filter((s) => isSettingDbControlled(s)).length;
     return { connectedOrgCount, dbManagedCount };
   }, [data, draft, healthCards]);
+
+  useEffect(() => {
+    onSidebarStatsChange?.(sidebarStats);
+  }, [onSidebarStatsChange, sidebarStats]);
+
+  const requestNavigateRef = useRef<(section: SettingsSectionId) => void>(() => {});
+  requestNavigateRef.current = (sec) => {
+    if (sec === selectedSection && selectedIntegrationId === null) return;
+    if (totalUnsavedCount > 0) {
+      setPendingNav({ section: sec, integrationId: null });
+      return;
+    }
+    setSelectedSection(sec);
+    setSelectedIntegrationId(null);
+    setSearchQuery("");
+  };
+  useEffect(() => {
+    registerSectionNavigate?.((sec) => requestNavigateRef.current(sec));
+    return () => registerSectionNavigate?.(null);
+  }, [registerSectionNavigate]);
 
   const applyFreshBootstrap = useCallback(
     async (next: BootstrapState, message: string) => {
@@ -533,15 +577,17 @@ export function SettingsView({
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden bg-background" data-testid="settings-view">
-      <SettingsSidebar
-        isAdmin={isAdmin}
-        selectedSection={selectedSection}
-        searchQuery={searchQuery}
-        connectedOrgCount={sidebarStats.connectedOrgCount}
-        dbManagedCount={sidebarStats.dbManagedCount}
-        onSearchChange={setSearchQuery}
-        onSelectSection={(sec) => requestNavigate(sec, null)}
-      />
+      {!hideSidebar && (
+        <SettingsSidebar
+          isAdmin={isAdmin}
+          selectedSection={selectedSection}
+          searchQuery={searchQuery}
+          connectedOrgCount={sidebarStats.connectedOrgCount}
+          dbManagedCount={sidebarStats.dbManagedCount}
+          onSearchChange={setSearchQuery}
+          onSelectSection={(sec) => requestNavigate(sec, null)}
+        />
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {!isFullBleedLogs && (

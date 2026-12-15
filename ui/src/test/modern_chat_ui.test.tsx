@@ -46,7 +46,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
   let messagesByScope: Record<string, ChatMessage[]>;
   let personas: Persona[];
   let toolConfigs: Record<string, ChatToolConfig>;
-  let uiPrefs: { analyst_theme: string; nav_layout: string; ui_zoom: number; text_scale: number };
+  let uiPrefs: { analyst_theme: string; ui_zoom: number; text_scale: number };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -168,7 +168,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     ];
 
     toolConfigs = {};
-    uiPrefs = { analyst_theme: "default", nav_layout: "horizontal", ui_zoom: 1, text_scale: 1 };
+    uiPrefs = { analyst_theme: "default", ui_zoom: 1, text_scale: 1 };
 
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
@@ -236,7 +236,6 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
         case "save_ui_prefs":
           uiPrefs = {
             analyst_theme: String(args?.themeId ?? uiPrefs.analyst_theme),
-            nav_layout: String(args?.navLayout ?? uiPrefs.nav_layout),
             ui_zoom: args?.uiZoom !== undefined ? Number(args.uiZoom) : uiPrefs.ui_zoom,
             text_scale: args?.textScale !== undefined ? Number(args.textScale) : uiPrefs.text_scale,
           };
@@ -408,7 +407,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
-    expect(await screen.findByText("Ready to hunt")).toBeTruthy();
+    expect(await screen.findByText("Start a threat hunt")).toBeTruthy();
     expect(screen.queryByText(/TRY ASKING/i)).toBeNull();
     expect(screen.queryByText(/Template:/i)).toBeNull();
     expect(screen.queryByLabelText("Prompt Suggestions")).toBeNull();
@@ -432,7 +431,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
-    const sidebar = await screen.findByTestId("hunt-sidebar");
+    const sidebar = await screen.findByTestId("app-sidebar-hunt-tree");
     const chatBtn = within(sidebar).getByText("C2 Beacon Pivot");
     fireEvent.contextMenu(chatBtn);
 
@@ -547,7 +546,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
   it("controls entire-UI Zoom and Text Size via keyboard shortcuts, Topbar Display popover, and Settings Appearance", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByTestId("hunt-sidebar");
+    await screen.findByTestId("app-sidebar-hunt-tree");
 
     // Keyboard shortcuts Ctrl+= / Ctrl+- / Ctrl+0
     fireEvent.keyDown(window, { key: "=", ctrlKey: true });
@@ -610,7 +609,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const origElementsFromPoint = document.elementsFromPoint;
     try {
       render(<App />);
-      const sidebar = await screen.findByTestId("hunt-sidebar");
+      const sidebar = await screen.findByTestId("app-sidebar-hunt-tree");
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1);
 
       const pane = screen.getAllByTestId("chat-tile-pane")[0];
@@ -679,7 +678,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     ];
     try {
       render(<App />);
-      const sidebar = await screen.findByTestId("hunt-sidebar");
+      const sidebar = await screen.findByTestId("app-sidebar-hunt-tree");
       const ch1Row = within(sidebar).getByText("C2 Beacon Pivot").closest("[role='button']") as HTMLElement;
       const groupContainer = sidebar.querySelector('[data-drop-group-id="grp_ir"]') as HTMLElement;
       expect(groupContainer).toBeTruthy();
@@ -704,7 +703,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
-    await screen.findByTestId("hunt-sidebar");
+    await screen.findByTestId("app-sidebar-hunt-tree");
     await user.click(screen.getByText("Queue & Closeout"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
@@ -713,13 +712,13 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
 
     // Topbar & HuntHeaderBar reflect Queue context and Back to Queue
     await waitFor(() => {
-      expect(screen.getByText(/Queue · ES-NOTABLE-4821/i)).toBeTruthy();
-      expect(screen.getByText("← Back to Queue")).toBeTruthy();
+      expect(screen.getAllByText(/ES-NOTABLE-4821/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Back to Queue").length).toBeGreaterThan(0);
       expect(screen.getByText("Queue Triage")).toBeTruthy();
     });
 
     // Clicking Back to Queue returns to Queue view with alert inspector open
-    await user.click(screen.getByText("← Back to Queue"));
+    await user.click(screen.getAllByText("Back to Queue")[0]);
     expect(await screen.findByRole("region", { name: "Alert Details" })).toBeTruthy();
 
     // Re-open in solo Queue tile mode (preset 1) and verify solo Queue tile can be closed
@@ -741,13 +740,14 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     channels = channels.map((c) => (c.id === "ch_2" ? { ...c, unread_count: 3 } : c));
     render(<App />);
 
-    const badge = await screen.findByTestId("unread-badge-ch_2");
+    const huntTree = await screen.findByTestId("app-sidebar-hunt-tree");
+    const badge = await within(huntTree).findByTestId("unread-badge-ch_2");
     expect(badge).toHaveTextContent("3");
 
-    await user.click(within(screen.getByTestId("hunt-sidebar")).getByText("Lateral Movement"));
+    await user.click(within(huntTree).getByText("Lateral Movement"));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("mark_channel_read", { channelId: "ch_2" });
-      expect(screen.queryByTestId("unread-badge-ch_2")).toBeNull();
+      expect(within(huntTree).queryByTestId("unread-badge-ch_2")).toBeNull();
     });
   });
 
@@ -765,13 +765,13 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(screen.getByText("WS-FIN-042.example.com")).toBeTruthy();
 
-    // Collapsible Reasoning · Tools accordion
-    const traceSummary = screen.getByText(/Reasoning \(2\) · Tools \(1\)/i);
-    const traceDetails = traceSummary.closest("details") as HTMLDetailsElement;
-    expect(traceDetails).toBeTruthy();
-    expect(traceDetails.open).toBe(false);
-    await user.click(traceSummary);
-    expect(traceDetails.open).toBe(true);
+    // Collapsible Rox InvestigationTraceCard
+    const traceSummary = screen.getByText(/Completed · 2 reasoning steps · 1 tool call/i);
+    const traceBtn = traceSummary.closest("button") as HTMLButtonElement;
+    expect(traceBtn).toBeTruthy();
+    expect(traceBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(traceBtn);
+    expect(traceBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Scoped search to acme-corp")).toBeTruthy();
     expect(screen.getByText(/splunk_search_oneshot/i)).toBeTruthy();
 

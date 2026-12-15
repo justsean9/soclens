@@ -31,7 +31,8 @@ const SAMPLE_CHANNEL: Channel = {
 };
 
 describe("AI Threat Hunt canvas polish, markdown table chips & suite-grouped tools", () => {
-  it("deduplicates sidebar collapse controls and clarifies workspace Context button", () => {
+  it("deduplicates sidebar collapse controls and clarifies workspace Context action inside Hunt Actions", async () => {
+    const user = userEvent.setup();
     const noop = () => {};
     const asyncNoop = async () => {};
 
@@ -100,11 +101,10 @@ describe("AI Threat Hunt canvas polish, markdown table chips & suite-grouped too
     expect(screen.queryByRole("button", { name: "Collapse Chat Sidebar" })).toBeNull();
     expect(screen.getByRole("button", { name: "Toggle Chat Sidebar" })).toBeTruthy();
 
-    // Workspace sub-header button uses clarified Context label without duplicate pending count badge
+    // Workspace Context action is grouped inside the Hunt Actions menu
+    await user.click(screen.getByRole("button", { name: "Hunt Actions" }));
     const contextBtn = screen.getByRole("button", { name: "Knowledge Context" });
     expect(contextBtn).toHaveTextContent("Context");
-    expect(contextBtn.textContent).not.toContain("Knowledge");
-    expect(contextBtn.textContent).not.toContain("2");
   });
 
   it("renders borderless copyable table chips and semantic verdict status pills in ChatMarkdown", async () => {
@@ -380,9 +380,10 @@ describe("AI Threat Hunt canvas polish, markdown table chips & suite-grouped too
     expect(modelSelect.value).toBe("__auto__");
     expect(screen.getByText("Ready")).toBeTruthy();
 
-    // HuntHeaderBar Export button keeps lg:inline (consistent at 1100px)
+    // HuntHeaderBar Export action lives inside the consolidated Actions menu
+    await user.click(screen.getByRole("button", { name: "Hunt Actions" }));
     const exportBtn = screen.getByTestId("hunt-export-evidence");
-    expect(within(exportBtn).getByText("Export").className).toContain("lg:inline");
+    expect(exportBtn).toHaveTextContent("Export Evidence Brief");
 
     // HuntSidebar Clear Filter resets search and scope
     expect(screen.getByText("No chats match this filter.")).toBeTruthy();

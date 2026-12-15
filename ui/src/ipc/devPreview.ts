@@ -16,6 +16,7 @@ import {
   DEV_PREVIEW_SETTINGS_CATEGORIES,
   DEV_PREVIEW_SETTINGS_ITEMS,
 } from "./devPreviewTrio";
+import type { SaveSavedCommandInput, SavedCommand } from "./savedCommandsApi";
 import type {
   ActiveRunInfo, AdminControlledSettingItem, AiModelsCatalog,
   AlertNote, AlertQueueItem, AlertTriageThread, BootstrapState, Channel, ChatGroup, ChatMessage,
@@ -141,14 +142,21 @@ function installDevPreviewIpc(): void {
   const adminSettings: AdminControlledSettingItem[] = [];
   let uiPrefs: {
     analyst_theme: string;
-    nav_layout: string;
     ui_zoom: number;
     text_scale: number;
     queue_prefs?: Partial<QueueUiPrefs>;
     workspace_ui_state?: Record<string, unknown>;
   } = {
-    analyst_theme: "default", nav_layout: "horizontal", ui_zoom: 1, text_scale: 1,
+    analyst_theme: "default", ui_zoom: 1, text_scale: 1,
   };
+  const savedCommands: SavedCommand[] = [
+    { id: "cmd_builtin_triage_high", workspace_id: "ws_default", title: "Triage High-Severity Alerts", description: "Rapidly summarize open critical/high alerts and recommend initial dispositions.", prompt_template: "/triage Review open critical and high-severity alerts for {{tenant}} across the active lookback window. Summarize blast radius, affected hosts/users, key IOCs, and recommended disposition.", category: "triage", scope: "shared", owner: "system", default_persona_id: "tier1-triage", default_lookback: "-24h", is_builtin: true, use_count: 14, sort_order: 10, created_at: now, updated_at: now },
+    { id: "cmd_builtin_hunt_powershell", workspace_id: "ws_default", title: "Hunt Suspicious PowerShell", description: "Hypothesis-driven SPL & EDR hunt for encoded commands and LOLBin cradles.", prompt_template: "Form a threat hunt hypothesis for encoded, obfuscated, or Office-spawned PowerShell execution. Query Splunk and SentinelOne telemetry for suspicious command lines, parent-child chains, and outbound download cradles, then list prioritized leads.", category: "hunt", scope: "shared", owner: "system", default_persona_id: "threat-hunter", default_lookback: "-24h", is_builtin: true, use_count: 11, sort_order: 20, created_at: now, updated_at: now },
+    { id: "cmd_builtin_enrich_ioc", workspace_id: "ws_default", title: "Enrich IOC Bundle", description: "Correlate an IP, domain, hash, or URL across passive OSINT and SIEM telemetry.", prompt_template: "/ioc {{indicator}} Enrich this indicator across passive OSINT feeds and local telemetry. Summarize reputation, associated threat actors or malware families, internal sightings, and recommended pivot queries.", category: "osint", scope: "shared", owner: "system", default_persona_id: "cti-profiler", default_lookback: "-7d", is_builtin: true, use_count: 9, sort_order: 30, created_at: now, updated_at: now },
+    { id: "cmd_builtin_draft_sigma", workspace_id: "ws_default", title: "Draft Sigma Detection Rule", description: "Generate a production-ready Sigma YAML rule with SPL, CIM tstats, and S1QL.", prompt_template: "/sigma Draft a high-signal Sigma detection rule for {{behavior}}. Include MITRE ATT&CK tags, realistic false-positive tuning guidance, and verify field mappings for Splunk CIM and SentinelOne.", category: "detection", scope: "shared", owner: "system", default_persona_id: "spl-engineer", default_lookback: null, is_builtin: true, use_count: 7, sort_order: 40, created_at: now, updated_at: now },
+    { id: "cmd_builtin_lateral_movement", workspace_id: "ws_default", title: "Investigate Lateral Movement", description: "Pivot across RDP, SMB, WinRM, and Kerberos activity for a host or account.", prompt_template: "Investigate potential lateral movement involving {{host_or_user}}. Correlate RDP, SMB/admin share access, WinRM, Kerberos service tickets, and remote process creation to reconstruct the pivot timeline and scope.", category: "hunt", scope: "shared", owner: "system", default_persona_id: "soc-investigator", default_lookback: "-24h", is_builtin: true, use_count: 6, sort_order: 50, created_at: now, updated_at: now },
+    { id: "cmd_builtin_exec_brief", workspace_id: "ws_default", title: "Executive Incident Brief", description: "Produce a concise BLUF summary, timeline, impact assessment, and containment plan.", prompt_template: "/report Produce an executive incident brief from this investigation: Bottom Line Up Front (BLUF), verified timeline, impacted assets/tenants, current containment status, and prioritized next actions.", category: "reporting", scope: "shared", owner: "system", default_persona_id: "soc-investigator", default_lookback: "-24h", is_builtin: true, use_count: 4, sort_order: 60, created_at: now, updated_at: now },
+  ];
   const structuredItems = structuredClone(DEV_PREVIEW_SETTINGS_ITEMS);
   const { staticEntries, suggestions } = buildDefaultStaticContextAndSuggestions(new Date().toISOString());
   const activeRuns: ActiveRunInfo[] = [];
@@ -321,7 +329,6 @@ function installDevPreviewIpc(): void {
       uiPrefs = {
         ...uiPrefs,
         analyst_theme: String(a.themeId ?? uiPrefs.analyst_theme ?? "default"),
-        nav_layout: String(a.navLayout ?? uiPrefs.nav_layout ?? "horizontal"),
         ui_zoom: a.uiZoom !== undefined ? Number(a.uiZoom) : uiPrefs.ui_zoom,
         text_scale: a.textScale !== undefined ? Number(a.textScale) : uiPrefs.text_scale,
       };
@@ -543,6 +550,81 @@ function installDevPreviewIpc(): void {
       };
     },
     list_chat_skills: () => DEFAULT_CHAT_SKILLS,
+    list_saved_commands: () => {
+      const actor = bootstrap.identity.analyst_id.trim().toLowerCase();
+      return structuredClone(
+        savedCommands
+          .filter((c) => c.scope === "shared" || c.owner.trim().toLowerCase() === actor)
+          .sort((a, b) => a.sort_order - b.sort_order || b.use_count - a.use_count || b.updated_at.localeCompare(a.updated_at)),
+      );
+    },
+    save_saved_command: (a) => {
+      const inp = (a.input as SaveSavedCommandInput | undefined) ?? { title: "", prompt_template: "", category: "hunt", scope: "personal" };
+      const actor = bootstrap.identity.analyst_id;
+      const existing = inp.id ? savedCommands.find((c) => c.id === inp.id) : undefined;
+      if ((existing?.is_builtin || existing?.scope === "shared" || inp.scope === "shared") && isAnalystRolePreview) {
+        throw new Error("Permission denied: administrator role is required for shared saved commands.");
+      }
+      if (existing && existing.scope === "personal" && existing.owner.toLowerCase() !== actor.toLowerCase()) {
+        throw new Error("Permission denied: you can only modify your own personal saved commands.");
+      }
+      const ts = new Date().toISOString();
+      const record: SavedCommand = existing
+        ? {
+            ...existing,
+            title: String(inp.title ?? "").trim(),
+            description: String(inp.description ?? "").trim(),
+            prompt_template: String(inp.prompt_template ?? "").trim(),
+            category: String(inp.category ?? existing.category).trim().toLowerCase(),
+            scope: inp.scope ?? existing.scope,
+            default_persona_id: inp.default_persona_id ?? null,
+            default_lookback: inp.default_lookback ?? null,
+            sort_order: inp.sort_order ?? existing.sort_order,
+            updated_at: ts,
+          }
+        : {
+            id: inp.id?.trim() || `cmd_${Date.now()}`,
+            workspace_id: "ws_default",
+            title: String(inp.title ?? "").trim(),
+            description: String(inp.description ?? "").trim(),
+            prompt_template: String(inp.prompt_template ?? "").trim(),
+            category: String(inp.category ?? "hunt").trim().toLowerCase(),
+            scope: inp.scope ?? "personal",
+            owner: actor,
+            default_persona_id: inp.default_persona_id ?? null,
+            default_lookback: inp.default_lookback ?? null,
+            is_builtin: false,
+            use_count: 0,
+            sort_order: inp.sort_order ?? 100,
+            created_at: ts,
+            updated_at: ts,
+          };
+      const idx = savedCommands.findIndex((c) => c.id === record.id);
+      if (idx >= 0) savedCommands[idx] = record; else savedCommands.push(record);
+      emitSyncEvent("saved_commands_updated", { scope_type: "saved_command", scope_id: record.id });
+      return structuredClone(record);
+    },
+    delete_saved_command: (a) => {
+      const id = String(a.commandId ?? "");
+      const idx = savedCommands.findIndex((c) => c.id === id);
+      if (idx < 0) throw new Error(`Not found: saved command ${id} does not exist.`);
+      const existing = savedCommands[idx];
+      if ((existing.is_builtin || existing.scope === "shared") && isAnalystRolePreview) {
+        throw new Error("Permission denied: administrator role is required for shared saved commands.");
+      }
+      savedCommands.splice(idx, 1);
+      emitSyncEvent("saved_commands_updated", { scope_type: "saved_command", scope_id: id });
+      return null;
+    },
+    record_saved_command_use: (a) => {
+      const id = String(a.commandId ?? "");
+      const item = savedCommands.find((c) => c.id === id);
+      if (!item) throw new Error(`Not found: saved command ${id} does not exist.`);
+      item.use_count += 1;
+      item.updated_at = new Date().toISOString();
+      emitSyncEvent("saved_commands_updated", { scope_type: "saved_command", scope_id: id });
+      return null;
+    },
     list_personas: () => personas,
     upsert_persona: (a) => { const p = a.persona as Persona; const idx = personas.findIndex((x) => x.id === p.id); if (idx >= 0) personas[idx] = p; else personas.push(p); return p; },
     list_ai_models: (): AiModelsCatalog => ({

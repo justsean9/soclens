@@ -12,6 +12,7 @@ pub mod ioc;
 pub mod leak_scanner;
 pub mod models;
 pub mod redaction;
+pub mod saved_commands;
 pub mod settings_specs;
 pub mod static_context;
 pub mod timezone;
@@ -23,6 +24,7 @@ pub use entity_map::*;
 pub use field_mapping::*;
 pub use integrations::*;
 pub use models::*;
+pub use saved_commands::{SaveSavedCommandInput, SavedCommand, SavedCommandScope};
 pub use static_context::*;
 
 /// Ensure `dir` exists as a non-symlink directory with owner-only (`0700` on Unix) permissions.

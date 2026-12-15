@@ -402,15 +402,9 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
         .unwrap_err();
     assert!(sz_err.contains("2 MiB"));
 
-    save_ui_prefs_inner(
-        &state,
-        "midnight".into(),
-        "sidebar".into(),
-        Some(1.1),
-        Some(1.05),
-    )
-    .await
-    .unwrap();
+    save_ui_prefs_inner(&state, "midnight".into(), Some(1.1), Some(1.05))
+        .await
+        .unwrap();
     let merged = save_queue_ui_prefs_inner(
         &state,
         serde_json::json!({ "density": "compact", "autoTriage": true }),
@@ -420,15 +414,9 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
     assert_eq!(merged["analyst_theme"], "midnight");
     assert_eq!(merged["queue_prefs"]["density"], "compact");
 
-    save_ui_prefs_inner(
-        &state,
-        "slate".into(),
-        "horizontal".into(),
-        Some(1.0),
-        Some(1.0),
-    )
-    .await
-    .unwrap();
+    save_ui_prefs_inner(&state, "slate".into(), Some(1.0), Some(1.0))
+        .await
+        .unwrap();
     let after = get_ui_prefs_inner(&state).await.unwrap();
     assert_eq!(after["analyst_theme"], "slate");
     assert_eq!(after["queue_prefs"]["density"], "compact");
@@ -496,15 +484,9 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
     assert_eq!(ws_2["workspace_ui_state"]["tools"]["activeTab"], "osint");
 
     // Preserved across save_ui_prefs_inner
-    save_ui_prefs_inner(
-        &state,
-        "midnight".into(),
-        "vertical".into(),
-        Some(1.0),
-        Some(1.0),
-    )
-    .await
-    .unwrap();
+    save_ui_prefs_inner(&state, "midnight".into(), Some(1.0), Some(1.0))
+        .await
+        .unwrap();
     let after_ws = get_ui_prefs_inner(&state).await.unwrap();
     assert_eq!(after_ws["analyst_theme"], "midnight");
     assert_eq!(after_ws["workspace_ui_state"]["chat"]["layoutPreset"], "4");

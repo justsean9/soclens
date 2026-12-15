@@ -101,7 +101,7 @@ function setupMockInvoke(isAdmin?: boolean) {
         can_write_admin_settings: Boolean(isAdmin),
       });
     }
-    if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+    if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
     if (cmd === "get_bootstrap_state") return boot;
     if (cmd === "get_structured_settings") return structured;
     if (cmd === "test_connector_health") return [{ id: "splunk", label: "Splunk", ok: true, status: "connected", detail: "https://splunk.example.com:8089" }];
@@ -124,9 +124,9 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
     it.each([false, undefined])("hides Admin tab, shows Tools (Alt+4), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
       setupMockInvoke(roleFlag);
       render(<App />);
-      const header = await screen.findByRole("banner");
-      expect(within(header).queryByTitle(/Admin/i)).not.toBeInTheDocument();
-      expect(within(header).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
+      const sidebar = await screen.findByTestId("app-sidebar");
+      expect(within(sidebar).queryByTitle(/Admin/i)).not.toBeInTheDocument();
+      expect(within(sidebar).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
 
       fireEvent.keyDown(window, { key: "5", altKey: true });
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toBeInTheDocument());

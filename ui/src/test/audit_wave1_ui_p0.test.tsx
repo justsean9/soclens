@@ -318,13 +318,11 @@ describe("Wave 1 ui-p0 TDD suite", () => {
     render(
       <StatusBar
         workspace={{ id: "ws1", name: "SOC", slug: "soc", description: "Test", backend: "sqlite" }}
-        navLayout="horizontal"
         timezone="UTC"
         activeRuns={[]}
         keysConfigured={true}
         configuredSecretsCount={1}
         onSelectView={vi.fn()}
-        onToggleNavOrientation={vi.fn()}
         onOpenTimezoneDialog={vi.fn()}
         onStopRun={vi.fn()}
         onJumpToRun={vi.fn()}

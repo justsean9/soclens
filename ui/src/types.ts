@@ -9,6 +9,7 @@ import type {
   ProviderDescriptor,
   QueueUiPrefs,
 } from "./types/queue";
+import type { SavedCommand } from "./ipc/savedCommandsApi";
 
 export * from "./types/queue";
 export * from "./types/servicenow";
@@ -71,7 +72,16 @@ export interface Channel {
   persona_id?: string | null;
   unread_count: number;
   is_pinned?: boolean;
+  created_at?: string;
+  updated_at?: string;
 }
+
+export type {
+  SavedCommand,
+  SavedCommandCategory,
+  SavedCommandScope,
+  SaveSavedCommandInput,
+} from "./ipc/savedCommandsApi";
 
 export interface ChatSkillDefinition {
   command: string;
@@ -506,6 +516,7 @@ export interface ChatSendOptions {
   enableTools?: boolean;
   personaPrompt?: string;
   toolConfig?: ChatToolConfig;
+  tenantId?: string;
 }
 
 export interface ChatTilePane {
@@ -770,14 +781,7 @@ export interface BootstrapState {
   caller_role?: CallerRole;
 }
 
-export type ViewId =
-  | "free-chat"
-  | "queue-chat"
-  | "swarm"
-  | "tools"
-  | "settings"
-  | "logs"
-  | "knowledge";
+export type ViewId = "free-chat" | "queue-chat" | "swarm" | "tools" | "settings" | "logs" | "knowledge";
 
 export interface SettingCategoryInfo {
   id: string;
@@ -893,6 +897,18 @@ export interface FreeChatViewProps {
   onEscalateToSwarm?: (ctx: import("./types/swarm").SwarmKickoffContext) => void;
   onPivotToOsint?: (indicator: string) => void;
   onInspectRunInLogs?: (runId?: string) => void;
+  hideSidebar?: boolean;
+  savedCommands?: SavedCommand[];
+  onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
+  onOpenSavedCommandsModal?: () => void;
+  pendingOpenSavedCommands?: boolean;
+  onConsumeOpenSavedCommands?: () => void;
+  isAdmin?: boolean;
+  externalPersona?: Persona | null;
+  externalPersonaId?: string | null;
+  tenantId?: string;
+  onTenantIdChange?: (tenantId: string) => void;
+  onSavedCommandsChanged?: () => void | Promise<void>;
 }
 
 export interface QueueCloseoutViewProps {
@@ -934,6 +950,9 @@ export interface QueueCloseoutViewProps {
   onOpenView: (v: ViewId) => void;
   onEscalateToSwarm?: (ctx: import("./types/swarm").SwarmKickoffContext) => void;
   onPivotToOsint?: (indicator: string) => void;
+  savedCommands?: SavedCommand[];
+  onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
+  onOpenSavedCommandsModal?: () => void;
   currentAnalystId?: string;
   providers?: ProviderDescriptor[];
   queueUiPrefs?: QueueUiPrefs;
@@ -1041,13 +1060,7 @@ export interface KnowledgeViewProps {
   onUseInThreatHunt?: (lessonText: string) => Promise<void>;
 }
 
-export type IpcErrorCode =
-  | "validation"
-  | "permission_denied"
-  | "not_found"
-  | "conflict"
-  | "upstream"
-  | "internal";
+export type IpcErrorCode = "validation" | "permission_denied" | "not_found" | "conflict" | "upstream" | "internal";
 
 export interface IpcError {
   code: IpcErrorCode;

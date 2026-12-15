@@ -38,7 +38,7 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
         }
         return boot;
       }
-      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+      if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
       if (cmd === "list_custom_themes") return { personal: [], org_themes: [] };
       if (cmd === "list_available_tools") return [];
       if (cmd === "list_chat_skills") return [];
@@ -71,7 +71,7 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
       if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
       if (cmd === "get_bootstrap_state") return boot;
-      if (cmd === "get_ui_prefs") return { analyst_theme: "default", nav_layout: "horizontal" };
+      if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
       if (cmd === "list_custom_themes") return { personal: [], org_themes: [] };
       if (cmd === "list_available_tools") return [];
       if (cmd === "list_chat_skills") return [];

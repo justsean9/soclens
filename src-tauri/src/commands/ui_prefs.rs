@@ -39,28 +39,24 @@ fn ui_prefs_kv_key(state: &AppState) -> String {
 pub async fn save_ui_prefs_inner(
     state: &AppState,
     theme_id: String,
-    nav_layout: String,
     ui_zoom: Option<f64>,
     text_scale: Option<f64>,
 ) -> Result<(), String> {
-    save_ui_prefs_with_theme_sync_inner(
-        state, theme_id, nav_layout, ui_zoom, text_scale, None, None, None,
-    )
-    .await
+    save_ui_prefs_with_theme_sync_inner(state, theme_id, ui_zoom, text_scale, None, None, None)
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn save_ui_prefs_with_theme_sync_inner(
     state: &AppState,
     theme_id: String,
-    nav_layout: String,
     ui_zoom: Option<f64>,
     text_scale: Option<f64>,
     follow_os_appearance: Option<bool>,
     preferred_dark_theme: Option<String>,
     preferred_light_theme: Option<String>,
 ) -> Result<(), String> {
-    if theme_id.len() > 64 || nav_layout.len() > 32 {
+    if theme_id.len() > 64 {
         return Err("Validation error: UI preference values exceed length bounds.".into());
     }
     if let Some(ref d) = preferred_dark_theme {
@@ -77,7 +73,6 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
     let existing = get_ui_prefs_inner(state).await.unwrap_or_else(|_| {
         serde_json::json!({
             "analyst_theme": "default",
-            "nav_layout": "horizontal",
             "ui_zoom": 1.0,
             "text_scale": 1.0,
         })
@@ -103,8 +98,8 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
         .clamp(0.85, 1.35);
 
     let mut obj = existing.as_object().cloned().unwrap_or_default();
+    obj.remove("nav_layout");
     obj.insert("analyst_theme".into(), serde_json::Value::String(theme_id));
-    obj.insert("nav_layout".into(), serde_json::Value::String(nav_layout));
     obj.insert("ui_zoom".into(), serde_json::json!(zoom));
     obj.insert("text_scale".into(), serde_json::json!(scale));
     if let Some(follow) = follow_os_appearance {
@@ -137,7 +132,6 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
 pub async fn save_ui_prefs(
     state: State<'_, AppState>,
     theme_id: String,
-    nav_layout: String,
     ui_zoom: Option<f64>,
     text_scale: Option<f64>,
     follow_os_appearance: Option<bool>,
@@ -148,7 +142,6 @@ pub async fn save_ui_prefs(
     save_ui_prefs_with_theme_sync_inner(
         &state,
         theme_id,
-        nav_layout,
         ui_zoom,
         text_scale,
         follow_os_appearance,
@@ -288,10 +281,9 @@ pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, S
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
+    obj.remove("nav_layout");
     obj.entry("analyst_theme")
         .or_insert_with(|| serde_json::Value::String("default".into()));
-    obj.entry("nav_layout")
-        .or_insert_with(|| serde_json::Value::String("horizontal".into()));
     obj.entry("ui_zoom")
         .or_insert_with(|| serde_json::json!(1.0));
     obj.entry("text_scale")

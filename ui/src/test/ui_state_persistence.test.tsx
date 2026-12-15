@@ -68,7 +68,6 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
   let isAdmin = true;
   let remoteUiPrefs: Record<string, unknown> = {
     analyst_theme: "default",
-    nav_layout: "horizontal",
   };
 
   function setupMocks() {
@@ -251,7 +250,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     channels = makeChannels(6);
     isAdmin = true;
-    remoteUiPrefs = { analyst_theme: "default", nav_layout: "horizontal" };
+    remoteUiPrefs = { analyst_theme: "default" };
     setupMocks();
   });
 
@@ -272,8 +271,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     const panes = screen.getAllByTestId("chat-tile-pane");
     const firstComposer = within(panes[0]).getByPlaceholderText(/Message Hunt Thread 1/i) as HTMLTextAreaElement;
     await user.type(firstComposer, "unsent tile 1 query");
-    await user.click(screen.getByRole("button", { name: "Toggle Chat Sidebar" }));
-    expect(screen.getByTestId("hunt-sidebar")).toHaveAttribute("aria-hidden", "true");
+    await user.click(screen.getByTestId("sidebar-toggle-btn"));
+    expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "true");
 
     // Swap through Queue, Knowledge, Tools, Settings and back to AI Threat Hunt
     for (const title of [
@@ -281,15 +280,16 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
       "Knowledge (Alt+3)",
       "Tools (Alt+4)",
       "Settings (Alt+5)",
-      "AI Threat Hunt (Alt+1)",
     ]) {
       await user.click(screen.getByTitle(title));
     }
+    await user.click(await screen.findByTestId("sidebar-back-to-app"));
+    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
 
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4);
     });
-    expect(screen.getByTestId("hunt-sidebar")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "true");
     const restoredPanes = screen.getAllByTestId("chat-tile-pane");
     const restoredFirstComposer = within(restoredPanes[0]).getByPlaceholderText(/Message Hunt Thread 1/i) as HTMLTextAreaElement;
     expect(restoredFirstComposer.value).toBe("unsent tile 1 query");
@@ -381,7 +381,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
     await user.click(screen.getByTitle("Settings (Alt+5)"));
-    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
+    await user.click(await screen.findByTestId("sidebar-back-to-app"));
 
     const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
     await user.click(restoreBtn);
@@ -426,7 +426,6 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     resetWorkspaceUiStateStore();
     remoteUiPrefs = {
       analyst_theme: "default",
-      nav_layout: "horizontal",
       workspace_ui_state: {
         shell: { activeView: "tools", activeChannelId: "ch_1", selectedAlertId: null, activeQueueThreadId: "default" },
         tools: { activeTab: "osint" },
@@ -443,10 +442,11 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    // Settings: pick AI Policy (admin), swap away and back via plain tab click
+    // Settings: pick AI Policy (admin), swap away and back via Back to app + nav click
     await user.click(screen.getByTitle("Settings (Alt+5)"));
     await waitFor(() => expect(screen.getByTestId("settings-nav-ai_policy")).toBeTruthy());
     await user.click(screen.getByTestId("settings-nav-ai_policy"));
+    await user.click(screen.getByTestId("sidebar-back-to-app"));
     await user.click(screen.getByTitle("Tools (Alt+4)"));
 
     // Tools: switch to IOC & OSINT Lookup and type indicator
@@ -470,6 +470,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.type(logSearch, "splunk_search");
 
     // Return to Tools -> still on OSINT with indicator
+    await user.click(screen.getByTestId("sidebar-back-to-app"));
     await user.click(screen.getByTitle("Tools (Alt+4)"));
     expect((screen.getByLabelText("IOC indicator") as HTMLInputElement).value).toBe("203.0.113.88");
 
@@ -478,6 +479,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     expect((await screen.findByLabelText("Search forensic logs") as HTMLInputElement).value).toBe("splunk_search");
 
     // Return to Knowledge -> Entity Map tab preserved
+    await user.click(screen.getByTestId("sidebar-back-to-app"));
     await user.click(screen.getByTitle("Knowledge (Alt+3)"));
     expect(await screen.findByRole("tab", { name: /Entity Map/i })).toHaveAttribute("aria-selected", "true");
 
@@ -490,7 +492,6 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     resetWorkspaceUiStateStore({ keepDurable: true });
     isAdmin = false;
     render(<App />);
-    await user.click(await screen.findByTitle("Settings (Alt+5)"));
     await waitFor(() => {
       expect(screen.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page");
     });

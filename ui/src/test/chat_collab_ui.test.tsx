@@ -118,7 +118,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
         return makeRoleElevationStatus();
       }
       if (cmd === "get_ui_prefs") {
-        return { analyst_theme: "default", nav_layout: "horizontal" };
+        return { analyst_theme: "default" };
       }
       if (cmd === "get_bootstrap_state") {
         return {
@@ -316,12 +316,13 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     const user = userEvent.setup();
     render(<App />);
 
+    const huntTree = await screen.findByTestId("app-sidebar-hunt-tree");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Actions for Alpha Private Hunt" })).toBeTruthy();
+      expect(within(huntTree).getByRole("button", { name: "Actions for Alpha Private Hunt" })).toBeTruthy();
     });
 
     // Open Share modal on Bob's owned channel via ChatContextMenu
-    await user.click(screen.getByRole("button", { name: "Actions for Alpha Private Hunt" }));
+    await user.click(within(huntTree).getByRole("button", { name: "Actions for Alpha Private Hunt" }));
     await user.click(await screen.findByRole("menuitem", { name: "Share..." }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Share Chat — #Alpha Private Hunt/i)).toBeTruthy();
@@ -343,7 +344,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     });
 
     // Reopen and switch to Entire Team
-    await user.click(screen.getByRole("button", { name: "Actions for Alpha Private Hunt" }));
+    await user.click(within(huntTree).getByRole("button", { name: "Actions for Alpha Private Hunt" }));
     await user.click(await screen.findByRole("menuitem", { name: "Share..." }));
     const dialog2 = await screen.findByRole("dialog");
     await user.click(within(dialog2).getByLabelText(/Entire Team/i));
@@ -357,7 +358,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     });
 
     // Non-owner (Bob) opening Share modal on Alice's channel sees read-only guard
-    await user.click(screen.getByRole("button", { name: "Actions for Beta Team Hunt" }));
+    await user.click(within(huntTree).getByRole("button", { name: "Actions for Beta Team Hunt" }));
     await user.click(await screen.findByRole("menuitem", { name: "Share..." }));
     const nonOwnerDialog = await screen.findByRole("dialog");
     expect(
@@ -371,12 +372,13 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     const user = userEvent.setup();
     render(<App />);
 
+    const sidebar = await screen.findByTestId("app-sidebar-hunt-tree");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Actions for Alpha Private Hunt" })).toBeTruthy();
+      expect(within(sidebar).getByRole("button", { name: "Actions for Alpha Private Hunt" })).toBeTruthy();
     });
 
     // Open group modal for Alpha Private Hunt via ChatContextMenu -> Move to Group -> Create Group...
-    await user.click(screen.getByRole("button", { name: "Actions for Alpha Private Hunt" }));
+    await user.click(within(sidebar).getByRole("button", { name: "Actions for Alpha Private Hunt" }));
     await user.click(await screen.findByRole("menuitem", { name: /Move to Group/i }));
     await user.click(await screen.findByRole("menuitem", { name: "Create Group..." }));
     const groupDialog = await screen.findByRole("dialog");
@@ -399,7 +401,6 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
 
     await user.click(within(groupDialog).getAllByRole("button", { name: "Close" })[0]);
 
-    const sidebar = screen.getByTestId("hunt-sidebar");
     expect(within(sidebar).getByText("Ransomware Response")).toBeTruthy();
     expect(within(sidebar).getByText("Alpha Private Hunt")).toBeTruthy();
 
@@ -435,12 +436,13 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     const user = userEvent.setup();
     render(<App />);
 
+    const huntTree = await screen.findByTestId("app-sidebar-hunt-tree");
     await waitFor(() => {
-      expect(screen.getByText("New Hunt")).toBeTruthy();
+      expect(within(huntTree).getByText("New Hunt")).toBeTruthy();
     });
 
     // Select the generic "New Hunt" channel
-    await user.click(screen.getByText("New Hunt"));
+    await user.click(within(huntTree).getByText("New Hunt"));
 
     // Simulate backend auto-naming + sync_event broadcast
     channels = channels.map((c) =>
@@ -525,7 +527,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("27 Suites · 89/90 Tools");
 
     // Switch to Chat B (ch_beta) -> remains completely isolated at 88/88 with sigma_convert_rule enabled
-    await user.click(screen.getByText("Beta Team Hunt"));
+    await user.click(within(screen.getByTestId("app-sidebar-hunt-tree")).getByText("Beta Team Hunt"));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Chat Tools" })).toHaveTextContent("27 Suites · 90 Tools");
     });

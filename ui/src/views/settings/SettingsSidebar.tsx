@@ -170,6 +170,7 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
 ];
 
 interface SettingsSidebarProps {
+  embedded?: boolean;
   isAdmin: boolean;
   selectedSection: SettingsSectionId;
   searchQuery: string;
@@ -180,6 +181,7 @@ interface SettingsSidebarProps {
 }
 
 export function SettingsSidebar({
+  embedded = false,
   isAdmin,
   selectedSection,
   searchQuery,
@@ -238,11 +240,8 @@ export function SettingsSidebar({
     );
   };
 
-  return (
-    <aside
-      aria-label="Settings Navigation"
-      className="flex w-60 shrink-0 flex-col gap-3 border-r border-border/60 bg-header/60 p-3"
-    >
+  const content = (
+    <>
       <div className="relative">
         <Search
           className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-dim"
@@ -309,6 +308,23 @@ export function SettingsSidebar({
           </div>
         )}
       </nav>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div aria-label="Settings Navigation" className="flex min-h-0 flex-1 flex-col gap-3 p-2.5">
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <aside
+      aria-label="Settings Navigation"
+      className="flex w-60 shrink-0 flex-col gap-3 border-r border-border/60 bg-header/60 p-3"
+    >
+      {content}
     </aside>
   );
 }

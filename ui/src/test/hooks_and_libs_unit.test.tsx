@@ -50,7 +50,7 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
     // 1. useDisplayPrefs
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_ui_prefs") {
-        return { analyst_theme: "nord-dark", nav_layout: "rail", ui_zoom: 1.1, text_scale: 1.0 };
+        return { analyst_theme: "nord-dark", ui_zoom: 1.1, text_scale: 1.0 };
       }
       if (cmd === "list_custom_themes") return { personal: [], org_themes: [] };
       return null;
