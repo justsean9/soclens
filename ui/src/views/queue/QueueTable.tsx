@@ -52,6 +52,7 @@ export interface QueueTableProps {
   onRefreshQueue: () => void;
   onResetFilters?: () => void;
   onOpenView: (v: ViewId) => void;
+  onRowContextMenu?: (alert: AlertQueueItem, x: number, y: number) => void;
   slaConfig?: QueueSlaConfig;
 }
 
@@ -75,7 +76,7 @@ export function QueueTable({
   onSelectAlert, onToggleChecked, onToggleAllVisible, onClearChecked, onSort,
   onReorderColumn, onCorrelateSelected, onOpenBulkCloseout, onBulkAssignToSelf,
   onAssignToSelf, onOpenCloseoutDialog, onSelectGroupAlerts, onReviewGroupFps,
-  onCorrelateGroup, onRefreshQueue, onResetFilters, onOpenView,
+  onCorrelateGroup, onRefreshQueue, onResetFilters, onOpenView, onRowContextMenu,
 }: QueueTableProps) {
   const captionId = useId();
   const [dragCol, setDragCol] = useState<QueueColKey | null>(null);
@@ -264,6 +265,11 @@ export function QueueTable({
                       key={item.id} ref={measureElement(vi.index)} tabIndex={0} data-testid={`queue-row-${item.id}`} data-state={active ? "selected" : undefined}
                       className={cn("group cursor-pointer [outline-offset:-2px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring", active && "bg-accent-active hover:bg-accent-active")}
                       onClick={() => onSelectAlert(item)}
+                      onContextMenu={(e) => {
+                        if (!onRowContextMenu) return;
+                        e.preventDefault();
+                        onRowContextMenu(item, e.clientX, e.clientY);
+                      }}
                       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onSelectAlert(item); } }}
                     >
                       <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>

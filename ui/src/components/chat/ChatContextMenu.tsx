@@ -24,10 +24,11 @@ interface ChatContextMenuProps {
   x: number;
   y: number;
   sections: ContextMenuSection[];
+  ariaLabel?: string;
   onClose: () => void;
 }
 
-export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMenuProps) {
+export function ChatContextMenu({ open, x, y, sections, ariaLabel = "Chat actions", onClose }: ChatContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const [pos, setPos] = useState({ left: x, top: y });
@@ -132,7 +133,7 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Chat actions"
+      aria-label={ariaLabel}
       onKeyDown={handleMenuKeyDown}
       style={{ position: "fixed", left: pos.left, top: pos.top }}
       className="sl-scroll-thin z-50 max-h-[calc(100vh-16px)] min-w-[205px] max-w-[260px] overflow-y-auto rounded-xl border border-border-strong bg-popover/95 p-1.5 text-xs shadow-2xl backdrop-blur-md"

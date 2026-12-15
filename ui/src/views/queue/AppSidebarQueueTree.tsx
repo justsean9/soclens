@@ -36,6 +36,10 @@ export interface QueueSavedViewItem {
   builtin?: boolean;
 }
 
+import { Check } from "lucide-react";
+import { ChatContextMenu, type ContextMenuSection } from "../../components/chat/ChatContextMenu";
+import { buildSavedViewContextMenuSections, buildSourceContextMenuSections } from "./queueContextMenus";
+
 export interface AppSidebarQueueTreeProps {
   queues: QueueSidebarBucketItem[];
   aiTriageBuckets: QueueSidebarBucketItem[];
@@ -43,9 +47,14 @@ export interface AppSidebarQueueTreeProps {
   onSelectPreset: (presetId: string) => void;
   sources: QueueSourcePillItem[];
   allSourcesEnabled: boolean;
+  noneSourcesEnabled?: boolean;
   onToggleSource: (sourceId: string, multi?: boolean) => void;
+  onSoloSource?: (sourceId: string) => void;
   onEnableAllSources: () => void;
+  onDisableAllSources?: () => void;
+  onFilterSourceInQuery?: (sourceId: string) => void;
   savedViews: QueueSavedViewItem[];
+  savedViewQueryById?: ReadonlyMap<string, string>;
   onSaveCurrentView: (label: string) => void;
   onDeleteSavedView: (presetId: string) => void;
   onAfterSelect?: () => void;
@@ -66,9 +75,14 @@ export function AppSidebarQueueTree({
   onSelectPreset,
   sources,
   allSourcesEnabled,
+  noneSourcesEnabled = false,
   onToggleSource,
+  onSoloSource,
   onEnableAllSources,
+  onDisableAllSources,
+  onFilterSourceInQuery,
   savedViews,
+  savedViewQueryById,
   onSaveCurrentView,
   onDeleteSavedView,
   onAfterSelect,
@@ -79,6 +93,12 @@ export function AppSidebarQueueTree({
   const [savedOpen, setSavedOpen] = useState(true);
   const [addingView, setAddingView] = useState(false);
   const [draftViewName, setDraftViewName] = useState("");
+  const [menuState, setMenuState] = useState<{
+    x: number;
+    y: number;
+    ariaLabel: string;
+    sections: ContextMenuSection[];
+  } | null>(null);
   const scrollBind = usePersistentScroll("app-sidebar-queue-tree");
 
   function handleCommitSaveView() {
@@ -192,16 +212,30 @@ export function AppSidebarQueueTree({
               <Radio className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>Sources</span>
             </button>
-            {!allSourcesEnabled && (
-              <button
-                type="button"
-                onClick={onEnableAllSources}
-                className="rounded px-1 py-0.5 text-[0.59375rem] font-semibold text-accent-bright hover:bg-hover/70"
-                title="Show all active sources"
-              >
-                All
-              </button>
-            )}
+            <div className="ml-auto flex items-center gap-0.5">
+              {!allSourcesEnabled && (
+                <button
+                  type="button"
+                  data-testid="queue-sidebar-sources-all"
+                  onClick={onEnableAllSources}
+                  className="rounded px-1 py-0.5 text-[0.59375rem] font-semibold text-accent-bright hover:bg-hover/70"
+                  title="Turn on all active sources"
+                >
+                  All
+                </button>
+              )}
+              {onDisableAllSources && !noneSourcesEnabled && sources.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="queue-sidebar-sources-off"
+                  onClick={onDisableAllSources}
+                  className="rounded px-1 py-0.5 text-[0.59375rem] font-semibold text-dim hover:bg-hover/70 hover:text-foreground"
+                  title="Turn off all sources"
+                >
+                  Off
+                </button>
+              )}
+            </div>
           </div>
           {sourcesOpen && (
             <div className="space-y-0.5">
@@ -209,7 +243,7 @@ export function AppSidebarQueueTree({
                 <p className="px-2 py-1 text-[0.6875rem] text-dim">No active alert sources</p>
               ) : (
                 sources.map((src) => {
-                  const selected = !allSourcesEnabled && src.enabled;
+                  const selected = src.enabled;
                   return (
                     <button
                       key={src.id}
@@ -217,19 +251,67 @@ export function AppSidebarQueueTree({
                       data-testid={`queue-sidebar-source-${src.id}`}
                       aria-pressed={src.enabled}
                       onClick={(e) => {
-                        onToggleSource(src.id, e.metaKey || e.ctrlKey);
+                        if (e.altKey && onSoloSource) {
+                          onSoloSource(src.id);
+                        } else {
+                          onToggleSource(src.id, true);
+                        }
                         onAfterSelect?.();
                       }}
-                      title={`${src.label} (Ctrl/Cmd-click to combine sources)`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setMenuState({
+                          x: e.clientX,
+                          y: e.clientY,
+                          ariaLabel: `${src.label} source actions`,
+                          sections: buildSourceContextMenuSections({
+                            source: src,
+                            allSourcesEnabled,
+                            noneSourcesEnabled: Boolean(noneSourcesEnabled),
+                            onToggleSource: (id) => {
+                              onToggleSource(id, true);
+                              onAfterSelect?.();
+                            },
+                            onSoloSource: onSoloSource
+                              ? (id) => {
+                                  onSoloSource(id);
+                                  onAfterSelect?.();
+                                }
+                              : undefined,
+                            onEnableAllSources: () => {
+                              onEnableAllSources();
+                              onAfterSelect?.();
+                            },
+                            onDisableAllSources: onDisableAllSources
+                              ? () => {
+                                  onDisableAllSources();
+                                  onAfterSelect?.();
+                                }
+                              : undefined,
+                            onFilterSourceInQuery,
+                          }),
+                        });
+                      }}
+                      title={`${src.label} (Click to toggle, Alt-click for only this source, right-click for menu)`}
                       className={cn(
                         "flex w-full items-center gap-1.5 rounded-md border px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                         selected
-                          ? "border-accent-brand/70 bg-accent-active font-semibold text-bright"
-                          : src.enabled
-                            ? "border-transparent bg-transparent text-foreground hover:border-border/60 hover:bg-hover/70"
-                            : "border-transparent bg-transparent text-dim opacity-60 hover:bg-hover/50 hover:opacity-90",
+                          ? "border-accent-brand/50 bg-accent-active/70 font-medium text-bright"
+                          : "border-transparent bg-transparent text-dim opacity-60 hover:bg-hover/50 hover:opacity-90",
                       )}
                     >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors",
+                          selected
+                            ? "border-accent-brand bg-accent-brand text-white"
+                            : "border-border-strong bg-transparent text-transparent",
+                        )}
+                      >
+                        <Check className="h-2.5 w-2.5" />
+                      </span>
                       <span className="inline-flex h-4 shrink-0 items-center rounded bg-bar px-1 font-mono text-[0.5625rem] font-semibold uppercase text-muted-foreground">
                         {src.shortBadge}
                       </span>
@@ -320,6 +402,24 @@ export function AppSidebarQueueTree({
                   return (
                     <div
                       key={view.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setMenuState({
+                          x: e.clientX,
+                          y: e.clientY,
+                          ariaLabel: `${view.label} saved view actions`,
+                          sections: buildSavedViewContextMenuSections({
+                            view,
+                            query: savedViewQueryById?.get(view.id),
+                            onSelectPreset: (id) => {
+                              onSelectPreset(id);
+                              onAfterSelect?.();
+                            },
+                            onDeleteSavedView,
+                          }),
+                        });
+                      }}
                       className={cn(
                         "group flex items-center gap-1 rounded-md border px-2 py-1 transition-colors",
                         active
@@ -365,6 +465,14 @@ export function AppSidebarQueueTree({
           )}
         </section>
       </div>
+      <ChatContextMenu
+        open={menuState !== null}
+        x={menuState?.x ?? 0}
+        y={menuState?.y ?? 0}
+        ariaLabel={menuState?.ariaLabel}
+        sections={menuState?.sections ?? []}
+        onClose={() => setMenuState(null)}
+      />
     </div>
   );
 }

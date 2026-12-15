@@ -291,8 +291,8 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(verdictCell).toHaveTextContent("TP 94%");
     expect(verdictCell).not.toHaveTextContent("carol-soc");
 
-    // Source toggle scopes to Check Point Harmony Email and filters out SIEM alerts
-    await user.click(within(sourcesSection).getByTestId("queue-sidebar-source-checkpoint_harmony_email"));
+    // Alt-click solo (or toggling off splunk_es) scopes to Check Point Harmony Email and filters out SIEM alerts
+    fireEvent.click(within(sourcesSection).getByTestId("queue-sidebar-source-checkpoint_harmony_email"), { altKey: true });
     expect(screen.queryByText("Encoded PowerShell Staging")).toBeNull();
     expect(screen.getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
   });

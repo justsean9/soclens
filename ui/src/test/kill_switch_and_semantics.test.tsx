@@ -558,18 +558,19 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     expect(splunkSourceChip.className).not.toContain("bg-ok-bg");
     expect(splunkSourceChip.className).not.toContain("border-ok");
 
-    // Toggling a source switches to subtle accent selection (still never green ok)
+    // Toggling a source off switches to dimmed state while active sources keep subtle accent selection (never green ok)
     await user.click(splunkSourceChip);
     await waitFor(() => {
       const s1Chip = screen.getByTestId("queue-sidebar-source-sentinel_one");
-      expect(splunkSourceChip.className).toContain("bg-accent-active");
-      expect(splunkSourceChip.className).toContain("border-accent-brand");
+      expect(splunkSourceChip.className).toContain("opacity-60");
       expect(splunkSourceChip.className).not.toContain("text-ok-bright");
-      expect(s1Chip.className).toContain("opacity-60");
+      expect(s1Chip.className).toContain("bg-accent-active");
+      expect(s1Chip.className).toContain("border-accent-brand");
+      expect(s1Chip.className).not.toContain("text-ok-bright");
     });
 
     // Re-enable all sources so all 5 alerts render in the table
-    await user.click(screen.getByTitle("Show all active sources"));
+    await user.click(screen.getByTestId("queue-sidebar-sources-all"));
     const table = screen.getByRole("table");
 
     // SOURCE table badges use quiet meta styling

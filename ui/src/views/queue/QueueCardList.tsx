@@ -53,6 +53,7 @@ export interface QueueCardListProps {
   onSelectGroupAlerts?: (alertIds: string[]) => void;
   onReviewGroupFps?: (alertIds: string[]) => void;
   onCorrelateGroup?: (alertIds: string[]) => void;
+  onRowContextMenu?: (alert: AlertQueueItem, x: number, y: number) => void;
 }
 
 type VirtualCardRow =
@@ -127,6 +128,7 @@ export function QueueCardList({
   onSelectGroupAlerts,
   onReviewGroupFps,
   onCorrelateGroup,
+  onRowContextMenu,
 }: QueueCardListProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
@@ -294,6 +296,11 @@ export function QueueCardList({
                   : "border-border/70 bg-card/60 hover:border-border hover:bg-hover/50",
               )}
               onClick={() => onSelectAlert(alert)}
+              onContextMenu={(e) => {
+                if (!onRowContextMenu) return;
+                e.preventDefault();
+                onRowContextMenu(alert, e.clientX, e.clientY);
+              }}
             >
               {/* 3px left severity accent bar */}
               <div

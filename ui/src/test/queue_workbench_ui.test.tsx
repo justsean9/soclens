@@ -173,4 +173,94 @@ describe("Queue Triage Workbench UI & Safety", () => {
     expect(within(bulkBar).getByRole("button", { name: /Bulk Approve AI Closeouts/i })).toBeDisabled();
     expect(within(bulkBar).getByRole("button", { name: /AI Correlate in Copilot/i })).toBeDisabled();
   });
+
+  it("supports plain-click multi-source toggle, Off/All controls, and sidebar source right-click menu", async () => {
+    const user = userEvent.setup();
+    fx.setQueueItems([
+      makeAlert({ id: "a_es", source: "splunk_es", external_id: "ES-1", title: "Splunk ES Finding" }),
+      makeAlert({ id: "a_s1", source: "sentinel_one", external_id: "S1-1", title: "SentinelOne Threat" }),
+      makeAlert({ id: "a_rf", source: "recorded_future", external_id: "RF-1", title: "Recorded Future Risk" }),
+    ]);
+    await openQueueView(user, () => render(<App />));
+
+    const sidebarSlot = screen.getByTestId("sidebar-view-slot");
+    const esBtn = within(sidebarSlot).getByTestId("queue-sidebar-source-splunk_es");
+    const s1Btn = within(sidebarSlot).getByTestId("queue-sidebar-source-sentinel_one");
+    const rfBtn = within(sidebarSlot).getByTestId("queue-sidebar-source-recorded_future");
+
+    // Plain-click toggles individual sources off/on without needing Ctrl/Cmd
+    await user.click(esBtn);
+    expect(esBtn).toHaveAttribute("aria-pressed", "false");
+    expect(s1Btn).toHaveAttribute("aria-pressed", "true");
+    expect(rfBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Splunk ES Finding")).toBeNull();
+    expect(screen.getByText("SentinelOne Threat")).toBeInTheDocument();
+
+    await user.click(s1Btn);
+    expect(s1Btn).toHaveAttribute("aria-pressed", "false");
+    expect(rfBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("SentinelOne Threat")).toBeNull();
+    expect(screen.getByText("Recorded Future Risk")).toBeInTheDocument();
+
+    // Off turns all sources off; All turns all sources back on
+    await user.click(within(sidebarSlot).getByTestId("queue-sidebar-sources-off"));
+    expect(rfBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("Recorded Future Risk")).toBeNull();
+
+    await user.click(within(sidebarSlot).getByTestId("queue-sidebar-sources-all"));
+    expect(esBtn).toHaveAttribute("aria-pressed", "true");
+    expect(s1Btn).toHaveAttribute("aria-pressed", "true");
+    expect(rfBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Right-click on source -> Only this source
+    fireEvent.contextMenu(s1Btn, { clientX: 80, clientY: 160 });
+    const menu = await screen.findByRole("menu", { name: /SentinelOne source actions/i });
+    await user.click(within(menu).getByRole("menuitem", { name: /Only this source/i }));
+    expect(s1Btn).toHaveAttribute("aria-pressed", "true");
+    expect(esBtn).toHaveAttribute("aria-pressed", "false");
+    expect(rfBtn).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("supports right-click context menus on Queue table rows and split cards (safe dialog closeout, note, filter, copy)", async () => {
+    const user = userEvent.setup();
+    fx.setQueueItems([
+      makeAlert({
+        id: "a_ctx_1",
+        source: "sentinel_one",
+        external_id: "S1-CTX-1",
+        title: "Suspicious Script Execution",
+        evidence: { ui_card_type: "endpoint", facts: [], observables: [], endpoint: { site_name: "mdr-acme" } },
+      }),
+    ]);
+    await openQueueView(user, () => render(<App />));
+
+    // Table row right-click -> Select alert
+    const row = screen.getByTestId("queue-row-a_ctx_1");
+    fireEvent.contextMenu(row, { clientX: 200, clientY: 180 });
+    let menu = await screen.findByRole("menu", { name: "Queue alert actions" });
+    await user.click(within(menu).getByRole("menuitem", { name: /Select alert/i }));
+    expect(screen.getByLabelText("Select S1-CTX-1")).toBeChecked();
+
+    // Table row right-click -> Close out... opens QueueCloseoutDialog, NEVER auto-closes
+    fireEvent.contextMenu(row, { clientX: 200, clientY: 180 });
+    menu = await screen.findByRole("menu", { name: "Queue alert actions" });
+    await user.click(within(menu).getByRole("menuitem", { name: /Close out\.\.\./i }));
+    expect(await screen.findByTestId("queue-closeout-dialog")).toBeInTheDocument();
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "execute_provider_action")).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Table row right-click -> Filter by site updates search input
+    fireEvent.contextMenu(row, { clientX: 200, clientY: 180 });
+    menu = await screen.findByRole("menu", { name: "Queue alert actions" });
+    await user.click(within(menu).getByRole("menuitem", { name: /Filter by site: mdr-acme/i }));
+    expect(screen.getByRole("textbox", { name: "Filter queue alerts" })).toHaveValue("site:mdr-acme");
+
+    // Switch to Split view -> right-click card opens Queue alert actions menu
+    fireEvent.keyDown(window, { key: "v" });
+    const card = await screen.findByTestId("queue-card-a_ctx_1");
+    fireEvent.contextMenu(card, { clientX: 160, clientY: 220 });
+    menu = await screen.findByRole("menu", { name: "Queue alert actions" });
+    await user.click(within(menu).getByRole("menuitem", { name: /Add note\.\.\./i }));
+    expect(await screen.findByTestId("queue-closeout-dialog")).toBeInTheDocument();
+  });
 });
