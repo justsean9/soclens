@@ -297,6 +297,25 @@ pub fn build_native_tool_declarations(
                 .unwrap_or(false)
         })
         .collect();
+    for decl in &mut out {
+        let Some(name) = decl.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let is_multi = soclens_core::tools::tool_integration(name)
+            .is_some_and(soclens_core::multi_instance::is_multi_instance_integration);
+        if !is_multi {
+            continue;
+        }
+        if let Some(props) = decl
+            .get_mut("parameters")
+            .and_then(|p| p.get_mut("properties"))
+            .and_then(|p| p.as_object_mut())
+        {
+            props.entry("instance_id".to_string()).or_insert_with(|| {
+                sp("Optional integration instance ID slug (defaults to primary or active alert instance)")
+            });
+        }
+    }
     out.sort_by(|a, b| {
         let na = a.get("name").and_then(Value::as_str).unwrap_or("");
         let nb = b.get("name").and_then(Value::as_str).unwrap_or("");

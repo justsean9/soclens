@@ -1,8 +1,22 @@
-//! First-run onboarding IPC commands (`probe_onboarding_database`, `complete_onboarding`).
+//! First-run onboarding IPC commands (`probe_onboarding_database`, `complete_onboarding`,
+//! `test_onboarding_integration_connection`, `test_onboarding_ai_connection`).
+
+#[path = "onboarding_probes.rs"]
+pub mod probes;
+
+#[cfg(test)]
+#[path = "onboarding_tests.rs"]
+mod tests;
+
+pub use probes::{
+    OnboardingConnectionTestResult, OnboardingNetworkConfig, TestOnboardingAiPayload,
+    TestOnboardingIntegrationPayload,
+};
 
 use crate::auth_state::{save_onboarding_state, AuthPhase, OnboardingStateFile, UnlockMode};
 use crate::commands::chat_core::get_bootstrap_state_inner;
-use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::commands::rbac::{is_secret_store_key, redacted_audit_log, resolve_verified_identity};
+use crate::commands::settings_store_guard::validate_notification_setting_value;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
     format_postgres_connection_error, store_db_dsn_in_keyring_async, validate_postgres_dsn,
@@ -10,7 +24,17 @@ use crate::state::{
 };
 use crate::state_persistence::{ADMIN_KEYRING_ACCOUNT, VAULT_KEYRING_SERVICE};
 use serde::Deserialize;
+use soclens_connectors::http_client::{is_loopback_host, validate_outbound_url};
+use soclens_core::integrations::integration_meta;
+use soclens_core::multi_instance::{
+    canonicalize_integration_instances_json, integration_instance_secret_key,
+    is_multi_instance_integration, validate_instance_slug, ConnectorInstanceMeta,
+};
 use soclens_core::redaction::redact_secrets;
+use soclens_core::settings_specs::{
+    setting_scope_for_key, validate_verify_ssl_setting_value, SETTING_SCOPE_PERSONAL, SETTING_SPECS,
+};
+use soclens_core::timezone::validate_timezone;
 use soclens_core::BootstrapState;
 use soclens_secrets::local_vault::{
     save_encrypted_secrets_zeroizing_async, store_in_os_keyring_async,
@@ -21,7 +45,8 @@ use soclens_secrets::settings_store::{
 use soclens_secrets::{hash_role_password, save_settings_with_passphrase_async};
 use soclens_storage::role_passwords_repo::upsert_role_policy;
 use soclens_storage::{
-    audit_repo, probe_postgres_onboarding, AdminSettingsKey, PostgresOnboardingProbe, StorageEngine,
+    admin_settings_repo, audit_repo, probe_postgres_onboarding, AdminSettingsKey,
+    PostgresOnboardingProbe, StorageEngine,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -32,14 +57,7 @@ pub async fn probe_onboarding_database_inner(
     state: &AppState,
     postgres_url: String,
 ) -> Result<PostgresOnboardingProbe, String> {
-    let phase = state
-        .auth
-        .lock()
-        .map_err(|_| "Auth state unavailable.".to_string())?
-        .phase;
-    if !matches!(phase, AuthPhase::OnboardingRequired | AuthPhase::Unlocked) {
-        return Err("Permission denied: workspace must be unlocked or in onboarding.".to_string());
-    }
+    probes::ensure_onboarding_or_unlocked_phase(state)?;
     let valid_dsn = validate_postgres_dsn(&postgres_url)?;
     probe_postgres_onboarding(&valid_dsn)
         .await
@@ -56,6 +74,103 @@ pub async fn probe_onboarding_database(
         .map_err(crate::ipc_error::IpcError::from)
 }
 
+#[tauri::command]
+pub async fn test_onboarding_integration_connection(
+    state: State<'_, AppState>,
+    payload: TestOnboardingIntegrationPayload,
+) -> Result<OnboardingConnectionTestResult, crate::ipc_error::IpcError> {
+    probes::test_onboarding_integration_connection_inner(&state, payload)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}
+
+#[tauri::command]
+pub async fn test_onboarding_ai_connection(
+    state: State<'_, AppState>,
+    payload: TestOnboardingAiPayload,
+) -> Result<OnboardingConnectionTestResult, crate::ipc_error::IpcError> {
+    probes::test_onboarding_ai_connection_inner(&state, payload)
+        .await
+        .map_err(crate::ipc_error::IpcError::from)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnboardingPamConfig {
+    pub secret_provider: String,
+    pub url: Option<String>,
+    pub token: Option<String>,
+}
+
+impl Drop for OnboardingPamConfig {
+    fn drop(&mut self) {
+        if let Some(ref mut t) = self.token {
+            t.zeroize();
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnboardingInstanceEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub settings: HashMap<String, String>,
+    #[serde(default)]
+    pub secrets: HashMap<String, String>,
+}
+
+impl Drop for OnboardingInstanceEntry {
+    fn drop(&mut self) {
+        for v in self.secrets.values_mut() {
+            v.zeroize();
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnboardingIntegrationEntry {
+    pub integration_id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub instances: Vec<OnboardingInstanceEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnboardingAiConfig {
+    pub provider: String,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub copilot_auth_mode: Option<String>,
+    pub copilot_tenant_id: Option<String>,
+    pub copilot_client_id: Option<String>,
+    pub copilot_client_secret: Option<String>,
+}
+
+impl Drop for OnboardingAiConfig {
+    fn drop(&mut self) {
+        if let Some(ref mut k) = self.api_key {
+            k.zeroize();
+        }
+        if let Some(ref mut s) = self.copilot_client_secret {
+            s.zeroize();
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompleteOnboardingPayload {
@@ -69,6 +184,20 @@ pub struct CompleteOnboardingPayload {
     pub initial_admin_password: Option<String>,
     pub initial_tier2_password: Option<String>,
     pub role_session_ttl_minutes: Option<i32>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub network: Option<OnboardingNetworkConfig>,
+    #[serde(default)]
+    pub pam: Option<OnboardingPamConfig>,
+    #[serde(default)]
+    pub integrations: Vec<OnboardingIntegrationEntry>,
+    #[serde(default, rename = "ai")]
+    pub ai_config: Option<OnboardingAiConfig>,
+    #[serde(default)]
+    pub personal_overrides: HashMap<String, String>,
 }
 
 impl Drop for CompleteOnboardingPayload {
@@ -88,7 +217,284 @@ impl Drop for CompleteOnboardingPayload {
         if let Some(ref mut p) = self.initial_tier2_password {
             p.zeroize();
         }
+        for v in self.personal_overrides.values_mut() {
+            v.zeroize();
+        }
     }
+}
+
+fn is_pam_local_key(key: &str) -> bool {
+    matches!(
+        key,
+        "secret_provider"
+            | "vault_url"
+            | "vault_token"
+            | "onepassword_url"
+            | "onepassword_token"
+            | "bitwarden_url"
+            | "bitwarden_token"
+            | "tss_url"
+            | "tss_access_token"
+            | "akeyless_url"
+            | "akeyless_token"
+            | "vault_secret_map"
+    )
+}
+
+fn populate_onboarding_settings_and_secrets(
+    payload: &CompleteOnboardingPayload,
+    prof: &mut HashMap<String, String>,
+    vault_secrets: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    if let Some(name) = payload
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        prof.insert("soclens_analyst_id".to_string(), name.to_string());
+    }
+    if let Some(tz) = payload
+        .timezone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !validate_timezone(tz) {
+            return Err(format!("Validation error: unknown IANA timezone `{tz}`."));
+        }
+        prof.insert("soclens_timezone".to_string(), tz.to_string());
+    }
+
+    let mut net_settings = soclens_core::ConnectorSettings::default();
+    probes::apply_network_to_settings(payload.network.as_ref(), &mut net_settings)?;
+    for (k, v) in net_settings.custom_fields {
+        prof.insert(k, v);
+    }
+    if !net_settings.splunk_ca_bundle.is_empty() {
+        prof.insert(
+            "splunk_ca_bundle".to_string(),
+            net_settings.splunk_ca_bundle,
+        );
+    }
+
+    if let Some(ref pam) = payload.pam {
+        let provider = pam.secret_provider.trim().to_ascii_lowercase();
+        if !provider.is_empty() && provider != "none" {
+            prof.insert("secret_provider".to_string(), provider.clone());
+            let (url_key, tok_key) = match provider.as_str() {
+                "vault" => ("vault_url", "vault_token"),
+                "1password" => ("onepassword_url", "onepassword_token"),
+                "bitwarden" => ("bitwarden_url", "bitwarden_token"),
+                "secret_server" | "delinea" => ("tss_url", "tss_access_token"),
+                "akeyless" => ("akeyless_url", "akeyless_token"),
+                other => {
+                    return Err(format!(
+                        "Validation error: unsupported PAM provider `{other}`."
+                    ));
+                }
+            };
+            if let Some(url) = pam.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                validate_outbound_url(url).map_err(|e| format!("Invalid PAM URL: {e}"))?;
+                prof.insert(url_key.to_string(), url.to_string());
+            }
+            if let Some(tok) = pam
+                .token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                vault_secrets.insert(tok_key.to_string(), tok.to_string());
+            }
+        }
+    }
+
+    for entry in &payload.integrations {
+        let integ_id = entry.integration_id.trim().to_ascii_lowercase();
+        let Some(meta) = integration_meta(&integ_id) else {
+            return Err(format!(
+                "Validation error: unknown integration `{}`.",
+                entry.integration_id
+            ));
+        };
+        prof.insert(
+            meta.enabled_key.to_string(),
+            if entry.enabled { "true" } else { "false" }.to_string(),
+        );
+
+        let mut named_metas: Vec<ConnectorInstanceMeta> = Vec::new();
+        for inst in &entry.instances {
+            let raw_id = inst.id.trim();
+            let is_primary = raw_id.is_empty() || raw_id.eq_ignore_ascii_case("default");
+            if is_primary {
+                for (k, v) in &inst.settings {
+                    let k_lc = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if k_lc.is_empty() || val.is_empty() {
+                        continue;
+                    }
+                    if is_secret_store_key(&k_lc) {
+                        return Err(format!(
+                            "Validation error: secret key `{k_lc}` must be provided via secrets, not settings."
+                        ));
+                    }
+                    validate_verify_ssl_setting_value(&k_lc, val)?;
+                    validate_notification_setting_value(&k_lc, val)?;
+                    prof.insert(k_lc, val.to_string());
+                }
+                for (k, v) in &inst.secrets {
+                    let k_lc = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if !k_lc.is_empty() && !val.is_empty() {
+                        vault_secrets.insert(k_lc, val.to_string());
+                    }
+                }
+            } else {
+                if !is_multi_instance_integration(&integ_id) {
+                    return Err(format!(
+                        "Validation error: integration `{integ_id}` does not support generic multi-instance entries."
+                    ));
+                }
+                let slug = validate_instance_slug(raw_id)?;
+                let mut clean_settings = HashMap::new();
+                for (k, v) in &inst.settings {
+                    let k_lc = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if !k_lc.is_empty() && !val.is_empty() {
+                        validate_verify_ssl_setting_value(&k_lc, val)?;
+                        clean_settings.insert(k_lc, val.to_string());
+                    }
+                }
+                named_metas.push(ConnectorInstanceMeta {
+                    id: slug.clone(),
+                    name: if inst.name.trim().is_empty() {
+                        slug.clone()
+                    } else {
+                        inst.name.trim().to_string()
+                    },
+                    enabled: inst.enabled,
+                    settings: clean_settings,
+                });
+                for (k, v) in &inst.secrets {
+                    let k_lc = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    if k_lc.is_empty() || val.is_empty() {
+                        continue;
+                    }
+                    if !SETTING_SPECS
+                        .iter()
+                        .any(|s| s.category == integ_id && s.secret && s.key == k_lc)
+                    {
+                        return Err(format!(
+                            "Validation error: `{k_lc}` is not a valid secret key for `{integ_id}`."
+                        ));
+                    }
+                    let vk = integration_instance_secret_key(&integ_id, &slug, &k_lc);
+                    vault_secrets.insert(vk, val.to_string());
+                }
+            }
+        }
+
+        if !named_metas.is_empty() {
+            let raw_json = serde_json::to_string(&named_metas).map_err(|e| e.to_string())?;
+            let canonical = canonicalize_integration_instances_json(&integ_id, &raw_json)?;
+            prof.insert(format!("{integ_id}_instances_json"), canonical);
+        }
+    }
+
+    if let Some(ref ai) = payload.ai_config {
+        let provider = ai.provider.trim().to_ascii_lowercase();
+        if !provider.is_empty() {
+            prof.insert("llm_provider".to_string(), provider.clone());
+        }
+        if let Some(m) = ai.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            prof.insert("llm_model".to_string(), m.to_string());
+        }
+        if let Some(u) = ai
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !(provider == "ollama" && is_loopback_host(u)) {
+                validate_outbound_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+            }
+            prof.insert("llm_base_url".to_string(), u.to_string());
+        }
+        if let Some(re) = ai
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prof.insert("llm_reasoning_effort".to_string(), re.to_string());
+        }
+        if let Some(cm) = ai
+            .copilot_auth_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prof.insert("copilot_auth_mode".to_string(), cm.to_string());
+        }
+        if let Some(tid) = ai
+            .copilot_tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prof.insert("copilot_tenant_id".to_string(), tid.to_string());
+        }
+        if let Some(cid) = ai
+            .copilot_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prof.insert("copilot_client_id".to_string(), cid.to_string());
+        }
+        if let Some(cs) = ai
+            .copilot_client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            vault_secrets.insert("ms_copilot_client_secret".to_string(), cs.to_string());
+        }
+        if let Some(k) = ai
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let sec_key = match provider.as_str() {
+                "openai" => "openai_api_key",
+                "gemini" => "gemini_api_key",
+                "anthropic" => "anthropic_api_key",
+                "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
+                    "ms_copilot_bearer_token"
+                }
+                _ => "llm_api_key",
+            };
+            vault_secrets.insert(sec_key.to_string(), k.to_string());
+        }
+    }
+
+    for (k, v) in &payload.personal_overrides {
+        let k_lc = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if k_lc.is_empty() || val.is_empty() {
+            continue;
+        }
+        if !is_secret_store_key(&k_lc) {
+            return Err(format!(
+                "Validation error: personal override `{k_lc}` must reference a secret key."
+            ));
+        }
+        vault_secrets.insert(k_lc, val.to_string());
+    }
+
+    Ok(())
 }
 
 pub async fn complete_onboarding_inner(
@@ -132,6 +538,14 @@ pub async fn complete_onboarding_inner(
         None
     };
 
+    let mut store = SettingsStore::default();
+    let mut vault_secrets: HashMap<String, String> = HashMap::new();
+    let prof = store
+        .profiles
+        .entry(store.active_profile.clone())
+        .or_default();
+    populate_onboarding_settings_and_secrets(&payload, prof, &mut vault_secrets)?;
+
     let pass_for_mode = match payload.unlock_mode {
         UnlockMode::OsNative => {
             let os_auth = state.os_authenticator.clone();
@@ -162,11 +576,6 @@ pub async fn complete_onboarding_inner(
     };
     write_db_backend_kind(&state.workspace_dir, backend_kind)?;
 
-    let mut store = SettingsStore::default();
-    let prof = store
-        .profiles
-        .entry(store.active_profile.clone())
-        .or_default();
     prof.insert("db_backend".to_string(), backend_kind.to_string());
     if let Some(ref dsn) = valid_dsn {
         prof.insert("db_dsn".to_string(), dsn.as_str().to_string());
@@ -177,6 +586,10 @@ pub async fn complete_onboarding_inner(
 
     let settings_path = PathBuf::from(&state.settings_path);
     let vault_path = state.workspace_dir.join("vault.enc.json");
+    let zeroized_vault_secrets: HashMap<String, Zeroizing<String>> = vault_secrets
+        .iter()
+        .map(|(k, v)| (k.clone(), Zeroizing::new(v.clone())))
+        .collect();
     let (enc_summary, vault_key, cached_pass) = match pass_for_mode {
         Some(pw) => {
             let summary =
@@ -187,7 +600,7 @@ pub async fn complete_onboarding_inner(
                 vault_path,
                 pw.clone(),
                 "ws_default".to_string(),
-                HashMap::new(),
+                zeroized_vault_secrets,
             )
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
@@ -207,7 +620,7 @@ pub async fn complete_onboarding_inner(
                 vault_path,
                 vk.clone(),
                 "ws_default".to_string(),
-                HashMap::new(),
+                zeroized_vault_secrets,
             )
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
@@ -251,7 +664,7 @@ pub async fn complete_onboarding_inner(
         None => None,
     };
 
-    state.set_admin_settings_key_in_memory(admin_key);
+    state.set_admin_settings_key_in_memory(admin_key.clone());
     if let Ok(mut vk) = state.vault_master_key.lock() {
         *vk = Some(vault_key);
     }
@@ -288,6 +701,58 @@ pub async fn complete_onboarding_inner(
                     .map_err(|e| e.to_string())?;
             }
         }
+
+        if let Some(profile_map) = store.profiles.get(&store.active_profile) {
+            for (k, v) in profile_map {
+                if matches!(k.as_str(), "db_dsn" | "db_backend")
+                    || is_pam_local_key(k)
+                    || setting_scope_for_key(k) == SETTING_SCOPE_PERSONAL
+                {
+                    continue;
+                }
+                let cat = SETTING_SPECS
+                    .iter()
+                    .find(|s| s.key == k)
+                    .map(|s| s.category);
+                let _ = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+                    &state.pool(),
+                    Some("default"),
+                    k,
+                    v,
+                    cat,
+                    Some(false),
+                    Some(true),
+                    &actor,
+                    admin_key.as_ref(),
+                )
+                .await;
+            }
+        }
+        for (k, v) in &vault_secrets {
+            if is_pam_local_key(k) {
+                continue;
+            }
+            let locked = setting_scope_for_key(k) != SETTING_SCOPE_PERSONAL;
+            let cat = SETTING_SPECS
+                .iter()
+                .find(|s| s.key == k)
+                .map(|s| s.category);
+            let _ = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+                &state.pool(),
+                Some("default"),
+                k,
+                v,
+                cat,
+                Some(true),
+                Some(locked),
+                &actor,
+                admin_key.as_ref(),
+            )
+            .await;
+        }
+    }
+    for v in vault_secrets.values_mut() {
+        v.zeroize();
     }
 
     save_onboarding_state(&state.workspace_dir, &onboarding_file)?;

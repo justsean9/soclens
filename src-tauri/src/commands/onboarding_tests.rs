@@ -1,0 +1,401 @@
+use super::probes::{
+    test_onboarding_ai_connection_inner, test_onboarding_integration_connection_inner,
+    OnboardingNetworkConfig, TestOnboardingAiPayload, TestOnboardingIntegrationPayload,
+};
+use super::{
+    complete_onboarding_inner, probe_onboarding_database_inner, CompleteOnboardingPayload,
+    OnboardingAiConfig, OnboardingInstanceEntry, OnboardingIntegrationEntry, OnboardingPamConfig,
+};
+use crate::auth_state::{AuthPhase, UnlockMode};
+use crate::commands::test_support::TestWorkspace;
+use soclens_secrets::local_vault::load_encrypted_secrets_async;
+use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path_async};
+use std::collections::HashMap;
+use zeroize::Zeroizing;
+
+fn set_auth_phase(state: &crate::state::AppState, phase: AuthPhase) {
+    state.auth.lock().unwrap().phase = phase;
+}
+
+#[tokio::test]
+async fn test_onboarding_probe_and_complete_reject_locked_phase() {
+    let ws = TestWorkspace::new("onboard_locked");
+    let state = ws.state().await;
+    set_auth_phase(&state, AuthPhase::Locked);
+
+    let err_db = probe_onboarding_database_inner(
+        &state,
+        format!("postgres://{}:{}@localhost/db", "user", "pass"),
+    )
+    .await
+    .unwrap_err();
+    assert!(err_db.contains("Permission denied"));
+
+    let err_int = test_onboarding_integration_connection_inner(
+        &state,
+        TestOnboardingIntegrationPayload {
+            integration_id: "sentinelone".into(),
+            instance_id: "default".into(),
+            settings: HashMap::new(),
+            secrets: HashMap::new(),
+            network: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_int.contains("Permission denied"));
+
+    let err_ai = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "openai".into(),
+            model: None,
+            base_url: None,
+            api_key: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_ai.contains("Permission denied"));
+
+    let err_complete = complete_onboarding_inner(
+        &state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::MasterPassphrase,
+            master_passphrase: Some("CorrectHorseBatteryStaple123!".into()),
+            postgres_url: None,
+            seed_demo_alerts: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: HashMap::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_complete.contains("already been completed"));
+
+    // Unlocked phase still rejects complete_onboarding, while allowing probe calls
+    set_auth_phase(&state, AuthPhase::Unlocked);
+    let err_complete_unlocked = complete_onboarding_inner(
+        &state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::MasterPassphrase,
+            master_passphrase: Some("CorrectHorseBatteryStaple123!".into()),
+            postgres_url: None,
+            seed_demo_alerts: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: HashMap::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_complete_unlocked.contains("already been completed"));
+}
+
+#[tokio::test]
+async fn test_onboarding_connection_test_redacts_secrets_and_blocks_bad_schemes() {
+    let ws = TestWorkspace::new("onboard_probe_t05");
+    let state = ws.state().await;
+    set_auth_phase(&state, AuthPhase::OnboardingRequired);
+
+    // 1. Reject verify_ssl = false
+    let err_tls = test_onboarding_integration_connection_inner(
+        &state,
+        TestOnboardingIntegrationPayload {
+            integration_id: "sentinelone".into(),
+            instance_id: "default".into(),
+            settings: HashMap::from([("s1_console_url".into(), "https://s1.example.com".into())]),
+            secrets: HashMap::from([("s1_api_token".into(), "tok-secret".into())]),
+            network: Some(OnboardingNetworkConfig {
+                ca_bundle: None,
+                https_proxy: None,
+                verify_ssl: Some(false),
+            }),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_tls.to_lowercase().contains("tls") || err_tls.to_lowercase().contains("ssl"));
+
+    // 2. Block bad URL schemes (file://, javascript:, etc.)
+    let err_scheme = test_onboarding_integration_connection_inner(
+        &state,
+        TestOnboardingIntegrationPayload {
+            integration_id: "sentinelone".into(),
+            instance_id: "default".into(),
+            settings: HashMap::from([("s1_console_url".into(), "file:///etc/passwd".into())]),
+            secrets: HashMap::new(),
+            network: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_scheme.contains("Invalid URL"));
+
+    // 3. Block secret smuggled in settings
+    let err_smuggle = test_onboarding_integration_connection_inner(
+        &state,
+        TestOnboardingIntegrationPayload {
+            integration_id: "sentinelone".into(),
+            instance_id: "default".into(),
+            settings: HashMap::from([("s1_api_token".into(), "secret-in-settings".into())]),
+            secrets: HashMap::new(),
+            network: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_smuggle.contains("secrets, not settings"));
+
+    // 4. Redact secrets in AI error output
+    let leaked_key = format!("sk-{}", "proj-TestSecretKeyShouldBeRedacted1234567890");
+    let ai_res = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "openai".into(),
+            model: Some("gpt-4o".into()),
+            base_url: Some("https://127.0.0.1:1/v1".into()),
+            api_key: Some(leaked_key.clone()),
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .expect("probe returns result");
+    assert!(!ai_res.ok);
+    assert!(!ai_res.detail.contains(&leaked_key));
+    if let Some(ref e) = ai_res.error {
+        assert!(!e.contains(&leaked_key));
+    }
+}
+
+#[tokio::test]
+async fn test_complete_onboarding_round_trip_multi_instance_and_ai_profile() {
+    let ws = TestWorkspace::new("onboard_roundtrip");
+    let state = ws.state().await;
+    set_auth_phase(&state, AuthPhase::OnboardingRequired);
+
+    let pass = "CorrectHorseBatteryStaple-2026!";
+    let payload = CompleteOnboardingPayload {
+        setup_mode: "local_sqlite".into(),
+        unlock_mode: UnlockMode::MasterPassphrase,
+        master_passphrase: Some(pass.into()),
+        postgres_url: None,
+        seed_demo_alerts: false,
+        admin_settings_key_b64: None,
+        initial_admin_password: None,
+        initial_tier2_password: None,
+        role_session_ttl_minutes: None,
+        display_name: Some("alice.soc".into()),
+        timezone: Some("America/New_York".into()),
+        network: Some(OnboardingNetworkConfig {
+            ca_bundle: Some("/etc/ssl/certs/corp-ca.pem".into()),
+            https_proxy: Some("https://proxy.example.com:8443".into()),
+            verify_ssl: Some(true),
+        }),
+        pam: Some(OnboardingPamConfig {
+            secret_provider: "vault".into(),
+            url: Some("https://vault.example.com:8200".into()),
+            token: Some(format!("hvs.{}", "test-vault-token-12345")),
+        }),
+        integrations: vec![
+            OnboardingIntegrationEntry {
+                integration_id: "sentinelone".into(),
+                enabled: true,
+                instances: vec![
+                    OnboardingInstanceEntry {
+                        id: "default".into(),
+                        name: "Primary".into(),
+                        enabled: true,
+                        settings: HashMap::from([(
+                            "s1_console_url".into(),
+                            "https://prod.s1.example.com".into(),
+                        )]),
+                        secrets: HashMap::from([(
+                            "s1_api_token".into(),
+                            "s1-primary-token-abc".into(),
+                        )]),
+                    },
+                    OnboardingInstanceEntry {
+                        id: "mssp-eu".into(),
+                        name: "MSSP EU".into(),
+                        enabled: true,
+                        settings: HashMap::from([(
+                            "s1_console_url".into(),
+                            "https://eu.s1.example.com".into(),
+                        )]),
+                        secrets: HashMap::from([(
+                            "s1_api_token".into(),
+                            "s1-mssp-eu-token-xyz".into(),
+                        )]),
+                    },
+                ],
+            },
+            OnboardingIntegrationEntry {
+                integration_id: "splunk".into(),
+                enabled: true,
+                instances: vec![OnboardingInstanceEntry {
+                    id: "default".into(),
+                    name: "Primary".into(),
+                    enabled: true,
+                    settings: HashMap::from([(
+                        "splunk_host".into(),
+                        "https://splunk.example.com:8089".into(),
+                    )]),
+                    secrets: HashMap::from([("splunk_token".into(), "splunk-tok-999".into())]),
+                }],
+            },
+            OnboardingIntegrationEntry {
+                integration_id: "recorded_future".into(),
+                enabled: true,
+                instances: vec![OnboardingInstanceEntry {
+                    id: "default".into(),
+                    name: "Primary".into(),
+                    enabled: true,
+                    settings: HashMap::from([(
+                        "rf_base_url".into(),
+                        "https://api.recordedfuture.com".into(),
+                    )]),
+                    secrets: HashMap::from([("rf_api_token".into(), "rf-tok-777".into())]),
+                }],
+            },
+        ],
+        ai_config: Some(OnboardingAiConfig {
+            provider: "openai".into(),
+            model: Some("gpt-4o".into()),
+            base_url: None,
+            api_key: Some("sk-test-openai-key-123".into()),
+            reasoning_effort: Some("medium".into()),
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+        }),
+        personal_overrides: HashMap::new(),
+    };
+
+    let _boot = complete_onboarding_inner(&state, payload)
+        .await
+        .expect("onboarding should succeed");
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Unlocked);
+
+    // Verify encrypted SettingsStore contains non-secret fields and ZERO secrets
+    let (loaded_store, _) = load_settings_from_path_async(
+        std::path::PathBuf::from(&state.settings_path),
+        default_local_keyfile_path(),
+        Some(Zeroizing::new(pass.to_string())),
+    )
+    .await
+    .expect("load settings");
+    let prof = loaded_store
+        .profiles
+        .get(&loaded_store.active_profile)
+        .expect("active profile");
+    assert_eq!(
+        prof.get("soclens_analyst_id").map(String::as_str),
+        Some("alice.soc")
+    );
+    assert_eq!(
+        prof.get("soclens_timezone").map(String::as_str),
+        Some("America/New_York")
+    );
+    assert_eq!(
+        prof.get("ca_bundle").map(String::as_str),
+        Some("/etc/ssl/certs/corp-ca.pem")
+    );
+    assert_eq!(
+        prof.get("https_proxy").map(String::as_str),
+        Some("https://proxy.example.com:8443")
+    );
+    assert_eq!(
+        prof.get("secret_provider").map(String::as_str),
+        Some("vault")
+    );
+    assert_eq!(
+        prof.get("vault_url").map(String::as_str),
+        Some("https://vault.example.com:8200")
+    );
+    assert_eq!(prof.get("llm_provider").map(String::as_str), Some("openai"));
+    assert_eq!(prof.get("llm_model").map(String::as_str), Some("gpt-4o"));
+    assert!(prof
+        .get("sentinelone_instances_json")
+        .is_some_and(|j| j.contains("mssp-eu")));
+
+    // Zero secrets in SettingsStore
+    for forbidden in [
+        "s1_api_token",
+        "sentinelone_instance_mssp-eu_s1_api_token",
+        "splunk_token",
+        "rf_api_token",
+        "openai_api_key",
+        "vault_token",
+    ] {
+        assert!(
+            !prof.contains_key(forbidden),
+            "secret {forbidden} leaked to SettingsStore"
+        );
+    }
+
+    // Verify encrypted vault.enc.json contains ALL secrets
+    let vault_path = ws.path().join("vault.enc.json");
+    let secrets = load_encrypted_secrets_async(
+        vault_path,
+        Zeroizing::new(pass.to_string()),
+        "ws_default".to_string(),
+    )
+    .await
+    .expect("load vault");
+    assert_eq!(
+        secrets.get("s1_api_token").map(String::as_str),
+        Some("s1-primary-token-abc")
+    );
+    assert_eq!(
+        secrets
+            .get("sentinelone_instance_mssp-eu_s1_api_token")
+            .map(String::as_str),
+        Some("s1-mssp-eu-token-xyz")
+    );
+    assert_eq!(
+        secrets.get("splunk_token").map(String::as_str),
+        Some("splunk-tok-999")
+    );
+    assert_eq!(
+        secrets.get("rf_api_token").map(String::as_str),
+        Some("rf-tok-777")
+    );
+    assert_eq!(
+        secrets.get("openai_api_key").map(String::as_str),
+        Some("sk-test-openai-key-123")
+    );
+    assert_eq!(
+        secrets.get("vault_token").map(String::as_str),
+        Some(format!("hvs.{}", "test-vault-token-12345").as_str())
+    );
+}

@@ -2,6 +2,7 @@ mod ai_collab_tests;
 mod ai_tests;
 mod grafana_tools_tests;
 mod integration_tool_gating_tests;
+mod multi_instance_tool_routing_tests;
 mod openai_compat_tests;
 mod openai_sse_tools_tests;
 mod provider_error_tests;

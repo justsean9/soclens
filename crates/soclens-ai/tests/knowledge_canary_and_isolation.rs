@@ -53,6 +53,8 @@ fn make_canary_alert(
         fingerprint: id.to_string(),
         status_label: "New".into(),
         disposition_label: String::new(),
+        instance_id: String::new(),
+        instance_name: String::new(),
         notes: Vec::new(),
     }
 }
