@@ -17,13 +17,10 @@ use crate::secret_keys::{scrub_pam_maps_for_locked_rows, scrub_pam_maps_for_save
 use crate::state::{save_local_preferences, AppState};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::{
-    validate_verify_ssl_setting_value, TLS_VERIFICATION_REQUIRED_MSG,
+    validate_allow_insecure_certs_value, validate_verify_ssl_setting_value,
 };
 use soclens_core::BootstrapState;
 use soclens_secrets::local_vault::{load_encrypted_secrets_async, save_encrypted_secrets_async};
-use soclens_secrets::settings_store::{
-    default_local_keyfile_path, save_settings_to_path_async, KeystoreFallbackPolicy,
-};
 use soclens_storage::audit_repo;
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
@@ -35,12 +32,14 @@ pub async fn save_settings_inner(
     let vault_passphrase = payload.vault_passphrase.take().map(Zeroizing::new);
     let db_rows = refresh_active_db_admin_rows(state).await?;
 
+    let prev_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
     let (actor, is_admin) = enforce_save_settings_rbac(state, &payload, &db_rows).await?;
 
-    if !payload.settings.splunk_verify_ssl || !payload.settings.s1_verify_ssl {
-        return Err(TLS_VERIFICATION_REQUIRED_MSG.into());
-    }
     for (k, v) in &payload.settings.custom_fields {
+        validate_allow_insecure_certs_value(k, v)?;
         validate_verify_ssl_setting_value(k, v)?;
         validate_notification_setting_value(k, v)?;
     }
@@ -555,25 +554,26 @@ pub async fn save_settings_inner(
                 }
             });
         }
+        let tls_changed = clean_settings.allow_insecure_certs_enabled() != prev_allow_insecure;
+        if tls_changed {
+            entry.retain(|k, _| !k.trim().eq_ignore_ascii_case("verify_ssl"));
+            entry.insert(
+                "allow_insecure_certs".to_string(),
+                clean_settings.allow_insecure_certs_enabled().to_string(),
+            );
+        }
         let out_map = entry.clone();
-        (stale_removed, store.clone(), out_map)
+        (stale_removed || tls_changed, store.clone(), out_map)
     };
     let active_profile_map = out_map;
     if stale_removed && !state.settings_path.trim().is_empty() {
         let sp = std::path::PathBuf::from(&state.settings_path);
         if sp.is_file() {
-            let summary = save_settings_to_path_async(
-                next_store,
-                sp,
-                default_local_keyfile_path(),
-                KeystoreFallbackPolicy::FailClosed,
-            )
-            .await
-            .map_err(|e| {
-                redact_secrets(&format!(
-                    "Failed to remove stale secrets from settings store: {e}"
-                ))
-            })?;
+            let summary = crate::commands::auth::save_settings_store_for_state(state, next_store)
+                .await
+                .map_err(|e| {
+                    redact_secrets(&format!("Failed to persist settings store updates: {e}"))
+                })?;
             if let Ok(mut es) = state.encryption_summary.lock() {
                 *es = summary;
             }
@@ -685,6 +685,33 @@ pub async fn save_settings_inner(
     .await
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+
+    if clean_settings.allow_insecure_certs_enabled() != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            clean_settings.allow_insecure_certs_enabled(),
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                "allow_insecure_certs",
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure,
+                    clean_settings.allow_insecure_certs_enabled()
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
     }
 
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;

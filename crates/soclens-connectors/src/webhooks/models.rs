@@ -688,7 +688,7 @@ pub fn resolve_webhook_targets(
                 allow_insecure_http: meta.allow_insecure_http,
                 timeout_secs: meta.timeout_secs,
                 max_retries: meta.max_retries,
-                verify_ssl: true,
+                verify_ssl: settings.effective_verify_ssl(),
                 ca_bundle: ca_bundle.clone(),
                 https_proxy: https_proxy.clone(),
                 enabled: meta.enabled,

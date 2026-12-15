@@ -55,6 +55,7 @@ fn custom_field_ci<'a>(fields: &'a HashMap<String, String>, key: &str) -> Option
 
 fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> Option<String> {
     match lower.trim().to_ascii_lowercase().as_str() {
+        "allow_insecure_certs" => Some(settings.allow_insecure_certs.to_string()),
         "splunk_host" => Some(settings.splunk_base_url.trim().to_string()),
         "splunk_verify_ssl" => Some(settings.splunk_verify_ssl.to_string()),
         "ca_bundle" | "splunk_ca_bundle" => Some(settings.splunk_ca_bundle.trim().to_string()),
@@ -77,8 +78,10 @@ fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> 
 
 pub(crate) fn is_dedicated_struct_or_pref_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
-    matches!(lower.as_str(), "soclens_timezone" | "soclens_analyst_id")
-        || dedicated_struct_setting_value(&ConnectorSettings::default(), &lower).is_some()
+    matches!(
+        lower.as_str(),
+        "soclens_timezone" | "soclens_analyst_id" | "verify_ssl"
+    ) || dedicated_struct_setting_value(&ConnectorSettings::default(), &lower).is_some()
 }
 
 fn dedicated_alias_values(
@@ -194,6 +197,16 @@ pub async fn enforce_save_settings_rbac(
     }
 
     let current_settings = snap.settings.clone();
+    if payload.settings.allow_insecure_certs != current_settings.allow_insecure_certs {
+        return deny_save_settings(
+            state,
+            actor,
+            "allow_insecure_certs",
+            "Non-admin attempted to modify `allow_insecure_certs` via save_settings",
+            priv_err("allow_insecure_certs"),
+        )
+        .await;
+    }
     let current_prefs = snap.preferences.clone();
     let active_profile_map = {
         let store = lock_clone(&state.settings_store, "Settings store")?;
@@ -217,6 +230,11 @@ pub async fn enforce_save_settings_rbac(
         if !kl.is_empty() {
             for alias in policy_key_aliases(&kl) {
                 locked_keys_lc.insert(alias.to_ascii_lowercase());
+            }
+            if kl == "allow_insecure_certs" {
+                locked_keys_lc.insert("verify_ssl".to_string());
+            } else if kl == "verify_ssl" {
+                locked_keys_lc.insert("allow_insecure_certs".to_string());
             }
             locked_keys_lc.insert(kl);
         }
@@ -450,6 +468,16 @@ pub async fn enforce_save_settings_rbac(
                 return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
             }
             continue;
+        }
+        if canonical == "verify_ssl" {
+            let expected_insecure =
+                crate::commands::rbac::negate_tls_bool_str(locked_val) == "true";
+            if payload.settings.allow_insecure_certs != expected_insecure
+                && payload.settings.allow_insecure_certs != current_settings.allow_insecure_certs
+            {
+                let d = format!("Non-admin attempted to overwrite locked setting `{key}`");
+                return deny_save_settings(state, actor, key, &d, lock_err(key)).await;
+            }
         }
         let dedicated_pairs = dedicated_alias_values(
             &current_settings,

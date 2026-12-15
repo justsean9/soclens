@@ -71,29 +71,33 @@ fn splunk_verify_ssl_defaults_true() {
         .expect("splunk_verify_ssl spec missing");
     assert_eq!(splunk_spec.default_val, "true");
 
+    let allow_insecure_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "allow_insecure_certs")
+        .expect("allow_insecure_certs spec missing");
+    assert_eq!(allow_insecure_spec.default_val, "false");
+
     for spec in SETTING_SPECS.iter().filter(|s| {
         s.value_type == "bool" && (s.key == "verify_ssl" || s.key.ends_with("_verify_ssl"))
     }) {
         assert_eq!(spec.default_val, "true", "SSL setting must default to true");
-        assert!(
-            !spec.choices.contains(&"false"),
-            "SSL setting must not offer false choice"
-        );
     }
     assert!(SplunkConnector::default().verify_ssl);
     assert!(SplunkValidationConfig::default().verify_ssl);
     assert!(LokiValidationConfig::default().verify_ssl);
+    assert!(!ConnectorSettings::default().allow_insecure_certs);
+    assert!(ConnectorSettings::default().effective_verify_ssl());
     assert!(ConnectorSettings::default().splunk_verify_ssl);
     assert!(ConnectorSettings::default().s1_verify_ssl);
     assert!(HttpClientConfig::default().verify_ssl);
     assert!(HttpClientOptions::default().verify_ssl);
     assert!(HardenedHttpConfig::default().verify_ssl);
-    assert!(build_http_client(false, None).is_err());
+    assert!(build_http_client(false, None).is_ok());
     assert!(build_hardened_http_client(&HardenedHttpConfig {
         verify_ssl: false,
         ..Default::default()
     })
-    .is_err());
+    .is_ok());
 
     let mut found_state_splunk_ssl = false;
     for path in production_rs_files(&root) {
@@ -114,10 +118,20 @@ fn splunk_verify_ssl_defaults_true() {
                 }
             }
         }
+        let allow_invalid_certs_here = matches!(
+            rel.as_str(),
+            "crates/soclens-connectors/src/http_client/mod.rs"
+                | "crates/soclens-secrets/src/http.rs"
+        );
+        if !allow_invalid_certs_here {
+            assert!(
+                !prod.contains("danger_accept_invalid_certs"),
+                "Disabling TLS certificate validation is forbidden in {rel}"
+            );
+        }
         assert!(
-            !prod.contains("danger_accept_invalid_certs")
-                && !prod.contains("danger_accept_invalid_hostnames"),
-            "Disabling TLS certificate or hostname validation is forbidden in {rel}"
+            !prod.contains("danger_accept_invalid_hostnames"),
+            "Disabling TLS hostname validation is forbidden in {rel}"
         );
     }
     assert!(

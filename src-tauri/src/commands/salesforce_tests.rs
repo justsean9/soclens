@@ -75,13 +75,13 @@ async fn salesforce_instance_persistence_masks_secrets_and_blocks_tls_disable() 
         "salesforce_instances_json"
     ));
 
-    // Reject verify_ssl = false.
+    // Reject invalid non-boolean value for salesforce_verify_ssl.
     let mut bad_tls = HashMap::new();
-    bad_tls.insert("salesforce_verify_ssl".into(), "false".into());
+    bad_tls.insert("salesforce_verify_ssl".into(), "invalid".into());
     let tls_err = save_structured_settings_inner(&state, "default".into(), bad_tls, vec![], false)
         .await
         .unwrap_err();
-    assert!(tls_err.contains("TLS") || tls_err.contains("salesforce_verify_ssl"));
+    assert!(tls_err.contains("Validation error") || tls_err.contains("salesforce_verify_ssl"));
 
     // Save primary + emea instances with secrets stored strictly in secret map.
     let mut sec_map = HashMap::new();

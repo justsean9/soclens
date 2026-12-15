@@ -38,17 +38,9 @@ use url::Url;
 
 type Secrets = HashMap<String, String>;
 
-/// Fail-closed TLS verification resolver: ALWAYS defaults to `true` unless `"false"` or `"0"`.
-pub fn resolve_verify_ssl(settings: &ConnectorSettings, key: &str) -> bool {
-    settings
-        .custom_fields
-        .get(key)
-        .or_else(|| settings.custom_fields.get("verify_ssl"))
-        .map(|v| {
-            let trimmed = v.trim();
-            !trimmed.eq_ignore_ascii_case("false") && trimmed != "0"
-        })
-        .unwrap_or(true)
+/// Global TLS verification resolver driven by `ConnectorSettings::effective_verify_ssl()`.
+pub fn resolve_verify_ssl(settings: &ConnectorSettings, _key: &str) -> bool {
+    settings.effective_verify_ssl()
 }
 
 /// Build a shared `ReqwestTransport` propagating `verify_ssl`, `ca_bundle`, and `https_proxy`.

@@ -411,13 +411,7 @@ pub async fn plan_swarm_conversation(
             }
         });
     let base_url = resolve_provider_base_url(&prov, &cfg.settings);
-    let verify_ssl = cfg
-        .settings
-        .custom_fields
-        .get("rf_llm_verify_ssl")
-        .or_else(|| cfg.settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    let verify_ssl = cfg.settings.effective_verify_ssl();
     let ca_bundle = resolve_swarm_ca_bundle(&cfg.settings);
     let https_proxy = if routing.llm_bypass_proxy {
         None

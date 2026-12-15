@@ -59,7 +59,7 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "ai",
         "AI / LLM SSL Verification",
         "",
-        "Verify LLM TLS certificates (always enforced; configure Network -> Custom CA Bundle (`ca_bundle`) for internal or self-signed PKI).",
+        "Verify TLS certificates for outbound HTTPS calls (controlled globally via Network -> Allow Insecure TLS Certificates; defaults to verified).",
         &["", "true"],
     ),
     secret(

@@ -4,7 +4,7 @@
 use crate::commands::rbac::{policy_key_aliases, require_admin};
 use crate::state::AppState;
 use soclens_core::integrations::{is_integration_enabled_key, parse_bool_flag};
-use soclens_core::settings_specs::is_secret_setting_key;
+use soclens_core::settings_specs::{is_allow_insecure_certs_key, is_secret_setting_key};
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, upsert_admin_controlled_settings_batch_with_key,
     AdminControlledSettingRow, AdminSettingUpsertInput, FORBIDDEN_DB_CONTROLLED_KEYS,
@@ -58,7 +58,7 @@ pub(crate) fn collect_admin_db_updates(
     let mut keys: Vec<&String> = canon_updates.keys().collect();
     keys.sort();
 
-    let mut pending = Vec::new();
+    let mut pending: Vec<PendingDbAdminUpdate> = Vec::new();
     for key in keys {
         let trimmed = canon_updates[key].trim();
         if trimmed.is_empty() || trimmed == "********" {
@@ -87,13 +87,23 @@ pub(crate) fn collect_admin_db_updates(
             continue;
         }
 
-        let canonical_val = if is_integration_enabled_key(key) {
+        let is_verify_ssl = key == "verify_ssl";
+        let canonical_key = if is_verify_ssl {
+            "allow_insecure_certs"
+        } else {
+            key.as_str()
+        };
+        let is_allow_insecure = is_allow_insecure_certs_key(canonical_key);
+        let is_enabled_flag = is_integration_enabled_key(canonical_key);
+        let canonical_val = if is_enabled_flag || is_allow_insecure {
             match parse_bool_flag(&effective_val) {
-                Some(true) => "true".to_string(),
-                Some(false) => "false".to_string(),
+                Some(b) => {
+                    let effective_b = if is_verify_ssl { !b } else { b };
+                    if effective_b { "true" } else { "false" }.to_string()
+                }
                 None => {
                     return Err(format!(
-                        "Validation error: invalid boolean value for integration toggle `{key}`."
+                        "Validation error: invalid boolean value for setting `{key}`."
                     ));
                 }
             }
@@ -101,12 +111,14 @@ pub(crate) fn collect_admin_db_updates(
             effective_val
         };
 
-        let matched_row = find_matching_db_row(db_rows, key);
-        let is_locked_row =
-            locked_db_keys.contains(key) || matched_row.is_some_and(|r| r.locked_for_analysts);
-        let is_enabled_flag = is_integration_enabled_key(key);
+        let matched_row = find_matching_db_row(db_rows, canonical_key);
+        let is_locked_row = locked_db_keys.contains(canonical_key)
+            || locked_db_keys.contains(key)
+            || matched_row.is_some_and(|r| r.locked_for_analysts);
 
-        if !is_locked_row && !(is_enabled_flag && (matched_row.is_some() || is_postgres)) {
+        if !is_locked_row
+            && !((is_enabled_flag || is_allow_insecure) && (matched_row.is_some() || is_postgres))
+        {
             continue;
         }
 
@@ -116,6 +128,9 @@ pub(crate) fn collect_admin_db_updates(
                 continue;
             }
             let db_key = row.key.trim().to_ascii_lowercase();
+            if pending.iter().any(|p| p.db_key == db_key) {
+                continue;
+            }
             let category =
                 (!row.category.trim().is_empty()).then(|| row.category.trim().to_string());
             pending.push(PendingDbAdminUpdate {
@@ -126,10 +141,13 @@ pub(crate) fn collect_admin_db_updates(
                 locked_for_analysts: Some(row.locked_for_analysts),
             });
         } else {
+            if pending.iter().any(|p| p.db_key == canonical_key) {
+                continue;
+            }
             pending.push(PendingDbAdminUpdate {
-                db_key: key.clone(),
+                db_key: canonical_key.to_string(),
                 value: canonical_val,
-                category: None,
+                category: is_allow_insecure.then(|| "network".to_string()),
                 is_sensitive: Some(false),
                 locked_for_analysts: Some(true),
             });

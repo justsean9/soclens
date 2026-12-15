@@ -37,10 +37,6 @@ impl Default for HardenedHttpConfig {
 pub fn build_hardened_http_client(
     cfg: &HardenedHttpConfig,
 ) -> Result<reqwest::Client, SecretError> {
-    if !cfg.verify_ssl {
-        return Err(SecretError::Http(TLS_VERIFICATION_REQUIRED_MSG.into()));
-    }
-
     let pem_bytes = if let Some(ca_path) = cfg
         .ca_bundle
         .as_deref()
@@ -70,10 +66,6 @@ pub fn build_hardened_http_client(
 pub async fn build_hardened_http_client_async(
     cfg: &HardenedHttpConfig,
 ) -> Result<reqwest::Client, SecretError> {
-    if !cfg.verify_ssl {
-        return Err(SecretError::Http(TLS_VERIFICATION_REQUIRED_MSG.into()));
-    }
-
     let pem_bytes = if let Some(ca_path) = cfg
         .ca_bundle
         .as_deref()
@@ -107,6 +99,9 @@ fn build_client_with_pem(
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .connect_timeout(cfg.connect_timeout)
         .timeout(cfg.request_timeout);
+    if !cfg.verify_ssl {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
 
     if let Some((ca_path, pem_bytes)) = ca_pem {
         let path = Path::new(ca_path);
@@ -160,21 +155,20 @@ mod tests {
     }
 
     #[test]
-    fn disabled_verify_ssl_fails_closed_with_ca_bundle_guidance() {
-        for ca_bundle in [None, Some("/etc/ssl/custom-ca.pem".to_string())] {
-            let cfg = HardenedHttpConfig {
-                verify_ssl: false,
-                ca_bundle,
-                ..Default::default()
-            };
-            let err = build_hardened_http_client(&cfg).unwrap_err();
-            assert!(matches!(err, SecretError::Http(_)));
-            let msg = err.to_string();
-            assert!(
-                msg.contains("ca_bundle") && msg.contains("TLS certificate verification"),
-                "expected actionable CA bundle guidance"
-            );
-        }
+    fn opt_in_insecure_certs_builds_cleanly_while_invalid_ca_still_fails() {
+        let cfg = HardenedHttpConfig {
+            verify_ssl: false,
+            ca_bundle: None,
+            ..Default::default()
+        };
+        assert!(build_hardened_http_client(&cfg).is_ok());
+
+        let missing_ca = HardenedHttpConfig {
+            verify_ssl: false,
+            ca_bundle: Some("/nonexistent/path/custom-ca.pem".to_string()),
+            ..Default::default()
+        };
+        assert!(build_hardened_http_client(&missing_ca).is_err());
     }
 
     #[test]

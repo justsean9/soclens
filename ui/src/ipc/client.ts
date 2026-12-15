@@ -824,8 +824,11 @@ export const soclensApi = {
     }),
   dropElevatedRole: () =>
     ipcInvoke<RoleElevationStatusPayload>("drop_elevated_role"),
-  probeOnboardingDatabase: (postgresUrl: string) =>
-    ipcInvoke<PostgresOnboardingProbe>("probe_onboarding_database", { postgresUrl }),
+  probeOnboardingDatabase: (postgresUrl: string, allowInsecureCerts?: boolean) =>
+    ipcInvoke<PostgresOnboardingProbe>("probe_onboarding_database", {
+      postgresUrl,
+      allowInsecureCerts: Boolean(allowInsecureCerts),
+    }),
   completeOnboarding: (payload: CompleteOnboardingPayload) =>
     ipcInvoke<BootstrapState>("complete_onboarding", { payload }),
   ...createSwarmApi(ipcInvoke, isLiveTauriRuntime),

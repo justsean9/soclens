@@ -12,7 +12,11 @@ fn splunk_and_all_verify_ssl_specs_default_to_true() {
         s.value_type == "bool" && (s.key == "verify_ssl" || s.key.ends_with("_verify_ssl"))
     }) {
         assert_eq!(s.default_val, "true", "verify_ssl spec must default true");
-        assert_eq!(s.choices, &["true"], "verify_ssl spec must not offer false");
+        assert_eq!(
+            s.choices,
+            &["true", "false"],
+            "verify_ssl spec must expose bool choices"
+        );
     }
 
     let llm_ssl = SETTING_SPECS
@@ -20,32 +24,29 @@ fn splunk_and_all_verify_ssl_specs_default_to_true() {
         .find(|s| s.key == "rf_llm_verify_ssl")
         .expect("rf_llm_verify_ssl spec");
     assert_eq!(llm_ssl.choices, &["", "true"]);
-    assert!(!llm_ssl.choices.contains(&"false"));
 
-    for rejected in [
-        "false", "0", "FALSE", "no", "off", "f", "disabled", "invalid",
-    ] {
+    for rejected in ["no", "off", "f", "disabled", "invalid", "yes", "2"] {
         assert!(
             validate_verify_ssl_setting_value("verify_ssl", rejected).is_err(),
-            "non-allowlisted verify_ssl value must fail closed"
+            "malformed verify_ssl value '{rejected}' must fail closed"
         );
         assert!(
             validate_verify_ssl_setting_value("s1_verify_ssl", rejected).is_err(),
-            "non-allowlisted s1_verify_ssl value must fail closed"
+            "malformed s1_verify_ssl value '{rejected}' must fail closed"
         );
         assert!(
             validate_verify_ssl_setting_value("rf_llm_verify_ssl", rejected).is_err(),
-            "non-allowlisted rf_llm_verify_ssl value must fail closed"
+            "malformed rf_llm_verify_ssl value '{rejected}' must fail closed"
         );
     }
-    for allowed in ["true", "TRUE", "1", "", "  "] {
+    for allowed in ["true", "TRUE", "false", "FALSE", "1", "0", "", "  "] {
         assert!(
             validate_verify_ssl_setting_value("splunk_verify_ssl", allowed).is_ok(),
-            "allowlisted verify_ssl value must be accepted"
+            "boolean verify_ssl value '{allowed}' must be accepted"
         );
         assert!(
             validate_verify_ssl_setting_value("rf_llm_verify_ssl", allowed).is_ok(),
-            "allowlisted rf_llm_verify_ssl value must be accepted"
+            "boolean rf_llm_verify_ssl value '{allowed}' must be accepted"
         );
     }
     assert!(validate_verify_ssl_setting_value("splunk_app", "false").is_ok());
@@ -218,9 +219,10 @@ fn grafana_setting_specs_enforce_tls_and_secret_classification() {
         .expect("grafana_verify_ssl spec");
     assert_eq!(ssl_spec.category, "grafana");
     assert_eq!(ssl_spec.default_val, "true");
-    assert_eq!(ssl_spec.choices, &["true"]);
+    assert_eq!(ssl_spec.choices, &["true", "false"]);
     assert!(validate_verify_ssl_setting_value("grafana_verify_ssl", "true").is_ok());
-    for rejected in ["false", "0", "FALSE", "no", "off"] {
+    assert!(validate_verify_ssl_setting_value("grafana_verify_ssl", "false").is_ok());
+    for rejected in ["no", "off", "invalid"] {
         assert!(
             validate_verify_ssl_setting_value("grafana_verify_ssl", rejected).is_err(),
             "grafana_verify_ssl must reject '{rejected}'"
@@ -283,8 +285,9 @@ fn salesforce_specs_enforce_tls_secret_classification_and_auto_learning() {
         .find(|s| s.key == "salesforce_verify_ssl")
         .expect("salesforce_verify_ssl spec");
     assert_eq!(ssl_spec.default_val, "true");
-    assert_eq!(ssl_spec.choices, &["true"]);
-    assert!(validate_verify_ssl_setting_value("salesforce_verify_ssl", "false").is_err());
+    assert_eq!(ssl_spec.choices, &["true", "false"]);
+    assert!(validate_verify_ssl_setting_value("salesforce_verify_ssl", "false").is_ok());
+    assert!(validate_verify_ssl_setting_value("salesforce_verify_ssl", "no").is_err());
 
     for (idx, secret_key) in [
         "salesforce_client_secret",
@@ -485,6 +488,9 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
     }
 
     for (idx, key) in [
+        "allow_insecure_certs",
+        "verify_ssl",
+        "splunk_verify_ssl",
         "idle_auto_lock_minutes",
         "splunk_es_tenant_field",
         "splunk_es_tenant_aliases",
@@ -508,7 +514,6 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
     assert!(is_privileged_setting_key("auto_slack_learning_enabled"));
 
     for (idx, key) in [
-        "verify_ssl",
         "ca_bundle",
         "https_proxy",
         "secret_provider",
@@ -762,4 +767,57 @@ fn ai_task_routing_and_tier2_analysts_specs_exist_with_admin_scope() {
     assert_eq!(expiry_spec.label, "Token Expiration Warning (Days)");
     assert_eq!(expiry_spec.default_val, "14");
     assert_eq!(expiry_spec.scope, SETTING_SCOPE_PERSONAL);
+}
+
+#[test]
+fn allow_insecure_certs_spec_and_connector_settings_effective_verify_ssl() {
+    let spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "allow_insecure_certs")
+        .expect("allow_insecure_certs spec");
+    assert_eq!(spec.category, "network");
+    assert_eq!(spec.value_type, "bool");
+    assert_eq!(spec.default_val, "false");
+    assert_eq!(spec.choices, &["true", "false"]);
+    assert_eq!(spec.scope, SETTING_SCOPE_ADMIN);
+
+    assert!(is_allow_insecure_certs_key("allow_insecure_certs"));
+    assert!(is_allow_insecure_certs_key(" ALLOW_INSECURE_CERTS "));
+    assert!(!is_allow_insecure_certs_key("verify_ssl"));
+    assert!(is_privileged_setting_key("allow_insecure_certs"));
+    assert!(is_privileged_setting_key("verify_ssl"));
+    assert!(is_privileged_setting_key("splunk_verify_ssl"));
+
+    for allowed in ["", "true", "TRUE", "false", "FALSE", "1", "0"] {
+        assert!(validate_allow_insecure_certs_value("allow_insecure_certs", allowed).is_ok());
+    }
+    for rejected in ["yes", "no", "on", "off", "invalid"] {
+        assert!(validate_allow_insecure_certs_value("allow_insecure_certs", rejected).is_err());
+    }
+    assert!(validate_allow_insecure_certs_value("other_key", "invalid").is_ok());
+
+    let mut cfg = crate::models::ConnectorSettings::default();
+    assert!(!cfg.allow_insecure_certs);
+    assert!(!cfg.allow_insecure_certs_enabled());
+    assert!(cfg.effective_verify_ssl());
+
+    cfg.custom_fields
+        .insert("verify_ssl".to_string(), "false".to_string());
+    assert!(cfg.allow_insecure_certs_enabled());
+    assert!(!cfg.effective_verify_ssl());
+
+    cfg.custom_fields
+        .insert("allow_insecure_certs".to_string(), "false".to_string());
+    assert!(!cfg.allow_insecure_certs_enabled());
+    assert!(cfg.effective_verify_ssl());
+
+    cfg.custom_fields
+        .insert("allow_insecure_certs".to_string(), "1".to_string());
+    assert!(cfg.allow_insecure_certs_enabled());
+    assert!(!cfg.effective_verify_ssl());
+
+    cfg.custom_fields.clear();
+    cfg.allow_insecure_certs = true;
+    assert!(cfg.allow_insecure_certs_enabled());
+    assert!(!cfg.effective_verify_ssl());
 }

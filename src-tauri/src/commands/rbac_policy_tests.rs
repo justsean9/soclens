@@ -154,7 +154,7 @@ async fn non_admin_blocked_from_profile_switch_and_multi_profile_import_and_veri
             .contains("Permission denied")
     );
 
-    // 4. Import containing verify_ssl = "false" in ANY profile fails closed even for admin.
+    // 4. Import containing invalid boolean for allow_insecure_certs in ANY profile fails closed even for admin.
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
     let bad_ssl_json = dir.path().join("bad_ssl.json");
     std::fs::write(
@@ -164,7 +164,7 @@ async fn non_admin_blocked_from_profile_switch_and_multi_profile_import_and_veri
             "active_profile": "default",
             "profiles": {
                 "default": {},
-                "secondary": { "splunk_verify_ssl": "false" }
+                "secondary": { "allow_insecure_certs": "invalid" }
             }
         })
         .to_string(),
@@ -174,7 +174,7 @@ async fn non_admin_blocked_from_profile_switch_and_multi_profile_import_and_veri
         import_settings_from_path_inner(&state, bad_ssl_json.to_string_lossy().into(), false,)
             .await
             .unwrap_err()
-            .contains("ca_bundle")
+            .contains("Invalid boolean value")
     );
 
     // 5. Non-admin cannot rehydrate a different profile or mutate privileged custom_fields via save_settings.

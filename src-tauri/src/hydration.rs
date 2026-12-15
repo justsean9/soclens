@@ -300,6 +300,43 @@ pub fn build_effective_profile(
         }
     }
 
+    // Cross-polarity locking between `allow_insecure_certs` and `verify_ssl`:
+    // never copy raw strings verbatim between opposite-polarity keys.
+    if view.locked_keys.contains("allow_insecure_certs") {
+        view.locked_keys.insert("verify_ssl".to_string());
+        if let Some(val) = view.values.get("allow_insecure_certs").cloned() {
+            view.values.insert(
+                "verify_ssl".to_string(),
+                crate::commands::rbac::negate_tls_bool_str(&val).to_string(),
+            );
+            if let Some(src) = view.sources.get("allow_insecure_certs").cloned() {
+                view.sources.insert("verify_ssl".to_string(), src);
+            }
+            if let Some(upd) = view.updated_by.get("allow_insecure_certs").cloned() {
+                view.updated_by.insert("verify_ssl".to_string(), upd);
+            }
+        } else {
+            view.values.remove("verify_ssl");
+        }
+    } else if view.locked_keys.contains("verify_ssl") {
+        view.locked_keys.insert("allow_insecure_certs".to_string());
+        if let Some(val) = view.values.get("verify_ssl").cloned() {
+            view.values.insert(
+                "allow_insecure_certs".to_string(),
+                crate::commands::rbac::negate_tls_bool_str(&val).to_string(),
+            );
+            if let Some(src) = view.sources.get("verify_ssl").cloned() {
+                view.sources.insert("allow_insecure_certs".to_string(), src);
+            }
+            if let Some(upd) = view.updated_by.get("verify_ssl").cloned() {
+                view.updated_by
+                    .insert("allow_insecure_certs".to_string(), upd);
+            }
+        } else {
+            view.values.remove("allow_insecure_certs");
+        }
+    }
+
     // 4. Fill any secret keys present only in local encrypted vault / PAM,
     // respecting administrator-locked keys (even when locked empty).
     for (spec_key, runtime_key) in SECRET_KEY_PAIRS {

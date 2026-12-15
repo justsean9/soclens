@@ -6,6 +6,27 @@ import type {
 
 const MASKED_PLACEHOLDER_RE = /^[*•]{3,}$/;
 
+export function resolveGlobalAllowInsecureCerts(
+  draft: Record<string, string>,
+  dataSettings: readonly SanitizedSettingItem[],
+  settings?: { allow_insecure_certs?: boolean } | null,
+): boolean {
+  if (
+    "allow_insecure_certs" in draft &&
+    draft.allow_insecure_certs !== undefined &&
+    draft.allow_insecure_certs.trim() !== ""
+  ) {
+    const raw = draft.allow_insecure_certs.trim().toLowerCase();
+    return raw === "true" || raw === "1";
+  }
+  const item = dataSettings.find((s) => s.key === "allow_insecure_certs");
+  if (item && item.value.trim() !== "") {
+    const itemVal = item.value.trim().toLowerCase();
+    return itemVal === "true" || itemVal === "1";
+  }
+  return Boolean(settings?.allow_insecure_certs);
+}
+
 export function isMaskedSecretPlaceholder(value: string): boolean {
   const trimmed = value.trim();
   return trimmed.length >= 3 && MASKED_PLACEHOLDER_RE.test(trimmed);

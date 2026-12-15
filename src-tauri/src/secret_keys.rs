@@ -17,6 +17,11 @@ pub(crate) fn clear_locked_empty_runtime_field(
         .custom_fields
         .retain(|k, _| !k.trim().eq_ignore_ascii_case(trimmed));
     match trimmed.to_ascii_lowercase().as_str() {
+        "allow_insecure_certs" | "verify_ssl" => {
+            settings.allow_insecure_certs = false;
+            settings.splunk_verify_ssl = true;
+            settings.s1_verify_ssl = true;
+        }
         "splunk_host" => settings.splunk_base_url.clear(),
         "splunk_verify_ssl" => settings.splunk_verify_ssl = true,
         "ca_bundle" | "splunk_ca_bundle" => settings.splunk_ca_bundle.clear(),

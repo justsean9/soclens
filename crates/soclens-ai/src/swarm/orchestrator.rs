@@ -172,13 +172,7 @@ async fn execute_swarm_worker(
                 .cloned()
                 .filter(|s| !s.trim().is_empty())
         };
-        let verify_ssl = cfg
-            .settings
-            .custom_fields
-            .get("rf_llm_verify_ssl")
-            .or_else(|| cfg.settings.custom_fields.get("verify_ssl"))
-            .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-            .unwrap_or(true);
+        let verify_ssl = cfg.settings.effective_verify_ssl();
         let safe_obj = sanitize_untrusted_delimiters(&redact_secrets(&cfg.objective));
         let safe_board = sanitize_untrusted_delimiters(&redact_secrets(board_context));
         let guidance_block = custom_instruction

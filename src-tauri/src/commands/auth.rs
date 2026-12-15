@@ -5,6 +5,7 @@ use crate::auth_state::{
 };
 use crate::commands::auth_preferences::resolve_admin_key_on_unlock;
 use crate::commands::chat_core::get_bootstrap_state_inner;
+use crate::commands::onboarding::reconcile_allow_insecure_certs_if_locked_false as reconcile_tls;
 use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
@@ -343,7 +344,7 @@ pub async fn unlock_workspace_inner(
     let wants_postgres = prof_backend.as_deref() == Some("postgres")
         || (prof_backend.is_none() && file_backend.as_deref() == Some("postgres"));
 
-    let mut db_conn_err: Option<String> = None;
+    let (mut db_conn_err, mut insecure_pg_url) = (None, None);
     let next_engine = if wants_postgres {
         let pg_url = match crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
             .filter(|s| *s != "********")
@@ -352,18 +353,24 @@ pub async fn unlock_workspace_inner(
             Some(dsn) => Some(dsn),
             None => load_db_dsn_from_keyring_async().await,
         };
+        let allow_insecure_certs =
+            crate::state_persistence::resolve_allow_insecure_certs_from_profile(&active_prof_map);
         if let Some(url) = pg_url {
             match tokio::time::timeout(
                 Duration::from_secs(8),
-                StorageEngine::connect_postgres_with_options(
+                StorageEngine::connect_postgres_with_tls_options(
                     &url,
                     Some(state.events_tx.clone()),
                     false,
+                    allow_insecure_certs,
                 ),
             )
             .await
             {
                 Ok(Ok(pg)) => {
+                    if allow_insecure_certs {
+                        insecure_pg_url = Some(url.clone());
+                    }
                     store_db_dsn_in_keyring_async(url).await;
                     pg
                 }
@@ -417,11 +424,16 @@ pub async fn unlock_workspace_inner(
     if let Ok(mut le) = state.settings_load_error.lock() {
         *le = load_error;
     }
-
     state.swap_storage(next_engine).await;
-    let storage = state.storage();
-    let _ = rehydrate_state_from_storage(state, &storage, Some(&store.active_profile), false).await;
-
+    let prof = &store.active_profile;
+    let _ = rehydrate_state_from_storage(state, &state.storage(), Some(prof), false).await;
+    reconcile_tls(
+        state,
+        pass_to_cache.as_ref(),
+        insecure_pg_url.as_ref(),
+        prof,
+    )
+    .await?;
     {
         let mut auth = state.auth.lock().map_err(|e| e.to_string())?;
         auth.phase = AuthPhase::Unlocked;
@@ -435,17 +447,14 @@ pub async fn unlock_workspace_inner(
     state.emit_auth_state_changed();
 
     if let Ok(id) = resolve_verified_identity(state) {
-        let _ = audit_repo::append_audit_log(
-            &state.pool(),
-            &redacted_audit_log(
-                &id.analyst_id,
-                "workspace_unlocked",
-                "auth",
-                "ok",
-                "Workspace unlocked",
-            ),
-        )
-        .await;
+        let log = redacted_audit_log(
+            &id.analyst_id,
+            "workspace_unlocked",
+            "auth",
+            "ok",
+            "Workspace unlocked",
+        );
+        let _ = audit_repo::append_audit_log(&state.pool(), &log).await;
     }
 
     get_bootstrap_state_inner(state).await
@@ -465,11 +474,8 @@ pub async fn lock_workspace_inner(state: &AppState) -> Result<(), String> {
     let actor = resolve_verified_identity(state)
         .map(|i| i.analyst_id)
         .unwrap_or_else(|_| "unknown".to_string());
-    let _ = audit_repo::append_audit_log(
-        &state.pool(),
-        &redacted_audit_log(&actor, "workspace_locked", "auth", "ok", "Workspace locked"),
-    )
-    .await;
+    let log = redacted_audit_log(&actor, "workspace_locked", "auth", "ok", "Workspace locked");
+    let _ = audit_repo::append_audit_log(&state.pool(), &log).await;
     if matches!(state.pool(), DbPool::Postgres(_)) {
         if let Ok(boot_sqlite) = StorageEngine::connect_sqlite_with_options(
             &state.workspace_dir.join("soclens.db"),

@@ -7,7 +7,7 @@ use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
 use soclens_connectors::osint::{
-    lookup_ioc_across_16_feeds_with_http_options, redact_indicator_for_display,
+    lookup_ioc_across_16_feeds_with_tls_options, redact_indicator_for_display,
 };
 use soclens_core::integrations::is_integration_enabled_for_ai;
 use soclens_core::ioc::refang_text;
@@ -32,9 +32,10 @@ pub(crate) async fn execute_local_or_unified_tool(
             );
             let bundle_val = if osint_enabled {
                 let osint_keys = osint_api_keys(params);
-                let bundle = lookup_ioc_across_16_feeds_with_http_options(
+                let bundle = lookup_ioc_across_16_feeds_with_tls_options(
                     &ind,
                     &osint_keys,
+                    params.settings.effective_verify_ssl(),
                     ca_bundle,
                     https_proxy,
                 )

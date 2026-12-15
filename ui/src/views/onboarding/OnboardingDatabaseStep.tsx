@@ -53,25 +53,95 @@ export function buildPostgresUrl(fields: PgConnectionFields): string {
 export interface OnboardingDatabaseStepProps {
   setupMode: SetupMode;
   seedDemoAlerts: boolean;
+  allowInsecureCerts: boolean;
   pgFields: PgConnectionFields;
   probeResult: PostgresOnboardingProbe | null;
   probeError: string | null;
   probing: boolean;
   dsnError: string | null;
   onChangeSeedDemoAlerts: (checked: boolean) => void;
+  onChangeAllowInsecureCerts: (checked: boolean) => void;
   onChangePgFields: (patch: Partial<PgConnectionFields>) => void;
   onProbeDatabase: () => void;
+}
+
+function NetworkTlsCard({
+  allowInsecureCerts,
+  onChangeAllowInsecureCerts,
+}: {
+  allowInsecureCerts: boolean;
+  onChangeAllowInsecureCerts: (checked: boolean) => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "rounded-lg border p-3.5 space-y-2.5",
+        allowInsecureCerts
+          ? "border-warn/50 bg-warn-bg/25"
+          : "border-border bg-card",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          {allowInsecureCerts ? (
+            <AlertTriangle className="h-4 w-4 text-warn-bright" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="h-4 w-4 text-ok-bright" aria-hidden="true" />
+          )}
+          <span className="text-xs font-semibold text-bright">
+            Network &amp; TLS Certificates
+          </span>
+        </div>
+        {allowInsecureCerts ? (
+          <Badge variant="warn">Insecure Certs Allowed</Badge>
+        ) : (
+          <Badge variant="ok">Strict TLS 1.2+ Verified</Badge>
+        )}
+      </div>
+
+      <div className="flex items-start gap-2.5">
+        <Checkbox
+          id="onboarding-allow-insecure-certs"
+          checked={allowInsecureCerts}
+          onChange={(e) => onChangeAllowInsecureCerts(e.target.checked)}
+          className="mt-0.5"
+        />
+        <div className="space-y-1">
+          <label
+            htmlFor="onboarding-allow-insecure-certs"
+            className="cursor-pointer text-xs font-semibold text-bright"
+          >
+            Allow insecure TLS certificates (global)
+          </label>
+          <p className="text-xs text-muted-foreground">
+            Bypasses TLS certificate verification globally for all connectors, AI
+            providers, OSINT feeds, PAM vaults, and PostgreSQL connections. Leave
+            off unless required for self-signed certs or an SSL-inspecting proxy
+            without a custom CA bundle.
+          </p>
+          {allowInsecureCerts && (
+            <p className="text-[0.6875rem] text-warn-bright">
+              PostgreSQL connections will skip certificate verification while keeping
+              TLS encryption active.
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function OnboardingDatabaseStep({
   setupMode,
   seedDemoAlerts,
+  allowInsecureCerts,
   pgFields,
   probeResult,
   probeError,
   probing,
   dsnError,
   onChangeSeedDemoAlerts,
+  onChangeAllowInsecureCerts,
   onChangePgFields,
   onProbeDatabase,
 }: OnboardingDatabaseStepProps) {
@@ -118,6 +188,11 @@ export function OnboardingDatabaseStep({
             </p>
           </div>
         </div>
+
+        <NetworkTlsCard
+          allowInsecureCerts={allowInsecureCerts}
+          onChangeAllowInsecureCerts={onChangeAllowInsecureCerts}
+        />
       </div>
     );
   }
@@ -331,6 +406,11 @@ export function OnboardingDatabaseStep({
           <span>{dsnError}</span>
         </p>
       )}
+
+      <NetworkTlsCard
+        allowInsecureCerts={allowInsecureCerts}
+        onChangeAllowInsecureCerts={onChangeAllowInsecureCerts}
+      />
 
       <div className="flex flex-wrap items-center gap-3">
         <Button

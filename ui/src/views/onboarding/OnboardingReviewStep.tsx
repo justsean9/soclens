@@ -22,6 +22,7 @@ export interface OnboardingReviewStepProps {
   osIdentity: string;
   pgFields: PgConnectionFields;
   seedDemoAlerts: boolean;
+  allowInsecureCerts: boolean;
   probeResult: PostgresOnboardingProbe | null;
   hasAdminKey: boolean;
   hasTier2Password: boolean;
@@ -39,6 +40,7 @@ export function OnboardingReviewStep({
   osIdentity,
   pgFields,
   seedDemoAlerts,
+  allowInsecureCerts,
   probeResult,
   hasAdminKey,
   hasTier2Password,
@@ -101,6 +103,17 @@ export function OnboardingReviewStep({
             </dd>
             <dd className="mt-0.5 text-[0.6875rem] text-muted-foreground">
               Timezone: {timezone}
+            </dd>
+          </div>
+
+          <div className="rounded-md border border-border bg-card p-2.5 sm:col-span-2">
+            <dt className="text-[0.6875rem] text-muted-foreground">Global TLS Verification</dt>
+            <dd className="mt-0.5 flex items-center gap-2 font-semibold text-bright">
+              {allowInsecureCerts ? (
+                <Badge variant="warn">Insecure Certs Allowed (Global)</Badge>
+              ) : (
+                <Badge variant="ok">Verified (TLS 1.2+)</Badge>
+              )}
             </dd>
           </div>
         </dl>

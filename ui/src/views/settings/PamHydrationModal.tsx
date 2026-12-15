@@ -244,8 +244,11 @@ export function PamHydrationModal({
           </div>
 
           <div className="rounded border border-border/60 bg-deep/50 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
-            TLS certificate verification is always enforced. For internal or self-signed PKI, configure{" "}
-            <span className="font-mono text-bright">ca_bundle</span> in Network settings.
+            TLS certificate verification follows your global Network settings (strict TLS 1.2+ by
+            default). For internal or self-signed PKI, configure{" "}
+            <span className="font-mono text-bright">ca_bundle</span> or{" "}
+            <span className="font-mono text-bright">allow_insecure_certs</span> in Network
+            settings.
           </div>
 
           <DialogFooter>

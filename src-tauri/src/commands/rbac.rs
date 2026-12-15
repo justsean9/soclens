@@ -533,6 +533,15 @@ pub(crate) fn policy_key_aliases(spec_key: &str) -> Vec<&'static str> {
     out
 }
 
+pub(crate) fn negate_tls_bool_str(val: &str) -> &'static str {
+    let t = val.trim();
+    if t.eq_ignore_ascii_case("true") || t == "1" {
+        "false"
+    } else {
+        "true"
+    }
+}
+
 /// Extracts `(target_id, secret_suffix)` from canonical `webhook_target_<id>_{url,auth_token,password,signing_secret}` keys.
 pub(crate) fn parse_webhook_target_secret_key(key: &str) -> Option<(String, &'static str)> {
     let lower = key.trim().to_ascii_lowercase();

@@ -84,6 +84,7 @@ export function OnboardingWizard({
   const [recheckingAuth, setRecheckingAuth] = useState(false);
 
   const [seedDemoAlerts, setSeedDemoAlerts] = useState(false);
+  const [allowInsecureCerts, setAllowInsecureCerts] = useState(false);
   const [pgFields, setPgFields] = useState<PgConnectionFields>({
     inputMode: "structured",
     host: "localhost",
@@ -185,7 +186,7 @@ export function OnboardingWizard({
     setProbeError(null);
     setProbing(true);
     try {
-      const result = await soclensApi.probeOnboardingDatabase(url);
+      const result = await soclensApi.probeOnboardingDatabase(url, allowInsecureCerts);
       setProbeResult(result);
       setLiveMessage(
         `Workspace inspected: ${result.workspace_name || result.pg_session_user}`,
@@ -262,6 +263,7 @@ export function OnboardingWizard({
       initialAdminPassword: setupMode === "team_admin" && initialAdminPassword.trim() ? initialAdminPassword.trim() : null,
       initialTier2Password: setupMode === "team_admin" && initialTier2Password.trim() ? initialTier2Password.trim() : null,
       roleSessionTtlMinutes: setupMode === "team_admin" && Number.isFinite(parsedTtl) ? parsedTtl : null,
+      allowInsecureCerts,
     };
 
     try {
@@ -395,12 +397,14 @@ export function OnboardingWizard({
               <OnboardingDatabaseStep
                 setupMode={setupMode}
                 seedDemoAlerts={seedDemoAlerts}
+                allowInsecureCerts={allowInsecureCerts}
                 pgFields={pgFields}
                 probeResult={probeResult}
                 probeError={probeError}
                 probing={probing}
                 dsnError={dsnError}
                 onChangeSeedDemoAlerts={setSeedDemoAlerts}
+                onChangeAllowInsecureCerts={setAllowInsecureCerts}
                 onChangePgFields={(patch) => {
                   setPgFields((prev) => ({ ...prev, ...patch }));
                   setDsnError(null);
@@ -465,6 +469,7 @@ export function OnboardingWizard({
                 osIdentity={currentAuthStatus.os_identity}
                 pgFields={pgFields}
                 seedDemoAlerts={seedDemoAlerts}
+                allowInsecureCerts={allowInsecureCerts}
                 probeResult={probeResult}
                 hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
                 hasTier2Password={Boolean(initialTier2Password.trim())}

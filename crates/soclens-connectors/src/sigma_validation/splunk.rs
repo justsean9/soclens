@@ -8,7 +8,6 @@ use super::{
     DEFAULT_SPLUNK_EARLIEST, DEFAULT_SPLUNK_LATEST, LIVE_VALIDATION_TIMEOUT_SECS, MAX_DIAGNOSTICS,
     MAX_SAMPLE_EVENTS, MAX_VALIDATION_RESULTS,
 };
-use crate::http_client::TLS_VERIFICATION_REQUIRED_MSG;
 use crate::splunk::{validate_readonly_spl, validate_spl_time_bound};
 use crate::transport::{HttpJsonTransport, TransportBody, TransportRequest};
 use crate::ConnectorError;
@@ -77,9 +76,6 @@ pub async fn validate_splunk_live_with_transport(
             vec![],
             "Splunk validation target is not configured.".into(),
         );
-    }
-    if !config.verify_ssl {
-        return fail(false, vec![], TLS_VERIFICATION_REQUIRED_MSG.into());
     }
     let base = match validate_validation_base_url(&config.base_url, false, "Splunk") {
         Ok(b) => b,
@@ -334,9 +330,6 @@ pub async fn check_splunk_health_with_transport(
             false,
             "Splunk URL or credentials not configured.".into(),
         );
-    }
-    if !config.verify_ssl {
-        return status(true, false, TLS_VERIFICATION_REQUIRED_MSG.into());
     }
     let base = match validate_validation_base_url(&config.base_url, false, "Splunk") {
         Ok(b) => b,

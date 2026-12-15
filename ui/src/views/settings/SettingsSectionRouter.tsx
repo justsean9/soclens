@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Lock, ShieldCheck } from "lucide-react";
+import { AlertTriangle, KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { soclensApi } from "../../ipc/client";
+import { resolveGlobalAllowInsecureCerts } from "../../lib/settingsUtils";
 import type { SettingsSectionId } from "../../lib/navigation";
 import type {
   AIPolicyConfig,
@@ -450,12 +451,15 @@ export function SettingsSectionRouter({
         <div className="space-y-4">
           <AiSettingsSection
             items={data.settings.filter((s) => s.category === "ai")}
+            allSettings={data.settings}
+            allowInsecureCerts={resolveGlobalAllowInsecureCerts(draft, data.settings, settings)}
             draft={draft}
             showSecrets={showSecrets}
             showTechnicalKeys={showTechnicalKeys}
             allowLocked={isAdmin}
             onChange={onChangeDraft}
             onClearKey={onClearKey}
+            onNavigateNetworkPki={() => onRequestNavigate("network", null)}
             onStatus={onStatus}
           />
           {bootstrap && onBootstrapUpdated && (
@@ -502,26 +506,53 @@ export function SettingsSectionRouter({
       ) : (
         <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
-    case "network":
-      return isAdmin ? (
+    case "network": {
+      if (!isAdmin) {
+        return <AdminAccessRequiredCard onElevated={onSettingsUpdated} />;
+      }
+      const globalAllowInsecureCerts = resolveGlobalAllowInsecureCerts(
+        draft,
+        data.settings,
+        settings,
+      );
+      return (
         <div className="space-y-4">
-          <Card className="flex items-center justify-between gap-3 border-ok/35 bg-ok-bg/35 p-4 text-xs">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-ok-bright" aria-hidden="true" />
-              <div>
-                <strong className="text-bright">TLS Verification: Always Enforced</strong>
-                <p className="text-[0.6875rem] text-muted-foreground">
-                  SOCLens enforces TLS 1.2+ certificate validation on every outbound connector.
-                  Configure a PEM CA bundle below for internal or self-signed PKI.
-                </p>
+          {globalAllowInsecureCerts ? (
+            <Card className="flex items-center justify-between gap-3 border-warn/45 bg-warn-bg/35 p-4 text-xs">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-warn-bright" aria-hidden="true" />
+                <div>
+                  <strong className="text-bright">
+                    Global TLS Verification: Bypassed (Insecure Certs Allowed)
+                  </strong>
+                  <p className="text-[0.6875rem] text-muted-foreground">
+                    Certificate verification is disabled globally for outbound HTTPS connectors, AI
+                    providers, OSINT feeds, PAM vaults, and PostgreSQL connections.
+                  </p>
+                </div>
               </div>
-            </div>
-            <Badge variant="ok">TLS 1.2+</Badge>
-          </Card>
+              <Badge variant="warn">Insecure Certs Allowed</Badge>
+            </Card>
+          ) : (
+            <Card className="flex items-center justify-between gap-3 border-ok/35 bg-ok-bg/35 p-4 text-xs">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-ok-bright" aria-hidden="true" />
+                <div>
+                  <strong className="text-bright">Global TLS Verification: Enabled</strong>
+                  <p className="text-[0.6875rem] text-muted-foreground">
+                    SOCLens enforces strict TLS 1.2+ certificate validation on every outbound
+                    connector. Configure a PEM CA bundle below for internal or self-signed PKI.
+                  </p>
+                </div>
+              </div>
+              <Badge variant="ok">TLS Verified</Badge>
+            </Card>
+          )}
           <SettingsCategoryPanel
             data={data}
             selectedCat="network"
             searchQuery=""
+            hiddenKeys={["verify_ssl"]}
             draft={draft}
             clearKeys={clearKeys}
             showSecrets={showSecrets}
@@ -546,9 +577,8 @@ export function SettingsSectionRouter({
             onStatus={onStatus}
           />
         </div>
-      ) : (
-        <AdminAccessRequiredCard onElevated={onSettingsUpdated} />
       );
+    }
     case "secret_manager":
       return isAdmin ? (
         <PamSecretManagerSection

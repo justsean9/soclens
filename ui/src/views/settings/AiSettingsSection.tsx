@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Lock, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Lock, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { soclensApi } from "../../ipc/client";
-import { describeSettingSource } from "../../lib/settingsUtils";
+import { describeSettingSource, resolveGlobalAllowInsecureCerts } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
 import type {
   AccessibleSwarmModelsReport,
@@ -34,12 +34,15 @@ import {
 
 interface AiSettingsSectionProps {
   items: SanitizedSettingItem[];
+  allSettings?: SanitizedSettingItem[];
+  allowInsecureCerts?: boolean;
   draft: Record<string, string>;
   showSecrets: boolean;
   showTechnicalKeys?: boolean;
   allowLocked?: boolean;
   onChange: (key: string, value: string) => void;
   onClearKey: (key: string) => void;
+  onNavigateNetworkPki?: () => void;
   onStatus: (msg: string) => void;
 }
 
@@ -54,14 +57,20 @@ const VISIBLE_PROVIDER_OPTIONS: ComboboxOption[] = AI_PROVIDERS.map((p) => ({
 
 export function AiSettingsSection({
   items,
+  allSettings,
+  allowInsecureCerts,
   draft,
   showSecrets,
   showTechnicalKeys = false,
   allowLocked = false,
   onChange,
   onClearKey,
+  onNavigateNetworkPki,
   onStatus,
 }: AiSettingsSectionProps) {
+  const globalAllowInsecureCerts =
+    allowInsecureCerts ??
+    resolveGlobalAllowInsecureCerts(draft, allSettings ?? items);
   const byKey = useMemo(() => new Map(items.map((it) => [it.key, it])), [items]);
   const effProvider = (draft.rf_llm_provider || "").trim().toLowerCase() || "ollama";
   const providerSpec = byKey.get("rf_llm_provider");
@@ -443,9 +452,50 @@ export function AiSettingsSection({
           />
         </SettingsRow>
 
-        {byKey.get("rf_llm_verify_ssl") && (
-          <div className="px-4 py-3">{renderField(byKey.get("rf_llm_verify_ssl")!)}</div>
-        )}
+        {byKey.get("rf_llm_verify_ssl") && (() => {
+          const tlsItem = byKey.get("rf_llm_verify_ssl")!;
+          return (
+            <div data-testid={`tls-status-${tlsItem.key}`} className="px-4 py-3">
+              <SettingsRow
+                label={tlsItem.label}
+                description={
+                  globalAllowInsecureCerts
+                    ? "Global TLS verification is bypassed (Allow Insecure TLS Certificates is enabled in Network settings)."
+                    : "Controlled globally via Network -> Allow Insecure TLS Certificates (currently verified)."
+                }
+                technicalKey={showTechnicalKeys ? tlsItem.key : undefined}
+                badge={
+                  globalAllowInsecureCerts ? (
+                    <AlertTriangle className="h-3.5 w-3.5 text-warn-bright" aria-hidden="true" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
+                  )
+                }
+              >
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Badge
+                    variant={globalAllowInsecureCerts ? "warn" : "ok"}
+                    className="text-[0.625rem]"
+                  >
+                    {globalAllowInsecureCerts
+                      ? "Global: Insecure Allowed"
+                      : "Global: TLS Verified"}
+                  </Badge>
+                  {onNavigateNetworkPki && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={onNavigateNetworkPki}
+                    >
+                      Network TLS Settings →
+                    </Button>
+                  )}
+                </div>
+              </SettingsRow>
+            </div>
+          );
+        })()}
         {byKey.get("learning_mode") && (
           <div className="px-4 py-3">{renderField(byKey.get("learning_mode")!)}</div>
         )}

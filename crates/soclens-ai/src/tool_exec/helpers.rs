@@ -41,16 +41,8 @@ pub(crate) fn secret_str(params: &ChatTurnParams, keys: &[&str]) -> String {
     String::new()
 }
 
-pub(crate) fn verify_ssl_flag(params: &ChatTurnParams, key: &str) -> bool {
-    params
-        .settings
-        .custom_fields
-        .get(key)
-        .map(|v| {
-            let t = v.trim();
-            !t.eq_ignore_ascii_case("false") && t != "0"
-        })
-        .unwrap_or(true)
+pub(crate) fn verify_ssl_flag(params: &ChatTurnParams, _key: &str) -> bool {
+    params.settings.effective_verify_ssl()
 }
 
 pub(crate) fn build_reqwest_transport(

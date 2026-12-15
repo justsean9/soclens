@@ -4,7 +4,7 @@
 //! hosts) and executes strictly read-only metadata queries without any DDL.
 
 use crate::admin_crypto::{is_encrypted_envelope, is_pam_reference};
-use crate::pg_tls::build_hardened_pg_connect_options;
+use crate::pg_tls::build_hardened_pg_connect_options_with_insecure;
 use crate::{DbPool, StorageError};
 use serde::{Deserialize, Serialize};
 use soclens_core::integrations::is_integration_enabled_key;
@@ -84,10 +84,21 @@ fn is_truthy_flag(raw: &str) -> bool {
 pub async fn probe_postgres_onboarding(
     postgres_url: &str,
 ) -> Result<PostgresOnboardingProbe, StorageError> {
-    let connect_opts = build_hardened_pg_connect_options(postgres_url)?;
+    probe_postgres_onboarding_with_options(postgres_url, false).await
+}
+
+/// Connect to PostgreSQL with hardened TLS options (or opt-in `allow_insecure_certs`)
+/// and inspect schema, role privileges, admin settings, PAM configuration, and role
+/// elevation policies using strictly read-only queries.
+pub async fn probe_postgres_onboarding_with_options(
+    postgres_url: &str,
+    allow_insecure_certs: bool,
+) -> Result<PostgresOnboardingProbe, StorageError> {
+    let connect_opts =
+        build_hardened_pg_connect_options_with_insecure(postgres_url, allow_insecure_certs)?;
     let tls_verified = matches!(
         connect_opts.get_ssl_mode(),
-        PgSslMode::Require | PgSslMode::VerifyCa | PgSslMode::VerifyFull
+        PgSslMode::VerifyCa | PgSslMode::VerifyFull
     );
 
     let pool = PgPoolOptions::new()

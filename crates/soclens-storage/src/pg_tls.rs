@@ -28,6 +28,18 @@ pub fn is_loopback_host(host: &str) -> bool {
 pub fn build_hardened_pg_connect_options(
     postgres_url: &str,
 ) -> Result<PgConnectOptions, StorageError> {
+    build_hardened_pg_connect_options_with_insecure(postgres_url, false)
+}
+
+/// Parse a PostgreSQL DSN and enforce TLS for all non-loopback hosts.
+///
+/// When `allow_insecure_certs` is `true`, non-loopback connections still reject
+/// `sslmode=disable`/`allow`/`prefer` fail-closed, but downgrade `VerifyFull`/`VerifyCa`
+/// (or omitted `sslmode`) to `PgSslMode::Require` (TLS encryption without CA/hostname verification).
+pub fn build_hardened_pg_connect_options_with_insecure(
+    postgres_url: &str,
+    allow_insecure_certs: bool,
+) -> Result<PgConnectOptions, StorageError> {
     let trimmed = postgres_url.trim();
     if trimmed.is_empty() {
         return Err(StorageError::Validation(
@@ -79,17 +91,25 @@ pub fn build_hardened_pg_connect_options(
     let is_loopback = !hosts.is_empty() && hosts.iter().all(|h| is_loopback_host(h));
 
     if !is_loopback {
-        if explicit_sslmodes.is_empty() {
-            opts = opts.ssl_mode(PgSslMode::VerifyFull);
-        } else {
-            for mode in &explicit_sslmodes {
-                if !matches!(mode.as_str(), "require" | "verify-ca" | "verify-full") {
-                    return Err(StorageError::Validation(format!(
-                        "Remote PostgreSQL connections require TLS (sslmode=verify-full, verify-ca, or require); '{}' is only permitted for loopback hosts.",
-                        mode
-                    )));
-                }
+        for mode in &explicit_sslmodes {
+            if !matches!(mode.as_str(), "require" | "verify-ca" | "verify-full") {
+                return Err(StorageError::Validation(format!(
+                    "Remote PostgreSQL connections require TLS (sslmode=verify-full, verify-ca, or require); '{}' is only permitted for loopback hosts.",
+                    mode
+                )));
             }
+        }
+        if allow_insecure_certs {
+            if explicit_sslmodes.is_empty()
+                || matches!(
+                    opts.get_ssl_mode(),
+                    PgSslMode::VerifyFull | PgSslMode::VerifyCa
+                )
+            {
+                opts = opts.ssl_mode(PgSslMode::Require);
+            }
+        } else if explicit_sslmodes.is_empty() {
+            opts = opts.ssl_mode(PgSslMode::VerifyFull);
         }
 
         if !matches!(

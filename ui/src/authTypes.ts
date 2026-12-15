@@ -88,4 +88,5 @@ export interface CompleteOnboardingPayload {
   initialAdminPassword?: string | null;
   initialTier2Password?: string | null;
   roleSessionTtlMinutes?: number | null;
+  allowInsecureCerts?: boolean;
 }

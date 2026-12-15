@@ -2,7 +2,7 @@ use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchControll
 use crate::AiError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use soclens_connectors::osint::lookup_ioc_across_16_feeds_with_http_options;
+use soclens_connectors::osint::lookup_ioc_across_16_feeds_with_tls_options;
 use soclens_connectors::splunk::validate_readonly_spl;
 use soclens_core::ioc::extract_iocs;
 use soclens_core::redaction::redact_secrets;
@@ -676,9 +676,14 @@ async fn run_ioc_skill(
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
     let osint_keys = soclens_connectors::osint::filter_osint_16_feed_secrets(&params.secrets);
-    let bundle =
-        lookup_ioc_across_16_feeds_with_http_options(target, &osint_keys, ca_bundle, https_proxy)
-            .await;
+    let bundle = lookup_ioc_across_16_feeds_with_tls_options(
+        target,
+        &osint_keys,
+        params.settings.effective_verify_ssl(),
+        ca_bundle,
+        https_proxy,
+    )
+    .await;
     if !bundle.feeds.is_empty() && bundle.feeds.iter().all(|f| f.status == "blocked") {
         let reason = bundle
             .feeds

@@ -8,7 +8,6 @@ use super::{
     MAX_VALIDATION_RESULTS,
 };
 use crate::grafana::{validate_loki_window, validate_readonly_logql, validate_unix_secs};
-use crate::http_client::TLS_VERIFICATION_REQUIRED_MSG;
 use crate::transport::{HttpJsonTransport, TransportRequest};
 use crate::ConnectorError;
 use chrono::{DateTime, Utc};
@@ -83,9 +82,6 @@ pub async fn validate_loki_live_with_transport(
 
     if !config.is_configured() {
         return fail(vec![], "Loki validation target is not configured.".into());
-    }
-    if !config.verify_ssl {
-        return fail(vec![], TLS_VERIFICATION_REQUIRED_MSG.into());
     }
     let base =
         match validate_validation_base_url(&config.base_url, config.allow_loopback_http, "Loki") {
@@ -262,9 +258,6 @@ pub async fn check_loki_health_with_transport(
 
     if !config.is_configured() {
         return status(false, false, "Loki URL not configured.".into());
-    }
-    if !config.verify_ssl {
-        return status(true, false, TLS_VERIFICATION_REQUIRED_MSG.into());
     }
     let base =
         match validate_validation_base_url(&config.base_url, config.allow_loopback_http, "Loki") {

@@ -20,7 +20,9 @@ use crate::hydration_commit::{
     RuntimeCommitInputs,
 };
 use crate::state::{persist_runtime_settings_kv, AppState};
-use soclens_core::settings_specs::validate_verify_ssl_setting_value;
+use soclens_core::settings_specs::{
+    validate_allow_insecure_certs_value, validate_verify_ssl_setting_value,
+};
 use soclens_core::{AdminControlledSettingItem, BootstrapState};
 use soclens_secrets::settings_store::{default_local_keyfile_path, load_settings_from_path_async};
 use soclens_storage::admin_crypto::is_pam_reference;
@@ -69,6 +71,7 @@ pub async fn upsert_admin_controlled_setting_inner(
     locked_for_analysts: Option<bool>,
 ) -> Result<Vec<AdminControlledSettingItem>, String> {
     let actor = require_admin(state, "upsert_admin_controlled_setting").await?;
+    validate_allow_insecure_certs_value(&key, &value)?;
     validate_verify_ssl_setting_value(&key, &value)?;
     let (active_profile, target_profile) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
@@ -87,6 +90,10 @@ pub async fn upsert_admin_controlled_setting_inner(
     };
     let clean_key = key.trim().to_ascii_lowercase();
     let admin_key = state.admin_key_clone();
+    let prev_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
 
     let items = admin_settings_repo::upsert_admin_controlled_setting_with_key(
         &state.pool(),
@@ -126,6 +133,35 @@ pub async fn upsert_admin_controlled_setting_inner(
     .await
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    let next_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    if next_allow_insecure != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            next_allow_insecure,
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                &target_profile,
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure, next_allow_insecure
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
     }
     state
         .storage()
@@ -179,6 +215,10 @@ pub async fn delete_admin_controlled_setting_inner(
         (active, target)
     };
     let clean_key = key.trim().to_ascii_lowercase();
+    let prev_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
     admin_settings_repo::delete_admin_controlled_setting(
         &state.pool(),
         Some(&target_profile),
@@ -230,6 +270,35 @@ pub async fn delete_admin_controlled_setting_inner(
     .await
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    let next_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    if next_allow_insecure != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            next_allow_insecure,
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                &target_profile,
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure, next_allow_insecure
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
     }
     state
         .storage()
@@ -483,6 +552,36 @@ pub async fn rehydrate_settings_inner(
     .await
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+    let prev_allow_insecure = runtime_settings.allow_insecure_certs_enabled();
+    let next_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    if next_allow_insecure != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            next_allow_insecure,
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                &target_profile,
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure, next_allow_insecure
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
     }
     get_bootstrap_state_inner(state).await
 }

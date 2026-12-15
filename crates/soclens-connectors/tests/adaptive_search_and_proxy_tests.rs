@@ -271,25 +271,26 @@ async fn bypass_proxy_enforces_no_proxy_without_disabling_tls_verification() {
     assert!(default_cfg.verify_ssl);
     assert!(!default_cfg.bypass_proxy);
 
-    let bad_cfg = OutboundHttpClientConfig {
+    let opt_in_insecure_cfg = OutboundHttpClientConfig {
         verify_ssl: false,
         bypass_proxy: true,
         ..Default::default()
     };
-    assert!(matches!(
-        build_outbound_http_client(&bad_cfg).unwrap_err(),
-        ConnectorError::GuardBlocked(_)
-    ));
+    assert!(build_outbound_http_client(&opt_in_insecure_cfg).is_ok());
 
-    let bad_opts = HttpClientOptions {
+    let opt_in_insecure_opts = HttpClientOptions {
         verify_ssl: false,
         https_proxy: Some("https://proxy.example:8443"),
         ..Default::default()
     };
-    assert!(matches!(
-        build_http_client_with_bypass_proxy(&bad_opts, true).unwrap_err(),
-        ConnectorError::GuardBlocked(_)
-    ));
+    assert!(build_http_client_with_bypass_proxy(&opt_in_insecure_opts, true).is_ok());
+
+    let invalid_ca_opts = HttpClientOptions {
+        verify_ssl: false,
+        ca_bundle_path: Some("/nonexistent/ca-bundle.pem"),
+        ..Default::default()
+    };
+    assert!(build_http_client_with_bypass_proxy(&invalid_ca_opts, true).is_err());
 
     let server = MockServer::start().await;
     Mock::given(method("GET"))

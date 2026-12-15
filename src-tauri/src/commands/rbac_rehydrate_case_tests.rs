@@ -99,7 +99,7 @@ async fn rehydrate_settings_none_enforces_rbac_tls_dsn_oracle_locks_and_vault_ch
         );
     }
 
-    // (a) Admin cannot reload verify_ssl = "false" or insecure remote postgres DSN.
+    // (a) Admin cannot reload invalid allow_insecure_certs or insecure remote postgres DSN.
     write_settings_file(
         &state,
         serde_json::json!({
@@ -107,14 +107,14 @@ async fn rehydrate_settings_none_enforces_rbac_tls_dsn_oracle_locks_and_vault_ch
             "active_profile": "default",
             "profiles": {
                 "default": {},
-                "secondary": { "splunk_verify_ssl": "false" }
+                "secondary": { "allow_insecure_certs": "invalid" }
             }
         }),
     );
     assert!(rehydrate_settings_inner(&state, None)
         .await
         .unwrap_err()
-        .contains("ca_bundle"));
+        .contains("Invalid boolean value"));
     assert!(state
         .settings_store
         .lock()

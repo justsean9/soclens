@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Lock, Plus, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Lock, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -24,6 +24,7 @@ interface GrafanaSettingsSectionProps {
   items: SanitizedSettingItem[];
   showSecrets: boolean;
   allowLocked?: boolean;
+  allowInsecureCerts?: boolean;
   onApplied: (next: BootstrapState, message: string) => Promise<void>;
   onStatus: (msg: string) => void;
 }
@@ -56,6 +57,7 @@ export function GrafanaSettingsSection({
   items,
   showSecrets,
   allowLocked = false,
+  allowInsecureCerts = false,
   onApplied,
   onStatus,
 }: GrafanaSettingsSectionProps) {
@@ -246,10 +248,17 @@ export function GrafanaSettingsSection({
             <strong className="text-xs text-bright">
               Grafana Instances (OSS, Enterprise &amp; Cloud)
             </strong>
-            <Badge variant="ok" className="gap-1">
-              <ShieldCheck className="h-3 w-3" />
-              TLS Enforced
-            </Badge>
+            {allowInsecureCerts ? (
+              <Badge variant="warn" className="gap-1">
+                <AlertTriangle className="h-3 w-3" />
+                Global TLS Bypassed
+              </Badge>
+            ) : (
+              <Badge variant="ok" className="gap-1">
+                <ShieldCheck className="h-3 w-3" />
+                Global TLS Verified
+              </Badge>
+            )}
             <Badge variant="secondary">{rows.length} / 16</Badge>
             {isLocked && (
               <Badge variant="warn" className="gap-1">
@@ -322,6 +331,7 @@ export function GrafanaSettingsSection({
               hydratingDatasources={Boolean(hydratingIds[row.id.trim()])}
               isLocked={isLocked}
               showSecrets={showSecrets}
+              allowInsecureCerts={allowInsecureCerts}
               testingId={testingId}
               onUpdate={updateRow}
               onTest={(id) => void handleTestInstance(id)}

@@ -91,8 +91,10 @@ fn connector_defaults_debug_redaction_and_threat_note_parsing() {
 }
 
 #[tokio::test]
-async fn verify_ssl_false_fails_closed_and_pagination_handles_multipage_limit_and_cycle() {
+async fn verify_ssl_false_preserves_scheme_guard_and_pagination_handles_multipage_limit_and_cycle()
+{
     let mut insecure = conn();
+    insecure.base_url = "http://s1.sim-corp.test".into();
     insecure.verify_ssl = false;
     let err = insecure.check_connection().await.unwrap_err();
     assert!(matches!(err, ConnectorError::GuardBlocked(_)));

@@ -81,8 +81,17 @@ pub fn swarm_models_cache_fingerprint(
             feed(&cf_key, val.trim());
         }
     }
+    feed(
+        "effective_verify_ssl",
+        if settings.effective_verify_ssl() {
+            "1"
+        } else {
+            "0"
+        },
+    );
     for key in [
         "swarm_allowed_models",
+        "allow_insecure_certs",
         "rf_llm_verify_ssl",
         "verify_ssl",
         "ca_bundle",
@@ -610,4 +619,20 @@ pub fn clamp_worker_assignments_to_accessible(
             w
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swarm_models_cache_fingerprint_changes_when_allow_insecure_certs_toggles() {
+        let mut settings = ConnectorSettings::default();
+        let secrets = HashMap::new();
+        let routing = AiTaskRoutingConfig::default();
+        let fp_secure = swarm_models_cache_fingerprint(&settings, &secrets, &routing);
+        settings.allow_insecure_certs = true;
+        let fp_insecure = swarm_models_cache_fingerprint(&settings, &secrets, &routing);
+        assert_ne!(fp_secure, fp_insecure);
+    }
 }

@@ -592,18 +592,33 @@ pub fn apply_profile_to_runtime(
     }
     let get = |k: &str| profile_lc.get(k).copied();
 
+    settings.allow_insecure_certs = match get("allow_insecure_certs") {
+        Some(v) => v.eq_ignore_ascii_case("true") || v == "1",
+        None => get("verify_ssl")
+            .map(|v| v.eq_ignore_ascii_case("false") || v == "0")
+            .unwrap_or(false),
+    };
+    let effective_verify = !settings.allow_insecure_certs;
     settings.splunk_base_url = get("splunk_host").unwrap_or("").to_string();
-    settings.splunk_verify_ssl = get("splunk_verify_ssl")
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    settings.splunk_verify_ssl = if settings.allow_insecure_certs {
+        false
+    } else {
+        get("splunk_verify_ssl")
+            .map(|_| effective_verify)
+            .unwrap_or(true)
+    };
     settings.splunk_ca_bundle = get("ca_bundle")
         .or_else(|| get("splunk_ca_bundle"))
         .unwrap_or("")
         .to_string();
     settings.s1_base_url = get("s1_console_url").unwrap_or("").to_string();
-    settings.s1_verify_ssl = get("s1_verify_ssl")
-        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
-        .unwrap_or(true);
+    settings.s1_verify_ssl = if settings.allow_insecure_certs {
+        false
+    } else {
+        get("s1_verify_ssl")
+            .map(|_| effective_verify)
+            .unwrap_or(true)
+    };
     settings.rf_base_url = get("rf_base_url").unwrap_or("").to_string();
     settings.llm_provider = get("rf_llm_provider").unwrap_or("").to_string();
     settings.llm_model = get("rf_llm_model").unwrap_or("").to_string();
@@ -634,6 +649,8 @@ pub fn apply_profile_to_runtime(
     };
 
     const DEDICATED_RUNTIME_KEYS: &[&str] = &[
+        "allow_insecure_certs",
+        "verify_ssl",
         "splunk_host",
         "splunk_verify_ssl",
         "ca_bundle",
