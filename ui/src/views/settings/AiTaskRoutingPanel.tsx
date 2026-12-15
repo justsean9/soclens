@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Cpu, Lock, RefreshCw, Users } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { MultiSelectCombobox } from "../../components/ui/multi-select-combobox";
 import {
@@ -246,6 +247,15 @@ export function AiTaskRoutingPanel({
     const next: AiTaskRoutingConfig = { ...routing, ...patch };
     onChange("ai_task_routing", JSON.stringify(next));
   }
+
+  const tier2Analysts = useMemo(
+    () =>
+      (draft.soclens_tier2_analysts ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [draft.soclens_tier2_analysts],
+  );
 
   const analystOptions = useMemo<ComboboxOption[]>(
     () =>
