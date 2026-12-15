@@ -695,6 +695,13 @@ async fn t16_unlock_workspace_reconciles_stale_local_allow_insecure_certs_to_loc
             initial_admin_password: None,
             initial_tier2_password: None,
             role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: std::collections::HashMap::new(),
         },
     )
     .await
@@ -782,6 +789,13 @@ async fn t17_unlock_workspace_reconciles_stale_verify_ssl_false_and_prunes_key()
             initial_admin_password: None,
             initial_tier2_password: None,
             role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: std::collections::HashMap::new(),
         },
     )
     .await

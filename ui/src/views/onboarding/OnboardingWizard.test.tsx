@@ -603,8 +603,8 @@ describe("OnboardingWizard", () => {
     );
 
     // Step 1 (mode) -> 2 (vault) -> 3 (database)
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
 
     const tlsCheckbox = screen.getByLabelText(/Allow insecure TLS certificates \(global\)/i);
     expect(tlsCheckbox).not.toBeChecked();
@@ -614,9 +614,9 @@ describe("OnboardingWizard", () => {
     expect(tlsCheckbox).toBeChecked();
     expect(screen.getByText("Insecure Certs Allowed")).toBeInTheDocument();
 
-    // Advance through Integrations -> AI -> Profile -> Review
-    while (screen.queryByRole("button", { name: /Next/i })) {
-      await user.click(screen.getByRole("button", { name: /Next/i }));
+    // Advance through Security/PAM/Network -> Integrations -> AI -> Profile -> Review
+    while (screen.queryByRole("button", { name: /Continue/i })) {
+      await user.click(screen.getByRole("button", { name: /Continue/i }));
     }
 
     expect(screen.getByText("Global TLS Verification")).toBeInTheDocument();
@@ -657,8 +657,8 @@ describe("OnboardingWizard", () => {
     await user.click(
       screen.getByRole("radio", { name: /Join Existing Team PostgreSQL/i }),
     );
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
 
     const tlsCheckbox = screen.getByLabelText(/Allow insecure TLS certificates \(global\)/i);
     await user.click(tlsCheckbox);
@@ -678,8 +678,8 @@ describe("OnboardingWizard", () => {
       expect(screen.getByText("TLS Unverified")).toBeInTheDocument();
     });
 
-    while (screen.queryByRole("button", { name: /Next/i })) {
-      await user.click(screen.getByRole("button", { name: /Next/i }));
+    while (screen.queryByRole("button", { name: /Continue/i })) {
+      await user.click(screen.getByRole("button", { name: /Continue/i }));
     }
 
     await user.click(

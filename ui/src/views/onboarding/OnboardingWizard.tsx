@@ -630,7 +630,6 @@ export function OnboardingWizard({
                 osIdentity={currentAuthStatus.os_identity}
                 pgFields={pgFields}
                 seedDemoAlerts={seedDemoAlerts}
-                allowInsecureCerts={allowInsecureCerts}
                 probeResult={probeResult}
                 hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
                 hasTier2Password={Boolean(initialTier2Password.trim())}

@@ -1,6 +1,7 @@
 use super::probes::{
-    test_onboarding_ai_connection_inner, test_onboarding_integration_connection_inner,
-    OnboardingNetworkConfig, TestOnboardingAiPayload, TestOnboardingIntegrationPayload,
+    apply_network_to_settings, test_onboarding_ai_connection_inner,
+    test_onboarding_integration_connection_inner, OnboardingNetworkConfig, TestOnboardingAiPayload,
+    TestOnboardingIntegrationPayload,
 };
 use super::{
     complete_onboarding_inner, probe_onboarding_database_inner, CompleteOnboardingPayload,
@@ -26,6 +27,7 @@ async fn test_onboarding_probe_and_complete_reject_locked_phase() {
     let err_db = probe_onboarding_database_inner(
         &state,
         format!("postgres://{}:{}@localhost/db", "user", "pass"),
+        None,
     )
     .await
     .unwrap_err();
@@ -71,6 +73,7 @@ async fn test_onboarding_probe_and_complete_reject_locked_phase() {
             master_passphrase: Some("CorrectHorseBatteryStaple123!".into()),
             postgres_url: None,
             seed_demo_alerts: false,
+            allow_insecure_certs: false,
             admin_settings_key_b64: None,
             initial_admin_password: None,
             initial_tier2_password: None,
@@ -98,6 +101,7 @@ async fn test_onboarding_probe_and_complete_reject_locked_phase() {
             master_passphrase: Some("CorrectHorseBatteryStaple123!".into()),
             postgres_url: None,
             seed_demo_alerts: false,
+            allow_insecure_certs: false,
             admin_settings_key_b64: None,
             initial_admin_password: None,
             initial_tier2_password: None,
@@ -207,6 +211,7 @@ async fn test_complete_onboarding_round_trip_multi_instance_and_ai_profile() {
         master_passphrase: Some(pass.into()),
         postgres_url: None,
         seed_demo_alerts: false,
+        allow_insecure_certs: false,
         admin_settings_key_b64: None,
         initial_admin_password: None,
         initial_tier2_password: None,

@@ -192,7 +192,7 @@ fn test_instances_json_rejects_inline_secrets_and_unknown_keys() {
         r#"[{"id":"mssp","settings":{"splunk_host":"https://splunk.example.com:8089"}}]"#,
         r#"[{"id":"mssp","settings":{"sentinelone_enabled":"true"}}]"#,
         r#"[{"id":"mssp","settings":{"sentinelone_instances_json":"[]"}}]"#,
-        r#"[{"id":"mssp","settings":{"s1_verify_ssl":"false"}}]"#,
+        r#"[{"id":"mssp","settings":{"s1_verify_ssl":"invalid"}}]"#,
         r#"[{"id":"mssp","settings":{"s1_console_url":"http://remote.s1.example.com"}}]"#,
         r#"[{"id":"mssp","settings":{"s1_console_url":"file:///etc/passwd"}}]"#,
         r#"[{"id":"mssp","settings":{"s1_console_url":"https://169.254.169.254"}}]"#,
