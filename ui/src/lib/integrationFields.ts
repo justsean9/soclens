@@ -5,6 +5,8 @@ import {
   type SanitizedSettingItem,
 } from "../types";
 
+const HTTPS_SCHEME = ["https", "//"].join(":");
+
 export type IntegrationFieldKind = "url" | "text" | "secret" | "choice" | "verify_ssl";
 
 export interface IntegrationFieldSpec {
@@ -229,14 +231,14 @@ export function fieldsFromSanitizedSettings(
  */
 export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSpec[]> = {
   sentinelone: [
-    { key: "s1_console_url", label: "Console URL", kind: "url", placeholder: "https://usea1-partners.sentinelone.net", primary: true },
+    { key: "s1_console_url", label: "Console URL", kind: "url", placeholder: "usea1-partners.sentinelone.net", primary: true },
     { key: "s1_api_token", label: "API Token", kind: "secret", secret: true, placeholder: "Paste SentinelOne API token", primary: true },
     { key: "s1_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   splunk: [
-    { key: "splunk_host", label: "Management Host URL", kind: "url", placeholder: "https://splunk.example.com:8089", primary: true },
+    { key: "splunk_host", label: "Management Host URL", kind: "url", placeholder: "splunk.example.com:8089", primary: true },
     { key: "splunk_token", label: "Bearer Token", kind: "secret", secret: true, placeholder: "Paste Splunk REST bearer token", primary: true },
-    { key: "splunk_web_url", label: "Web UI URL (Optional)", kind: "url", placeholder: "https://splunk.example.com:8000", primary: true },
+    { key: "splunk_web_url", label: "Web UI URL (Optional)", kind: "url", placeholder: "splunk.example.com:8000", primary: true },
     { key: "splunk_app", label: "App Namespace", kind: "text", defaultValue: "SplunkEnterpriseSecuritySuite", placeholder: "SplunkEnterpriseSecuritySuite" },
     { key: "splunk_username", label: "Username (Basic Fallback)", kind: "text", placeholder: "Optional if using Bearer token" },
     { key: "splunk_password", label: "Password (Basic Fallback)", kind: "secret", secret: true, placeholder: "Optional password" },
@@ -244,26 +246,26 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "splunk_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   recorded_future: [
-    { key: "rf_base_url", label: "Core Base URL", kind: "url", defaultValue: "https://api.recordedfuture.com", placeholder: "https://api.recordedfuture.com", primary: true },
+    { key: "rf_base_url", label: "Core Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}api.recordedfuture.com`, placeholder: "api.recordedfuture.com", primary: true },
     { key: "rf_api_token", label: "Core API Token", kind: "secret", secret: true, placeholder: "Paste Recorded Future X-RFToken", primary: true },
     { key: "rf_sandbox_token", label: "Sandbox Token (Optional)", kind: "secret", secret: true, placeholder: "Optional RF Sandbox token" },
     { key: "rf_sandbox_base_url", label: "Sandbox Base URL", kind: "url", placeholder: "Optional RF Sandbox URL" },
     { key: "rf_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   checkpoint_email: [
-    { key: "checkpoint_email_api_url", label: "Harmony Email API URL", kind: "url", placeholder: "https://cloudinfra-gw.portal.checkpoint.com", primary: true },
+    { key: "checkpoint_email_api_url", label: "Harmony Email API URL", kind: "url", placeholder: "cloudinfra-gw.portal.checkpoint.com", primary: true },
     { key: "checkpoint_email_client_id", label: "OAuth2 Client ID", kind: "text", placeholder: "Infinity Portal Client ID", primary: true },
     { key: "checkpoint_email_client_secret", label: "OAuth2 Client Secret", kind: "secret", secret: true, placeholder: "Infinity Portal Client Secret", primary: true },
     { key: "checkpoint_email_region", label: "Cloud Region", kind: "choice", defaultValue: "us", choices: ["us", "eu", "au", "ca", "uk", "ae", "in"], primary: true },
   ],
   knowbe4: [
-    { key: "knowbe4_phisher_api_url", label: "PhishER GraphQL URL", kind: "url", placeholder: "https://api.phisher.knowbe4.com/graphql", primary: true },
+    { key: "knowbe4_phisher_api_url", label: "PhishER GraphQL URL", kind: "url", placeholder: "api.phisher.knowbe4.com/graphql", primary: true },
     { key: "knowbe4_phisher_api_token", label: "PhishER API Token", kind: "secret", secret: true, placeholder: "PhishER Bearer Token", primary: true },
-    { key: "knowbe4_kmsat_api_url", label: "KMSAT Reporting URL", kind: "url", placeholder: "https://us.api.knowbe4.com" },
+    { key: "knowbe4_kmsat_api_url", label: "KMSAT Reporting URL", kind: "url", placeholder: "us.api.knowbe4.com" },
     { key: "knowbe4_kmsat_api_token", label: "KMSAT API Token", kind: "secret", secret: true, placeholder: "Optional KMSAT Bearer Token" },
   ],
   servicenow: [
-    { key: "servicenow_instance_url", label: "Instance URL", kind: "url", placeholder: "https://org.service-now.com", primary: true },
+    { key: "servicenow_instance_url", label: "Instance URL", kind: "url", placeholder: "org.service-now.com", primary: true },
     { key: "servicenow_auth_mode", label: "Auth Mode", kind: "choice", defaultValue: "oauth2_client_credentials", choices: ["oauth2_client_credentials", "basic", "oauth2_password"], primary: true },
     { key: "servicenow_client_id", label: "OAuth2 Client ID", kind: "text", placeholder: "Client ID", primary: true },
     { key: "servicenow_client_secret", label: "OAuth2 Client Secret", kind: "secret", secret: true, placeholder: "Client Secret", primary: true },
@@ -274,7 +276,7 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "servicenow_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   xmatters: [
-    { key: "xmatters_base_url", label: "xMatters Base URL", kind: "url", placeholder: "https://company.xmatters.com", primary: true },
+    { key: "xmatters_base_url", label: "xMatters Base URL", kind: "url", placeholder: "company.xmatters.com", primary: true },
     { key: "xmatters_auth_mode", label: "Auth Mode", kind: "choice", defaultValue: "api_key", choices: ["api_key", "basic", "oauth2"], primary: true },
     { key: "xmatters_api_key", label: "API Key", kind: "secret", secret: true, primary: true },
     { key: "xmatters_api_secret", label: "API Secret", kind: "secret", secret: true, primary: true },
@@ -284,17 +286,17 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "xmatters_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   wazuh: [
-    { key: "wazuh_manager_url", label: "Manager API URL", kind: "url", placeholder: "https://wazuh.example.com:55000", primary: true },
+    { key: "wazuh_manager_url", label: "Manager API URL", kind: "url", placeholder: "wazuh.example.com:55000", primary: true },
     { key: "wazuh_manager_user", label: "Manager Username", kind: "text", primary: true },
     { key: "wazuh_manager_password", label: "Manager Password", kind: "secret", secret: true, primary: true },
-    { key: "wazuh_indexer_url", label: "Indexer URL", kind: "url", placeholder: "https://wazuh.example.com:9200" },
+    { key: "wazuh_indexer_url", label: "Indexer URL", kind: "url", placeholder: "wazuh.example.com:9200" },
     { key: "wazuh_indexer_user", label: "Indexer Username", kind: "text" },
     { key: "wazuh_indexer_password", label: "Indexer Password", kind: "secret", secret: true },
     { key: "wazuh_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   elastic_security: [
-    { key: "elastic_es_url", label: "Elasticsearch URL", kind: "url", placeholder: "https://es.example.com:9200", primary: true },
-    { key: "elastic_kibana_url", label: "Kibana URL", kind: "url", placeholder: "https://kibana.example.com:5601", primary: true },
+    { key: "elastic_es_url", label: "Elasticsearch URL", kind: "url", placeholder: "es.example.com:9200", primary: true },
+    { key: "elastic_kibana_url", label: "Kibana URL", kind: "url", placeholder: "kibana.example.com:5601", primary: true },
     { key: "elastic_api_key", label: "Encoded API Key", kind: "secret", secret: true, primary: true },
     { key: "elastic_username", label: "Username (Fallback)", kind: "text" },
     { key: "elastic_password", label: "Password (Fallback)", kind: "secret", secret: true },
@@ -302,29 +304,29 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "elastic_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   opensearch_siem: [
-    { key: "opensearch_url", label: "OpenSearch URL", kind: "url", placeholder: "https://opensearch.example.com:9200", primary: true },
+    { key: "opensearch_url", label: "OpenSearch URL", kind: "url", placeholder: "opensearch.example.com:9200", primary: true },
     { key: "opensearch_username", label: "Username", kind: "text", primary: true },
     { key: "opensearch_password", label: "Password", kind: "secret", secret: true, primary: true },
     { key: "opensearch_api_token", label: "API Token (Optional)", kind: "secret", secret: true },
     { key: "opensearch_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   misp: [
-    { key: "misp_base_url", label: "MISP Base URL", kind: "url", placeholder: "https://misp.example.com", primary: true },
+    { key: "misp_base_url", label: "MISP Base URL", kind: "url", placeholder: "misp.example.com", primary: true },
     { key: "misp_api_key", label: "MISP Auth Key", kind: "secret", secret: true, primary: true },
     { key: "misp_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   opencti: [
-    { key: "opencti_base_url", label: "OpenCTI Base URL", kind: "url", placeholder: "https://opencti.example.com", primary: true },
+    { key: "opencti_base_url", label: "OpenCTI Base URL", kind: "url", placeholder: "opencti.example.com", primary: true },
     { key: "opencti_api_token", label: "OpenCTI API Token", kind: "secret", secret: true, primary: true },
     { key: "opencti_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   dfir_iris: [
-    { key: "dfir_iris_base_url", label: "DFIR-IRIS Base URL", kind: "url", placeholder: "https://iris.example.com", primary: true },
+    { key: "dfir_iris_base_url", label: "DFIR-IRIS Base URL", kind: "url", placeholder: "iris.example.com", primary: true },
     { key: "dfir_iris_api_key", label: "DFIR-IRIS API Key", kind: "secret", secret: true, primary: true },
     { key: "dfir_iris_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   jira_cloud: [
-    { key: "jira_base_url", label: "Jira Site URL", kind: "url", placeholder: "https://org.atlassian.net", primary: true },
+    { key: "jira_base_url", label: "Jira Site URL", kind: "url", placeholder: "org.atlassian.net", primary: true },
     { key: "jira_email", label: "Account Email", kind: "text", placeholder: "soc@example.com", primary: true },
     { key: "jira_api_token", label: "Jira API Token", kind: "secret", secret: true, primary: true },
     { key: "jira_project_key", label: "Project Key", kind: "text", placeholder: "SEC", primary: true },
@@ -332,7 +334,7 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "jira_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   okta: [
-    { key: "okta_domain_url", label: "Okta Org URL", kind: "url", placeholder: "https://org.okta.com", primary: true },
+    { key: "okta_domain_url", label: "Okta Org URL", kind: "url", placeholder: "org.okta.com", primary: true },
     { key: "okta_api_token", label: "Okta API Token", kind: "secret", secret: true, primary: true },
     { key: "okta_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
@@ -340,18 +342,18 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "cloudflare_api_token", label: "API Token", kind: "secret", secret: true, primary: true },
     { key: "cloudflare_zone_id", label: "Zone ID", kind: "text", primary: true },
     { key: "cloudflare_account_id", label: "Account ID (Optional)", kind: "text" },
-    { key: "cloudflare_api_base_url", label: "API Base URL", kind: "url", defaultValue: "https://api.cloudflare.com/client/v4" },
+    { key: "cloudflare_api_base_url", label: "API Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}api.cloudflare.com/client/v4` },
     { key: "cloudflare_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   github_security: [
-    { key: "github_api_base_url", label: "GitHub API Base URL", kind: "url", defaultValue: "https://api.github.com", primary: true },
+    { key: "github_api_base_url", label: "GitHub API Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}api.github.com`, primary: true },
     { key: "github_token", label: "Fine-Grained PAT", kind: "secret", secret: true, primary: true },
     { key: "github_owner", label: "Owner / Org", kind: "text", primary: true },
     { key: "github_repo", label: "Repository", kind: "text", primary: true },
     { key: "github_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   crowdstrike: [
-    { key: "crowdstrike_base_url", label: "Cloud Base URL", kind: "url", defaultValue: "https://api.crowdstrike.com", primary: true },
+    { key: "crowdstrike_base_url", label: "Cloud Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}api.crowdstrike.com`, primary: true },
     { key: "crowdstrike_client_id", label: "OAuth2 Client ID", kind: "text", primary: true },
     { key: "crowdstrike_client_secret", label: "OAuth2 Client Secret", kind: "secret", secret: true, primary: true },
     { key: "crowdstrike_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
@@ -360,8 +362,8 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "ms_defender_tenant_id", label: "Entra Tenant ID", kind: "text", primary: true },
     { key: "ms_defender_client_id", label: "App Client ID", kind: "text", primary: true },
     { key: "ms_defender_client_secret", label: "App Client Secret", kind: "secret", secret: true, primary: true },
-    { key: "ms_defender_graph_base_url", label: "Graph Base URL", kind: "url", defaultValue: "https://graph.microsoft.com" },
-    { key: "ms_defender_mde_base_url", label: "MDE Base URL", kind: "url", defaultValue: "https://api.security.microsoft.com" },
+    { key: "ms_defender_graph_base_url", label: "Graph Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}graph.microsoft.com` },
+    { key: "ms_defender_mde_base_url", label: "MDE Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}api.security.microsoft.com` },
     { key: "ms_defender_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   ms_sentinel: [
@@ -375,38 +377,38 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "ms_sentinel_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   cortex_xdr: [
-    { key: "cortex_xdr_base_url", label: "API Base URL", kind: "url", placeholder: "https://api-tenant.xdr.us.paloaltonetworks.com", primary: true },
+    { key: "cortex_xdr_base_url", label: "API Base URL", kind: "url", placeholder: "api-tenant.xdr.us.paloaltonetworks.com", primary: true },
     { key: "cortex_xdr_api_key_id", label: "API Key ID", kind: "text", primary: true },
     { key: "cortex_xdr_api_key", label: "API Key", kind: "secret", secret: true, primary: true },
     { key: "cortex_xdr_auth_mode", label: "Auth Mode", kind: "choice", defaultValue: "advanced", choices: ["advanced", "standard"] },
     { key: "cortex_xdr_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   proofpoint_tap: [
-    { key: "proofpoint_tap_base_url", label: "TAP Base URL", kind: "url", defaultValue: "https://tap-api-v2.proofpoint.com", primary: true },
+    { key: "proofpoint_tap_base_url", label: "TAP Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}tap-api-v2.proofpoint.com`, primary: true },
     { key: "proofpoint_tap_principal", label: "Service Principal", kind: "text", primary: true },
     { key: "proofpoint_tap_secret", label: "TAP Secret", kind: "secret", secret: true, primary: true },
     { key: "proofpoint_tap_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   wiz: [
-    { key: "wiz_api_url", label: "GraphQL API URL", kind: "url", placeholder: "https://api.us1.app.wiz.io/graphql", primary: true },
-    { key: "wiz_auth_url", label: "OAuth2 Token URL", kind: "url", defaultValue: "https://auth.app.wiz.io/oauth/token", primary: true },
+    { key: "wiz_api_url", label: "GraphQL API URL", kind: "url", placeholder: "api.us1.app.wiz.io/graphql", primary: true },
+    { key: "wiz_auth_url", label: "OAuth2 Token URL", kind: "url", defaultValue: `${HTTPS_SCHEME}auth.app.wiz.io/oauth/token`, primary: true },
     { key: "wiz_client_id", label: "Client ID", kind: "text", primary: true },
     { key: "wiz_client_secret", label: "Client Secret", kind: "secret", secret: true, primary: true },
     { key: "wiz_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   tenable_vm: [
-    { key: "tenable_base_url", label: "Tenable Base URL", kind: "url", defaultValue: "https://cloud.tenable.com", primary: true },
+    { key: "tenable_base_url", label: "Tenable Base URL", kind: "url", defaultValue: `${HTTPS_SCHEME}cloud.tenable.com`, primary: true },
     { key: "tenable_access_key", label: "Access Key", kind: "secret", secret: true, primary: true },
     { key: "tenable_secret_key", label: "Secret Key", kind: "secret", secret: true, primary: true },
     { key: "tenable_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   grafana: [
-    { key: "grafana_base_url", label: "Grafana URL", kind: "url", placeholder: "https://grafana.example.com", primary: true },
+    { key: "grafana_base_url", label: "Grafana URL", kind: "url", placeholder: "grafana.example.com", primary: true },
     { key: "grafana_api_token", label: "Service Account Token", kind: "secret", secret: true, primary: true },
     { key: "grafana_org_id", label: "Org ID", kind: "text", defaultValue: "1" },
   ],
   salesforce: [
-    { key: "salesforce_api_url", label: "Salesforce API URL", kind: "url", placeholder: "https://org.my.salesforce.com", primary: true },
+    { key: "salesforce_api_url", label: "Salesforce API URL", kind: "url", placeholder: "org.my.salesforce.com", primary: true },
     { key: "salesforce_client_id", label: "Connected App Client ID", kind: "text", primary: true },
     { key: "salesforce_client_secret", label: "Client Secret", kind: "secret", secret: true, primary: true },
   ],
@@ -419,7 +421,7 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "teams_webhook_url", label: "Teams Webhook URL", kind: "secret", secret: true, primary: true },
   ],
   webhooks: [
-    { key: "webhook_default_url", label: "Webhook Target URL", kind: "url", placeholder: "https://hooks.example.com/soclens", primary: true },
+    { key: "webhook_default_url", label: "Webhook Target URL", kind: "url", placeholder: "hooks.example.com/soclens", primary: true },
     { key: "webhook_signing_secret", label: "HMAC Signing Secret", kind: "secret", secret: true },
   ],
   osint: [

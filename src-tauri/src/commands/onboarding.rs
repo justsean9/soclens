@@ -340,14 +340,31 @@ fn populate_onboarding_settings_and_secrets(
                     }
                     validate_verify_ssl_setting_value(&k_lc, val)?;
                     validate_notification_setting_value(&k_lc, val)?;
+                    if SETTING_SPECS
+                        .iter()
+                        .any(|s| s.key == k_lc && s.value_type == "url")
+                    {
+                        validate_outbound_url(val)
+                            .map_err(|e| format!("Invalid URL for `{k_lc}`: {e}"))?;
+                    }
                     prof.insert(k_lc, val.to_string());
                 }
                 for (k, v) in &inst.secrets {
                     let k_lc = k.trim().to_ascii_lowercase();
                     let val = v.trim();
-                    if !k_lc.is_empty() && !val.is_empty() {
-                        vault_secrets.insert(k_lc, val.to_string());
+                    if k_lc.is_empty() || val.is_empty() {
+                        continue;
                     }
+                    if !is_secret_store_key(&k_lc)
+                        || !SETTING_SPECS
+                            .iter()
+                            .any(|s| s.category == integ_id && s.secret && s.key == k_lc)
+                    {
+                        return Err(format!(
+                            "Validation error: `{k_lc}` is not a valid secret key for `{integ_id}`."
+                        ));
+                    }
+                    vault_secrets.insert(k_lc, val.to_string());
                 }
             } else {
                 if !is_multi_instance_integration(&integ_id) {
@@ -416,7 +433,12 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if !(provider == "ollama" && is_loopback_host(u)) {
+            let is_ollama_loopback = provider == "ollama"
+                && url::Url::parse(u)
+                    .ok()
+                    .and_then(|parsed| parsed.host_str().map(is_loopback_host))
+                    .unwrap_or(false);
+            if !is_ollama_loopback {
                 validate_outbound_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
             }
             prof.insert("llm_base_url".to_string(), u.to_string());

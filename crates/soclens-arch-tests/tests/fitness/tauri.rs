@@ -358,6 +358,14 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("get_role_elevation_status", CommandPolicy::PublicReadOnly),
     ("lock_workspace", CommandPolicy::PublicReadOnly),
     ("probe_onboarding_database", CommandPolicy::PublicReadOnly),
+    (
+        "test_onboarding_ai_connection",
+        CommandPolicy::PublicReadOnly,
+    ),
+    (
+        "test_onboarding_integration_connection",
+        CommandPolicy::PublicReadOnly,
+    ),
     ("unlock_workspace", CommandPolicy::PublicReadOnly),
     // AnalystVerified (authenticated analyst actions / workspace reads / external queries / triage)
     ("add_alert_note", CommandPolicy::AnalystVerified),

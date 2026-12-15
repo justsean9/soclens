@@ -94,7 +94,13 @@ pub async fn get_or_fetch_es_closing_schema_for_instance(
         return None;
     }
     let app_key = splunk.app.as_deref().unwrap_or("").trim();
-    let cache_key = format!("{}::{base}", instance_id.trim().to_ascii_lowercase());
+    let norm_inst = instance_id.trim().to_ascii_lowercase();
+    let cache_key =
+        if norm_inst.is_empty() || norm_inst == soclens_core::multi_instance::DEFAULT_INSTANCE_ID {
+            base.to_string()
+        } else {
+            format!("{norm_inst}::{base}")
+        };
     if let Some(cached) = state.get_cached_es_schema(&cache_key, app_key) {
         return Some(cached);
     }

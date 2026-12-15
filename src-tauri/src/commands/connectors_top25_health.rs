@@ -371,11 +371,7 @@ pub async fn append_top25_health_cards(
             let (ok, st, dt, er) = if !is_cfg {
                 (
                     false,
-                    if inst.enabled {
-                        "unconfigured"
-                    } else {
-                        "disabled"
-                    },
+                    "unconfigured",
                     format!("{label} credentials unset or disabled"),
                     String::new(),
                 )

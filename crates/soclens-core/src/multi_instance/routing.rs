@@ -187,8 +187,16 @@ fn project_instance_settings(
         .unwrap_or("");
     projected.custom_fields.retain(|k, _| {
         let low = k.trim().to_ascii_lowercase();
-        if low == enabled_key || is_verify_ssl_setting_key(&low) {
+        if low == enabled_key {
             return true;
+        }
+        if is_verify_ssl_setting_key(&low)
+            && (low.starts_with(&format!("{integration_id}_"))
+                || SETTING_SPECS
+                    .iter()
+                    .any(|s| s.category == integration_id && s.key == low))
+        {
+            return false;
         }
         !SETTING_SPECS
             .iter()
@@ -399,7 +407,7 @@ pub fn pick_integration_instance_for_alert(
     }
     if enabled.is_empty() {
         return Err(format!(
-            "{label} has no enabled configured instance (refusing writeback)."
+            "{label} is disabled or has no configured instance (refusing writeback)."
         ));
     }
     let slugs: Vec<&str> = enabled.iter().map(|r| r.instance_id.as_str()).collect();

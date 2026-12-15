@@ -396,7 +396,12 @@ pub async fn test_onboarding_ai_connection_inner(
         .filter(|u| !u.is_empty())
         .map(str::to_string);
     if let Some(ref base) = custom_base {
-        if !(provider == "ollama" && is_loopback_host(base)) {
+        let is_ollama_loopback = provider == "ollama"
+            && url::Url::parse(base)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(is_loopback_host))
+                .unwrap_or(false);
+        if !is_ollama_loopback {
             validate_outbound_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
         }
         s.custom_fields

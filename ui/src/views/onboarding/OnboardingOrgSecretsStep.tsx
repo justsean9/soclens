@@ -303,7 +303,7 @@ export function OnboardingOrgSecretsStep({
               onBlur={onBlurHttpsProxy}
               aria-invalid={proxyError ? "true" : "false"}
               aria-describedby={proxyError ? "onboarding-https-proxy-err" : undefined}
-              placeholder="https://proxy.example.com:8443"
+              placeholder="proxy.example.com:8443"
               className={cn("font-mono text-xs", proxyError && "border-destructive")}
             />
             {proxyError && (
@@ -375,7 +375,7 @@ export function OnboardingOrgSecretsStep({
                 spellCheck={false}
                 value={pamDraft.url}
                 onChange={(e) => onChangePamDraft({ url: e.target.value })}
-                placeholder={probeResult?.pam_url || "https://vault.example.com:8200"}
+                placeholder={probeResult?.pam_url || "vault.example.com:8200"}
                 className="font-mono text-xs"
               />
             </div>

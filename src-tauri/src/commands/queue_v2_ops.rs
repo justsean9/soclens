@@ -773,7 +773,7 @@ mod multi_instance_writeback_tests {
             );
         }
 
-        // Ambiguous legacy alert with no primary and 2 enabled named instances
+        // Ambiguous unscoped alert with no primary and 2 enabled named instances
         state
             .update_snapshot(|snap| {
                 snap.settings.s1_base_url.clear();
@@ -785,15 +785,15 @@ mod multi_instance_writeback_tests {
                 );
             })
             .unwrap();
-        let legacy_alert = AlertQueueItem {
-            id: "s1_legacy".into(),
+        let unscoped_alert = AlertQueueItem {
+            id: "s1_unscoped".into(),
             source: AlertSource::SentinelOne,
             external_id: "EXT-LEG".into(),
             ..AlertQueueItem::default()
         };
         let (synced, msg) = dispatch_upstream_writeback(
             &state,
-            &legacy_alert,
+            &unscoped_alert,
             "close_true_positive",
             "closed",
             "true_positive",

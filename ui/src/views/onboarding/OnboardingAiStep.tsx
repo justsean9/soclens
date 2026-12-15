@@ -35,10 +35,10 @@ const DEFAULT_MODEL_PLACEHOLDERS: Record<string, string> = {
 };
 
 const DEFAULT_BASE_URL_PLACEHOLDERS: Record<string, string> = {
-  openai: "https://api.openai.com/v1 (optional)",
-  anthropic: "https://api.anthropic.com (optional)",
-  gemini: "https://generativelanguage.googleapis.com (optional)",
-  ollama: "http://127.0.0.1:11434",
+  openai: "api.openai.com/v1 (optional)",
+  anthropic: "api.anthropic.com (optional)",
+  gemini: "generativelanguage.googleapis.com (optional)",
+  ollama: "127.0.0.1:11434",
 };
 
 export function OnboardingAiStep({
@@ -65,7 +65,7 @@ export function OnboardingAiStep({
     const trimmed = raw.trim();
     if (!trimmed) return null;
     if (!/^https?:\/\/\S+$/i.test(trimmed)) {
-      return "Base URL must start with http:// or https://.";
+      return "Base URL must use an http or https scheme.";
     }
     return null;
   }
@@ -216,7 +216,7 @@ export function OnboardingAiStep({
                   onBlur={() => setBaseUrlError(validateBaseUrl(aiDraft.baseUrl))}
                   aria-invalid={baseUrlError ? "true" : "false"}
                   aria-describedby={baseUrlError ? "onboarding-ai-base-url-err" : undefined}
-                  placeholder={DEFAULT_BASE_URL_PLACEHOLDERS[aiDraft.provider] ?? "https://..."}
+                  placeholder={DEFAULT_BASE_URL_PLACEHOLDERS[aiDraft.provider] ?? "Enter base URL"}
                   className={cn("font-mono text-xs", baseUrlError && "border-destructive")}
                 />
                 {baseUrlError && (

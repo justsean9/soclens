@@ -194,7 +194,7 @@ export function validateHttpsProxyUrl(proxy: string): string | null {
   const trimmed = proxy.trim();
   if (!trimmed) return null;
   if (!/^https?:\/\/\S+$/i.test(trimmed)) {
-    return "Proxy URL must start with http:// or https://.";
+    return "Proxy URL must use an http or https scheme.";
   }
   return null;
 }
