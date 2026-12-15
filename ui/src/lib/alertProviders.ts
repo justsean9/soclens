@@ -216,13 +216,156 @@ export function resolveProviderDescriptor(
   };
 }
 
+export const INTEGRATION_TO_PROVIDER_ALIAS_MAP: Readonly<Record<string, string>> = {
+  splunk: "splunk_es",
+  splunk_es: "splunk_es",
+  sentinelone: "sentinel_one",
+  sentinel_one: "sentinel_one",
+  checkpoint_email: "checkpoint_harmony_email",
+  checkpoint_harmony_email: "checkpoint_harmony_email",
+  knowbe4: "knowbe4_phisher",
+  knowbe4_phisher: "knowbe4_phisher",
+  recorded_future: "recorded_future",
+  grafana: "grafana",
+  wazuh: "wazuh",
+  elastic: "elastic_security",
+  elastic_security: "elastic_security",
+  opensearch: "opensearch_siem",
+  opensearch_siem: "opensearch_siem",
+  ms_sentinel: "ms_sentinel",
+  crowdstrike: "crowdstrike",
+  ms_defender: "ms_defender_xdr",
+  ms_defender_xdr: "ms_defender_xdr",
+  cortex_xdr: "cortex_xdr",
+  proofpoint_tap: "proofpoint_tap",
+  servicenow: "servicenow",
+  salesforce: "salesforce",
+  xmatters: "xmatters",
+  slack: "slack",
+  teams: "teams",
+  webhook: "webhook",
+  webhooks: "webhook",
+  dfir_iris: "dfir_iris",
+  jira: "jira_cloud",
+  jira_cloud: "jira_cloud",
+  pagerduty: "pagerduty",
+  misp: "misp",
+  opencti: "opencti",
+  okta: "okta",
+  cloudflare: "cloudflare",
+  github_security: "github_security",
+  wiz: "wiz",
+  tenable: "tenable_vm",
+  tenable_vm: "tenable_vm",
+  osint: "osint",
+};
+
+const NON_ALERT_PRODUCING_IDS = new Set([
+  "servicenow",
+  "salesforce",
+  "slack",
+  "teams",
+  "xmatters",
+  "jira",
+  "jira_cloud",
+  "pagerduty",
+  "webhook",
+  "webhooks",
+  "osint",
+]);
+
+const NON_ALERT_PRODUCING_CATEGORIES = new Set(["itsm", "collaboration"]);
+
+const SETTINGS_ENABLED_KEY_TO_PROVIDER: Readonly<Record<string, string>> = {
+  splunk_enabled: "splunk_es",
+  grafana_enabled: "grafana",
+  wazuh_enabled: "wazuh",
+  elastic_enabled: "elastic_security",
+  opensearch_enabled: "opensearch_siem",
+  ms_sentinel_enabled: "ms_sentinel",
+  sentinelone_enabled: "sentinel_one",
+  crowdstrike_enabled: "crowdstrike",
+  ms_defender_enabled: "ms_defender_xdr",
+  cortex_xdr_enabled: "cortex_xdr",
+  checkpoint_email_enabled: "checkpoint_harmony_email",
+  knowbe4_enabled: "knowbe4_phisher",
+  proofpoint_tap_enabled: "proofpoint_tap",
+  servicenow_enabled: "servicenow",
+  salesforce_enabled: "salesforce",
+  xmatters_enabled: "xmatters",
+  slack_enabled: "slack",
+  teams_enabled: "teams",
+  webhooks_enabled: "webhook",
+  dfir_iris_enabled: "dfir_iris",
+  jira_enabled: "jira_cloud",
+  recorded_future_enabled: "recorded_future",
+  misp_enabled: "misp",
+  opencti_enabled: "opencti",
+  okta_enabled: "okta",
+  cloudflare_enabled: "cloudflare",
+  github_security_enabled: "github_security",
+  wiz_enabled: "wiz",
+  tenable_enabled: "tenable_vm",
+};
+
+/**
+ * Normalize catalog integration IDs (from bootstrap.enabled_integrations / settings)
+ * into canonical ProviderDescriptor.id values.
+ * Returns `undefined` when `enabledIntegrations` is omitted and no settings flags are present
+ * so callers can preserve fallback to `provider.configured`.
+ */
+export function normalizeEnabledProviderIds(
+  enabledIntegrations?: readonly string[] | null,
+  settings?: Record<string, unknown> | null,
+): Set<string> | undefined {
+  let hasExplicitSource = false;
+  const out = new Set<string>();
+
+  if (Array.isArray(enabledIntegrations)) {
+    hasExplicitSource = true;
+    for (const rawId of enabledIntegrations) {
+      if (typeof rawId !== "string") continue;
+      const norm = normalizeSourceKey(rawId);
+      if (!norm) continue;
+      out.add(INTEGRATION_TO_PROVIDER_ALIAS_MAP[norm] ?? norm);
+    }
+  }
+
+  if (settings && typeof settings === "object") {
+    for (const [key, providerId] of Object.entries(SETTINGS_ENABLED_KEY_TO_PROVIDER)) {
+      if (typeof settings[key] === "boolean") {
+        hasExplicitSource = true;
+        if (settings[key] === true) {
+          out.add(providerId);
+        }
+      }
+    }
+  }
+
+  return hasExplicitSource ? out : undefined;
+}
+
+/**
+ * Return true for alert-producing connectors (excluding pure ticketing/chatops/notification
+ * connectors like servicenow, salesforce, slack, xmatters, jira, pagerduty, webhook).
+ */
+export function isAlertProducingProvider(provider: ProviderDescriptor): boolean {
+  const idNorm = normalizeSourceKey(provider.id);
+  if (NON_ALERT_PRODUCING_IDS.has(idNorm)) return false;
+  if (NON_ALERT_PRODUCING_CATEGORIES.has((provider.category || "").toLowerCase())) return false;
+  return true;
+}
+
 export const DEFAULT_QUEUE_PRESETS: QueuePreset[] = [
   { id: "all_open", label: "All Open", description: "Active alerts awaiting review", builtin: true, statuses: ["new", "in_progress", "pending"] },
-  { id: "ai_ready", label: "AI Ready to Close", description: "Open alerts with AI verdicts & draft notes", builtin: true, statuses: ["new", "in_progress", "pending"], onlyAiReady: true },
-  { id: "high_critical", label: "High & Critical", description: "Urgent findings across all providers", builtin: true, severities: ["critical", "high"], statuses: ["new", "in_progress", "pending"] },
-  { id: "email_security", label: "Email Security", description: "Harmony Email, PhishER & imported mail", builtin: true, categories: ["email_security"], statuses: ["new", "in_progress", "pending"] },
+  { id: "unassigned", label: "Unassigned", description: "Open alerts with no owner assigned", builtin: true, statuses: ["new", "in_progress", "pending"], searchQuery: "owner:unassigned" },
   { id: "my_queue", label: "My Queue", description: "Open alerts assigned to you", builtin: true, onlyMine: true, statuses: ["new", "in_progress", "pending"] },
-  { id: "closed_reviewed", label: "Closed / Reviewed", description: "Resolved & closed alerts", builtin: true, onlyClosed: true, statuses: ["closed", "resolved"] },
+  { id: "high_critical", label: "High / Critical", description: "Urgent findings across all providers", builtin: true, severities: ["critical", "high"], statuses: ["new", "in_progress", "pending"] },
+  { id: "sla_at_risk", label: "SLA At Risk", description: "Open alerts nearing or past SLA target", builtin: true, statuses: ["new", "in_progress", "pending"] },
+  { id: "closed", label: "Closed", description: "Resolved & closed alerts", builtin: true, onlyClosed: true, statuses: ["closed", "resolved"] },
+  { id: "ai_safe_close", label: "Ready (FP / Benign)", description: "Open alerts with high-confidence FP/benign AI verdicts for review", builtin: true, statuses: ["new", "in_progress", "pending"], aiBucket: "safe_close", onlyAiReady: true },
+  { id: "ai_threats", label: "Flagged Threats", description: "Open alerts flagged as true positive, threat, or suspicious by AI", builtin: true, statuses: ["new", "in_progress", "pending"], aiBucket: "threats", onlyAiReady: true },
+  { id: "ai_needs_review", label: "Needs Review", description: "Open alerts untriaged or below 80% AI confidence", builtin: true, statuses: ["new", "in_progress", "pending"], aiBucket: "needs_review" },
 ];
 
 export const QUICK_CLOSEOUT_SNIPPETS: CloseoutSnippet[] = [

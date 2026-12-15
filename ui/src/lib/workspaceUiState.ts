@@ -3,6 +3,8 @@ import type { SigmaTranspileResponse } from "../ipc/sigmaStudioApi";
 import type {
   ChatTilePane,
   OsintLookupBundle,
+  QueueGroupBy,
+  QueueViewMode,
   TileLayoutPreset,
   ViewId,
 } from "../types";
@@ -60,6 +62,9 @@ export interface QueueUiState {
   verdictFilter: string;
   sortKey: QueueSortKey;
   sortDir: "asc" | "desc";
+  viewMode: QueueViewMode;
+  groupBy: QueueGroupBy;
+  showVolumeSparkline: boolean;
   dockTab: InspectorTab;
   inspectorExpanded: boolean;
   copilotUserToggled: boolean;
@@ -149,6 +154,19 @@ const VALID_VIEWS = new Set<ViewId>(["free-chat", "queue-chat", "swarm", "settin
 const VALID_PRESETS = new Set<TileLayoutPreset>(["auto", "1", "2", "4", "6"]);
 const VALID_SCOPES = new Set<"all" | "mine" | "shared">(["all", "mine", "shared"]);
 const VALID_SORT_KEYS = new Set<QueueSortKey>(["time", "source", "severity", "tenant", "rule"]);
+const VALID_QUEUE_VIEW_MODES = new Set<QueueViewMode>(["table", "split"]);
+const VALID_QUEUE_GROUP_BY = new Set<QueueGroupBy>([
+  "none",
+  "clusters",
+  "site",
+  "site_prefix",
+  "tenant",
+  "source",
+  "severity",
+  "verdict",
+  "rule",
+  "owner",
+]);
 const VALID_DOCK_TABS = new Set<InspectorTab>(["details", "evidence", "graph", "chat", "raw"]);
 const VALID_TOOLS_TABS = new Set<ToolsTabId>(["sigma", "osint", "cases", "attack"]);
 const VALID_LOG_STREAMS = new Set<LogStreamKind>(["ALL", "AI_AUDIT", "UI_AUDIT", "APP_RUNTIME", "API_ERROR", "HTTP_WIRE"]);
@@ -256,7 +274,7 @@ export function createDefaultWorkspaceUiState(): WorkspaceUiState {
       activePersonaId: null,
     },
     queue: {
-      activePresetId: "",
+      activePresetId: "all_open",
       disabledSources: [],
       timeframe: "any",
       customFrom: "",
@@ -267,6 +285,9 @@ export function createDefaultWorkspaceUiState(): WorkspaceUiState {
       verdictFilter: "__all__",
       sortKey: "time",
       sortDir: "desc",
+      viewMode: "table",
+      groupBy: "none",
+      showVolumeSparkline: false,
       dockTab: "details",
       inspectorExpanded: false,
       copilotUserToggled: false,
@@ -404,6 +425,9 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
       verdictFilter: strOr(own(q, "verdictFilter"), def.queue.verdictFilter, 64),
       sortKey: enumOr(own(q, "sortKey"), VALID_SORT_KEYS, def.queue.sortKey),
       sortDir: own(q, "sortDir") === "asc" ? "asc" : "desc",
+      viewMode: enumOr(own(q, "viewMode"), VALID_QUEUE_VIEW_MODES, def.queue.viewMode),
+      groupBy: enumOr(own(q, "groupBy"), VALID_QUEUE_GROUP_BY, def.queue.groupBy),
+      showVolumeSparkline: boolOr(own(q, "showVolumeSparkline"), def.queue.showVolumeSparkline),
       dockTab: enumOr(own(q, "dockTab"), VALID_DOCK_TABS, def.queue.dockTab),
       inspectorExpanded: boolOr(own(q, "inspectorExpanded"), def.queue.inspectorExpanded),
       copilotUserToggled: boolOr(own(q, "copilotUserToggled"), def.queue.copilotUserToggled),

@@ -258,6 +258,22 @@ export interface SplunkEsUser {
   roles: string[];
 }
 
+export type QueueViewMode = "table" | "split";
+
+export type QueueGroupBy =
+  | "none"
+  | "clusters"
+  | "site"
+  | "site_prefix"
+  | "tenant"
+  | "source"
+  | "severity"
+  | "verdict"
+  | "rule"
+  | "owner";
+
+export type QueueAiBucket = "safe_close" | "threats" | "needs_review";
+
 export interface QueuePreset {
   id: string;
   label: string;
@@ -272,6 +288,8 @@ export interface QueuePreset {
   onlyMine?: boolean;
   onlyClosed?: boolean;
   searchQuery?: string;
+  groupBy?: QueueGroupBy;
+  aiBucket?: QueueAiBucket;
 }
 
 export type QueueCopilotMode = "floating" | "docked" | "embedded";

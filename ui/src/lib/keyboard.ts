@@ -14,3 +14,20 @@ export function isImeComposing(e: {
       e.keyCode === 229,
   );
 }
+
+/**
+ * Detect whether the current runtime platform is macOS / iOS (Apple).
+ */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const plat = navigator.platform || "";
+  const ua = navigator.userAgent || "";
+  return /Mac|iPhone|iPad|iPod/i.test(plat) || /Mac OS X|Macintosh/i.test(ua);
+}
+
+/**
+ * Return the OS-appropriate submit shortcut glyph ("⌘↵" on macOS, "Ctrl+↵" elsewhere).
+ */
+export function formatSubmitShortcut(): "⌘↵" | "Ctrl+↵" {
+  return isMacPlatform() ? "⌘↵" : "Ctrl+↵";
+}
