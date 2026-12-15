@@ -273,6 +273,7 @@ export interface BuildPayloadArgs {
   masterPassphrase: string;
   pgFields: PgConnectionFields;
   seedDemoAlerts: boolean;
+  allowInsecureCerts: boolean;
   adminSettingsKeyB64: string;
   initialAdminPassword: string;
   initialTier2Password: string;
@@ -373,6 +374,7 @@ export function buildCompleteOnboardingPayload(args: BuildPayloadArgs): Complete
       args.unlockMode === "master_passphrase" ? args.masterPassphrase.trim() : null,
     postgresUrl: args.setupMode === "local_sqlite" ? null : buildPostgresUrl(args.pgFields),
     seedDemoAlerts: args.setupMode === "local_sqlite" ? args.seedDemoAlerts : false,
+    allowInsecureCerts: args.allowInsecureCerts,
     adminSettingsKeyB64:
       args.setupMode === "team_join" && args.adminSettingsKeyB64.trim()
         ? args.adminSettingsKeyB64.trim()

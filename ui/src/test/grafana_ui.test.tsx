@@ -343,4 +343,45 @@ describe("Grafana Multi-Instance Settings, AI Policy & Knowledge UI", () => {
       "grafana.example.invalid/explore?left=loki-prod",
     );
   });
+
+  it("renders Global TLS Verified when allowInsecureCerts is false and Global TLS Bypassed when true", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_grafana_instances") {
+        return [makeInstance()];
+      }
+      if (cmd === "list_grafana_datasources") {
+        return { instance_id: "default", datasources: [] };
+      }
+      return null;
+    });
+
+    const { rerender } = render(
+      <GrafanaSettingsSection
+        targetProfile="default"
+        items={[]}
+        showSecrets={false}
+        allowInsecureCerts={false}
+        onApplied={async () => {}}
+        onStatus={() => {}}
+      />,
+    );
+
+    const card = await screen.findByTestId("grafana-instance-card-default");
+    expect(screen.getAllByText("Global TLS Verified").length).toBeGreaterThanOrEqual(2);
+    expect(within(card).getByText("Global TLS Verified")).toBeInTheDocument();
+
+    rerender(
+      <GrafanaSettingsSection
+        targetProfile="default"
+        items={[]}
+        showSecrets={false}
+        allowInsecureCerts={true}
+        onApplied={async () => {}}
+        onStatus={() => {}}
+      />,
+    );
+
+    expect(screen.getAllByText("Global TLS Bypassed").length).toBeGreaterThanOrEqual(2);
+    expect(within(card).getByText("Global TLS Bypassed")).toBeInTheDocument();
+  });
 });

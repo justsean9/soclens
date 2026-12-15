@@ -466,13 +466,7 @@ pub fn resolve_effective_llm_request_with_tools(
         crate::providers::resolve_dedicated_llm_api_key(&eff_provider, &params.secrets)
     };
 
-    let verify_ssl = params
-        .settings
-        .custom_fields
-        .get("rf_llm_verify_ssl")
-        .or_else(|| params.settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    let verify_ssl = params.settings.effective_verify_ssl();
     let ca_bundle = params
         .settings
         .custom_fields

@@ -49,13 +49,13 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
     assert_eq!(prefs["preferred_dark_theme"], "nord-dark");
     assert_eq!(prefs["preferred_light_theme"], "catppuccin-latte");
 
-    // 3. save_structured_settings deserializes all args & fails closed on TLS downgrade + set_kill_switch
+    // 3. save_structured_settings deserializes all args & fails closed on invalid boolean + set_kill_switch
     let save_err = invoke_ipc(
         &webview,
         "save_structured_settings",
         json!({
             "profile": "default",
-            "updates": { "splunk_verify_ssl": "false" },
+            "updates": { "allow_insecure_certs": "invalid" },
             "clearKeys": []
         }),
     )
@@ -71,7 +71,10 @@ fn ipc_runtime_dispatches_core_high_arg_and_untested_commands() {
         .unwrap_or("")
         .to_ascii_lowercase();
     assert!(
-        save_msg.contains("tls") || save_msg.contains("ssl") || save_msg.contains("validation"),
+        save_msg.contains("invalid boolean value")
+            || save_msg.contains("tls")
+            || save_msg.contains("ssl")
+            || save_msg.contains("validation"),
         "expected TLS/validation rejection after IPC deserialization, got: {save_err}"
     );
 

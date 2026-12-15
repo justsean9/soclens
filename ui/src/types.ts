@@ -492,6 +492,7 @@ export interface ConnectorSettings {
   pam_provider: string;
   pam_url: string;
   pam_mount: string;
+  allow_insecure_certs?: boolean;
   custom_fields: Record<string, string>;
 }
 

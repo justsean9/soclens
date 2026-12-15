@@ -130,6 +130,15 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
     let overlay = DbSyncOverlay::from_rows(db_rows);
     *profile_map = prior.clone();
 
+    let allow_insecure = settings.allow_insecure_certs.to_string();
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
+        "allow_insecure_certs",
+        &allow_insecure,
+    );
     set_or_remove_guarded(
         profile_map,
         &prior,

@@ -307,16 +307,20 @@ async fn blocks_ssrf_tls_disabled_unhealthy_and_dangerous_queries() {
         assert!(!run_lk(&mock, &loki_cfg(), bad_lql).await.valid);
     }
 
+    assert!(mock.recorded_requests().is_empty());
+
     let mut no_tls_sp = splunk_cfg();
     no_tls_sp.verify_ssl = false;
-    let tls_sp = run_sp(&mock, &no_tls_sp, "index=main").await;
-    assert!(has_err(&tls_sp, "ca_bundle") && !sp_h(&no_tls_sp, &mock).await.healthy);
+    assert!(
+        !run_sp(&mock, &no_tls_sp, "index=main | outputlookup evil.csv")
+            .await
+            .valid
+    );
 
     let mut no_tls_lk = LokiValidationConfig::default();
     no_tls_lk.base_url = "https://loki.example.com".into();
     no_tls_lk.verify_ssl = false;
-    let tls_lk = run_lk(&mock, &no_tls_lk, r#"{job="syslog"}"#).await;
-    assert!(has_err(&tls_lk, "ca_bundle") && !lk_h(&no_tls_lk, &mock).await.healthy);
+    assert!(!run_lk(&mock, &no_tls_lk, "{}").await.valid);
     assert!(mock.recorded_requests().is_empty());
 
     assert!(

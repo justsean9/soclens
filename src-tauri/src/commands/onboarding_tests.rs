@@ -122,24 +122,22 @@ async fn test_onboarding_connection_test_redacts_secrets_and_blocks_bad_schemes(
     let state = ws.state().await;
     set_auth_phase(&state, AuthPhase::OnboardingRequired);
 
-    // 1. Reject verify_ssl = false
-    let err_tls = test_onboarding_integration_connection_inner(
-        &state,
-        TestOnboardingIntegrationPayload {
-            integration_id: "sentinelone".into(),
-            instance_id: "default".into(),
-            settings: HashMap::from([("s1_console_url".into(), "https://s1.example.com".into())]),
-            secrets: HashMap::from([("s1_api_token".into(), "tok-secret".into())]),
-            network: Some(OnboardingNetworkConfig {
-                ca_bundle: None,
-                https_proxy: None,
-                verify_ssl: Some(false),
-            }),
-        },
+    // 1. Default network settings enforce TLS; allow_insecure_certs / verify_ssl=false opts in cleanly
+    let mut net_default = soclens_core::ConnectorSettings::default();
+    apply_network_to_settings(None, &mut net_default).unwrap();
+    assert!(net_default.effective_verify_ssl());
+    let mut net_insecure = soclens_core::ConnectorSettings::default();
+    apply_network_to_settings(
+        Some(&OnboardingNetworkConfig {
+            ca_bundle: None,
+            https_proxy: None,
+            verify_ssl: Some(false),
+            allow_insecure_certs: Some(true),
+        }),
+        &mut net_insecure,
     )
-    .await
-    .unwrap_err();
-    assert!(err_tls.to_lowercase().contains("tls") || err_tls.to_lowercase().contains("ssl"));
+    .unwrap();
+    assert!(!net_insecure.effective_verify_ssl());
 
     // 2. Block bad URL schemes (file://, javascript:, etc.)
     let err_scheme = test_onboarding_integration_connection_inner(
@@ -219,6 +217,7 @@ async fn test_complete_onboarding_round_trip_multi_instance_and_ai_profile() {
             ca_bundle: Some("/etc/ssl/certs/corp-ca.pem".into()),
             https_proxy: Some("https://proxy.example.com:8443".into()),
             verify_ssl: Some(true),
+            allow_insecure_certs: None,
         }),
         pam: Some(OnboardingPamConfig {
             secret_provider: "vault".into(),

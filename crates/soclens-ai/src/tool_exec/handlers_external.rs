@@ -6,7 +6,7 @@ use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
-use soclens_connectors::osint::{lookup_ioc_across_16_feeds_with_http_options, OsintLookupBundle};
+use soclens_connectors::osint::{lookup_ioc_across_16_feeds_with_tls_options, OsintLookupBundle};
 use soclens_connectors::recorded_future::RecordedFutureConnector;
 use soclens_connectors::splunk::{validate_readonly_spl, SplunkConnector};
 use soclens_connectors::ConnectorError;
@@ -100,7 +100,7 @@ pub(crate) fn splunk_connector(params: &ChatTurnParams) -> Option<SplunkConnecto
         username: None,
         password: None,
         app: params.settings.custom_fields.get("splunk_app").cloned(),
-        verify_ssl: params.settings.splunk_verify_ssl,
+        verify_ssl: params.settings.effective_verify_ssl(),
         ca_bundle: (!params.settings.splunk_ca_bundle.trim().is_empty())
             .then(|| params.settings.splunk_ca_bundle.clone()),
     })
@@ -162,9 +162,10 @@ pub(crate) async fn execute_external_tool(
     match tool_name {
         "osint_lookup_ioc" | "osint_enrich_target" => {
             let ind = arg_str(args, "indicator");
-            let bundle = lookup_ioc_across_16_feeds_with_http_options(
+            let bundle = lookup_ioc_across_16_feeds_with_tls_options(
                 &ind,
                 &osint_api_keys(params),
+                params.settings.effective_verify_ssl(),
                 ca_bundle,
                 https_proxy,
             )
@@ -430,5 +431,36 @@ mod tests {
         assert!(!unified_serialized.contains("MUST_BE_STRIPPED_FOR_LLM"));
         assert!(!unified_serialized.contains("\"raw_data\""));
         assert!(unified_serialized.contains("shodan_internetdb"));
+    }
+
+    #[test]
+    fn allow_insecure_certs_governs_ai_connector_verify_ssl() {
+        let settings = soclens_core::ConnectorSettings {
+            splunk_base_url: "https://splunk.example.org:8089".into(),
+            rf_base_url: "https://api.recordedfuture.example".into(),
+            ..Default::default()
+        };
+        let secrets = HashMap::from([
+            ("splunk_token".into(), "tok-sp".into()),
+            ("rf_token".into(), "tok-rf".into()),
+        ]);
+        let params = crate::orchestrator::ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch1".into(),
+            analyst: "u1".into(),
+            prompt: "hi".into(),
+            settings,
+            secrets,
+            ..Default::default()
+        };
+        assert!(splunk_connector(&params).unwrap().verify_ssl);
+        assert!(rf_connector(&params).unwrap().verify_ssl);
+        assert!(verify_ssl_flag(&params, "tenable_verify_ssl"));
+
+        let mut insecure_params = params;
+        insecure_params.settings.allow_insecure_certs = true;
+        assert!(!splunk_connector(&insecure_params).unwrap().verify_ssl);
+        assert!(!rf_connector(&insecure_params).unwrap().verify_ssl);
+        assert!(!verify_ssl_flag(&insecure_params, "tenable_verify_ssl"));
     }
 }

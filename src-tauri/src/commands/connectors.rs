@@ -36,7 +36,7 @@ pub fn build_splunk_connector(
         username: opt(cf_str(settings, "splunk_username")),
         password: opt(sec_str(secrets, "splunk_password")),
         app: opt(cf_str(settings, "splunk_app")),
-        verify_ssl: settings.splunk_verify_ssl,
+        verify_ssl: settings.effective_verify_ssl(),
         ca_bundle,
     }
 }
@@ -53,7 +53,7 @@ pub fn build_s1_connector(
     SentinelOneConnector {
         base_url: settings.s1_base_url.clone(),
         api_token: token,
-        verify_ssl: settings.s1_verify_ssl,
+        verify_ssl: settings.effective_verify_ssl(),
     }
 }
 
@@ -66,12 +66,7 @@ pub fn build_rf_connector(
         .or_else(|| secrets.get("rf_api_token"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let verify_ssl = settings
-        .custom_fields
-        .get("rf_verify_ssl")
-        .or_else(|| settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    let verify_ssl = settings.effective_verify_ssl();
     RecordedFutureConnector {
         base_url: settings.rf_base_url.clone(),
         api_token: token,

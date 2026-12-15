@@ -640,14 +640,20 @@ async fn dispatch_retries_transient_errors_and_fails_fast_on_4xx_and_redirects()
         .unwrap_err();
     assert!(matches!(err_redir, ConnectorError::GuardBlocked(_)));
 
-    // 5) verify_ssl = false fails closed
-    let mut bad_tls = target.clone();
-    bad_tls.verify_ssl = false;
-    let err_tls = dispatcher
-        .send_with(&mock, &bad_tls, &sample_ctx())
+    // 5) verify_ssl = false is permitted when opted in, while non-HTTPS scheme still fails closed
+    let mut opt_in_insecure = target.clone();
+    opt_in_insecure.verify_ssl = false;
+    let res_tls = dispatcher
+        .send_with(&mock, &opt_in_insecure, &sample_ctx())
+        .await;
+    assert!(res_tls.is_ok());
+
+    opt_in_insecure.url = "http://hooks.example.com/services/insecure".into();
+    let err_scheme = dispatcher
+        .send_with(&mock, &opt_in_insecure, &sample_ctx())
         .await
         .unwrap_err();
-    assert!(matches!(err_tls, ConnectorError::GuardBlocked(_)));
+    assert!(matches!(err_scheme, ConnectorError::GuardBlocked(_)));
 }
 
 #[test]

@@ -10,7 +10,6 @@ use super::template::{
     build_default_webhook_payload, build_xmatters_flow_notification_payload,
     compute_hmac_sha256_signature, render_webhook_template,
 };
-use crate::http_client::TLS_VERIFICATION_REQUIRED_MSG;
 use crate::tenable::scrub_secrets_err;
 use crate::transport::{HttpJsonTransport, HttpMethod, TransportBody, TransportRequest};
 use crate::ConnectorError;
@@ -238,11 +237,6 @@ impl WebhookDispatcher {
                 "Webhook target '{}' is disabled.",
                 redact_secrets(&target.id)
             )));
-        }
-        if !target.verify_ssl {
-            return Err(ConnectorError::GuardBlocked(
-                TLS_VERIFICATION_REQUIRED_MSG.into(),
-            ));
         }
         let parsed_url = validate_webhook_url(
             &target.url,

@@ -41,6 +41,25 @@ pub async fn start_device_code_flow_with_http_options(
     ca_bundle: Option<&str>,
     https_proxy: Option<&str>,
 ) -> Result<DeviceCodePrompt, AiError> {
+    start_device_code_flow_with_tls_options(
+        tenant_id,
+        client_id,
+        scope,
+        true,
+        ca_bundle,
+        https_proxy,
+    )
+    .await
+}
+
+pub async fn start_device_code_flow_with_tls_options(
+    tenant_id: &str,
+    client_id: &str,
+    scope: &str,
+    verify_ssl: bool,
+    ca_bundle: Option<&str>,
+    https_proxy: Option<&str>,
+) -> Result<DeviceCodePrompt, AiError> {
     if tenant_id.trim().is_empty() || client_id.trim().is_empty() {
         return Err(AiError::Provider(
             "Microsoft Tenant ID and Client ID are required for Copilot OAuth.".into(),
@@ -48,7 +67,7 @@ pub async fn start_device_code_flow_with_http_options(
     }
     let url = build_device_code_url(tenant_id)?;
     let client = build_http_client_with_options(&HttpClientOptions {
-        verify_ssl: true,
+        verify_ssl,
         ca_bundle_path: ca_bundle,
         https_proxy,
         timeout_secs: 15,

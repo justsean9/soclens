@@ -556,6 +556,7 @@ describe("OnboardingWizard", () => {
           setupMode: "team_admin",
           initialTier2Password: "test-tier2-passphrase",
           initialAdminPassword: "test-admin-passphrase",
+          allowInsecureCerts: false,
         }),
       });
     });
@@ -585,5 +586,113 @@ describe("OnboardingWizard", () => {
 
     expect(footer.className).toContain("shrink-0");
     expect(scrollBody.contains(footer)).toBe(false);
+  });
+
+  it("supports global allowInsecureCerts toggle in local SQLite mode and shows warning badge in Review", async () => {
+    const user = userEvent.setup();
+    const onComplete = vi.fn();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "complete_onboarding") {
+        return MOCK_BOOTSTRAP;
+      }
+      return null;
+    });
+
+    render(
+      <OnboardingWizard authStatus={makeAuthStatus()} onComplete={onComplete} />,
+    );
+
+    // Step 1 (mode) -> 2 (vault) -> 3 (database)
+    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Next/i }));
+
+    const tlsCheckbox = screen.getByLabelText(/Allow insecure TLS certificates \(global\)/i);
+    expect(tlsCheckbox).not.toBeChecked();
+    expect(screen.getByText("Strict TLS 1.2+ Verified")).toBeInTheDocument();
+
+    await user.click(tlsCheckbox);
+    expect(tlsCheckbox).toBeChecked();
+    expect(screen.getByText("Insecure Certs Allowed")).toBeInTheDocument();
+
+    // Advance through Integrations -> AI -> Profile -> Review
+    while (screen.queryByRole("button", { name: /Next/i })) {
+      await user.click(screen.getByRole("button", { name: /Next/i }));
+    }
+
+    expect(screen.getByText("Global TLS Verification")).toBeInTheDocument();
+    expect(screen.getByText("Insecure Certs Allowed (Global)")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Complete Setup & Unlock/i }),
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("complete_onboarding", {
+        payload: expect.objectContaining({
+          setupMode: "local_sqlite",
+          allowInsecureCerts: true,
+        }),
+      });
+    });
+    expect(onComplete).toHaveBeenCalledWith(MOCK_BOOTSTRAP);
+  });
+
+  it("passes allowInsecureCerts to probe_onboarding_database and complete_onboarding in Team Postgres mode", async () => {
+    const user = userEvent.setup();
+    const onComplete = vi.fn();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "probe_onboarding_database") {
+        return makeProbeResult({ tls_verified: false });
+      }
+      if (cmd === "complete_onboarding") {
+        return MOCK_BOOTSTRAP;
+      }
+      return null;
+    });
+
+    render(
+      <OnboardingWizard authStatus={makeAuthStatus()} onComplete={onComplete} />,
+    );
+
+    await user.click(
+      screen.getByRole("radio", { name: /Join Existing Team PostgreSQL/i }),
+    );
+    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Next/i }));
+
+    const tlsCheckbox = screen.getByLabelText(/Allow insecure TLS certificates \(global\)/i);
+    await user.click(tlsCheckbox);
+    expect(
+      screen.getByText(/PostgreSQL connections will skip certificate verification while keeping TLS encryption active/i),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Test & Inspect Workspace/i }),
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("probe_onboarding_database", {
+        postgresUrl: "postgresql://soclens@localhost:5432/soclens?sslmode=verify-full",
+        allowInsecureCerts: true,
+      });
+      expect(screen.getByText("TLS Unverified")).toBeInTheDocument();
+    });
+
+    while (screen.queryByRole("button", { name: /Next/i })) {
+      await user.click(screen.getByRole("button", { name: /Next/i }));
+    }
+
+    await user.click(
+      screen.getByRole("button", { name: /Complete Setup & Unlock/i }),
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("complete_onboarding", {
+        payload: expect.objectContaining({
+          setupMode: "team_join",
+          allowInsecureCerts: true,
+        }),
+      });
+    });
   });
 });

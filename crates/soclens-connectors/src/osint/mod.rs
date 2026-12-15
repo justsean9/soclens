@@ -464,8 +464,25 @@ pub async fn lookup_ioc_across_16_feeds_with_http_options(
     ca_bundle: Option<&str>,
     https_proxy: Option<&str>,
 ) -> OsintLookupBundle {
+    lookup_ioc_across_16_feeds_with_tls_options(
+        raw_indicator,
+        api_keys,
+        true,
+        ca_bundle,
+        https_proxy,
+    )
+    .await
+}
+
+pub async fn lookup_ioc_across_16_feeds_with_tls_options(
+    raw_indicator: &str,
+    api_keys: &HashMap<String, String>,
+    verify_ssl: bool,
+    ca_bundle: Option<&str>,
+    https_proxy: Option<&str>,
+) -> OsintLookupBundle {
     let transport = ReqwestTransport {
-        verify_ssl: true,
+        verify_ssl,
         ca_bundle: ca_bundle.map(str::to_owned),
         https_proxy: https_proxy.map(str::to_owned),
         timeout_secs: 20,

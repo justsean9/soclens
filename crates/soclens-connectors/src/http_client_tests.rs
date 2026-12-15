@@ -122,36 +122,32 @@ fn rejects_invalid_proxy_schemes_and_accepts_https_proxy() {
 }
 
 #[tokio::test]
-async fn disabled_verify_ssl_fails_closed_across_all_builders() {
-    let errs = vec![
-        build_http_client(false, None).unwrap_err(),
-        build_http_client_with_timeout(false, Some("/etc/ssl/custom.pem"), 15).unwrap_err(),
-        build_http_client_with_options(&HttpClientOptions {
+async fn opt_in_insecure_certs_builds_cleanly_while_guards_still_fail_closed() {
+    assert!(build_http_client(false, None).is_ok());
+    assert!(build_http_client_with_options(&HttpClientOptions {
+        verify_ssl: false,
+        ..Default::default()
+    })
+    .is_ok());
+    assert!(build_streaming_http_client(false, None, None, 30, 10).is_ok());
+
+    // Invalid CA bundle still fails closed even when verify_ssl is false.
+    assert!(build_http_client_with_timeout(false, Some("/nonexistent/custom.pem"), 15).is_err());
+
+    // SSRF guard still blocks loopback/private targets even when verify_ssl is false.
+    let ssrf_err = build_ssrf_pinned_client(
+        "https://127.0.0.1/v1",
+        &HttpClientConfig {
             verify_ssl: false,
             ..Default::default()
-        })
-        .unwrap_err(),
-        build_ssrf_pinned_client(
-            "https://api.example.com/v1",
-            &HttpClientConfig {
-                verify_ssl: false,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap_err(),
-    ];
-    for err in errs {
-        assert!(
-            matches!(err, ConnectorError::GuardBlocked(_)),
-            "expected GuardBlocked error when verify_ssl is false"
-        );
-        let msg = err.to_string();
-        assert!(
-            msg.contains("ca_bundle") && msg.contains("TLS certificate verification"),
-            "expected actionable CA bundle guidance"
-        );
-    }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(ssrf_err, ConnectorError::GuardBlocked(_)),
+        "expected SSRF GuardBlocked even with verify_ssl=false"
+    );
 }
 
 #[test]

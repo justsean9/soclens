@@ -41,6 +41,31 @@ impl Default for DbBackendFile {
 }
 
 pub fn validate_postgres_dsn(dsn: &str) -> Result<String, String> {
+    validate_postgres_dsn_with_insecure(dsn, false)
+}
+
+pub(crate) fn resolve_allow_insecure_certs_from_profile(
+    profile_map: &HashMap<String, String>,
+) -> bool {
+    lookup_ci(profile_map, "allow_insecure_certs")
+        .map(|v| {
+            let t = v.trim();
+            t.eq_ignore_ascii_case("true") || t == "1"
+        })
+        .unwrap_or_else(|| {
+            lookup_ci(profile_map, "verify_ssl")
+                .map(|v| {
+                    let t = v.trim();
+                    t.eq_ignore_ascii_case("false") || t == "0"
+                })
+                .unwrap_or(false)
+        })
+}
+
+pub fn validate_postgres_dsn_with_insecure(
+    dsn: &str,
+    allow_insecure_certs: bool,
+) -> Result<String, String> {
     let trimmed = dsn.trim();
     if trimmed.is_empty() {
         return Err("PostgreSQL DSN cannot be empty.".into());
@@ -49,7 +74,7 @@ pub fn validate_postgres_dsn(dsn: &str) -> Result<String, String> {
     if !lower.starts_with("postgres://") && !lower.starts_with("postgresql://") {
         return Err("PostgreSQL DSN must start with postgres:// or postgresql://".into());
     }
-    soclens_storage::build_hardened_pg_connect_options(trimmed)
+    soclens_storage::build_hardened_pg_connect_options_with_insecure(trimmed, allow_insecure_certs)
         .map_err(|e| redact_secrets(&e.to_string()))?;
     Ok(trimmed.to_string())
 }

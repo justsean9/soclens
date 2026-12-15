@@ -275,13 +275,7 @@ pub fn build_llm_request_for_task(
         .get("rf_llm_reasoning_effort")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let verify_ssl = cfg
-        .settings
-        .custom_fields
-        .get("rf_llm_verify_ssl")
-        .or_else(|| cfg.settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    let verify_ssl = cfg.settings.effective_verify_ssl();
     let ca_bundle = cfg
         .settings
         .custom_fields

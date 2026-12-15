@@ -515,12 +515,7 @@ pub async fn discover_ai_models(
         None => (ALL_PROVIDERS.to_vec(), None),
     };
 
-    let verify_ssl = settings
-        .custom_fields
-        .get("rf_llm_verify_ssl")
-        .or_else(|| settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    let verify_ssl = settings.effective_verify_ssl();
     let ca_bundle = settings
         .custom_fields
         .get("ca_bundle")

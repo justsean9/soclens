@@ -1,7 +1,9 @@
 use super::{canonicalize_profile_map, LockedPolicyMap};
 use crate::commands::rbac::redacted_audit_log;
 use crate::state::{validate_postgres_dsn, AppState};
-use soclens_core::settings_specs::validate_verify_ssl_setting_value;
+use soclens_core::settings_specs::{
+    validate_allow_insecure_certs_value, validate_verify_ssl_setting_value,
+};
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
 
@@ -251,6 +253,7 @@ pub(crate) fn validate_profile_security_constraints(
     for (k, v) in map {
         let trimmed = v.trim();
         if trimmed != "********" {
+            validate_allow_insecure_certs_value(k, trimmed)?;
             validate_verify_ssl_setting_value(k, trimmed)?;
             validate_notification_setting_value(k, trimmed)?;
             let _ = canonicalize_structured_json_setting(&k.trim().to_ascii_lowercase(), trimmed)?;

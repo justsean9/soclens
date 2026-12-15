@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Lock, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Lock, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -17,7 +17,7 @@ import {
 } from "../../components/ui/select";
 import { TimezoneCombobox } from "../../components/ui/timezone-combobox";
 import { soclensApi } from "../../ipc/client";
-import { describeSettingSource } from "../../lib/settingsUtils";
+import { describeSettingSource, resolveGlobalAllowInsecureCerts } from "../../lib/settingsUtils";
 import type {
   AIPolicyConfig,
   AppPreferences,
@@ -79,12 +79,9 @@ const NUMERIC_PRESET_OPTIONS: Record<string, readonly PresetOption[]> = {
   ],
 };
 
-function isEnforcedTlsItem(item: SanitizedSettingItem): boolean {
+function isPerConnectorTlsStatusItem(item: SanitizedSettingItem): boolean {
   const lower = item.key.toLowerCase();
-  if (lower === "verify_ssl" || lower.endsWith("_verify_ssl")) {
-    return true;
-  }
-  return item.choices.length === 1 && item.choices[0] === "true";
+  return lower === "verify_ssl" || lower.endsWith("_verify_ssl");
 }
 
 interface SettingsCategoryPanelProps {
@@ -277,11 +274,14 @@ export function SettingsCategoryPanel({
       <div className="space-y-3">
         <AiSettingsSection
           items={aiItems}
+          allSettings={data.settings}
+          allowInsecureCerts={resolveGlobalAllowInsecureCerts(draft, data.settings, settings)}
           draft={draft}
           showSecrets={showSecrets}
           allowLocked={allowLocked}
           onChange={onChangeDraft}
           onClearKey={onClearKey}
+          onNavigateNetworkPki={onNavigateNetworkPki}
           onStatus={onStatus}
         />
         {!hideInlineActions && (
@@ -327,6 +327,7 @@ export function SettingsCategoryPanel({
           items={visibleItems}
           showSecrets={showSecrets}
           allowLocked={allowLocked}
+          allowInsecureCerts={resolveGlobalAllowInsecureCerts(draft, data.settings, settings)}
           onApplied={onAppliedBootstrap}
           onStatus={onStatus}
         />
@@ -427,23 +428,44 @@ export function SettingsCategoryPanel({
               const isCleared = clearKeys.includes(item.key);
               const isReadOnly = meta.isLocked && !allowLocked;
 
-              if (isEnforcedTlsItem(item)) {
+              if (isPerConnectorTlsStatusItem(item)) {
+                const globalAllowInsecureCerts = resolveGlobalAllowInsecureCerts(
+                  draft,
+                  data.settings,
+                  settings,
+                );
                 return (
-                  <div key={item.key} data-testid={`tls-enforced-${item.key}`}>
+                  <div key={item.key} data-testid={`tls-status-${item.key}`}>
                     <SettingsRow
                       label={item.label}
-                      description="TLS Verification: Always Enforced. Use a custom PEM CA bundle for internal PKI."
+                      description={
+                        globalAllowInsecureCerts
+                          ? "Global TLS verification is bypassed (Allow Insecure TLS Certificates is enabled in Network settings)."
+                          : "Controlled globally via Network -> Allow Insecure TLS Certificates (currently verified)."
+                      }
                       technicalKey={showTechnicalKeys ? item.key : undefined}
                       badge={
-                        <ShieldCheck
-                          className="h-3.5 w-3.5 text-ok-bright"
-                          aria-hidden="true"
-                        />
+                        globalAllowInsecureCerts ? (
+                          <AlertTriangle
+                            className="h-3.5 w-3.5 text-warn-bright"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <ShieldCheck
+                            className="h-3.5 w-3.5 text-ok-bright"
+                            aria-hidden="true"
+                          />
+                        )
                       }
                     >
                       <div className="flex flex-wrap items-center justify-end gap-2">
-                        <Badge variant="ok" className="text-[0.625rem]">
-                          Always Enforced
+                        <Badge
+                          variant={globalAllowInsecureCerts ? "warn" : "ok"}
+                          className="text-[0.625rem]"
+                        >
+                          {globalAllowInsecureCerts
+                            ? "Global: Insecure Allowed"
+                            : "Global: TLS Verified"}
                         </Badge>
                         {onNavigateNetworkPki && selectedCat !== "network" && (
                           <Button
@@ -452,7 +474,7 @@ export function SettingsCategoryPanel({
                             size="xs"
                             onClick={onNavigateNetworkPki}
                           >
-                            Custom CA Bundle →
+                            Network TLS Settings →
                           </Button>
                         )}
                       </div>

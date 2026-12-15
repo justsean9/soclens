@@ -302,12 +302,7 @@ pub fn resolve_grafana_instances(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> Vec<GrafanaConfig> {
-    let verify_ssl = settings
-        .custom_fields
-        .get("grafana_verify_ssl")
-        .or_else(|| settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.trim().eq_ignore_ascii_case("false") && v.trim() != "0")
-        .unwrap_or(true);
+    let verify_ssl = settings.effective_verify_ssl();
     let ca_bundle = settings
         .custom_fields
         .get("ca_bundle")
@@ -400,4 +395,40 @@ pub fn resolve_grafana_instances(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_grafana_instances_follows_global_allow_insecure_certs() {
+        let mut settings = ConnectorSettings::default();
+        settings
+            .custom_fields
+            .insert("grafana_enabled".into(), "true".into());
+        settings.custom_fields.insert(
+            "grafana_base_url".into(),
+            "https://grafana.sim-corp.test".into(),
+        );
+        settings
+            .custom_fields
+            .insert("grafana_verify_ssl".into(), "false".into());
+        let secrets = HashMap::from([(
+            "grafana_api_token".to_string(),
+            "mock-grafana-token".to_string(),
+        )]);
+
+        let strict = resolve_grafana_instances(&settings, &secrets);
+        assert_eq!(strict.len(), 1);
+        assert!(
+            strict[0].verify_ssl,
+            "per-connector grafana_verify_ssl=false must not bypass global strict TLS"
+        );
+
+        settings.allow_insecure_certs = true;
+        let insecure = resolve_grafana_instances(&settings, &secrets);
+        assert_eq!(insecure.len(), 1);
+        assert!(!insecure[0].verify_ssl);
+    }
 }

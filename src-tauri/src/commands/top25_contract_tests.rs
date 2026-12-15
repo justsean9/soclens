@@ -99,14 +99,8 @@ fn secrets_hydration_verify_ssl_and_reserved_top25_slugs() {
 
     let mut tls = ConnectorSettings::default();
     assert!(resolve_verify_ssl(&tls, "servicenow_verify_ssl"));
-    tls.custom_fields
-        .insert("servicenow_verify_ssl".into(), "invalid".into());
-    assert!(resolve_verify_ssl(&tls, "servicenow_verify_ssl"));
-    for off in ["false", "0"] {
-        tls.custom_fields
-            .insert("servicenow_verify_ssl".into(), off.into());
-        assert!(!resolve_verify_ssl(&tls, "servicenow_verify_ssl"));
-    }
+    tls.allow_insecure_certs = true;
+    assert!(!resolve_verify_ssl(&tls, "servicenow_verify_ssl"));
     let ssl_ok = [
         build_servicenow_connector(&s, &sec).config.verify_ssl,
         build_xmatters_connector(&s, &sec).config.verify_ssl,

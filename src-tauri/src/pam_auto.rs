@@ -140,6 +140,7 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
         return 0;
     };
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&snap.settings);
+    let verify_ssl = snap.settings.effective_verify_ssl();
     let provider = prov;
     let http_opts = PamHttpOptions {
         ca_bundle,
@@ -184,7 +185,7 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
                 base_url: base_url.clone(),
                 auth_token: auth_token.as_str().to_string(),
                 secret_path: secret_path.clone(),
-                verify_ssl: true,
+                verify_ssl,
             };
             let opts = http_opts.clone();
             let sp = secret_path.clone();

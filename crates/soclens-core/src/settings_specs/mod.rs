@@ -30,6 +30,9 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
     if crate::integrations::is_integration_enabled_key(&lower) {
         return true;
     }
+    if is_allow_insecure_certs_key(&lower) || is_verify_ssl_setting_key(&lower) {
+        return true;
+    }
     matches!(
         lower.as_str(),
         "db_host"
@@ -156,7 +159,6 @@ pub const SETTING_CATEGORIES: &[(&str, &str)] = &[
 ];
 
 pub(super) const BOOL_CHOICES: &[&str] = &["true", "false"];
-pub(super) const ENFORCED_TRUE_CHOICES: &[&str] = &["true"];
 
 pub const TLS_VERIFICATION_REQUIRED_MSG: &str = "Disabling TLS certificate verification (`verify_ssl = false`) is not permitted. Keep TLS verification enabled and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.";
 
@@ -165,17 +167,36 @@ pub fn is_verify_ssl_setting_key(key: &str) -> bool {
     lower == "verify_ssl" || lower.ends_with("_verify_ssl")
 }
 
+pub fn is_allow_insecure_certs_key(key: &str) -> bool {
+    key.trim().eq_ignore_ascii_case("allow_insecure_certs")
+}
+
 pub fn is_allowed_verify_ssl_value(val: &str) -> bool {
     let trimmed = val.trim();
-    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("true")
+        || trimmed.eq_ignore_ascii_case("false")
+        || trimmed == "1"
+        || trimmed == "0"
 }
 
 pub fn validate_verify_ssl_setting_value(key: &str, val: &str) -> Result<(), String> {
     if is_verify_ssl_setting_key(key) && !is_allowed_verify_ssl_value(val) {
         return Err(format!(
-            "Disabling TLS certificate verification (`{}` = `{}`) is not permitted. Keep TLS verification enabled (`true`) and configure a custom PEM CA bundle (`ca_bundle`) for internal or self-signed PKI.",
-            key.trim(),
-            val.trim()
+            "Invalid boolean value `{}` for TLS verification setting `{}`. Expected `true`, `false`, `1`, `0`, or empty.",
+            val.trim(),
+            key.trim()
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_allow_insecure_certs_value(key: &str, val: &str) -> Result<(), String> {
+    if is_allow_insecure_certs_key(key) && !is_allowed_verify_ssl_value(val) {
+        return Err(format!(
+            "Invalid boolean value `{}` for `{}`. Expected `true`, `false`, `1`, `0`, or empty.",
+            val.trim(),
+            key.trim()
         ));
     }
     Ok(())
@@ -247,13 +268,13 @@ pub(super) const fn verify_ssl(
     label: &'static str,
 ) -> SettingSpec {
     SettingSpec {
-        choices: ENFORCED_TRUE_CHOICES,
+        choices: BOOL_CHOICES,
         ..flag(
             key,
             category,
             label,
             "true",
-            "Verify TLS certificates for outbound HTTPS calls (always enforced; configure Network -> Custom CA Bundle (`ca_bundle`) for internal or self-signed PKI).",
+            "Verify TLS certificates for outbound HTTPS calls (controlled globally via Network -> Allow Insecure TLS Certificates; defaults to verified).",
         )
     }
 }

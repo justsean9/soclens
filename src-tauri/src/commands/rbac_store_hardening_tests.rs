@@ -332,7 +332,7 @@ async fn grafana_save_to_secondary_profile_rejects_privileged_diff_system_id_and
         );
         store.profiles.insert(
             "tls_trap".into(),
-            HashMap::from([("splunk_verify_ssl".into(), "false".into())]),
+            HashMap::from([("allow_insecure_certs".into(), "invalid".into())]),
         );
     }
 
@@ -378,7 +378,7 @@ async fn grafana_save_to_secondary_profile_rejects_privileged_diff_system_id_and
     .await
     .unwrap_err();
     assert!(
-        tls_err.contains("Validation error") || tls_err.contains("TLS verification"),
+        tls_err.contains("Validation error") || tls_err.contains("Invalid boolean value"),
         "got: {tls_err}"
     );
     assert_eq!(
@@ -714,18 +714,18 @@ async fn import_and_structured_save_reject_secondary_profile_hazards_and_postgre
         .unwrap_err();
     assert!(dup_err.contains("conflicting duplicate"), "got: {dup_err}");
 
-    // 2. Secondary non-active profile disabling verify_ssl or smuggling insecure postgres_url fails import.
+    // 2. Secondary non-active profile with invalid allow_insecure_certs or smuggling insecure postgres_url fails import.
     let tls_imp = dir.0.join("sec_tls.json");
     std::fs::write(
         &tls_imp,
-        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"display_name":"Ok"},"shadow":{"splunk_verify_ssl":"false"}}}"#,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"display_name":"Ok"},"shadow":{"allow_insecure_certs":"invalid"}}}"#,
     )
     .unwrap();
     let tls_err = import_settings_from_path_inner(&state, tls_imp.to_string_lossy().into(), false)
         .await
         .unwrap_err();
     assert!(
-        tls_err.contains("Validation error") || tls_err.contains("TLS verification"),
+        tls_err.contains("Validation error") || tls_err.contains("Invalid boolean value"),
         "got: {tls_err}"
     );
 
@@ -774,4 +774,664 @@ async fn import_and_structured_save_reject_secondary_profile_hazards_and_postgre
         sys_save_err.contains("cannot be impersonated"),
         "got: {sys_save_err}"
     );
+}
+
+#[tokio::test]
+async fn analyst_blocked_from_disabling_tls_across_all_settings_entrypoints() {
+    use crate::commands::admin_settings::{
+        rehydrate_settings_inner, upsert_admin_controlled_setting_inner,
+    };
+    use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
+    use crate::commands::studios::hydrate_pam_secrets_inner;
+    use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+    use soclens_secrets::pam::PamProviderKind;
+    use soclens_storage::audit_repo;
+
+    let dir = TempDirGuard::new("analyst_tls_rbac");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // Seed an admin-locked `allow_insecure_certs = "false"` row and switch caller to Analyst.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+        "false".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    // 1. save_settings_inner with allow_insecure_certs = true
+    let insecure_s = ConnectorSettings {
+        allow_insecure_certs: true,
+        ..Default::default()
+    };
+    let err = save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: insecure_s,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Permission denied"), "got: {err}");
+    assert!(state.snapshot().unwrap().settings.effective_verify_ssl());
+
+    // 2. save_settings_inner with custom_fields["verify_ssl"] = "false"
+    let mut cf_s = ConnectorSettings::default();
+    cf_s.custom_fields
+        .insert("verify_ssl".into(), "false".into());
+    let err_cf = save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: cf_s,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err_cf.contains("Permission denied"), "got: {err_cf}");
+    assert!(state.snapshot().unwrap().settings.effective_verify_ssl());
+
+    // 3. save_structured_settings_inner with allow_insecure_certs / verify_ssl / grafana_verify_ssl
+    for (k, v) in [
+        ("allow_insecure_certs", "true"),
+        ("verify_ssl", "false"),
+        ("grafana_verify_ssl", "false"),
+    ] {
+        let e = save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([(k.into(), v.into())]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("Permission denied"), "for {k}={v} got: {e}");
+        assert!(state.snapshot().unwrap().settings.effective_verify_ssl());
+    }
+
+    // 4. import_settings_from_path_inner and rehydrate_settings_inner
+    for (k, v) in [("allow_insecure_certs", "true"), ("verify_ssl", "false")] {
+        let imp_path = dir.0.join(format!("analyst_{k}.json"));
+        let content = serde_json::json!({
+            "schema_version": 2,
+            "active_profile": "default",
+            "profiles": { "default": { k: v } }
+        })
+        .to_string();
+        std::fs::write(&imp_path, &content).unwrap();
+        let imp_err =
+            import_settings_from_path_inner(&state, imp_path.to_string_lossy().into(), false)
+                .await
+                .unwrap_err();
+        assert!(imp_err.contains("Permission denied"), "got: {imp_err}");
+
+        std::fs::write(&state.settings_path, &content).unwrap();
+        let reh_err = rehydrate_settings_inner(&state, None).await.unwrap_err();
+        assert!(reh_err.contains("Permission denied"), "got: {reh_err}");
+        assert!(state.snapshot().unwrap().settings.effective_verify_ssl());
+    }
+
+    // 5. hydrate_pam_secrets_inner with verify_ssl: Some(false) while allow_insecure_certs == false
+    let pam_err = hydrate_pam_secrets_inner(
+        &state,
+        PamProviderKind::HashicorpVault,
+        "https://vault.example.com:8200".into(),
+        "tok-secret".into(),
+        "secret/data/soclens".into(),
+        Some(false),
+    )
+    .await
+    .unwrap_err();
+    assert!(pam_err.contains("Permission denied"), "got: {pam_err}");
+
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
+        .await
+        .unwrap();
+    assert!(logs.iter().any(|l| l.status == "denied"));
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "pam_secrets_hydrate_denied" && l.status == "denied"));
+}
+
+#[tokio::test]
+async fn allow_insecure_certs_changed_audit_log_emitted_across_all_mutation_paths() {
+    use crate::commands::admin_settings::{
+        delete_admin_controlled_setting_inner, rehydrate_settings_inner,
+        upsert_admin_controlled_setting_inner,
+    };
+    use crate::commands::settings_store::switch_or_create_profile_inner;
+    use soclens_storage::audit_repo;
+
+    let dir = TempDirGuard::new("tls_audit_paths");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+
+    // 1. upsert_admin_controlled_setting_inner: false -> true
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+        "true".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    // 2. delete_admin_controlled_setting_inner: true -> false
+    delete_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+    )
+    .await
+    .unwrap();
+
+    // 3. switch_or_create_profile_inner to profile with allow_insecure_certs = "true": false -> true
+    state.settings_store.lock().unwrap().profiles.insert(
+        "lab_insecure".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+    );
+    switch_or_create_profile_inner(&state, "lab_insecure".into(), false)
+        .await
+        .unwrap();
+
+    // 4. import_settings_from_path_inner back to default (false): true -> false
+    let imp_path = dir.0.join("secure_default.json");
+    std::fs::write(
+        &imp_path,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"allow_insecure_certs":"false"}}}"#,
+    )
+    .unwrap();
+    import_settings_from_path_inner(&state, imp_path.to_string_lossy().into(), false)
+        .await
+        .unwrap();
+
+    // 5. rehydrate_settings_inner from settings file with allow_insecure_certs = "true": false -> true
+    std::fs::write(
+        &state.settings_path,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"allow_insecure_certs":"true"}}}"#,
+    )
+    .unwrap();
+    rehydrate_settings_inner(&state, None).await.unwrap();
+
+    let logs = audit_repo::list_audit_logs(&state.pool(), 50)
+        .await
+        .unwrap();
+    let changed_count = logs
+        .iter()
+        .filter(|l| l.action == "allow_insecure_certs_changed" && l.status == "ok")
+        .count();
+    assert!(
+        changed_count >= 5,
+        "expected >= 5 allow_insecure_certs_changed audit logs, got {changed_count}"
+    );
+}
+
+#[tokio::test]
+async fn cross_polarity_verify_ssl_hydration_locking_unlocked_analyst_and_audit_regressions() {
+    use crate::commands::admin_settings::{
+        rehydrate_settings_inner, upsert_admin_controlled_setting_inner,
+    };
+    use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
+    use crate::hydration::build_effective_profile;
+    use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+    use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
+    use soclens_storage::audit_repo;
+
+    let dir = TempDirGuard::new("cross_polarity_tls");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+
+    // (a) Hydrating {"verify_ssl": "true"} from settings_file, unlocked db_admin, and locked db_admin
+    //     results in allow_insecure_certs == false and effective_verify_ssl() == true.
+    let local_verify_true = HashMap::from([("verify_ssl".to_string(), "true".to_string())]);
+    let eff_local =
+        build_effective_profile(&local_verify_true, &[], &HashMap::new(), &HashMap::new());
+    assert_ne!(
+        eff_local
+            .values
+            .get("allow_insecure_certs")
+            .map(String::as_str),
+        Some("true")
+    );
+    let mut rt_s = ConnectorSettings::default();
+    let mut rt_sec = HashMap::new();
+    let mut rt_prefs = AppPreferences::default();
+    crate::state::apply_profile_to_runtime(
+        &eff_local.values,
+        &[],
+        &mut rt_s,
+        &mut rt_sec,
+        &mut rt_prefs,
+    );
+    assert!(!rt_s.allow_insecure_certs);
+    assert!(rt_s.effective_verify_ssl());
+
+    for locked in [false, true] {
+        let row = AdminControlledSettingRow {
+            profile_name: "default".into(),
+            key: "verify_ssl".into(),
+            value_text: "true".into(),
+            category: "network".into(),
+            is_sensitive: false,
+            locked_for_analysts: locked,
+            updated_by: "admin".into(),
+            updated_at: 1.0,
+        };
+        let eff_db =
+            build_effective_profile(&HashMap::new(), &[row], &HashMap::new(), &HashMap::new());
+        if locked {
+            assert_eq!(
+                eff_db
+                    .values
+                    .get("allow_insecure_certs")
+                    .map(String::as_str),
+                Some("false")
+            );
+            assert!(eff_db.locked_keys.contains("allow_insecure_certs"));
+        }
+        crate::state::apply_profile_to_runtime(
+            &eff_db.values,
+            &[],
+            &mut rt_s,
+            &mut rt_sec,
+            &mut rt_prefs,
+        );
+        assert!(!rt_s.allow_insecure_certs);
+        assert!(rt_s.effective_verify_ssl());
+    }
+
+    // (b) Admin save_structured_settings_inner({"verify_ssl": "true"}) with locked allow_insecure_certs = "false"
+    //     never flips DB allow_insecure_certs to "true".
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+        "false".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    let bs_b = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("verify_ssl".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!bs_b.settings.allow_insecure_certs);
+    assert!(bs_b.settings.effective_verify_ssl());
+
+    // (d) Unlocked CallerRole::Analyst (zero db_admin_rows) is rejected across all 4 entrypoints,
+    //     AND a benign Analyst save_settings_inner succeeds when "verify_ssl" is present in profile state.
+    let dir_unlocked = TempDirGuard::new("unlocked_analyst_tls");
+    let st_u = AppState::new_for_test(dir_unlocked.0.clone()).await;
+    {
+        let mut store = st_u.settings_store.lock().unwrap();
+        store
+            .profiles
+            .entry("default".into())
+            .or_default()
+            .insert("verify_ssl".into(), "true".into());
+    }
+    st_u.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let benign_ok = save_settings_inner(
+        &st_u,
+        SaveSettingsPayload {
+            settings: st_u.snapshot().unwrap().settings.clone(),
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await;
+    assert!(benign_ok.is_ok(), "benign save failed: {benign_ok:?}");
+
+    let bad_s = ConnectorSettings {
+        allow_insecure_certs: true,
+        ..Default::default()
+    };
+    assert!(save_settings_inner(
+        &st_u,
+        SaveSettingsPayload {
+            settings: bad_s,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err()
+    .contains("Permission denied"));
+    assert!(save_structured_settings_inner(
+        &st_u,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err()
+    .contains("Permission denied"));
+    let imp_u = dir_unlocked.0.join("unlocked_imp.json");
+    let u_json = r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"allow_insecure_certs":"true"}}}"#;
+    std::fs::write(&imp_u, u_json).unwrap();
+    assert!(
+        import_settings_from_path_inner(&st_u, imp_u.to_string_lossy().into(), false)
+            .await
+            .unwrap_err()
+            .contains("Permission denied")
+    );
+    std::fs::write(&st_u.settings_path, u_json).unwrap();
+    assert!(rehydrate_settings_inner(&st_u, None)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+    let _ = std::fs::remove_file(&st_u.settings_path);
+
+    // (c) Locking verify_ssl = "true" rejects non-admin allow_insecure_certs = "true" across all 4 entrypoints.
+    let dir_v = TempDirGuard::new("locked_verify_ssl_true");
+    let st_v = AppState::new_for_test(dir_v.0.clone()).await;
+    st_v.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    upsert_admin_controlled_setting_inner(
+        &st_v,
+        Some("default".into()),
+        "verify_ssl".into(),
+        "true".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    st_v.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let bad_v = ConnectorSettings {
+        allow_insecure_certs: true,
+        ..Default::default()
+    };
+    assert!(save_settings_inner(
+        &st_v,
+        SaveSettingsPayload {
+            settings: bad_v,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap_err()
+    .contains("Permission denied"));
+    assert!(save_structured_settings_inner(
+        &st_v,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err()
+    .contains("Permission denied"));
+    let imp_v = dir_v.0.join("locked_v_imp.json");
+    std::fs::write(&imp_v, u_json).unwrap();
+    assert!(
+        import_settings_from_path_inner(&st_v, imp_v.to_string_lossy().into(), false)
+            .await
+            .unwrap_err()
+            .contains("Permission denied")
+    );
+    std::fs::write(&st_v.settings_path, u_json).unwrap();
+    assert!(rehydrate_settings_inner(&st_v, None)
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+    // (e) allow_insecure_certs_changed audit log emitted for save_settings_inner (unlocked) and
+    //     save_structured_settings_inner (both unlocked and DB-locked, false -> true and true -> false).
+    st_u.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let s_on = ConnectorSettings {
+        allow_insecure_certs: true,
+        ..Default::default()
+    };
+    save_settings_inner(
+        &st_u,
+        SaveSettingsPayload {
+            settings: s_on,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+    save_settings_inner(
+        &st_u,
+        SaveSettingsPayload {
+            settings: ConnectorSettings::default(),
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Unlocked save_structured_settings_inner false -> true -> false
+    save_structured_settings_inner(
+        &st_u,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    save_structured_settings_inner(
+        &st_u,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "false".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+
+    // DB-locked save_structured_settings_inner false -> true -> false
+    save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "false".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+
+    let logs_u = audit_repo::list_audit_logs(&st_u.pool(), 50).await.unwrap();
+    let cnt_u = logs_u
+        .iter()
+        .filter(|l| l.action == "allow_insecure_certs_changed" && l.status == "ok")
+        .count();
+    assert!(
+        cnt_u >= 4,
+        "expected >= 4 allow_insecure_certs_changed logs on st_u, got {cnt_u}"
+    );
+    let logs_db = audit_repo::list_audit_logs(&state.pool(), 50)
+        .await
+        .unwrap();
+    let cnt_db = logs_db
+        .iter()
+        .filter(|l| l.action == "allow_insecure_certs_changed" && l.status == "ok")
+        .count();
+    assert!(
+        cnt_db >= 2,
+        "expected >= 2 allow_insecure_certs_changed logs on state, got {cnt_db}"
+    );
+
+    // LOW-1: Admin save_structured_settings_inner({"verify_ssl": "false"}) updates canonical
+    //        "allow_insecure_certs" row to "true" without creating a duplicate "verify_ssl" row.
+    use crate::commands::admin_settings::list_admin_controlled_settings_inner;
+    save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("verify_ssl".into(), "false".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    let admin_items = list_admin_controlled_settings_inner(&state, Some("default".into()))
+        .await
+        .unwrap();
+    assert!(
+        !admin_items.iter().any(|i| i.key == "verify_ssl"),
+        "must not create duplicate verify_ssl row in admin_controlled_settings"
+    );
+    let allow_item = admin_items
+        .iter()
+        .find(|i| i.key == "allow_insecure_certs")
+        .expect("allow_insecure_certs row must exist");
+    assert_eq!(allow_item.value_display, "true");
+
+    // MEDIUM-1: switch_or_create_profile_inner & import_settings_from_path_inner transitioning
+    //           allow_insecure_certs true -> false
+    use crate::commands::settings_store::switch_or_create_profile_inner;
+    st_u.settings_store.lock().unwrap().profiles.insert(
+        "secure_prof".into(),
+        HashMap::from([("allow_insecure_certs".into(), "false".into())]),
+    );
+    save_structured_settings_inner(
+        &st_u,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    let sw_bs = switch_or_create_profile_inner(&st_u, "secure_prof".into(), false)
+        .await
+        .unwrap();
+    assert!(!sw_bs.settings.allow_insecure_certs);
+    assert!(sw_bs.settings.effective_verify_ssl());
+
+    save_structured_settings_inner(
+        &st_u,
+        "secure_prof".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap();
+    let imp_sec = dir_unlocked.0.join("revert_secure.json");
+    std::fs::write(
+        &imp_sec,
+        r#"{"schema_version":2,"active_profile":"default","profiles":{"default":{"allow_insecure_certs":"false"}}}"#,
+    )
+    .unwrap();
+    let imp_bs = import_settings_from_path_inner(&st_u, imp_sec.to_string_lossy().into(), false)
+        .await
+        .unwrap();
+    assert!(!imp_bs.settings.allow_insecure_certs);
+    assert!(imp_bs.settings.effective_verify_ssl());
+
+    // LOW-2: save_settings_inner with secrets: None reverting allow_insecure_certs true -> false
+    //        persists "false" to settings.json on disk.
+    let pass_mp = zeroize::Zeroizing::new("strong-low2-save-settings-123".to_string());
+    {
+        let mut auth = st_u.auth.lock().unwrap();
+        auth.unlock_mode = crate::auth_state::UnlockMode::MasterPassphrase;
+        auth.settings_passphrase = Some(pass_mp.clone());
+    }
+    let cloned_store = st_u.settings_store.lock().unwrap().clone();
+    crate::commands::auth::save_settings_store_for_state(&st_u, cloned_store)
+        .await
+        .unwrap();
+    let mut on_s = ConnectorSettings {
+        allow_insecure_certs: true,
+        ..Default::default()
+    };
+    save_settings_inner(
+        &st_u,
+        SaveSettingsPayload {
+            settings: on_s.clone(),
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+    on_s.allow_insecure_certs = false;
+    save_settings_inner(
+        &st_u,
+        SaveSettingsPayload {
+            settings: on_s,
+            policy: AIPolicyConfig::default(),
+            preferences: AppPreferences::default(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (disk_store, _) = soclens_secrets::settings_store::load_settings_from_path_async(
+        std::path::PathBuf::from(&st_u.settings_path),
+        soclens_secrets::settings_store::default_local_keyfile_path(),
+        Some(pass_mp),
+    )
+    .await
+    .unwrap();
+    let active_p = disk_store.profiles.get(&disk_store.active_profile).unwrap();
+    assert_eq!(
+        active_p.get("allow_insecure_certs").map(String::as_str),
+        Some("false")
+    );
+    assert!(!active_p.contains_key("verify_ssl"));
 }

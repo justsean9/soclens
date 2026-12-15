@@ -62,6 +62,7 @@ export function OnboardingWizard({
   const [recheckingAuth, setRecheckingAuth] = useState(false);
 
   const [seedDemoAlerts, setSeedDemoAlerts] = useState(false);
+  const [allowInsecureCerts, setAllowInsecureCerts] = useState(false);
   const [pgFields, setPgFields] = useState<PgConnectionFields>({
     inputMode: "structured",
     host: "localhost",
@@ -142,7 +143,13 @@ export function OnboardingWizard({
   );
   const activeStep = visibleSteps[activeIndex] ?? visibleSteps[0];
 
-  const networkConfig = useMemo(() => buildNetworkConfig(networkDraft), [networkDraft]);
+  const networkConfig = useMemo(
+    () => ({
+      ...(buildNetworkConfig(networkDraft) ?? {}),
+      ...(allowInsecureCerts ? { allowInsecureCerts: true } : {}),
+    }),
+    [networkDraft, allowInsecureCerts],
+  );
   const configuredIntegrations = useMemo(
     () => summarizeConfiguredIntegrations(integrationsDraft),
     [integrationsDraft],
@@ -195,7 +202,7 @@ export function OnboardingWizard({
     setProbeError(null);
     setProbing(true);
     try {
-      const result = await soclensApi.probeOnboardingDatabase(url);
+      const result = await soclensApi.probeOnboardingDatabase(url, allowInsecureCerts);
       setProbeResult(result);
       if (result.uses_pam_references && result.pam_provider) {
         setPamDraft((prev) => ({
@@ -308,6 +315,7 @@ export function OnboardingWizard({
       masterPassphrase,
       pgFields,
       seedDemoAlerts,
+      allowInsecureCerts,
       adminSettingsKeyB64,
       initialAdminPassword,
       initialTier2Password,
@@ -476,12 +484,14 @@ export function OnboardingWizard({
                 <OnboardingDatabaseStep
                   setupMode={setupMode}
                   seedDemoAlerts={seedDemoAlerts}
+                  allowInsecureCerts={allowInsecureCerts}
                   pgFields={pgFields}
                   probeResult={probeResult}
                   probeError={probeError}
                   probing={probing}
                   dsnError={dsnError}
                   onChangeSeedDemoAlerts={setSeedDemoAlerts}
+                  onChangeAllowInsecureCerts={setAllowInsecureCerts}
                   onChangePgFields={(patch) => {
                     setPgFields((prev) => ({ ...prev, ...patch }));
                     setDsnError(null);
@@ -591,6 +601,7 @@ export function OnboardingWizard({
                   osIdentity={currentAuthStatus.os_identity}
                   pgFields={pgFields}
                   seedDemoAlerts={seedDemoAlerts}
+                  allowInsecureCerts={allowInsecureCerts}
                   probeResult={probeResult}
                   hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
                   hasTier2Password={Boolean(initialTier2Password.trim())}
@@ -619,6 +630,7 @@ export function OnboardingWizard({
                 osIdentity={currentAuthStatus.os_identity}
                 pgFields={pgFields}
                 seedDemoAlerts={seedDemoAlerts}
+                allowInsecureCerts={allowInsecureCerts}
                 probeResult={probeResult}
                 hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
                 hasTier2Password={Boolean(initialTier2Password.trim())}

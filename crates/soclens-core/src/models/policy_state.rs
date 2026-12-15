@@ -246,6 +246,41 @@ pub struct ConnectorSettings {
     pub ai_task_routing: AiTaskRoutingConfig,
     #[serde(default)]
     pub llm_bypass_proxy: bool,
+    #[serde(default)]
+    pub allow_insecure_certs: bool,
+}
+
+impl ConnectorSettings {
+    /// Returns true if global insecure TLS certificate bypass is enabled via
+    /// `allow_insecure_certs` (struct field or `custom_fields`), or via the
+    /// fallback `custom_fields["verify_ssl"] == "false" | "0"` key.
+    pub fn allow_insecure_certs_enabled(&self) -> bool {
+        if self.allow_insecure_certs {
+            return true;
+        }
+        if let Some(raw) = self.custom_fields.get("allow_insecure_certs") {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("true") || trimmed == "1" {
+                return true;
+            }
+            if trimmed.eq_ignore_ascii_case("false") || trimmed == "0" {
+                return false;
+            }
+            if !trimmed.is_empty() {
+                return false;
+            }
+        }
+        if let Some(raw) = self.custom_fields.get("verify_ssl") {
+            let trimmed = raw.trim();
+            return trimmed.eq_ignore_ascii_case("false") || trimmed == "0";
+        }
+        false
+    }
+
+    /// Effective TLS certificate verification setting (true by default).
+    pub fn effective_verify_ssl(&self) -> bool {
+        !self.allow_insecure_certs_enabled()
+    }
 }
 
 impl Default for ConnectorSettings {
@@ -269,6 +304,7 @@ impl Default for ConnectorSettings {
             custom_fields: HashMap::new(),
             ai_task_routing: AiTaskRoutingConfig::default(),
             llm_bypass_proxy: false,
+            allow_insecure_certs: false,
         }
     }
 }

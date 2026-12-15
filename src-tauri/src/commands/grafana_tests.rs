@@ -90,17 +90,21 @@ async fn rejects_raw_secrets_in_grafana_instances_json_and_verify_ssl_false() {
         "expected secret rejection, got: {err}"
     );
 
-    // Disabling TLS verification (`grafana_verify_ssl=false` or `0`) MUST fail closed!
-    for off in ["false", "0"] {
+    // Invalid non-boolean values on `grafana_verify_ssl` or `allow_insecure_certs` MUST fail closed!
+    for (k, off) in [
+        ("grafana_verify_ssl", "no"),
+        ("grafana_verify_ssl", "invalid"),
+        ("allow_insecure_certs", "invalid"),
+    ] {
         let mut bad_tls = HashMap::new();
-        bad_tls.insert("grafana_verify_ssl".into(), off.into());
+        bad_tls.insert(k.into(), off.into());
         let tls_err =
             save_structured_settings_inner(&state, "default".into(), bad_tls, vec![], false)
                 .await
                 .unwrap_err();
         assert!(
-            tls_err.contains("TLS") || tls_err.contains("grafana_verify_ssl"),
-            "expected TLS error for '{off}', got: {tls_err}"
+            tls_err.contains("Validation error") || tls_err.contains(k),
+            "expected validation error for '{k}={off}', got: {tls_err}"
         );
     }
 

@@ -382,12 +382,7 @@ pub async fn generate_chat_title_with_llm(
     let Ok(validated) = validate_openai_compat_base_url(&base) else {
         return fallback;
     };
-    let verify_ssl = settings
-        .custom_fields
-        .get("rf_llm_verify_ssl")
-        .or_else(|| settings.custom_fields.get("verify_ssl"))
-        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
-        .unwrap_or(true);
+    let verify_ssl = settings.effective_verify_ssl();
     let ca_bundle = settings
         .custom_fields
         .get("ca_bundle")

@@ -129,7 +129,7 @@ export const WORKSPACE_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "network",
     label: "Network & PKI",
-    description: "TLS 1.2+ enforcement, custom PEM CA bundles, and outbound proxy settings.",
+    description: "Global TLS verification policy, custom PEM CA bundles, and outbound proxy settings.",
     keywords: "tls ssl ca bundle proxy certificates network pki",
     icon: GlobeLock,
     adminOnly: true,

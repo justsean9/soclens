@@ -41,9 +41,12 @@ use tokio_util::sync::CancellationToken;
 
 pub use admin_crypto::AdminSettingsKey;
 pub use onboarding_probe::{
-    probe_can_write_admin_settings, probe_postgres_onboarding, PostgresOnboardingProbe,
+    probe_can_write_admin_settings, probe_postgres_onboarding,
+    probe_postgres_onboarding_with_options, PostgresOnboardingProbe,
 };
-pub use pg_tls::build_hardened_pg_connect_options;
+pub use pg_tls::{
+    build_hardened_pg_connect_options, build_hardened_pg_connect_options_with_insecure,
+};
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -104,7 +107,17 @@ pub struct StorageEngine {
 /// Validates TLS policy for non-loopback hosts, executes a lightweight `SELECT 1`,
 /// and closes the temporary connection pool before returning.
 pub async fn test_postgres_connection(postgres_url: &str) -> Result<(), StorageError> {
-    let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?;
+    test_postgres_connection_with_options(postgres_url, false).await
+}
+
+pub async fn test_postgres_connection_with_options(
+    postgres_url: &str,
+    allow_insecure_certs: bool,
+) -> Result<(), StorageError> {
+    let connect_opts = pg_tls::build_hardened_pg_connect_options_with_insecure(
+        postgres_url,
+        allow_insecure_certs,
+    )?;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(5))
@@ -179,6 +192,13 @@ impl StorageEngine {
         test_postgres_connection(postgres_url).await
     }
 
+    pub async fn test_postgres_connection_with_options(
+        postgres_url: &str,
+        allow_insecure_certs: bool,
+    ) -> Result<(), StorageError> {
+        test_postgres_connection_with_options(postgres_url, allow_insecure_certs).await
+    }
+
     pub async fn connect_postgres(postgres_url: &str) -> Result<Self, StorageError> {
         Self::connect_postgres_with_options(postgres_url, None, false).await
     }
@@ -188,7 +208,20 @@ impl StorageEngine {
         events_tx: Option<broadcast::Sender<WorkspaceSyncEvent>>,
         seed_demo_alerts: bool,
     ) -> Result<Self, StorageError> {
-        let bootstrap_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?;
+        Self::connect_postgres_with_tls_options(postgres_url, events_tx, seed_demo_alerts, false)
+            .await
+    }
+
+    pub async fn connect_postgres_with_tls_options(
+        postgres_url: &str,
+        events_tx: Option<broadcast::Sender<WorkspaceSyncEvent>>,
+        seed_demo_alerts: bool,
+        allow_insecure_certs: bool,
+    ) -> Result<Self, StorageError> {
+        let bootstrap_opts = pg_tls::build_hardened_pg_connect_options_with_insecure(
+            postgres_url,
+            allow_insecure_certs,
+        )?;
         let bootstrap_pool = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(6))
@@ -213,7 +246,11 @@ impl StorageEngine {
         }
         bootstrap_pool.close().await;
 
-        let connect_opts = pg_tls::build_hardened_pg_connect_options(postgres_url)?.options([
+        let connect_opts = pg_tls::build_hardened_pg_connect_options_with_insecure(
+            postgres_url,
+            allow_insecure_certs,
+        )?
+        .options([
             ("search_path", "soclens_v4"),
             ("statement_timeout", "30000"),
         ]);

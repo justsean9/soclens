@@ -4,7 +4,7 @@ use crate::http_client::{
     build_http_client_with_options_pinned_no_proxy, build_ssrf_pinned_client_with_options,
     is_disallowed_metadata_domain, is_disallowed_metadata_ip, is_loopback_host, read_bounded_text,
     validate_outbound_url_with_loopback, HttpClientOptions, MAX_ERROR_BODY_BYTES,
-    MAX_PAYLOAD_BYTES, TLS_VERIFICATION_REQUIRED_MSG,
+    MAX_PAYLOAD_BYTES,
 };
 use crate::ConnectorError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -240,9 +240,6 @@ impl ReqwestTransport {
             return Err(guard("URL must not embed credentials.".into()));
         }
         let hmap = build_validated_headers(&req.headers)?;
-        if !self.verify_ssl {
-            return Err(guard(TLS_VERIFICATION_REQUIRED_MSG.into()));
-        }
         let host_str = url.host_str().unwrap_or("");
         let is_loopback = is_loopback_host(host_str);
         let (effective_proxy, no_proxy) =
@@ -553,16 +550,18 @@ mod tests {
         for (k, v) in [("Host", "evil.example.com"), ("X-T", "bad\r\nEvil: 1")] {
             assert!(is_guard(tx.execute(get("/v1").header(k, v)).await));
         }
+        let imds_addr: SocketAddr = "169.254.169.254:443".parse().unwrap();
         let insecure_tls = ReqwestTransport {
             verify_ssl: false,
             ..Default::default()
         };
-        let err = insecure_tls.execute(get("/v1")).await.unwrap_err();
+        let err = insecure_tls
+            .execute_with_resolver(get("/v1"), |_, _| async move { Ok(vec![imds_addr]) })
+            .await
+            .unwrap_err();
         assert!(matches!(err, ConnectorError::GuardBlocked(_)));
-        assert!(err.to_string().contains("ca_bundle"));
 
         // DNS-pinned SSRF checks via deterministic resolver (zero sockets)
-        let imds_addr: SocketAddr = "169.254.169.254:443".parse().unwrap();
         assert!(is_guard(
             tx.execute_with_resolver(get("/v1"), |_, _| async move { Ok(vec![imds_addr]) })
                 .await
@@ -611,7 +610,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ssrf_pinned_transport_blocks_ssrf_and_insecure_tls() {
+    async fn ssrf_pinned_transport_blocks_ssrf_even_with_insecure_tls() {
         let tx = SsrfPinnedReqwestTransport::default();
         assert!(tx.verify_ssl);
         for blocked_url in [
@@ -639,7 +638,13 @@ mod tests {
             verify_ssl: false,
             ..Default::default()
         };
-        assert!(is_guard(insecure.execute(get("/v1")).await));
+        assert!(is_guard(
+            insecure
+                .execute(TransportRequest::post(
+                    "https://169.254.169.254/latest/meta-data/"
+                ))
+                .await
+        ));
     }
 
     #[tokio::test]

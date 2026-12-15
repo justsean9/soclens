@@ -26,7 +26,7 @@ pub(crate) fn s1_connector(params: &ChatTurnParams) -> Option<SentinelOneConnect
     Some(SentinelOneConnector {
         base_url: base.to_string(),
         api_token: tok,
-        verify_ssl: params.settings.s1_verify_ssl,
+        verify_ssl: params.settings.effective_verify_ssl(),
     })
 }
 

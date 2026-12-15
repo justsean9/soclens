@@ -175,7 +175,8 @@ fn apply_profile_preserves_distinct_llm_keys_maps_pam_and_resets_cleared_keys() 
 
     assert_eq!(settings.splunk_base_url, "https://splunk.example.org:8089");
     assert!(settings.splunk_verify_ssl);
-    assert!(!settings.s1_verify_ssl);
+    assert!(settings.s1_verify_ssl);
+    assert!(!settings.allow_insecure_certs);
     assert_eq!(settings.pam_provider, "onepassword_connect");
     assert_eq!(settings.pam_url, "https://op.example.com");
     assert_eq!(
@@ -251,10 +252,13 @@ fn apply_profile_preserves_distinct_llm_keys_maps_pam_and_resets_cleared_keys() 
         Some("keep-me")
     );
 
-    // Explicit opt-out for splunk_verify_ssl is honored when set.
-    let opt_out = HashMap::from([("splunk_verify_ssl".into(), "false".into())]);
+    // Explicit opt-in for allow_insecure_certs disables effective_verify_ssl and syncs flags.
+    let opt_out = HashMap::from([("allow_insecure_certs".into(), "true".into())]);
     apply_profile_to_runtime(&opt_out, &[], &mut settings, &mut secrets, &mut prefs);
+    assert!(settings.allow_insecure_certs);
+    assert!(!settings.effective_verify_ssl());
     assert!(!settings.splunk_verify_ssl);
+    assert!(!settings.s1_verify_ssl);
 
     let explicit_clear = vec![
         "gemini_api_key".to_string(),

@@ -46,8 +46,11 @@ describe("PamHydrationModal Akeyless ergonomics, isolation, and blank-token subm
     const pathInput = screen.getByPlaceholderText("/soclens/secrets") as HTMLInputElement;
     expect(pathInput.value).toBe("/soclens/secrets");
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.getByText(/TLS certificate verification is always enforced/i)).toBeTruthy();
+    expect(
+      screen.getByText(/TLS certificate verification follows your global Network settings/i),
+    ).toBeTruthy();
     expect(screen.getByText("ca_bundle")).toBeTruthy();
+    expect(screen.getByText("allow_insecure_certs")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /Hydrate into Memory/i }));
 

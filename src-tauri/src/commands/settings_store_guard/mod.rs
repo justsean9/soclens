@@ -26,6 +26,8 @@ use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
+    "allow_insecure_certs",
+    "verify_ssl",
     "splunk_host",
     "splunk_verify_ssl",
     "ca_bundle",
@@ -148,7 +150,18 @@ pub(crate) fn build_locked_value_map(db_rows: &[AdminControlledSettingRow]) -> L
                     sensitive_keys.insert(alias_lc);
                 }
             }
-            values.insert(key_lc.clone(), val);
+            values.insert(key_lc.clone(), val.clone());
+            if key_lc == "allow_insecure_certs" && !val.is_empty() {
+                values.entry("verify_ssl".to_string()).or_insert_with(|| {
+                    crate::commands::rbac::negate_tls_bool_str(&val).to_string()
+                });
+            } else if key_lc == "verify_ssl" && !val.is_empty() {
+                values
+                    .entry("allow_insecure_certs".to_string())
+                    .or_insert_with(|| {
+                        crate::commands::rbac::negate_tls_bool_str(&val).to_string()
+                    });
+            }
             if is_sensitive {
                 sensitive_keys.insert(key_lc);
             }

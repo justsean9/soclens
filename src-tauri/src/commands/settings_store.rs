@@ -30,6 +30,7 @@ use crate::hydration_commit::{
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use soclens_core::settings_specs::{
+    is_allow_insecure_certs_key, is_verify_ssl_setting_key, validate_allow_insecure_certs_value,
     validate_verify_ssl_setting_value, SanitizedSettingItem, SettingCategoryInfo,
     SETTING_CATEGORIES,
 };
@@ -299,6 +300,10 @@ pub async fn save_structured_settings_inner(
                 "Validation error: masked placeholder '********' cannot overwrite non-sensitive setting `{key}`."
             ));
         }
+        if !is_admin && (is_allow_insecure_certs_key(key) || is_verify_ssl_setting_key(key)) {
+            let _ = require_admin(state, "save_structured_settings").await?;
+        }
+        validate_allow_insecure_certs_value(key, trimmed)?;
         validate_verify_ssl_setting_value(key, trimmed)?;
         validate_notification_setting_value(key, trimmed)?;
         if soclens_core::integrations::is_integration_enabled_key(key)
@@ -534,6 +539,7 @@ pub async fn save_structured_settings_inner(
         vault_baseline.as_ref(),
     )
     .await?;
+    let prev_allow_insecure = runtime_settings.allow_insecure_certs_enabled();
     let db_rows = if pending_db_updates.is_empty() {
         db_rows
     } else {
@@ -584,6 +590,36 @@ pub async fn save_structured_settings_inner(
         ),
     ).await {
         eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+
+    let new_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    if new_allow_insecure != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            new_allow_insecure,
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                &target_profile,
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure, new_allow_insecure
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
     }
 
     get_bootstrap_state_inner(state).await
@@ -689,6 +725,10 @@ pub async fn switch_or_create_profile_inner(
         .profiles
         .insert(clean.to_string(), active_map.clone());
     next_store.active_profile = clean.to_string();
+    let prev_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
     let db_changed = map_db_config_changed(&current_map, &active_map);
     commit_profile_runtime_state(
         state,
@@ -724,6 +764,36 @@ pub async fn switch_or_create_profile_inner(
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
+    let next_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    if next_allow_insecure != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            next_allow_insecure,
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                clean,
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure, next_allow_insecure
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
+    }
+
     get_bootstrap_state_inner(state).await
 }
 
@@ -884,6 +954,10 @@ pub async fn import_settings_from_path_inner(
         vault_baseline.as_ref(),
     )
     .await?;
+    let prev_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
     let db_changed = map_db_config_changed(&current_map, &active_map);
     commit_profile_runtime_state(
         state,
@@ -919,6 +993,36 @@ pub async fn import_settings_from_path_inner(
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
+    let next_allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    if next_allow_insecure != prev_allow_insecure {
+        crate::commands::onboarding::upgrade_postgres_tls_if_secured(
+            state,
+            prev_allow_insecure,
+            next_allow_insecure,
+        )
+        .await?;
+        if let Err(err) = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "allow_insecure_certs_changed",
+                &active_profile,
+                "ok",
+                &format!(
+                    "allow_insecure_certs changed from {} to {}",
+                    prev_allow_insecure, next_allow_insecure
+                ),
+            ),
+        )
+        .await
+        {
+            eprintln!("[soclens] Forensic audit write failed: {err}");
+        }
+    }
+
     get_bootstrap_state_inner(state).await
 }
 

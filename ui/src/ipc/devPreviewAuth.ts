@@ -284,7 +284,7 @@ export function buildAuthDevPreviewHandlers(
         throw new Error("Validation error: PostgreSQL DSN must start with postgres:// or postgresql://.");
       }
       return {
-        tls_verified: true,
+        tls_verified: !Boolean(a.allowInsecureCerts),
         schema_initialized: true,
         schema_version: 14,
         workspace_name: "SOCLens Team (Preview)",

@@ -205,17 +205,17 @@ async fn admin_locked_db_settings_negative_and_security_invariants() {
         "https://splunk2.example.com:8089"
     );
 
-    // 4. Invalid TLS verify_ssl=false fails closed before touching DB.
+    // 4. Invalid non-boolean allow_insecure_certs fails closed before touching DB.
     let tls_err = save_structured_settings_inner(
         &state,
         "default".into(),
-        HashMap::from([("splunk_verify_ssl".into(), "false".into())]),
+        HashMap::from([("allow_insecure_certs".into(), "invalid".into())]),
         vec![],
         false,
     )
     .await
     .unwrap_err();
-    assert!(tls_err.contains("TLS"), "got: {tls_err}");
+    assert!(tls_err.contains("Invalid boolean value"), "got: {tls_err}");
 
     // 5. Sensitive locked update without AdminSettingsKey fails closed (never writes plaintext)
     // AND rolls back / avoids partial writes to other DB rows in the same batch (e.g. osint_enabled).

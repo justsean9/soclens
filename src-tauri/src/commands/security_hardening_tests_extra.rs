@@ -828,17 +828,26 @@ async fn pam_hydration_saved_token_fallback_fails_closed_when_missing_and_enforc
 #[tokio::test]
 async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
     use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
-    use crate::commands::studios::hydrate_pam_secrets_inner;
     use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
-    use soclens_secrets::pam::PamProviderKind;
 
     let dir = TempDir::new("tls_fail_closed");
     let state = AppState::new_for_test(dir.path().to_path_buf()).await;
 
-    // 1. PAM hydration fails closed on verify_ssl = Some(false), logs audit, and never leaks token.
-    let pam_err = hydrate_pam_secrets_inner(
+    // 1. Non-admin RBAC rejects toggling `allow_insecure_certs` and PAM hydration rejects `verify_ssl = Some(false)`.
+    state.rbac.lock().unwrap().role_override = Some(crate::commands::rbac::CallerRole::Analyst);
+    let rbac_err = save_structured_settings_inner(
         &state,
-        PamProviderKind::HashicorpVault,
+        "default".into(),
+        HashMap::from([("allow_insecure_certs".into(), "true".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(rbac_err.contains("Permission denied"), "got: {rbac_err}");
+    let pam_err = crate::commands::studios::hydrate_pam_secrets_inner(
+        &state,
+        soclens_secrets::pam::PamProviderKind::HashicorpVault,
         "https://vault.example.com:8200".into(),
         "token-placeholder".into(),
         "secret/data/soclens".into(),
@@ -846,20 +855,14 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
     )
     .await
     .unwrap_err();
-    assert!(pam_err.contains("ca_bundle"));
+    assert!(pam_err.contains("Permission denied"), "got: {pam_err}");
     assert!(!pam_err.contains("token-placeholder"));
-    let logs = audit_repo::list_audit_logs(&state.pool(), 20)
-        .await
-        .unwrap();
-    assert!(logs
-        .iter()
-        .any(|l| l.action == "pam_secrets_hydrate_denied" && l.status == "denied"));
+    state.rbac.lock().unwrap().role_override = Some(crate::commands::rbac::CallerRole::Admin);
 
-    // 2. Structured settings save rejects any non-allowlisted value on verify_ssl / *_verify_ssl keys.
+    // 2. Structured settings save rejects any non-boolean value on allow_insecure_certs / verify_ssl / *_verify_ssl keys.
     for (k, v) in [
-        ("verify_ssl", "false"),
-        ("splunk_verify_ssl", "0"),
-        ("rf_llm_verify_ssl", "FALSE"),
+        ("allow_insecure_certs", "yes"),
+        ("allow_insecure_certs", "invalid"),
         ("s1_verify_ssl", "no"),
         ("s1_verify_ssl", "off"),
         ("s1_verify_ssl", "disabled"),
@@ -875,33 +878,38 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
         .await
         .unwrap_err();
         assert!(
-            err.contains("ca_bundle"),
-            "expected CA bundle guidance when disabling verify_ssl"
+            err.contains("Invalid boolean value") || err.contains("Validation error"),
+            "expected boolean validation error for {k}={v}, got: {err}"
         );
     }
 
-    // 3. Admin DB setting upsert rejects disabling TLS verification.
+    // 3. Admin DB setting upsert rejects invalid non-boolean values.
     let admin_err = upsert_admin_controlled_setting_inner(
         &state,
         Some("default".into()),
-        "rf_verify_ssl".into(),
-        "false".into(),
-        Some("recorded_future".into()),
+        "allow_insecure_certs".into(),
+        "invalid".into(),
+        Some("network".into()),
         Some(false),
         Some(true),
     )
     .await
     .unwrap_err();
-    assert!(admin_err.contains("ca_bundle"));
+    assert!(
+        admin_err.contains("Invalid boolean value"),
+        "got: {admin_err}"
+    );
 
-    // 4. save_settings fails closed when splunk_verify_ssl or s1_verify_ssl is false.
-    let mut bad_settings = ConnectorSettings::default();
-    assert!(bad_settings.splunk_verify_ssl && bad_settings.s1_verify_ssl);
-    bad_settings.splunk_verify_ssl = false;
-    let save_err = save_settings_inner(
+    // 4. Admin toggling allow_insecure_certs via save_settings_inner succeeds and records ForensicAuditLog.
+    let mut insecure_settings = ConnectorSettings::default();
+    assert!(!insecure_settings.allow_insecure_certs);
+    assert!(insecure_settings.effective_verify_ssl());
+    insecure_settings.allow_insecure_certs = true;
+    assert!(!insecure_settings.effective_verify_ssl());
+    let saved = save_settings_inner(
         &state,
         SaveSettingsPayload {
-            settings: bad_settings,
+            settings: insecure_settings,
             policy: AIPolicyConfig::default(),
             preferences: AppPreferences::default(),
             branding: UiBranding::default(),
@@ -910,8 +918,17 @@ async fn ipc_commands_reject_disabling_tls_verification_fail_closed() {
         },
     )
     .await
-    .unwrap_err();
-    assert!(save_err.contains("ca_bundle"));
+    .expect("admin should be able to toggle allow_insecure_certs");
+    assert!(saved.settings.allow_insecure_certs);
+    assert!(!saved.settings.effective_verify_ssl());
+    let logs = audit_repo::list_audit_logs(&state.pool(), 30)
+        .await
+        .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.action == "allow_insecure_certs_changed" && l.status == "ok"),
+        "expected allow_insecure_certs_changed audit log"
+    );
 }
 
 #[tokio::test]

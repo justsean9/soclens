@@ -82,6 +82,7 @@ export interface OnboardingNetworkConfig {
   caBundle?: string | null;
   httpsProxy?: string | null;
   verifySsl?: boolean | null;
+  allowInsecureCerts?: boolean | null;
 }
 
 export interface OnboardingPamConfig {
@@ -126,6 +127,7 @@ export interface CompleteOnboardingPayload {
   initialAdminPassword?: string | null;
   initialTier2Password?: string | null;
   roleSessionTtlMinutes?: number | null;
+  allowInsecureCerts?: boolean;
   displayName?: string | null;
   timezone?: string | null;
   network?: OnboardingNetworkConfig | null;

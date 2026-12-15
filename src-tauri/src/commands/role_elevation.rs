@@ -100,6 +100,11 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
         let app_handle = Arc::clone(&state.app_handle);
 
         handle.spawn(async move {
+            let allow_insecure_certs = runtime_snapshot
+                .read()
+                .ok()
+                .map(|snap| snap.settings.allow_insecure_certs_enabled())
+                .unwrap_or(false);
             let base_dsn = match load_db_dsn_from_keyring_async().await {
                 Some(d) if !d.trim().is_empty() => Some(d),
                 _ => runtime_snapshot
@@ -108,8 +113,13 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
                     .and_then(|snap| lookup_base_dsn_in_snapshot(&snap)),
             };
             let next_engine = if let Some(dsn) = base_dsn {
-                match StorageEngine::connect_postgres_with_options(&dsn, Some(events_tx), false)
-                    .await
+                match StorageEngine::connect_postgres_with_tls_options(
+                    &dsn,
+                    Some(events_tx),
+                    false,
+                    allow_insecure_certs,
+                )
+                .await
                 {
                     Ok(pg) => Some(pg),
                     Err(_) => StorageEngine::connect_sqlite_with_options(
@@ -422,10 +432,15 @@ pub async fn elevate_session_role_inner(
                 .set_password(Some(pg_pass))
                 .map_err(|_| "Invalid PostgreSQL session password.".to_string())?;
             let session_dsn = Zeroizing::new(parsed.to_string());
-            let pg_engine = StorageEngine::connect_postgres_with_options(
+            let allow_insecure_certs = state
+                .snapshot()
+                .map(|s| s.settings.allow_insecure_certs_enabled())
+                .unwrap_or(false);
+            let pg_engine = StorageEngine::connect_postgres_with_tls_options(
                 &session_dsn,
                 Some(state.events_tx.clone()),
                 false,
+                allow_insecure_certs,
             )
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
@@ -502,10 +517,15 @@ pub async fn drop_elevated_role_inner(
         let base_dsn = load_base_pg_dsn(state).await.ok_or_else(|| {
             "Base PostgreSQL DSN unavailable to revert elevated session.".to_string()
         })?;
-        let pg_engine = StorageEngine::connect_postgres_with_options(
+        let allow_insecure_certs = state
+            .snapshot()
+            .map(|s| s.settings.allow_insecure_certs_enabled())
+            .unwrap_or(false);
+        let pg_engine = StorageEngine::connect_postgres_with_tls_options(
             &base_dsn,
             Some(state.events_tx.clone()),
             false,
+            allow_insecure_certs,
         )
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;

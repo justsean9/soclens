@@ -41,6 +41,7 @@ interface GrafanaInstanceCardProps {
   hydratingDatasources?: boolean;
   isLocked: boolean;
   showSecrets: boolean;
+  allowInsecureCerts?: boolean;
   testingId: string | null;
   onUpdate: (rowKey: string, patch: Partial<GrafanaDraftRow>) => void;
   onTest: (instanceId: string) => void;
@@ -75,6 +76,7 @@ export function GrafanaInstanceCard({
   hydratingDatasources = false,
   isLocked,
   showSecrets,
+  allowInsecureCerts = false,
   testingId,
   onUpdate,
   onTest,
@@ -112,8 +114,11 @@ export function GrafanaInstanceCard({
         <div className="flex items-center gap-1.5">
           <strong className="text-xs text-bright">{row.name || row.id || "New Instance"}</strong>
           {isDefault && <Badge variant="cyan">Primary</Badge>}
-          <Badge variant="ok" className="text-[0.625rem]">
-            TLS Verified
+          <Badge
+            variant={allowInsecureCerts ? "warn" : "ok"}
+            className="text-[0.625rem]"
+          >
+            {allowInsecureCerts ? "Global TLS Bypassed" : "Global TLS Verified"}
           </Badge>
         </div>
         <div className="flex items-center gap-2">

@@ -312,6 +312,13 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
     )
     .with_scope(SETTING_SCOPE_PERSONAL),
     // Network
+    flag(
+        "allow_insecure_certs",
+        "network",
+        "Allow Insecure TLS Certificates",
+        "false",
+        "Globally bypass TLS certificate verification for all outbound HTTPS connectors, AI providers, OSINT feeds, PAM clients, and PostgreSQL connections. Default: false (strict TLS 1.2+ verification). Prefer Custom CA Bundle for internal PKI when possible.",
+    ),
     verify_ssl("verify_ssl", "network", "Global SSL Verification"),
     text(
         "ca_bundle",

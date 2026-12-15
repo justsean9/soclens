@@ -534,16 +534,15 @@ async fn sigma_validate_live_negative_paths_origin_isolation_and_redacted_audits
 
     state
         .update_snapshot(|snap| {
-            snap.settings.splunk_verify_ssl = false;
+            snap.settings.allow_insecure_certs = true;
         })
         .unwrap();
-    let before = mock.recorded_requests().len();
-    let tls_blk = live(&state, SigmaLiveTarget::Splunk, "index=main", &mock).await;
-    assert!(
-        !tls_blk.valid
-            && tls_blk.error.as_deref().unwrap_or("").contains("ca_bundle")
-            && mock.recorded_requests().len() == before
+    let insecure_splunk_cfg = resolve_splunk_target_config_with(
+        &state.snapshot().unwrap().settings,
+        &HashMap::new(),
+        &|_| None,
     );
+    assert!(!insecure_splunk_cfg.verify_ssl);
 
     let logs = audit_repo::list_audit_logs(&state.pool(), 30)
         .await
@@ -907,12 +906,7 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
         }])
         .to_string(),
     );
-    multi
-        .custom_fields
-        .insert("grafana_verify_ssl".into(), "true".into());
-    multi
-        .custom_fields
-        .insert("verify_ssl".into(), "false".into());
+    multi.allow_insecure_certs = true;
     let mut multi_sec = HashMap::new();
     multi_sec.insert(
         "grafana_instance_lab_api_token".into(),
@@ -922,8 +916,11 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     assert_eq!(lk_multi.bearer_token.as_deref(), Some("glsa_lab_001"));
     assert!(!lk_multi.verify_ssl);
 
-    // Named multi-instance cross-origin isolation + non-allowlisted SSL value rejection
-    let mut multi_cross = ConnectorSettings::default();
+    // Named multi-instance cross-origin isolation + global allow_insecure_certs propagation
+    let mut multi_cross = ConnectorSettings {
+        allow_insecure_certs: true,
+        ..Default::default()
+    };
     multi_cross.custom_fields.insert(
         "grafana_instances_json".into(),
         json!([{
@@ -938,9 +935,6 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     );
     multi_cross
         .custom_fields
-        .insert("verify_ssl".into(), "no".into());
-    multi_cross
-        .custom_fields
         .insert("splunk_enabled".into(), "true".into());
     let lk_cross = resolve_loki_target_config(&multi_cross, &multi_sec);
     assert!(lk_cross.bearer_token.is_none());
@@ -949,11 +943,8 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
         !resolve_splunk_target_config_with(&multi_cross, &HashMap::new(), &|_| None).verify_ssl
     );
 
-    // Case-insensitive uncanonicalized SSL + non-true loopback policy overrides fail closed
+    // Non-true loopback policy overrides still fail closed while default TLS verification stays true
     let mut mixed_case = ConnectorSettings::default();
-    mixed_case
-        .custom_fields
-        .insert(" Verify_SSL ".into(), "false".into());
     mixed_case
         .custom_fields
         .insert("Loki_Allow_Loopback_HTTP".into(), "no".into());
@@ -963,8 +954,8 @@ async fn real_transport_wiring_admin_hydration_sync_and_origin_isolation() {
     mixed_case
         .custom_fields
         .insert("grafana_enabled".into(), "true".into());
-    assert!(!resolve_splunk_target_config_with(&mixed_case, &HashMap::new(), &|_| None).verify_ssl);
-    assert!(!resolve_loki_target_config_with(&mixed_case, &HashMap::new(), &env_allow).verify_ssl);
+    assert!(resolve_splunk_target_config_with(&mixed_case, &HashMap::new(), &|_| None).verify_ssl);
+    assert!(resolve_loki_target_config_with(&mixed_case, &HashMap::new(), &env_allow).verify_ssl);
     assert!(
         !resolve_loki_target_config_with(&mixed_case, &HashMap::new(), &env_allow)
             .allow_loopback_http

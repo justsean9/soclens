@@ -62,15 +62,14 @@ fn config_debug_redacts_secrets_and_urls_fail_closed() {
 }
 
 #[tokio::test]
-async fn verify_ssl_false_fails_closed_via_reqwest_transport() {
+async fn verify_ssl_false_preserves_scheme_guard_via_reqwest_transport() {
     let mut cfg = GrafanaConfig::default();
-    cfg.base_url = "https://grafana.sim-corp.test".into();
+    cfg.base_url = "http://grafana.sim-corp.test".into();
     cfg.api_token = "mock-grafana-sa-token-01".into();
     cfg.verify_ssl = false;
     let client = GrafanaClient::new(cfg);
     let err = client.check_connection().await.unwrap_err();
     assert!(matches!(err, ConnectorError::GuardBlocked(_)));
-    assert!(err.to_string().contains("ca_bundle"));
 }
 
 #[tokio::test]

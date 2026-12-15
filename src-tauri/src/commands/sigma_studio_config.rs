@@ -14,7 +14,6 @@ use soclens_connectors::sigma_validation::{
 };
 use soclens_connectors::transport::ReqwestTransport;
 use soclens_core::redaction::redact_secrets;
-use soclens_core::settings_specs::is_allowed_verify_ssl_value;
 use soclens_core::ConnectorSettings;
 use soclens_storage::audit_repo;
 use std::collections::HashMap;
@@ -55,14 +54,6 @@ fn env_bool_true_with(keys: &[&str], env_lookup: &dyn Fn(&str) -> Option<String>
     env_non_empty_with(keys, env_lookup).is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
 }
 
-fn is_key_ssl_allowed(settings: &ConnectorSettings, key: &str) -> bool {
-    !settings
-        .custom_fields
-        .iter()
-        .filter(|(k, _)| k.trim().eq_ignore_ascii_case(key))
-        .any(|(_, v)| !is_allowed_verify_ssl_value(v))
-}
-
 fn is_loopback_allowed_by_policy(settings: &ConnectorSettings) -> bool {
     !settings
         .custom_fields
@@ -75,7 +66,7 @@ fn is_loopback_allowed_by_policy(settings: &ConnectorSettings) -> bool {
 }
 
 fn resolve_verify_ssl_fail_closed(settings: &ConnectorSettings) -> bool {
-    is_key_ssl_allowed(settings, "grafana_verify_ssl") && is_key_ssl_allowed(settings, "verify_ssl")
+    settings.effective_verify_ssl()
 }
 
 pub(crate) fn resolve_splunk_target_config(
@@ -94,7 +85,7 @@ pub(crate) fn resolve_splunk_target_config_with(
         return SplunkValidationConfig::default();
     }
     let mut conn = build_splunk_connector(settings, secrets);
-    let splunk_ssl_ok = conn.verify_ssl && is_key_ssl_allowed(settings, "verify_ssl");
+    let splunk_ssl_ok = settings.effective_verify_ssl();
     if !conn.base_url.trim().is_empty() || conn.has_auth() {
         let cfg = SplunkValidationConfig {
             base_url: conn.base_url.trim().to_string(),
@@ -170,7 +161,7 @@ pub(crate) fn resolve_loki_target_config_with(
             cfg.password = Some(inst.password.clone());
         }
         cfg.org_id = (!inst.org_id.trim().is_empty()).then(|| inst.org_id.clone());
-        cfg.verify_ssl = inst.verify_ssl && ssl_ok;
+        cfg.verify_ssl = ssl_ok;
         cfg.ca_bundle = default_ca.or_else(|| inst.ca_bundle.clone());
         return cfg;
     }

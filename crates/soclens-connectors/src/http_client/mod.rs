@@ -128,18 +128,15 @@ pub(crate) fn configure_client_builder(
     timeout_secs: u64,
     connect_timeout_secs: u64,
 ) -> Result<reqwest::ClientBuilder, ConnectorError> {
-    if !verify_ssl {
-        return Err(ConnectorError::GuardBlocked(
-            TLS_VERIFICATION_REQUIRED_MSG.into(),
-        ));
-    }
-
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(timeout_secs.max(1)))
         .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
         .redirect(redirect::Policy::none())
         .min_tls_version(tls::Version::TLS_1_2)
         .user_agent("SOCLens-Desktop/4.0");
+    if !verify_ssl {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = read_ca_bundle_cached_sync(path)?;
@@ -306,11 +303,6 @@ pub fn build_streaming_http_client(
     read_timeout_secs: u64,
     connect_timeout_secs: u64,
 ) -> Result<Client, ConnectorError> {
-    if !verify_ssl {
-        return Err(ConnectorError::GuardBlocked(
-            TLS_VERIFICATION_REQUIRED_MSG.into(),
-        ));
-    }
     let clean_ca = ca_bundle_path
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -349,6 +341,9 @@ pub fn build_streaming_http_client(
             require_public_ip: false,
             allow_loopback: true,
         }));
+    if !verify_ssl {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = read_ca_bundle_cached_sync(path)?;
@@ -438,11 +433,6 @@ pub async fn build_ssrf_pinned_client_with_bypass_proxy(
     opts: &HttpClientOptions<'_>,
     bypass_proxy: bool,
 ) -> Result<(Client, Url), ConnectorError> {
-    if !opts.verify_ssl {
-        return Err(ConnectorError::GuardBlocked(
-            TLS_VERIFICATION_REQUIRED_MSG.into(),
-        ));
-    }
     let parsed = validate_public_https_url(raw_url)?;
     if let Some(ca_path) = opts.ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = preload_ca_bundle_async(ca_path).await?;

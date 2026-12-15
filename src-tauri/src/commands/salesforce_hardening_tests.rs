@@ -195,7 +195,9 @@ async fn salesforce_zero_oracle_locked_checks_non_sensitive_mask_rejections_and_
             .insert(non_sens_key.into(), "********".into());
         let err_save = save_settings_inner(&state, p).await.unwrap_err();
         assert!(
-            err_save.contains("Validation error") || err_save.contains("Disabling TLS"),
+            err_save.contains("Validation error")
+                || err_save.contains("Invalid boolean value")
+                || err_save.contains("Disabling TLS"),
             "save_settings must reject `{non_sens_key}` = ********, got: {err_save}"
         );
     }

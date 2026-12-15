@@ -2,8 +2,9 @@ use chrono::Utc;
 use soclens_core::{Channel, ChannelKind, ChatToolConfig, ForensicAuditLog, ShareScope};
 use soclens_storage::{
     admin_crypto::{ADMIN_ENC_PREFIX, PAM_REF_PREFIX},
-    admin_settings_repo, audit_repo, build_hardened_pg_connect_options, channels_repo,
-    test_postgres_connection, AdminSettingsKey, DbPool, StorageEngine, StorageError,
+    admin_settings_repo, audit_repo, build_hardened_pg_connect_options,
+    build_hardened_pg_connect_options_with_insecure, channels_repo, test_postgres_connection,
+    test_postgres_connection_with_options, AdminSettingsKey, DbPool, StorageEngine, StorageError,
 };
 use sqlx::postgres::PgSslMode;
 use sqlx::Row;
@@ -537,6 +538,31 @@ async fn test_postgres_connection_rejects_bad_and_unreachable_urls_cleanly() {
         matches!(unreachable_err, StorageError::Sqlx(_)),
         "Expected Sqlx connection failure on unreachable port, got: {unreachable_err:?}"
     );
+}
+
+#[tokio::test]
+async fn pg_tls_with_insecure_downgrades_to_require_and_still_rejects_disable() {
+    let omitted = build_hardened_pg_connect_options_with_insecure(
+        "postgres://u:p@db.example.com:5432/soclens",
+        true,
+    )
+    .unwrap();
+    assert!(matches!(omitted.get_ssl_mode(), PgSslMode::Require));
+
+    let downgraded = build_hardened_pg_connect_options_with_insecure(
+        "postgres://u:p@db.example.com:5432/soclens?sslmode=verify-full",
+        true,
+    )
+    .unwrap();
+    assert!(matches!(downgraded.get_ssl_mode(), PgSslMode::Require));
+
+    let err = test_postgres_connection_with_options(
+        "postgres://u:p@db.example.com:5432/soclens?sslmode=disable",
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, StorageError::Validation(_)));
 }
 
 #[tokio::test]

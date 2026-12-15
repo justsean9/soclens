@@ -22,9 +22,7 @@ use soclens_ai::providers::discover_ai_models;
 use soclens_connectors::http_client::{is_loopback_host, validate_outbound_url};
 use soclens_core::integrations::{integration_meta, parse_bool_flag};
 use soclens_core::redaction::redact_secrets;
-use soclens_core::settings_specs::{
-    validate_verify_ssl_setting_value, SETTING_SPECS, TLS_VERIFICATION_REQUIRED_MSG,
-};
+use soclens_core::settings_specs::{validate_verify_ssl_setting_value, SETTING_SPECS};
 use soclens_core::ConnectorSettings;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -36,6 +34,7 @@ pub struct OnboardingNetworkConfig {
     pub ca_bundle: Option<String>,
     pub https_proxy: Option<String>,
     pub verify_ssl: Option<bool>,
+    pub allow_insecure_certs: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -115,8 +114,11 @@ pub(crate) fn apply_network_to_settings(
     let Some(net) = network else {
         return Ok(());
     };
-    if net.verify_ssl == Some(false) {
-        return Err(TLS_VERIFICATION_REQUIRED_MSG.to_string());
+    if net.allow_insecure_certs == Some(true) || net.verify_ssl == Some(false) {
+        settings.allow_insecure_certs = true;
+        settings
+            .custom_fields
+            .insert("allow_insecure_certs".to_string(), "true".to_string());
     }
     if let Some(ca) = net
         .ca_bundle

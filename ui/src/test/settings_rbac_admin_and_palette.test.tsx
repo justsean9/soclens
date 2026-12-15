@@ -9,6 +9,7 @@ import { buildCommandPaletteGroups } from "../components/shell/commandPaletteIte
 import { FALLBACK_TOOL_CATALOG } from "../lib/toolCatalog";
 import type { BootstrapState, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
 import { AiPolicyPanel } from "../views/admin/AiPolicyPanel";
+import { AiSettingsSection } from "../views/settings/AiSettingsSection";
 import { PamSecretManagerSection } from "../views/settings/PamSecretManagerSection";
 import { SettingsCategoryPanel } from "../views/settings/SettingsCategoryPanel";
 import { SettingsSectionRouter } from "../views/settings/SettingsSectionRouter";
@@ -48,7 +49,8 @@ function makeStructuredSettings(isAdmin = true): StructuredSettingsPayload {
   const settings: SanitizedSettingItem[] = [
     { key: "analyst_name", category: "identity", label: "Analyst Name", secret: false, value_type: "string", value: "analyst1", configured: true, source: "local", description: "Display name", choices: [], scope: "personal" },
     { key: "splunk_base_url", category: "splunk", label: "Splunk Base URL", secret: false, value_type: "string", value: "https://splunk.example.com:8089", configured: true, source: "db", description: "Splunk REST API", choices: [], scope: "workspace", locked: true, locked_for_analysts: true },
-    { key: "verify_ssl", category: "splunk", label: "Verify SSL", secret: false, value_type: "bool", value: "true", configured: true, source: "default", description: "TLS check", choices: ["true"], scope: "workspace" },
+    { key: "verify_ssl", category: "splunk", label: "Verify SSL", secret: false, value_type: "bool", value: "true", configured: true, source: "default", description: "TLS check", choices: ["true", "false"], scope: "workspace" },
+    { key: "allow_insecure_certs", category: "network", label: "Allow Insecure TLS Certificates", secret: false, value_type: "bool", value: "false", configured: true, source: "default", description: "Global TLS bypass", choices: ["false", "true"], scope: "workspace" },
     { key: "s1_base_url", category: "sentinelone", label: "S1 Base URL", secret: false, value_type: "string", value: "", configured: false, source: "default", description: "S1 API URL", choices: [], scope: "workspace" },
     { key: "secret_provider", category: "secret_manager", label: "Secret Provider", secret: false, value_type: "string", value: "none", configured: false, source: "default", description: "PAM backend", choices: ["none", "hashicorp_vault", "akeyless"] },
     { key: "vault_url", category: "secret_manager", label: "Vault URL", secret: false, value_type: "string", value: "", configured: false, source: "default", description: "HashiCorp Vault URL", choices: [] },
@@ -335,16 +337,16 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
       expect(screen.getByLabelText("Vault secret mapping raw value")).toBeInTheDocument();
     });
 
-    it("renders single-option verify_ssl as read-only Always Enforced with Custom CA Bundle link", async () => {
+    it("renders per-connector verify_ssl with live global TLS status and Network TLS Settings link", async () => {
       const user = userEvent.setup();
       const onNavigateNetworkPki = vi.fn();
       const boot = makeBootstrap(true);
-      render(
+      const { rerender } = render(
         <SettingsCategoryPanel
           data={makeStructuredSettings(true)}
           selectedCat="splunk"
           searchQuery=""
-          draft={{ verify_ssl: "true" }}
+          draft={{ verify_ssl: "true", allow_insecure_certs: "false" }}
           clearKeys={[]}
           showSecrets={false}
           showTechnicalKeys={false}
@@ -371,11 +373,122 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
         />,
       );
 
-      const tlsRow = screen.getByTestId("tls-enforced-verify_ssl");
-      expect(within(tlsRow).getByText(/TLS Verification: Always Enforced/i)).toBeInTheDocument();
+      const tlsRow = screen.getByTestId("tls-status-verify_ssl");
+      expect(within(tlsRow).getByText("Global: TLS Verified")).toBeInTheDocument();
       expect(within(tlsRow).queryByRole("combobox")).not.toBeInTheDocument();
-      await user.click(within(tlsRow).getByRole("button", { name: /Custom CA Bundle/i }));
+      await user.click(within(tlsRow).getByRole("button", { name: /Network TLS Settings/i }));
       expect(onNavigateNetworkPki).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <SettingsCategoryPanel
+          data={makeStructuredSettings(true)}
+          selectedCat="splunk"
+          searchQuery=""
+          draft={{ verify_ssl: "true", allow_insecure_certs: "true" }}
+          clearKeys={[]}
+          showSecrets={false}
+          showTechnicalKeys={false}
+          saving={false}
+          allowLocked={true}
+          healthCards={[]}
+          healthLoading={false}
+          onTestHealth={vi.fn()}
+          activeThemeId="default"
+          preferences={boot.preferences}
+          policy={boot.policy}
+          branding={boot.branding}
+          settings={boot.settings}
+          onChangeDraft={vi.fn()}
+          onClearKey={vi.fn()}
+          onSaveStructured={vi.fn()}
+          onResetCategory={vi.fn()}
+          onAppliedBootstrap={vi.fn()}
+          onSelectTheme={vi.fn()}
+          onSaveDesktopPrefs={vi.fn()}
+          onSettingsUpdated={vi.fn()}
+          onNavigateNetworkPki={onNavigateNetworkPki}
+          onStatus={vi.fn()}
+        />,
+      );
+
+      const updatedTlsRow = screen.getByTestId("tls-status-verify_ssl");
+      expect(within(updatedTlsRow).getByText("Global: Insecure Allowed")).toBeInTheDocument();
+    });
+
+    it("renders AiSettingsSection rf_llm_verify_ssl as read-only global TLS status without an editable select", async () => {
+      const user = userEvent.setup();
+      const onNavigateNetworkPki = vi.fn();
+      const aiItems: SanitizedSettingItem[] = [
+        {
+          key: "rf_llm_verify_ssl",
+          category: "ai",
+          label: "AI / LLM Verify SSL",
+          secret: false,
+          value_type: "bool",
+          value: "true",
+          configured: true,
+          source: "default",
+          description: "Verify TLS certificates for outbound AI requests",
+          choices: ["", "true"],
+          scope: "admin",
+        },
+      ];
+      const allSettings: SanitizedSettingItem[] = [
+        ...aiItems,
+        {
+          key: "allow_insecure_certs",
+          category: "network",
+          label: "Allow Insecure TLS Certificates",
+          secret: false,
+          value_type: "bool",
+          value: "false",
+          configured: true,
+          source: "default",
+          description: "Global TLS bypass",
+          choices: ["false", "true"],
+          scope: "admin",
+        },
+      ];
+
+      const { rerender } = render(
+        <AiSettingsSection
+          items={aiItems}
+          allSettings={allSettings}
+          draft={{ rf_llm_verify_ssl: "true", allow_insecure_certs: "false" }}
+          showSecrets={false}
+          allowLocked={true}
+          onChange={vi.fn()}
+          onClearKey={vi.fn()}
+          onNavigateNetworkPki={onNavigateNetworkPki}
+          onStatus={vi.fn()}
+        />,
+      );
+
+      const tlsRow = screen.getByTestId("tls-status-rf_llm_verify_ssl");
+      expect(within(tlsRow).getByText("Global: TLS Verified")).toBeInTheDocument();
+      expect(within(tlsRow).queryByRole("combobox")).not.toBeInTheDocument();
+      await user.click(within(tlsRow).getByRole("button", { name: /Network TLS Settings/i }));
+      expect(onNavigateNetworkPki).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <AiSettingsSection
+          items={aiItems}
+          allSettings={allSettings}
+          draft={{ rf_llm_verify_ssl: "true", allow_insecure_certs: "true" }}
+          showSecrets={false}
+          allowLocked={true}
+          onChange={vi.fn()}
+          onClearKey={vi.fn()}
+          onNavigateNetworkPki={onNavigateNetworkPki}
+          onStatus={vi.fn()}
+        />,
+      );
+
+      expect(
+        within(screen.getByTestId("tls-status-rf_llm_verify_ssl")).getByText(
+          "Global: Insecure Allowed",
+        ),
+      ).toBeInTheDocument();
     });
 
     it("shows StickySaveBar on edit, opens UnsavedChangesDialog on navigation, and gates DangerZoneCard Reset Local Overrides", async () => {

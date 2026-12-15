@@ -2,8 +2,11 @@
 //! settings, locked administrator overrides, TLS `verify_ssl`, and PostgreSQL DSNs.
 
 use crate::commands::rbac::{is_privileged_setting_key, redacted_audit_log, require_admin};
-use crate::state::{validate_postgres_dsn, AppState};
-use soclens_core::settings_specs::{is_secret_setting_key, validate_verify_ssl_setting_value};
+use crate::state::AppState;
+use crate::state_persistence::validate_postgres_dsn_with_insecure;
+use soclens_core::settings_specs::{
+    is_secret_setting_key, validate_allow_insecure_certs_value, validate_verify_ssl_setting_value,
+};
 use soclens_secrets::settings_store::SettingsStore;
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
@@ -29,11 +32,26 @@ pub(crate) fn build_locked_value_map(
                 value: row.value_text.trim().to_string(),
                 is_sensitive: row.is_sensitive || is_secret_setting_key(key_trim),
             };
-            locked.insert(key_lc, entry.clone());
+            locked.insert(key_lc.clone(), entry.clone());
             for alias in crate::commands::rbac::secret_key_aliases(key_trim) {
                 locked
                     .entry(alias.to_ascii_lowercase())
                     .or_insert_with(|| entry.clone());
+            }
+            if (key_lc == "allow_insecure_certs" || key_lc == "verify_ssl")
+                && !entry.value.is_empty()
+            {
+                let opp = if key_lc == "allow_insecure_certs" {
+                    "verify_ssl"
+                } else {
+                    "allow_insecure_certs"
+                };
+                locked
+                    .entry(opp.to_string())
+                    .or_insert_with(|| LockedPolicyValue {
+                        value: crate::commands::rbac::negate_tls_bool_str(&entry.value).to_string(),
+                        is_sensitive: entry.is_sensitive,
+                    });
             }
         }
     }
@@ -81,11 +99,19 @@ pub(crate) fn validate_postgres_dsn_in_map(map: &HashMap<String, String>) -> Res
         k.trim().eq_ignore_ascii_case("db_backend") && v.trim().eq_ignore_ascii_case("postgres")
     });
     if is_pg {
+        let allow_insecure = map
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case("allow_insecure_certs"))
+            .map(|(_, v)| {
+                let t = v.trim();
+                t.eq_ignore_ascii_case("true") || t == "1"
+            })
+            .unwrap_or(false);
         for (k, v) in map {
             if k.trim().eq_ignore_ascii_case("db_dsn") {
                 let raw_dsn = v.trim();
                 if !raw_dsn.is_empty() && raw_dsn != "********" {
-                    validate_postgres_dsn(raw_dsn)?;
+                    validate_postgres_dsn_with_insecure(raw_dsn, allow_insecure)?;
                 }
             }
         }
@@ -189,6 +215,7 @@ pub(crate) async fn validate_settings_store_update(
 ) -> Result<Vec<AdminControlledSettingRow>, String> {
     for prof_map in incoming.profiles.values() {
         for (k, v) in prof_map {
+            validate_allow_insecure_certs_value(k, v)?;
             validate_verify_ssl_setting_value(k, v)?;
             if let Some(integ_id) =
                 soclens_core::multi_instance::integration_id_for_instances_json_key(k)

@@ -28,12 +28,8 @@ pub(crate) fn sec_str(secrets: &HashMap<String, String>, key: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn verify_ssl_enabled(settings: &ConnectorSettings, key: &str) -> bool {
-    settings
-        .custom_fields
-        .get(key)
-        .map(|v| !v.trim().eq_ignore_ascii_case("false") && v.trim() != "0")
-        .unwrap_or(true)
+pub fn verify_ssl_enabled(settings: &ConnectorSettings, _key: &str) -> bool {
+    settings.effective_verify_ssl()
 }
 
 pub fn is_connector_enabled(

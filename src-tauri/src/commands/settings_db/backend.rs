@@ -6,14 +6,23 @@ use crate::commands::settings_store_guard::canonicalize_profile_map;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
-    validate_postgres_dsn, write_db_backend_kind, AppState,
+    write_db_backend_kind, AppState,
 };
+use crate::state_persistence::validate_postgres_dsn_with_insecure;
 use soclens_storage::{audit_repo, StorageEngine};
 use zeroize::Zeroizing;
 
 pub async fn test_database_connection_impl_zeroizing(
     postgres_url: Option<Zeroizing<String>>,
     db_backend: Option<String>,
+) -> serde_json::Value {
+    test_database_connection_impl_zeroizing_with_options(postgres_url, db_backend, false).await
+}
+
+pub async fn test_database_connection_impl_zeroizing_with_options(
+    postgres_url: Option<Zeroizing<String>>,
+    db_backend: Option<String>,
+    allow_insecure_certs: bool,
 ) -> serde_json::Value {
     let backend = db_backend
         .as_deref()
@@ -39,7 +48,7 @@ pub async fn test_database_connection_impl_zeroizing(
             "detail": "PostgreSQL DSN is required when db_backend is postgres.",
         });
     };
-    let valid_url = match validate_postgres_dsn(raw_url) {
+    let valid_url = match validate_postgres_dsn_with_insecure(raw_url, allow_insecure_certs) {
         Ok(u) => Zeroizing::new(u),
         Err(msg) => {
             return serde_json::json!({
@@ -49,7 +58,9 @@ pub async fn test_database_connection_impl_zeroizing(
             });
         }
     };
-    match soclens_storage::test_postgres_connection(&valid_url).await {
+    match soclens_storage::test_postgres_connection_with_options(&valid_url, allow_insecure_certs)
+        .await
+    {
         Ok(()) => serde_json::json!({
             "ok": true,
             "dialect": "postgres",
@@ -112,7 +123,16 @@ pub async fn test_database_connection_with_state(
         None
     };
 
-    let result = test_database_connection_impl_zeroizing(eff_url, Some(eff_backend)).await;
+    let allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
+    let result = test_database_connection_impl_zeroizing_with_options(
+        eff_url,
+        Some(eff_backend),
+        allow_insecure,
+    )
+    .await;
     let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let dialect = result
         .get("dialect")
@@ -152,9 +172,13 @@ pub async fn configure_database_backend_inner(
     let cleaned = postgres_url
         .map(|s| Zeroizing::new(s.trim().to_string()))
         .filter(|s| !s.is_empty());
+    let allow_insecure = state
+        .snapshot()
+        .map(|s| s.settings.allow_insecure_certs_enabled())
+        .unwrap_or(false);
     let valid_url = if let Some(url) = &cleaned {
-        let parsed = Zeroizing::new(validate_postgres_dsn(url)?);
-        soclens_storage::test_postgres_connection(&parsed)
+        let parsed = Zeroizing::new(validate_postgres_dsn_with_insecure(url, allow_insecure)?);
+        soclens_storage::test_postgres_connection_with_options(&parsed, allow_insecure)
             .await
             .map_err(|e| {
                 format_postgres_connection_error(&format!("PostgreSQL connection test failed: {e}"))
@@ -229,11 +253,16 @@ pub async fn configure_database_backend_inner(
     })?;
 
     let new_engine = if let Some(ref url) = valid_url {
-        StorageEngine::connect_postgres_with_options(url, Some(state.events_tx.clone()), false)
-            .await
-            .map_err(|e| {
-                format_postgres_connection_error(&format!("PostgreSQL connection failed: {e}"))
-            })?
+        StorageEngine::connect_postgres_with_tls_options(
+            url,
+            Some(state.events_tx.clone()),
+            false,
+            allow_insecure,
+        )
+        .await
+        .map_err(|e| {
+            format_postgres_connection_error(&format!("PostgreSQL connection failed: {e}"))
+        })?
     } else {
         StorageEngine::connect_sqlite_with_options(&state.workspace_dir.join("soclens.db"), false)
             .await

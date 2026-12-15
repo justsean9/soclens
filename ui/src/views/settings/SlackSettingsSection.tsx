@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bot, ChevronDown, ChevronRight, Lock, ShieldCheck, Webhook } from "lucide-react";
+import { AlertTriangle, Bot, ChevronDown, ChevronRight, Lock, ShieldCheck, Webhook } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
@@ -9,7 +9,7 @@ import {
   type ComboboxOption,
 } from "../../components/ui/searchable-combobox";
 import { soclensApi } from "../../ipc/client";
-import { describeSettingSource } from "../../lib/settingsUtils";
+import { describeSettingSource, resolveGlobalAllowInsecureCerts } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
 import type {
   ConnectorHealthCard,
@@ -131,26 +131,38 @@ export function SlackSettingsSection({
     const isReadOnly = meta.isLocked && !allowLocked;
 
     if (item.key === "slack_verify_ssl") {
+      const globalAllowInsecureCerts = resolveGlobalAllowInsecureCerts(draft, data.settings);
       return (
         <div
           key={item.key}
-          data-testid={`tls-enforced-${item.key}`}
+          data-testid={`tls-status-${item.key}`}
           className="flex flex-wrap items-center justify-between gap-3 py-2.5"
         >
           <div className="space-y-0.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-bright">
-              <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
+              {globalAllowInsecureCerts ? (
+                <AlertTriangle className="h-3.5 w-3.5 text-warn-bright" aria-hidden="true" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
+              )}
               <span>{item.label}</span>
             </div>
             <p className="text-[0.6875rem] text-muted-foreground">
-              TLS Verification: Always Enforced.
+              {globalAllowInsecureCerts
+                ? "Global TLS verification is bypassed (Allow Insecure TLS Certificates is enabled in Network settings)."
+                : "Controlled globally via Network -> Allow Insecure TLS Certificates."}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="ok" className="text-[0.625rem]">Always Enforced</Badge>
+            <Badge
+              variant={globalAllowInsecureCerts ? "warn" : "ok"}
+              className="text-[0.625rem]"
+            >
+              {globalAllowInsecureCerts ? "Global: Insecure Allowed" : "Global: TLS Verified"}
+            </Badge>
             {onNavigateNetworkPki && (
               <Button type="button" variant="ghost" size="xs" onClick={onNavigateNetworkPki}>
-                Custom CA Bundle →
+                Network TLS Settings →
               </Button>
             )}
           </div>

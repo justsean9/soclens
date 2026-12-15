@@ -16,14 +16,14 @@ use crate::commands::rbac::{
     secret_key_aliases,
 };
 use crate::state::AppState;
-use soclens_ai::copilot::{start_device_code_flow_with_http_options, DeviceCodePrompt};
+use soclens_ai::copilot::{start_device_code_flow_with_tls_options, DeviceCodePrompt};
 use soclens_ai::providers::{can_attach_provider_key, discover_ai_models};
 use soclens_connectors::http_client::{
     is_loopback_host, is_public_ip, validate_external_ioc_target, validate_scheme_tokens_in_text,
 };
 use soclens_connectors::osint::{
     build_osint_feed_catalog, build_recorded_future_hit, filter_osint_16_feed_secrets,
-    filter_osint_secrets, lookup_ioc_across_16_feeds_with_http_options,
+    filter_osint_secrets, lookup_ioc_across_16_feeds_with_tls_options,
     redact_indicator_for_display, OsintFeedCatalogResponse, OsintFeedHit, OsintLookupBundle,
 };
 use soclens_connectors::splunk::validate_readonly_spl;
@@ -409,9 +409,10 @@ pub async fn lookup_ioc_intel_inner(
     let (ca_bundle, https_proxy) = resolve_connector_http_options(&settings);
     let osint_16_secrets = filter_osint_16_feed_secrets(&secrets);
     let osint_secrets = filter_osint_secrets(&secrets);
-    let mut bundle = lookup_ioc_across_16_feeds_with_http_options(
+    let mut bundle = lookup_ioc_across_16_feeds_with_tls_options(
         &indicator,
         &osint_16_secrets,
+        settings.effective_verify_ssl(),
         ca_bundle.as_deref(),
         https_proxy.as_deref(),
     )
@@ -715,9 +716,10 @@ pub async fn hydrate_pam_secrets_inner(
 ) -> Result<usize, String> {
     let input_token = Zeroizing::new(auth_token);
     let actor = resolve_verified_identity(state)?.analyst_id;
-    if verify_ssl == Some(false) {
-        let err = soclens_core::settings_specs::TLS_VERIFICATION_REQUIRED_MSG.to_string();
-        if let Err(err) = audit_repo::append_audit_log(
+    let effective_verify_ssl = state.snapshot()?.settings.effective_verify_ssl();
+    if verify_ssl == Some(false) && effective_verify_ssl {
+        let err = "Permission denied: disabling TLS verification requires administrator global setting `allow_insecure_certs`.".to_string();
+        if let Err(audit_err) = audit_repo::append_audit_log(
             &state.pool(),
             &redacted_audit_log(
                 &actor,
@@ -729,7 +731,7 @@ pub async fn hydrate_pam_secrets_inner(
         )
         .await
         {
-            eprintln!("[soclens] Forensic audit write failed: {err}");
+            eprintln!("[soclens] Forensic audit write failed: {audit_err}");
         }
         return Err(err);
     }
@@ -788,13 +790,16 @@ pub async fn hydrate_pam_secrets_inner(
             )
         })?
     };
-    let http_opts = {
+    let (http_opts, default_verify_ssl) = {
         let snap = state.snapshot()?;
         let (ca_bundle, https_proxy) = resolve_connector_http_options(&snap.settings);
-        PamHttpOptions {
-            ca_bundle,
-            https_proxy,
-        }
+        (
+            PamHttpOptions {
+                ca_bundle,
+                https_proxy,
+            },
+            snap.settings.effective_verify_ssl(),
+        )
     };
 
     let req = PamFetchRequest {
@@ -802,7 +807,7 @@ pub async fn hydrate_pam_secrets_inner(
         base_url,
         auth_token: resolved_token.as_str().to_string(),
         secret_path,
-        verify_ssl: verify_ssl.unwrap_or(true),
+        verify_ssl: default_verify_ssl,
     };
     let fetched = fetch_pam_secrets_with_options(&req, &http_opts)
         .await
@@ -900,14 +905,16 @@ pub async fn start_copilot_oauth_inner(
     tenant_id: String,
     client_id: String,
 ) -> Result<DeviceCodePrompt, String> {
-    let (ca_bundle, https_proxy) = {
+    let (ca_bundle, https_proxy, verify_ssl) = {
         let snap = state.snapshot()?;
-        resolve_connector_http_options(&snap.settings)
+        let (ca, proxy) = resolve_connector_http_options(&snap.settings);
+        (ca, proxy, snap.settings.effective_verify_ssl())
     };
-    start_device_code_flow_with_http_options(
+    start_device_code_flow_with_tls_options(
         &tenant_id,
         &client_id,
         "https://graph.microsoft.com/.default offline_access",
+        verify_ssl,
         ca_bundle.as_deref(),
         https_proxy.as_deref(),
     )

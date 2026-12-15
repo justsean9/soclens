@@ -184,6 +184,7 @@ async fn t04_os_auth_denied_or_cancelled_fails_closed() {
             master_passphrase: None,
             postgres_url: None,
             seed_demo_alerts: false,
+            allow_insecure_certs: false,
             admin_settings_key_b64: None,
             initial_admin_password: None,
             initial_tier2_password: None,
@@ -218,6 +219,7 @@ async fn t05_post_onboarding_rejects_complete_and_locked_rejects_probe() {
             master_passphrase: None,
             postgres_url: None,
             seed_demo_alerts: false,
+            allow_insecure_certs: false,
             admin_settings_key_b64: None,
             initial_admin_password: None,
             initial_tier2_password: None,
@@ -239,7 +241,7 @@ async fn t05_post_onboarding_rejects_complete_and_locked_rejects_probe() {
         AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
             .await;
     let probe_err =
-        probe_onboarding_database_inner(&locked, "postgres://localhost:5432/soclens".into())
+        probe_onboarding_database_inner(&locked, "postgres://localhost:5432/soclens".into(), None)
             .await
             .unwrap_err();
     assert!(probe_err.contains("unlocked or in onboarding"));
@@ -291,7 +293,7 @@ async fn t07_solo_sqlite_resolves_admin_without_role_passwords() {
         Arc::new(StaticOsAuthenticator::always_ok()),
     )
     .await;
-    let _bs = complete_onboarding_inner(
+    let bs = complete_onboarding_inner(
         &state,
         CompleteOnboardingPayload {
             setup_mode: "local_sqlite".into(),
@@ -299,6 +301,7 @@ async fn t07_solo_sqlite_resolves_admin_without_role_passwords() {
             master_passphrase: Some("strong-solo-passphrase-123".into()),
             postgres_url: None,
             seed_demo_alerts: false,
+            allow_insecure_certs: true,
             admin_settings_key_b64: None,
             initial_admin_password: None,
             initial_tier2_password: None,
@@ -314,6 +317,16 @@ async fn t07_solo_sqlite_resolves_admin_without_role_passwords() {
     )
     .await
     .unwrap();
+    assert!(bs.settings.allow_insecure_certs);
+    assert!(!bs.settings.effective_verify_ssl());
+    {
+        let store = state.settings_store.lock().unwrap();
+        let active = store.profiles.get(&store.active_profile).unwrap();
+        assert_eq!(
+            active.get("allow_insecure_certs").map(String::as_str),
+            Some("true")
+        );
+    }
 
     assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Admin);
     let status = get_auth_status_inner(&state).await.unwrap();
@@ -584,4 +597,267 @@ async fn t12_shared_pg_enabled_role_passwords_cap_db_admin_to_tier1_until_elevat
     assert!(dropped.elevated_until_epoch_ms.is_none());
     assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Analyst);
     assert!(require_admin(&state, "test_admin_gate").await.is_err());
+}
+
+#[tokio::test]
+async fn t15_team_join_reconciles_allow_insecure_certs_to_locked_false_policy() {
+    use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
+    use crate::commands::onboarding::reconcile_team_join_allow_insecure_certs;
+    use crate::hydration::rehydrate_state_from_storage;
+    use soclens_secrets::settings_store::{
+        default_local_keyfile_path, load_settings_from_path_async,
+    };
+
+    let ws = TestWorkspace::new("t15_team_join_tls");
+    let state = ws.state().await;
+
+    upsert_admin_controlled_setting_inner(
+        &state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+        "false".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    {
+        let mut st = state.settings_store.lock().unwrap();
+        st.profiles
+            .entry("default".into())
+            .or_default()
+            .insert("allow_insecure_certs".into(), "true".into());
+    }
+    let storage = state.storage();
+    rehydrate_state_from_storage(&state, &storage, Some("default"), false)
+        .await
+        .unwrap();
+    assert!(!state.snapshot().unwrap().settings.allow_insecure_certs);
+
+    let pass = Zeroizing::new("strong-team-join-pass-123".to_string());
+    reconcile_team_join_allow_insecure_certs(&state, Some(&pass))
+        .await
+        .unwrap();
+
+    {
+        let st = state.settings_store.lock().unwrap();
+        let active = st.profiles.get("default").unwrap();
+        assert_eq!(
+            active.get("allow_insecure_certs").map(String::as_str),
+            Some("false")
+        );
+    }
+    let (loaded_store, _) = load_settings_from_path_async(
+        std::path::PathBuf::from(&state.settings_path),
+        default_local_keyfile_path(),
+        Some(pass),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        loaded_store
+            .profiles
+            .get("default")
+            .and_then(|m| m.get("allow_insecure_certs"))
+            .map(String::as_str),
+        Some("false")
+    );
+}
+
+#[tokio::test]
+async fn t16_unlock_workspace_reconciles_stale_local_allow_insecure_certs_to_locked_false() {
+    use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
+    use crate::commands::auth::unlock_workspace_inner;
+    use soclens_secrets::save_settings_with_passphrase_async;
+    use soclens_secrets::settings_store::{
+        default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
+    };
+
+    let ws = TestWorkspace::new("t16_unlock_tls");
+    let pass = Zeroizing::new("strong-unlock-reconcile-123".to_string());
+    let ob_state = AppState::new_onboarding_for_test(
+        ws.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_ok()),
+    )
+    .await;
+    complete_onboarding_inner(
+        &ob_state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::MasterPassphrase,
+            master_passphrase: Some(pass.as_str().to_string()),
+            postgres_url: None,
+            seed_demo_alerts: false,
+            allow_insecure_certs: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    upsert_admin_controlled_setting_inner(
+        &ob_state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+        "false".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    let mut stale_store = SettingsStore::default();
+    stale_store
+        .profiles
+        .entry("default".into())
+        .or_default()
+        .insert("allow_insecure_certs".into(), "true".into());
+    save_settings_with_passphrase_async(
+        stale_store,
+        std::path::PathBuf::from(&ob_state.settings_path),
+        pass.clone(),
+    )
+    .await
+    .unwrap();
+    drop(ob_state);
+
+    let locked =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+    let bs = unlock_workspace_inner(&locked, Some(pass.as_str().to_string()))
+        .await
+        .unwrap();
+    assert!(!bs.settings.allow_insecure_certs);
+    assert!(bs.settings.effective_verify_ssl());
+
+    let (reloaded, _) = load_settings_from_path_async(
+        std::path::PathBuf::from(&locked.settings_path),
+        default_local_keyfile_path(),
+        Some(pass),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reloaded
+            .profiles
+            .get("default")
+            .and_then(|m| m.get("allow_insecure_certs"))
+            .map(String::as_str),
+        Some("false")
+    );
+}
+
+#[tokio::test]
+async fn t17_unlock_workspace_reconciles_stale_verify_ssl_false_and_prunes_key() {
+    use crate::commands::admin_settings::upsert_admin_controlled_setting_inner;
+    use crate::commands::auth::unlock_workspace_inner;
+    use soclens_secrets::save_settings_with_passphrase_async;
+    use soclens_secrets::settings_store::{
+        default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
+    };
+
+    let ws = TestWorkspace::new("t17_unlock_verify_ssl");
+    let pass = Zeroizing::new("strong-unlock-verify-ssl-123".to_string());
+    let ob_state = AppState::new_onboarding_for_test(
+        ws.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_ok()),
+    )
+    .await;
+    complete_onboarding_inner(
+        &ob_state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::MasterPassphrase,
+            master_passphrase: Some(pass.as_str().to_string()),
+            postgres_url: None,
+            seed_demo_alerts: false,
+            allow_insecure_certs: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    upsert_admin_controlled_setting_inner(
+        &ob_state,
+        Some("default".into()),
+        "allow_insecure_certs".into(),
+        "false".into(),
+        Some("network".into()),
+        Some(false),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    let mut stale_store = SettingsStore::default();
+    stale_store
+        .profiles
+        .entry("default".into())
+        .or_default()
+        .insert("verify_ssl".into(), "false".into());
+    save_settings_with_passphrase_async(
+        stale_store,
+        std::path::PathBuf::from(&ob_state.settings_path),
+        pass.clone(),
+    )
+    .await
+    .unwrap();
+    drop(ob_state);
+
+    let locked =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+    let bs = unlock_workspace_inner(&locked, Some(pass.as_str().to_string()))
+        .await
+        .unwrap();
+    assert!(!bs.settings.allow_insecure_certs);
+    assert!(bs.settings.effective_verify_ssl());
+
+    let (reloaded, _) = load_settings_from_path_async(
+        std::path::PathBuf::from(&locked.settings_path),
+        default_local_keyfile_path(),
+        Some(pass),
+    )
+    .await
+    .unwrap();
+    let prof = reloaded.profiles.get("default").unwrap();
+    assert!(!crate::state_persistence::resolve_allow_insecure_certs_from_profile(prof));
+    assert_eq!(
+        prof.get("allow_insecure_certs").map(String::as_str),
+        Some("false")
+    );
+    assert!(!prof.contains_key("verify_ssl"));
+}
+
+#[tokio::test]
+async fn t18_unlocked_non_admin_cannot_probe_onboarding_db_with_allow_insecure_certs() {
+    let ws = TestWorkspace::new("t18_probe_rbac");
+    let state = ws.state().await;
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+
+    let err = probe_onboarding_database_inner(
+        &state,
+        "postgres://u:p@db.example:5432/soclens?sslmode=require".into(),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Permission denied"), "got: {err}");
+
+    let logs = soclens_storage::audit_repo::list_audit_logs(&state.pool(), 20)
+        .await
+        .unwrap();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "probe_onboarding_database" && l.status == "denied"));
 }
