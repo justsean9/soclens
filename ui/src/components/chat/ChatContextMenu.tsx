@@ -25,6 +25,7 @@ interface ChatContextMenuProps {
   x: number;
   y: number;
   sections: ContextMenuSection[];
+  ariaLabel?: string;
   onClose: () => void;
 }
 
@@ -114,7 +115,7 @@ export function computeContextMenuPosition({
   return { left, top, maxHeight, maxWidth };
 }
 
-export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMenuProps) {
+export function ChatContextMenu({ open, x, y, sections, ariaLabel = "Chat actions", onClose }: ChatContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const [pos, setPos] = useState<ContextMenuPosition>(() => ({
@@ -263,7 +264,7 @@ export function ChatContextMenu({ open, x, y, sections, onClose }: ChatContextMe
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Chat actions"
+      aria-label={ariaLabel}
       onKeyDown={handleMenuKeyDown}
       onContextMenu={(e) => e.preventDefault()}
       style={{

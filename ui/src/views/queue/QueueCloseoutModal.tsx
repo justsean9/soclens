@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { Check, Loader2, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, Loader2, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
@@ -60,6 +60,15 @@ export function QueueCloseoutModal({
     [primary?.source, providers],
   );
   const isBulk = targets.length > 1;
+  const distinctTenants = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of targets) {
+      const norm = (t.tenant_id ?? "").trim().toLowerCase();
+      if (norm) set.add(norm);
+    }
+    return Array.from(set);
+  }, [targets]);
+  const isMultiTenant = distinctTenants.length > 1;
   const canUseAiBulkDrafts = isBulk && allowAiBulkDrafts;
   const aiReadyCount = targets.filter((t) => t.ai_triage?.status === "ready").length;
   const statusId = useId();
@@ -135,6 +144,21 @@ export function QueueCloseoutModal({
         </DialogHeader>
 
         <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto pr-1">
+          {isMultiTenant && (
+            <div
+              role="alert"
+              data-testid="closeout-modal-multitenant-error"
+              className="flex items-start gap-2 rounded-md border border-destructive/70 bg-destructive-bg/45 px-3 py-2 text-xs text-destructive-bright"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <div className="font-semibold">Cross-tenant bulk closeout blocked</div>
+                <div className="text-[0.6875rem]">
+                  Selected alerts span {distinctTenants.length} tenants ({distinctTenants.join(", ")}). Select alerts from a single tenant to bulk close.
+                </div>
+              </div>
+            </div>
+          )}
           {isBulk && (
             <div className="min-w-0 space-y-2">
               {canUseAiBulkDrafts && (
@@ -272,8 +296,9 @@ export function QueueCloseoutModal({
           <Button
             variant="ok"
             size="sm"
-            disabled={saving || targets.length === 0}
+            disabled={saving || targets.length === 0 || isMultiTenant}
             onClick={async () => {
+              if (isMultiTenant) return;
               setSaving(true);
               setSaveError(null);
               try {

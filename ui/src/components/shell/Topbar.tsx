@@ -135,9 +135,9 @@ export function Topbar({
           id="topbar-view-slot"
           data-testid="topbar-view-slot"
           ref={viewSlotRef}
-          className={cn("min-w-0 items-center gap-2", activeView === "free-chat" ? "flex flex-1" : "hidden")}
+          className={cn("min-w-0 items-center gap-2", portalHasContent ? "flex flex-1" : "hidden")}
         />
-        {activeView !== "free-chat" && (
+        {!portalHasContent && (
           <span data-testid="topbar-view-title" className="truncate text-xs font-semibold text-bright">
             {VIEW_LABELS[activeView]}
           </span>

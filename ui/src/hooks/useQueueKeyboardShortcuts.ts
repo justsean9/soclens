@@ -38,6 +38,7 @@ export interface UseQueueKeyboardShortcutsOptions {
   handleAddNoteOnly: (noteText: string) => Promise<boolean>;
   handleSwitchCopilotMode: (mode: QueueCopilotMode) => void;
   handleToggleCopilot: () => void;
+  handleToggleViewMode?: () => void;
   handleRunTriage: (alertId: string, force?: boolean) => Promise<void>;
   toggleChecked: (id: string) => void;
   onCloseDrawer: () => void;
@@ -74,6 +75,7 @@ export function useQueueKeyboardShortcuts({
   handleAddNoteOnly,
   handleSwitchCopilotMode,
   handleToggleCopilot,
+  handleToggleViewMode,
   handleRunTriage,
   toggleChecked,
   onCloseDrawer,
@@ -125,6 +127,7 @@ export function useQueueKeyboardShortcuts({
       const k = e.key.toLowerCase();
       if (e.key === "/") { e.preventDefault(); searchInputRef.current?.focus(); return; }
       if (k === "i") { e.preventDefault(); handleToggleCopilot(); return; }
+      if (k === "v" && handleToggleViewMode) { e.preventDefault(); handleToggleViewMode(); return; }
       if (filtered.length === 0) return;
       const idx = selectedAlert ? filtered.findIndex((x) => x.id === selectedAlert.id) : -1;
       if (k === "j") { e.preventDefault(); const n = filtered[Math.min(filtered.length - 1, idx + 1)]; if (n) onSelectAlert(n); }
@@ -172,7 +175,7 @@ export function useQueueKeyboardShortcuts({
     effectiveCopilotOpen, effectiveCopilotMode, inspectorExpanded, setInspectorExpanded,
     setDockTab, setSelectedActionId, setSelectedDisposition, setSelectedStatus,
     searchInputRef, noteTextareaRef, handleApproveAndClose, handleAddNoteOnly,
-    handleSwitchCopilotMode, handleToggleCopilot, handleRunTriage, toggleChecked,
+    handleSwitchCopilotMode, handleToggleCopilot, handleToggleViewMode, handleRunTriage, toggleChecked,
     onCloseDrawer, onSelectAlert, handleAssignAlertToSelf, markCopilotToggled, updatePrefs,
   ]);
 }

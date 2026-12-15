@@ -95,7 +95,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     expect(within(dialog).getByRole("button", { name: /Triaging\.\.\./i })).toBeDisabled();
     expect(screen.getByTestId("row-triaging-alert_es_1")).toBeInTheDocument();
     expect(screen.queryByTestId("row-triaging-alert_cp_1")).toBeNull();
-    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("1 Triaging");
+    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("Triaging 1");
 
     // Switch to Alert B (alert_cp_1) — MUST NOT appear triaging and MUST allow starting 2nd concurrent triage
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
@@ -115,7 +115,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     expect(within(dialog).getByRole("button", { name: /Triaging\.\.\./i })).toBeDisabled();
     expect(screen.getByTestId("row-triaging-alert_es_1")).toBeInTheDocument();
     expect(screen.getByTestId("row-triaging-alert_cp_1")).toBeInTheDocument();
-    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("2 Triaging");
+    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("Triaging 2");
 
     // Resolve Alert A in background while viewing Alert B
     const alertA = fx.getQueueItems().find((q) => q.id === "alert_es_1")!;
@@ -136,7 +136,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     });
     // Alert B is STILL triaging and its note was NOT clobbered by Alert A finishing!
     expect(screen.getByTestId("row-triaging-alert_cp_1")).toBeInTheDocument();
-    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("1 Triaging");
+    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("Triaging 1");
     await user.click(within(dialog).getByTestId("dock-add-note-btn"));
     const noteDialogAfter = await screen.findByTestId("queue-closeout-dialog");
     expect((within(noteDialogAfter).getByLabelText(/Analyst Note/i) as HTMLTextAreaElement).value).toBe(
@@ -229,9 +229,9 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     ]);
     await openQueueView(user);
 
-    // 1. QueueHeaderBar is scoped inside queue-left-pane, NOT spanning above Alert Details dialog
+    // 1. QueueCommandBar is scoped inside queue-left-pane, NOT spanning above Alert Details dialog
     const leftPane = screen.getByTestId("queue-left-pane");
-    expect(within(leftPane).getByTestId("queue-header-bar")).toBeInTheDocument();
+    expect(within(leftPane).getByTestId("queue-command-bar")).toBeInTheDocument();
 
     // 2. Unassigned alert renders distinct muted italic pill
     const unassignedRow = screen.getByText("Unassigned Credential Spray").closest("tr")!;
@@ -239,22 +239,18 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     expect(unassignedPill).toHaveTextContent("unassigned");
     expect(unassignedPill.className).toContain("italic");
 
-    // 3. Compact Filters popover opens, applies severity + tenant filters, shows count + removable chips
-    await user.click(within(leftPane).getByRole("button", { name: /^Filters$/i }));
+    // 3. Compact Filters popover opens, applies severity + site/tenant filters via query token sync
+    await user.click(within(leftPane).getByRole("button", { name: /^Filters/i }));
     const popover = screen.getByTestId("queue-filters-popover");
-    await user.selectOptions(within(popover).getByLabelText("Severity"), "Critical");
-    await user.selectOptions(within(popover).getByLabelText("Tenant / FI"), "contoso-prod");
-    expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("2");
-    const chips = within(leftPane).getByTestId("active-filter-chips");
-    expect(chips).toHaveTextContent("Severity: Critical");
-    expect(chips).toHaveTextContent("Tenant: contoso-prod");
+    await user.click(within(popover).getByLabelText("Critical"));
+    await user.click(within(popover).getByLabelText("contoso-prod"));
     expect(within(leftPane).getByText("Unassigned Credential Spray")).toBeInTheDocument();
     expect(within(leftPane).queryByText("Encoded PowerShell Staging")).toBeNull();
 
-    // Remove Severity chip -> Encoded PowerShell Staging reappears
-    await user.click(within(chips).getByRole("button", { name: "Remove Severity filter" }));
-    expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("1");
+    // Clear Critical filter -> Encoded PowerShell Staging reappears
+    await user.click(within(popover).getByLabelText("Critical"));
     expect(within(leftPane).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
+    await user.click(within(popover).getByRole("button", { name: /Reset Filters/i }));
 
     // 4. Opening alert shows compact Action Dock (not popped up by default); hotkeys (/, e) work cleanly
     await user.click(within(leftPane).getByText("Encoded PowerShell Staging"));
@@ -268,7 +264,7 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
 
     // Hotkey '/' focuses search input
     fireEvent.keyDown(window, { key: "/" });
-    expect(document.activeElement).toBe(screen.getByLabelText("Search queue alerts"));
+    expect(document.activeElement).toBe(screen.getByLabelText("Filter queue alerts"));
     (document.activeElement as HTMLElement).blur();
 
     // Hotkey 'e' pops up Add Note dialog and focuses note textarea

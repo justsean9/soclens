@@ -2,11 +2,20 @@ import { useMemo } from "react";
 import {
   DEFAULT_QUEUE_PRESETS,
   isAlertClosed,
+  isAlertProducingProvider,
+  normalizeEnabledProviderIds,
   resolveProviderDescriptor,
 } from "../lib/alertProviders";
-import type { AlertQueueItem, ProviderDescriptor, QueuePreset, QueueUiPrefs } from "../types";
+import { buildQueueGroups, computeAlertClusters } from "../lib/queueGrouping";
+import { matchesQueueQuery, parseQueueQuery } from "../lib/queueQueryParser";
+import { resolveAlertSite } from "../lib/queueSiteResolver";
+import { computeAlertSla } from "../lib/queueSla";
+import type { AlertQueueItem, ProviderDescriptor, QueueGroupBy, QueuePreset, QueueUiPrefs } from "../types";
 import type { DynamicSourcePill } from "../views/queue/QueueHeaderBar";
 import type { QueueSortKey } from "../views/queue/QueueTable";
+import { useProviderFieldMappings } from "./useProviderFieldMappings";
+
+const QUEUE_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 const TIMEFRAME_MS: Record<string, number> = {
   last_15m: 900_000,
@@ -22,6 +31,9 @@ function sevRank(s: string): number {
   const l = s.toLowerCase();
   return l === "critical" ? 4 : l === "high" ? 3 : l === "medium" ? 2 : l === "low" ? 1 : 0;
 }
+
+const SAFE_CLOSE_VERDICTS = new Set(["false_positive", "clean", "benign_positive", "spam", "benign"]);
+const THREAT_VERDICTS = new Set(["true_positive", "threat", "suspicious"]);
 
 export function matchesPreset(
   item: AlertQueueItem,
@@ -47,6 +59,33 @@ export function matchesPreset(
   if (preset.categories?.length && !preset.categories.includes(item.source_category || prov.category)) return false;
   if (preset.onlyAiReady && item.ai_triage?.status !== "ready") return false;
   if (preset.onlyMine && (!analystId || item.assignee.toLowerCase() !== analystId.toLowerCase())) return false;
+
+  if (preset.id === "unassigned" && item.assignee.trim()) return false;
+  if (preset.id === "sla_at_risk") {
+    const sla = computeAlertSla(item);
+    if (sla.status !== "at_risk" && sla.status !== "breached") return false;
+  }
+
+  if (preset.aiBucket) {
+    const aiReady = item.ai_triage?.status === "ready";
+    const verdict = (item.ai_triage?.verdict || "").toLowerCase();
+    const conf = item.ai_triage?.confidence ?? 0;
+    if (preset.aiBucket === "safe_close") {
+      if (!aiReady || !SAFE_CLOSE_VERDICTS.has(verdict) || conf < 90) return false;
+    } else if (preset.aiBucket === "threats") {
+      if (!aiReady || !THREAT_VERDICTS.has(verdict)) return false;
+    } else if (preset.aiBucket === "needs_review") {
+      if (aiReady && conf >= 80) return false;
+    }
+  }
+
+  if (preset.searchQuery && preset.id !== "unassigned") {
+    const parsedPresetQuery = parseQueueQuery(preset.searchQuery);
+    if (!matchesQueueQuery(item, parsedPresetQuery, { provider: prov, currentAnalystId: analystId })) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -68,6 +107,9 @@ export interface UseQueueFilteringAndSortOptions {
   sortKey: QueueSortKey;
   sortDir: "asc" | "desc";
   resolveProv: (src: string) => ProviderDescriptor;
+  groupBy?: QueueGroupBy;
+  enabledIntegrations?: readonly string[] | null;
+  settings?: Record<string, unknown> | null;
 }
 
 export function useQueueFilteringAndSort({
@@ -88,8 +130,12 @@ export function useQueueFilteringAndSort({
   sortKey,
   sortDir,
   resolveProv,
+  groupBy = "none",
+  enabledIntegrations,
+  settings,
 }: UseQueueFilteringAndSortOptions) {
-  // Pre-parse occurred_at timestamps once per items update instead of inside .filter/.sort
+  const { allMappings } = useProviderFieldMappings();
+
   const occurredTsMap = useMemo(() => {
     const map = new Map<string, number>();
     for (const item of items) {
@@ -98,15 +144,28 @@ export function useQueueFilteringAndSort({
     return map;
   }, [items]);
 
+  const { siteByAlertId, sitePrefixByAlertId } = useMemo(() => {
+    const sMap = new Map<string, string>();
+    const pMap = new Map<string, string>();
+    for (const item of items) {
+      const res = resolveAlertSite(item, allMappings);
+      sMap.set(item.id, res.site);
+      pMap.set(item.id, res.sitePrefix);
+    }
+    return { siteByAlertId: sMap, sitePrefixByAlertId: pMap };
+  }, [items, allMappings]);
+
   const dynamicSources = useMemo<DynamicSourcePill[]>(() => {
     const counts = new Map<string, number>();
     for (const item of items) counts.set(item.source, (counts.get(item.source) ?? 0) + 1);
+    const normalizedEnabled = normalizeEnabledProviderIds(enabledIntegrations, settings);
     const seen = new Set<string>();
     const out: DynamicSourcePill[] = [];
     for (const p of providers) {
       const count = counts.get(p.id) ?? 0;
       if (p.id === "demo" && count === 0) continue;
-      if (!p.configured && count === 0) continue;
+      const isEnabled = normalizedEnabled !== undefined ? normalizedEnabled.has(p.id) : p.configured;
+      if (count === 0 && !(isAlertProducingProvider(p) && isEnabled)) continue;
       seen.add(p.id);
       out.push({ id: p.id, label: p.display_name, shortBadge: p.short_badge, count, enabled: !disabledSources.has(p.id) });
     }
@@ -116,7 +175,7 @@ export function useQueueFilteringAndSort({
       out.push({ id: src, label: p.display_name, shortBadge: p.short_badge, count, enabled: !disabledSources.has(src) });
     }
     return out;
-  }, [items, providers, disabledSources]);
+  }, [items, providers, disabledSources, enabledIntegrations, settings]);
 
   const allPresets = useMemo(
     () =>
@@ -128,8 +187,15 @@ export function useQueueFilteringAndSort({
   );
 
   const distinctTenants = useMemo(
-    () => Array.from(new Set(items.map((i) => i.tenant_id).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
+    () => Array.from(new Set(items.map((i) => i.tenant_id).filter(Boolean))).sort((a, b) => QUEUE_COLLATOR.compare(a, b)),
     [items],
+  );
+
+  const parsedQuery = useMemo(() => parseQueueQuery(search), [search]);
+
+  const itemClusters = useMemo(
+    () => computeAlertClusters(items, siteByAlertId),
+    [items, siteByAlertId],
   );
 
   const filtered = useMemo(() => {
@@ -142,7 +208,8 @@ export function useQueueFilteringAndSort({
       if (disabledSources.has(item.source)) return false;
       if (tenantFilter !== "__all__" && item.tenant_id !== tenantFilter) return false;
       if (severity !== "ALL" && item.severity.toLowerCase() !== severity.toLowerCase()) return false;
-      const closed = isAlertClosed(item, resolveProv(item.source));
+      const prov = resolveProv(item.source);
+      const closed = isAlertClosed(item, prov);
       if (lifecycle === "OPEN" && closed) return false;
       if (lifecycle === "CLOSED" && !closed) return false;
       if (verdictFilter !== "__all__") {
@@ -162,17 +229,18 @@ export function useQueueFilteringAndSort({
           } else if (TIMEFRAME_MS[timeframe] && now - ts > TIMEFRAME_MS[timeframe]) return false;
         }
       }
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        return (
-          item.title.toLowerCase().includes(q) ||
-          item.external_id.toLowerCase().includes(q) ||
-          item.tenant_id.toLowerCase().includes(q) ||
-          item.assignee.toLowerCase().includes(q) ||
-          item.summary.toLowerCase().includes(q) ||
-          (item.evidence?.email?.sender_email?.toLowerCase().includes(q) ?? false) ||
-          item.entities.some((e) => e.toLowerCase().includes(q))
-        );
+      if (parsedQuery.tokens.length > 0) {
+        return matchesQueueQuery(item, parsedQuery, {
+          resolvedSite: siteByAlertId.get(item.id),
+          sitePrefix: sitePrefixByAlertId.get(item.id),
+          siteByAlertId,
+          provider: prov,
+          resolveProv,
+          currentAnalystId,
+          mappings: allMappings,
+          clusterByAlertId: itemClusters.clusterByAlertId,
+          nowMs: now,
+        });
       }
       return true;
     });
@@ -183,17 +251,45 @@ export function useQueueFilteringAndSort({
           : sortKey === "severity"
             ? sevRank(a.severity) - sevRank(b.severity)
             : sortKey === "source"
-              ? a.source.localeCompare(b.source)
+              ? QUEUE_COLLATOR.compare(a.source, b.source)
               : sortKey === "tenant"
-                ? a.tenant_id.localeCompare(b.tenant_id)
-                : a.title.localeCompare(b.title);
+                ? QUEUE_COLLATOR.compare(a.tenant_id, b.tenant_id)
+                : QUEUE_COLLATOR.compare(a.title, b.title);
       return sortDir === "asc" ? cmp : -cmp;
     });
     return list;
   }, [
     items, occurredTsMap, activePresetId, allPresets, currentAnalystId, resolveProv, disabledSources,
-    tenantFilter, severity, lifecycle, verdictFilter, timeframe, customFrom, customTo, search, sortKey, sortDir,
+    tenantFilter, severity, lifecycle, verdictFilter, timeframe, customFrom, customTo, parsedQuery,
+    siteByAlertId, sitePrefixByAlertId, allMappings, itemClusters.clusterByAlertId, sortKey, sortDir,
   ]);
 
-  return { dynamicSources, allPresets, distinctTenants, filtered };
+  const { clusters, clusterByAlertId } = useMemo(
+    () => computeAlertClusters(filtered, siteByAlertId),
+    [filtered, siteByAlertId],
+  );
+
+  const groups = useMemo(
+    () =>
+      buildQueueGroups(filtered, groupBy, {
+        siteByAlertId,
+        sitePrefixByAlertId,
+        clusterByAlertId,
+        clusters,
+        resolveProv,
+      }),
+    [filtered, groupBy, siteByAlertId, sitePrefixByAlertId, clusterByAlertId, clusters, resolveProv],
+  );
+
+  return {
+    dynamicSources,
+    allPresets,
+    distinctTenants,
+    filtered,
+    siteByAlertId,
+    sitePrefixByAlertId,
+    clusters,
+    clusterByAlertId,
+    groups,
+  };
 }

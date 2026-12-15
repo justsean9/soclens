@@ -395,10 +395,10 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4));
 
-    // Select an alert in Queue and switch inspector tab to Evidence
+    // Select an alert in Queue (in Split mode so selectedAlert restores on remount) and switch inspector tab to Evidence
     await user.click(screen.getByTitle("Queue & Closeout (Alt+2)"));
     await waitFor(() => expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy());
-    await user.click(screen.getByText("Encoded PowerShell Staging"));
+    await user.click(screen.getByTestId("queue-view-mode-split"));
     const sheet = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(sheet).getByRole("tab", { name: /Evidence/i }));
 

@@ -252,6 +252,6 @@ export function setupQueueOverhaulMock(mockInvoke: Mock) {
 export async function openQueueView(user: ReturnType<typeof userEvent.setup>, renderFn: () => void) {
   renderFn();
   await user.click(await screen.findByText("Queue & Closeout"));
-  await screen.findByText("Unified Security Queue");
-  await screen.findByText("Encoded PowerShell Staging");
+  await screen.findByTestId("queue-command-bar");
+  await screen.findByTestId("queue-table");
 }

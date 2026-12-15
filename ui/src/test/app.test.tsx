@@ -639,22 +639,21 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
     await user.click(screen.getByText("Queue & Closeout"));
 
-    // Open compact Filters popover & verify faceted dropdowns
-    await user.click(await screen.findByRole("button", { name: /^Filters$/i }));
-    await waitFor(() => expect(screen.getByLabelText("Tenant / FI")).toBeTruthy());
-    expect(screen.getByLabelText("AI Verdict")).toBeTruthy();
-    expect(screen.getByLabelText("Queue Timeframe")).toBeTruthy();
+    // Open compact Filters popover & verify faceted checkboxes
+    await user.click(await screen.findByRole("button", { name: /^Filters/i }));
+    const filtersPopover = screen.getByTestId("queue-filters-popover");
+    await waitFor(() => expect(within(filtersPopover).getByText("Site / Tenant")).toBeTruthy());
+    expect(within(filtersPopover).getByText("AI Verdict")).toBeTruthy();
+    expect(within(filtersPopover).getByLabelText("Timeframe")).toBeTruthy();
 
-    // Filter by Tenant / FI and verify removable active-filter chip + count badge
-    await user.selectOptions(screen.getByLabelText("Tenant / FI"), "contoso-prod");
-    expect(screen.getByTestId("active-filter-count")).toHaveTextContent("1");
-    expect(screen.getByTestId("active-filter-chips")).toHaveTextContent("Tenant: contoso-prod");
+    // Filter by Site / Tenant and verify query token sync
+    await user.click(within(filtersPopover).getByLabelText("contoso-prod"));
     expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
     expect(screen.queryByText("Suspicious LSASS Access")).toBeNull();
 
-    // View & Actions popover
-    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
-    expect(screen.getByText("Columns & Order")).toBeTruthy();
+    // Display popover
+    await user.click(screen.getByRole("button", { name: /Display/i }));
+    expect(screen.getByText("Columns")).toBeTruthy();
 
     // Open inspector
     await user.click(screen.getByText("Encoded PowerShell Staging"));
@@ -664,14 +663,12 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       expect(mockInvoke).toHaveBeenCalledWith("assign_alert_to_self", { alertId: "alert_demo_1" });
     });
 
-    // Switch to AI Chat tab in inspector & verify dropdowns + matched_findings
+    // Switch to AI Chat tab in inspector & verify Plane model picker + matched_findings
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
-    await user.click(within(dialog).getByRole("button", { name: "Toggle Queue Chat Controls" }));
-    expect(within(dialog).getByLabelText("Investigation Mode")).toBeTruthy();
-    expect(within(dialog).getByLabelText("Queue AI Provider")).toBeTruthy();
-    expect(within(dialog).getByLabelText("Queue AI Model")).toBeTruthy();
-    expect(within(dialog).getByLabelText("Queue AI Persona")).toBeTruthy();
-    expect(within(dialog).getByLabelText("Queue Reasoning Effort")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Model and reasoning settings" }));
+    expect(screen.getByLabelText("Provider")).toBeTruthy();
+    expect(screen.getByLabelText("Model")).toBeTruthy();
+    expect(screen.getByLabelText("Reasoning Effort")).toBeTruthy();
     expect(within(dialog).getByText("Matched Findings (1):")).toBeTruthy();
     expect(within(dialog).getByText("CORRELATED-HOST-042")).toBeTruthy();
   });

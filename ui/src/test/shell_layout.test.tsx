@@ -377,6 +377,10 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
 
     const sidebar = await screen.findByTestId("app-sidebar");
     await user.click(within(sidebar).getByTestId("nav-tab-tools"));
+    expect(within(sidebar).getByTestId("sidebar-view-slot")).toBeInTheDocument();
+    expect(within(sidebar).queryByTestId("sidebar-persona-p_hunter")).not.toBeInTheDocument();
+
+    await user.click(within(sidebar).getByTestId("nav-tab-free-chat"));
     await user.click(await within(sidebar).findByTestId("sidebar-persona-p_hunter"));
 
     await waitFor(() => {
