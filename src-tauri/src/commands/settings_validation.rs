@@ -160,6 +160,21 @@ pub(crate) async fn reject_locked_overrides(
     Ok(())
 }
 
+pub(crate) fn validate_ai_task_routing_in_map(map: &HashMap<String, String>) -> Result<(), String> {
+    for (k, v) in map {
+        let key = k.trim();
+        if key.eq_ignore_ascii_case("ai_task_routing")
+            || key.eq_ignore_ascii_case("ai_task_routing_json")
+        {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && trimmed != "********" {
+                soclens_ai::providers::routing::validate_ai_task_routing_json(trimmed)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn validate_settings_store_update(
     state: &AppState,
@@ -177,6 +192,7 @@ pub(crate) async fn validate_settings_store_update(
             validate_verify_ssl_setting_value(k, v)?;
         }
         validate_postgres_dsn_in_map(prof_map)?;
+        validate_ai_task_routing_in_map(prof_map)?;
     }
 
     if !is_admin {

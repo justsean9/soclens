@@ -564,15 +564,21 @@ export function SettingsView({
     [...PERSONAL_NAV_ITEMS, ...LOGS_NAV_ITEMS, ...ADMIN_NAV_ITEMS].find((n) => n.id === selectedSection) ??
     PERSONAL_NAV_ITEMS[0];
   const isFullBleedLogs = selectedSection === "forensic_logs" && !searchQuery.trim();
-  const showKeyToggles =
+  const activeDbBackend = (draft.db_backend || data.db_backend || "sqlite").trim().toLowerCase();
+  const activeSecretProvider = (draft.secret_provider || "none").trim().toLowerCase();
+  const hasSecretInputs =
     Boolean(searchQuery.trim()) ||
     selectedIntegrationId !== null ||
     selectedSection === "ai_policy" ||
+    selectedSection === "personal_vault" ||
+    (selectedSection === "database" && activeDbBackend !== "sqlite") ||
+    (selectedSection === "secret_manager" && activeSecretProvider !== "none");
+  const showKeyToggles =
+    hasSecretInputs ||
     selectedSection === "database" ||
     selectedSection === "network" ||
     selectedSection === "secret_manager" ||
-    selectedSection === "workflow" ||
-    selectedSection === "personal_vault";
+    selectedSection === "workflow";
   const isWide = WIDE_SECTIONS.has(selectedSection) && !selectedIntegrationId;
 
   return (
@@ -623,20 +629,22 @@ export function SettingsView({
                     {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setShowSecrets((p) => !p)}
-                  aria-pressed={showSecrets}
-                >
-                  {showSecrets ? (
-                    <EyeOff className="h-3 w-3" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  {showSecrets ? "Hide Secrets" : "Show Input"}
-                </Button>
+                {hasSecretInputs && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setShowSecrets((p) => !p)}
+                    aria-pressed={showSecrets}
+                  >
+                    {showSecrets ? (
+                      <EyeOff className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    {showSecrets ? "Hide Secrets" : "Show Input"}
+                  </Button>
+                )}
               </div>
             )}
           </header>

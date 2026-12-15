@@ -3,7 +3,7 @@ import { Lock, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
-import { soclensApi } from "../../ipc/client";
+import { ipcInvoke, soclensApi } from "../../ipc/client";
 import { describeSettingSource } from "../../lib/settingsUtils";
 import type {
   BootstrapState,
@@ -13,7 +13,11 @@ import type {
   GrafanaInstanceTestResult,
   SanitizedSettingItem,
 } from "../../types";
-import { GrafanaInstanceCard, type GrafanaDraftRow } from "./GrafanaInstanceCard";
+import {
+  GrafanaInstanceCard,
+  type GrafanaDatasourceOption,
+  type GrafanaDraftRow,
+} from "./GrafanaInstanceCard";
 
 interface GrafanaSettingsSectionProps {
   targetProfile: string;
@@ -60,6 +64,8 @@ export function GrafanaSettingsSection({
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, GrafanaInstanceTestResult>>({});
+  const [datasourcesById, setDatasourcesById] = useState<Record<string, GrafanaDatasourceOption[]>>({});
+  const [hydratingIds, setHydratingIds] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState("");
 
   const isLocked = useMemo(() => {
@@ -68,12 +74,37 @@ export function GrafanaSettingsSection({
     return items.some((it) => lockedKeys.has(it.key) && describeSettingSource(it).isLocked);
   }, [items, allowLocked]);
 
+  async function hydrateDatasources(instanceId: string, refresh: boolean) {
+    const id = instanceId.trim();
+    if (!id) return;
+    setHydratingIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      const ds = await ipcInvoke<GrafanaDatasourceOption[]>("list_grafana_datasources", {
+        instanceId: id,
+        refresh,
+      });
+      if (Array.isArray(ds)) {
+        setDatasourcesById((prev) => ({ ...prev, [id]: ds }));
+      }
+    } catch {
+      // Quietly ignore when instance is not yet reachable/configured
+    } finally {
+      setHydratingIds((prev) => ({ ...prev, [id]: false }));
+    }
+  }
+
   async function loadInstances() {
     setLoading(true);
     setErrorMsg("");
     try {
       const list = await soclensApi.listGrafanaInstances();
-      setRows(Array.isArray(list) ? list.map(toDraftRow) : []);
+      const mapped = Array.isArray(list) ? list.map(toDraftRow) : [];
+      setRows(mapped);
+      for (const row of mapped) {
+        if (row.enabled && row.id.trim() && row.base_url.trim()) {
+          void hydrateDatasources(row.id.trim(), false);
+        }
+      }
     } catch (err) {
       setErrorMsg(String(err));
     } finally {
@@ -190,6 +221,13 @@ export function GrafanaSettingsSection({
             ? "No Grafana instances configured to test."
             : `Grafana connection probe: ${okCount}/${report.results.length} healthy.`,
         );
+        for (const res of report.results) {
+          if (res.ok && res.instance_id) {
+            void hydrateDatasources(res.instance_id, true);
+          }
+        }
+      } else if (instanceId) {
+        void hydrateDatasources(instanceId, true);
       }
     } catch (err) {
       const msg = String(err);
@@ -280,6 +318,8 @@ export function GrafanaSettingsSection({
               key={row._key}
               row={row}
               probe={testResults[row.id]}
+              datasources={datasourcesById[row.id.trim()] ?? []}
+              hydratingDatasources={Boolean(hydratingIds[row.id.trim()])}
               isLocked={isLocked}
               showSecrets={showSecrets}
               testingId={testingId}

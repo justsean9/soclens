@@ -8,7 +8,24 @@ export interface IntegrationProfileMapping {
   placeholder: string;
   assignMode: "upstream" | "local";
   notesMode: "upstream" | "local";
+  supportsUserDirectory: boolean;
 }
+
+const DIRECTORY_CAPABLE_IDS = new Set([
+  "splunk",
+  "dfir_iris",
+  "opencti",
+  "salesforce",
+  "servicenow",
+  "elastic_security",
+  "misp",
+  "slack",
+  "jira_cloud",
+  "okta",
+  "sentinelone",
+  "recorded_future",
+  "grafana",
+]);
 
 const EXPLICIT_SETTING_KEYS: Record<string, string> = {
   splunk: "splunk_es_user",
@@ -59,7 +76,11 @@ export const INTEGRATION_PROFILE_MAPPINGS: readonly IntegrationProfileMapping[] 
     placeholder: PLACEHOLDERS[desc.id] ?? `${desc.label} username or email`,
     assignMode: UPSTREAM_ASSIGN_IDS.has(desc.id) ? "upstream" : "local",
     notesMode: UPSTREAM_NOTES_IDS.has(desc.id) ? "upstream" : "local",
+    supportsUserDirectory: DIRECTORY_CAPABLE_IDS.has(desc.id),
   }));
+
+export const DIRECTORY_PROFILE_MAPPINGS: readonly IntegrationProfileMapping[] =
+  INTEGRATION_PROFILE_MAPPINGS.filter((m) => m.supportsUserDirectory);
 
 export function extractProfileMappingValues(
   customFields: Record<string, string> | undefined,

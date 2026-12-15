@@ -7,7 +7,7 @@ import { isSafeExternalHttpsUrl } from "../views/tools/osint/osintTypes";
 import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
 import { buildAuthDevPreviewHandlers } from "./devPreviewAuth";
 import { createDevPreviewSwarmState } from "./devPreviewSwarm";
-import { buildSyntheticTriage, parseRawEml, seedQueueAlerts } from "./devPreviewSeed";
+import { buildSyntheticTriage, ensureSlackPreviewSettings, parseRawEml, previewIntegrationUsersFor, seedQueueAlerts } from "./devPreviewSeed";
 import { buildDefaultPreviewEntities, buildEntityPreviewHandlers, readWindowPreviewSeed } from "./devPreviewEntities";
 import { buildDefaultStaticContextAndSuggestions, buildStaticContextPreviewHandlers } from "./devPreviewStaticContext";
 import {
@@ -21,7 +21,8 @@ import type {
   ActiveRunInfo, AdminControlledSettingItem, AiModelsCatalog,
   AlertNote, AlertQueueItem, AlertTriageThread, BootstrapState, Channel, ChatGroup, ChatMessage,
   ChatToolConfig, CloseoutActionResult, CommitLearningProposalsResult, ConnectorHealthCard,
-  CustomProviderConfig, DiscoveredTenant, EmailEvidence, ForensicAuditLog, LearningProposalCard,
+  CustomProviderConfig, DiscoveredTenant, EmailEvidence, ForensicAuditLog, GrafanaDatasourceOption,
+  IntegrationUsersResponse, LearningProposalCard,
   Persona, ProposedLearningItem, ProviderDescriptor, QueueUiPrefs,
   ShareScope, SigmaLibraryEntry, SocLearningEntry, StructuredSettingsPayload, ToolDefinition,
 } from "../types";
@@ -158,6 +159,7 @@ function installDevPreviewIpc(): void {
     { id: "cmd_builtin_exec_brief", workspace_id: "ws_default", title: "Executive Incident Brief", description: "Produce a concise BLUF summary, timeline, impact assessment, and containment plan.", prompt_template: "/report Produce an executive incident brief from this investigation: Bottom Line Up Front (BLUF), verified timeline, impacted assets/tenants, current containment status, and prioritized next actions.", category: "reporting", scope: "shared", owner: "system", default_persona_id: "soc-investigator", default_lookback: "-24h", is_builtin: true, use_count: 4, sort_order: 60, created_at: now, updated_at: now },
   ];
   const structuredItems = structuredClone(DEV_PREVIEW_SETTINGS_ITEMS);
+  ensureSlackPreviewSettings(structuredItems);
   const { staticEntries, suggestions } = buildDefaultStaticContextAndSuggestions(new Date().toISOString());
   const activeRuns: ActiveRunInfo[] = [];
 
@@ -636,12 +638,48 @@ function installDevPreviewIpc(): void {
         gemini: "gemini-2.5-pro",
         ollama: "llama3.3:70b",
       },
-      embedding_models: ["nomic-embed-text"],
+      embedding_models: ["text-embedding-3-small", "text-embedding-3-large"],
       providers: [
-        { provider: "openai", configured: true, ok: true, live_verified: true, swarm_supported: true, models: ["gpt-4o", "o3-mini"], base_url: "api.openai.com/v1" },
-        { provider: "anthropic", configured: true, ok: true, live_verified: true, swarm_supported: true, models: ["claude-sonnet-4"], base_url: "api.anthropic.com" },
-        { provider: "gemini", configured: true, ok: true, live_verified: true, swarm_supported: true, models: ["gemini-2.5-pro"], base_url: "generativelanguage.googleapis.com" },
-        { provider: "ollama", configured: true, ok: true, live_verified: true, swarm_supported: true, models: ["llama3.3:70b", "nomic-embed-text"], base_url: "localhost:11434" },
+        {
+          provider: "openai",
+          configured: true,
+          ok: true,
+          live_verified: true,
+          swarm_supported: true,
+          models: ["gpt-4o", "o3-mini"],
+          embedding_models: ["text-embedding-3-small", "text-embedding-3-large"],
+          base_url: "api.openai.com/v1",
+        },
+        {
+          provider: "anthropic",
+          configured: false,
+          ok: false,
+          live_verified: false,
+          swarm_supported: true,
+          models: [],
+          embedding_models: [],
+          base_url: "api.anthropic.com",
+        },
+        {
+          provider: "gemini",
+          configured: false,
+          ok: false,
+          live_verified: false,
+          swarm_supported: true,
+          models: [],
+          embedding_models: [],
+          base_url: "generativelanguage.googleapis.com",
+        },
+        {
+          provider: "ollama",
+          configured: false,
+          ok: false,
+          live_verified: false,
+          swarm_supported: true,
+          models: [],
+          embedding_models: [],
+          base_url: "localhost:11434",
+        },
       ],
     }),
     list_knowledge: (a) => knowledge.filter((k) => (!a.tenantId || k.tenant_id === a.tenantId) && (!a.statusFilter || k.status === a.statusFilter)),
@@ -765,7 +803,7 @@ function installDevPreviewIpc(): void {
     set_channel_pinned: (a) => { const ch = channels.find((c) => c.id === a.channelId); if (ch) ch.is_pinned = Boolean(a.pinned); return ch; },
     mark_channel_read: (a) => { const ch = channels.find((c) => c.id === a.channelId); if (ch) ch.unread_count = 0; return ch; },
     update_channel_sharing: (a) => { const ch = channels.find((c) => c.id === a.channelId); if (ch) { ch.share_scope = a.shareScope as ShareScope; ch.is_shared = ch.share_scope !== "private"; ch.shared_with = (a.sharedWith as string[]) ?? []; } return ch; },
-    list_known_analysts: () => ["analyst.demo", "tier2.lead", "hunter.ops"],
+    list_known_analysts: () => ["analyst.demo", "alice.tier2", "bob.lead", "carol.ir"],
     list_chat_groups: () => chatGroups,
     create_chat_group: (a) => { const g: ChatGroup = { id: `grp_${Date.now()}`, workspace_id: "ws_default", name: String(a.name ?? "Group"), color: String(a.color ?? "#38bdf8"), owner: bootstrap.identity.analyst_id, is_shared: Boolean(a.isShared), sort_order: chatGroups.length + 1, is_collapsed: false, created_at: now, updated_at: now }; chatGroups.push(g); return g; },
     update_chat_group: (a) => { const g = chatGroups.find((x) => x.id === a.groupId); if (g) Object.assign(g, { ...a, groupId: undefined }); return g; },
@@ -791,7 +829,27 @@ function installDevPreviewIpc(): void {
     list_splunk_es_users: () => [
       { username: "admin", realname: "Administrator", email: "admin@example.com", roles: ["admin"] },
       { username: "daniel.brooks", realname: "Daniel Brooks (Tier 3)", email: "daniel.brooks@example.com", roles: ["ess_admin"] },
+      { username: "analyst.demo", realname: "Demo Analyst", email: "analyst.demo@example.com", roles: ["ess_analyst"] },
       { username: "emily.carter", realname: "Emily Carter", email: "emily.carter@example.com", roles: ["ess_analyst"] },
+    ],
+    list_integration_users: (a): IntegrationUsersResponse => {
+      const id = String(a?.integrationId ?? "").trim().toLowerCase();
+      const enabledSet = new Set(bootstrap.enabled_integrations ?? []);
+      if (!enabledSet.has(id)) {
+        return { integration_id: id, users: [], hydrated: false, source: "not_configured", error: null };
+      }
+      return {
+        integration_id: id,
+        users: previewIntegrationUsersFor(id),
+        hydrated: true,
+        source: id,
+        error: null,
+      };
+    },
+    list_grafana_datasources: (): GrafanaDatasourceOption[] => [
+      { uid: "loki-prod", name: "Loki Production Logs", ds_type: "loki", is_default: true },
+      { uid: "loki-sec", name: "Loki Security Audit", ds_type: "loki", is_default: false },
+      { uid: "prom-mimir", name: "Mimir Metrics", ds_type: "prometheus", is_default: true },
     ],
     get_alert_threads: (a) => structuredClone(alertThreads[String(a.alertId ?? "")] ?? []),
     create_alert_thread: (a) => { const aid = String(a.alertId ?? ""); const t: AlertTriageThread = { id: `thr_${Date.now()}`, alert_id: aid, title: String(a.title ?? "Triage"), created_by: bootstrap.identity.analyst_id, created_at: new Date().toISOString() }; if (!alertThreads[aid]) alertThreads[aid] = []; alertThreads[aid].push(t); return t; },

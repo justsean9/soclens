@@ -216,6 +216,7 @@ export function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (target.getAttribute("role") === "combobox") return true;
   if (target.isContentEditable) return true;
   const editableAncestor = target.closest("[contenteditable]");
   if (editableAncestor) {

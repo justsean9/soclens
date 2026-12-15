@@ -369,4 +369,12 @@ pub(super) const CORE_SETTING_SPECS: &[SettingSpec] = &[
         "15",
         "Minutes of inactivity before elevated role sessions automatically lock (0 disables; valid range 0-480, up to 8 hours).",
     ),
+    text(
+        "token_expiry_warning_days",
+        "workspace",
+        "Token Expiration Warning (Days)",
+        "14",
+        "Days before credential or API token expiration to show a renewal warning.",
+    )
+    .with_scope(SETTING_SCOPE_PERSONAL),
 ];

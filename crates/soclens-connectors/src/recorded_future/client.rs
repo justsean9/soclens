@@ -13,6 +13,7 @@ use crate::http_client::{
     MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
 };
 use crate::provider::CloseoutWritebackResult;
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError;
 use chrono::Utc;
 use soclens_core::redaction::redact_secrets;
@@ -485,6 +486,73 @@ impl RecordedFutureConnector {
             }
             .into(),
         })
+    }
+
+    pub async fn list_users(&self) -> Result<Vec<IntegrationUserOption>, ConnectorError> {
+        self.list_users_with_http_options(None, None).await
+    }
+
+    pub async fn list_users_with_http_options(
+        &self,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+    ) -> Result<Vec<IntegrationUserOption>, ConnectorError> {
+        let (client, base) = self.prepare_client(15, ca_bundle, https_proxy)?;
+        let res = client
+            .get(format!("{base}/gw/enterprise-users/v1/users"))
+            .header("X-RFToken", self.api_token.trim())
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| {
+                let tok = self.api_token.trim();
+                ConnectorError::Http(crate::osint::scrub_secret(
+                    &e.to_string(),
+                    (!tok.is_empty()).then_some(tok),
+                ))
+            })?;
+        let json = self.finish_rf_json(res).await?;
+        let users = json
+            .get("data")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let g = |k: &str| {
+                    r.get(k)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                };
+                let uid = g("id");
+                let email = g("email");
+                let name = g("name");
+                let id = if !email.is_empty() {
+                    email.clone()
+                } else {
+                    uid
+                };
+                let username = if !email.is_empty() {
+                    email.clone()
+                } else {
+                    id.clone()
+                };
+                let display_name = if !name.is_empty() {
+                    name
+                } else {
+                    username.clone()
+                };
+                IntegrationUserOption {
+                    id,
+                    username,
+                    display_name,
+                    email: (!email.is_empty()).then_some(email),
+                    source: "recorded_future".into(),
+                }
+            })
+            .collect();
+        Ok(normalize_and_dedup_users(users, 500))
     }
 }
 

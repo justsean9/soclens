@@ -45,6 +45,7 @@ pub(crate) mod target_json_guard;
 pub mod teams;
 pub mod tenable;
 pub mod transport;
+pub mod user_directory;
 pub mod wazuh;
 pub mod webhooks;
 pub mod wiz;

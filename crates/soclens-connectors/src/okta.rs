@@ -6,6 +6,7 @@ use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};
 use crate::transport::{
     HttpJsonTransport, HttpMethod as M, ReqwestTransport, TransportRequest, TransportResponse,
 };
+use crate::user_directory::{normalize_and_dedup_users, IntegrationUserOption};
 use crate::ConnectorError::{self, GuardBlocked as Guard, NotConfigured};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -322,6 +323,52 @@ impl OktaConnector {
             }
             other => Err(Guard(format!("Unsupported Okta action '{other}'."))),
         }
+    }
+    pub async fn list_users(&self) -> Res<Vec<IntegrationUserOption>> {
+        self.list_users_with_transport(&self.transport()).await
+    }
+    pub async fn list_users_with_transport(&self, tx: Tx<'_>) -> Res<Vec<IntegrationUserOption>> {
+        let q = vec![
+            ("limit".into(), "200".into()),
+            ("filter".into(), "status eq \"ACTIVE\"".into()),
+        ];
+        let body = self.send_json(M::Get, "/api/v1/users", q, tx).await?;
+        let users = body
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let uid = json_str_at(r, &["/id"]);
+                let login = json_str_at(r, &["/profile/login"]);
+                let email = json_str_at(r, &["/profile/email"]);
+                let full = format!(
+                    "{} {}",
+                    json_str_at(r, &["/profile/firstName"]),
+                    json_str_at(r, &["/profile/lastName"])
+                )
+                .trim()
+                .to_string();
+                let id = if !login.is_empty() {
+                    login.clone()
+                } else {
+                    uid
+                };
+                let username = if !login.is_empty() { login } else { id.clone() };
+                let display_name = if !full.is_empty() {
+                    full
+                } else {
+                    username.clone()
+                };
+                IntegrationUserOption {
+                    id,
+                    username,
+                    display_name,
+                    email: (!email.is_empty()).then_some(email),
+                    source: "okta".into(),
+                }
+            })
+            .collect();
+        Ok(normalize_and_dedup_users(users, 500))
     }
 }
 

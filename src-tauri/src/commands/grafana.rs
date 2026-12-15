@@ -96,6 +96,14 @@ pub struct GrafanaConnectionTestReport {
     pub results: Vec<GrafanaInstanceTestResult>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrafanaDatasourceOption {
+    pub uid: String,
+    pub name: String,
+    pub ds_type: String,
+    pub is_default: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -131,6 +139,40 @@ pub async fn list_grafana_instances(
     state: State<'_, AppState>,
 ) -> Result<Vec<GrafanaInstanceSummary>, crate::ipc_error::IpcError> {
     list_grafana_instances_inner(&state).map_err(crate::ipc_error::IpcError::from)
+}
+
+#[tauri::command]
+pub async fn list_grafana_datasources(
+    state: State<'_, AppState>,
+    instance_id: Option<String>,
+    refresh: Option<bool>,
+) -> Result<Vec<GrafanaDatasourceOption>, crate::ipc_error::IpcError> {
+    let _ = refresh;
+    crate::commands::auth::require_unlocked(&state)?;
+    let _actor =
+        crate::commands::rbac::authorize_analyst_or_admin(&state, "list_grafana_datasources")
+            .await?;
+    let snap = state.snapshot()?;
+    let cfg = resolve_target_grafana_config(
+        &snap.settings,
+        &snap.effective_secrets,
+        instance_id.as_deref(),
+    )?;
+    let client = GrafanaClient::new(cfg);
+    let list = client
+        .list_datasources()
+        .await
+        .map_err(|e| crate::ipc_error::IpcError::upstream(redact_secrets(&e.to_string())))?;
+    Ok(list
+        .into_iter()
+        .filter(|d| !d.uid.trim().is_empty())
+        .map(|d| GrafanaDatasourceOption {
+            uid: d.uid,
+            name: redact_secrets(&d.name),
+            ds_type: d.ds_type,
+            is_default: d.is_default,
+        })
+        .collect())
 }
 
 #[tauri::command]

@@ -46,6 +46,7 @@ import {
   ProfilesStoragePanel,
 } from "./PersonalWorkspaceSections";
 import { SettingsCategoryPanel } from "./SettingsCategoryPanel";
+import { SettingsGroup, SettingsRow } from "./SettingsLayoutPrimitives";
 import { SettingsSearchResults } from "./SettingsSearchResults";
 
 function AdminAccessRequiredCard({
@@ -333,33 +334,51 @@ export function SettingsSectionRouter({
       );
     case "workflow":
       return (
-        <SettingsCategoryPanel
-          data={data}
-          selectedCat="workspace"
-          searchQuery=""
-          draft={draft}
-          clearKeys={clearKeys}
-          showSecrets={showSecrets}
-          showTechnicalKeys={showTechnicalKeys}
-          hideInlineActions
-          saving={saving}
-          allowLocked={isAdmin}
-          activeThemeId={activeThemeId}
-          preferences={preferences}
-          policy={policy}
-          branding={branding}
-          settings={settings}
-          onChangeDraft={onChangeDraft}
-          onClearKey={onClearKey}
-          onSaveStructured={saveNoReturn}
-          onResetCategory={() => onResetCategory("workspace")}
-          onAppliedBootstrap={onAppliedBootstrap}
-          onSelectTheme={onSelectTheme}
-          onSaveDesktopPrefs={onSaveDesktopPrefs}
-          onBootstrapUpdated={onBootstrapUpdated}
-          onSettingsUpdated={onSettingsUpdated}
-          onStatus={onStatus}
-        />
+        <div className="space-y-4">
+          <SettingsGroup title="Identity &amp; Timezone">
+            <SettingsRow
+              label="Timezone &amp; Analyst ID"
+              description="Configured in Profile &amp; Identity so timestamps and audit attribution stay consistent."
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => onRequestNavigate("profile", null)}
+              >
+                Open Profile &amp; Identity →
+              </Button>
+            </SettingsRow>
+          </SettingsGroup>
+          <SettingsCategoryPanel
+            data={data}
+            selectedCat="workspace"
+            searchQuery=""
+            hiddenKeys={["soclens_timezone", "soclens_analyst_id"]}
+            draft={draft}
+            clearKeys={clearKeys}
+            showSecrets={showSecrets}
+            showTechnicalKeys={showTechnicalKeys}
+            hideInlineActions
+            saving={saving}
+            allowLocked={isAdmin}
+            activeThemeId={activeThemeId}
+            preferences={preferences}
+            policy={policy}
+            branding={branding}
+            settings={settings}
+            onChangeDraft={onChangeDraft}
+            onClearKey={onClearKey}
+            onSaveStructured={saveNoReturn}
+            onResetCategory={() => onResetCategory("workspace")}
+            onAppliedBootstrap={onAppliedBootstrap}
+            onSelectTheme={onSelectTheme}
+            onSaveDesktopPrefs={onSaveDesktopPrefs}
+            onBootstrapUpdated={onBootstrapUpdated}
+            onSettingsUpdated={onSettingsUpdated}
+            onStatus={onStatus}
+          />
+        </div>
       );
     case "connected_services":
       return (
@@ -562,6 +581,7 @@ export function SettingsSectionRouter({
           />
           <PluggableSourcesSection
             providers={providers}
+            enabledIntegrations={enabledIntegrations}
             onSaveCustomProvider={onSaveCustomProvider}
             onDeleteCustomProvider={onDeleteCustomProvider}
             onStatus={onStatus}

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Check, FolderInput, Lock, Plus, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import {
   Select,
@@ -22,6 +21,7 @@ import type {
 } from "../../types";
 import { DangerZoneCard } from "./DangerZoneCard";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
+import { SettingsGroup, SettingsRow } from "./SettingsLayoutPrimitives";
 import {
   ALL_INTEGRATION_IDS,
   domainLabel,
@@ -62,28 +62,30 @@ export function NotificationsChatPanel({
   }
 
   return (
-    <Card className="sl-card space-y-4 border-border/60 bg-card p-5" data-testid="settings-notifications">
-      <div className="flex items-center justify-end">
-        {savedNotice ? (
-          <Badge variant="ok" className="gap-1 text-[0.625rem]">
-            <Check className="h-3 w-3" aria-hidden="true" />
-            Saved
-          </Badge>
-        ) : (
-          <Badge variant="secondary" className="text-[0.625rem]">
-            Auto-saves immediately
-          </Badge>
-        )}
-      </div>
-
+    <div className="space-y-4" data-testid="settings-notifications">
       <SettingsFeedbackBanner
         error={errorMsg}
         onDismissError={() => setErrorMsg(null)}
       />
 
-      <div className="divide-y divide-border/35">
+      <SettingsGroup
+        title="Desktop &amp; AI Chat Defaults"
+        actions={
+          savedNotice ? (
+            <Badge variant="ok" className="gap-1 text-[0.625rem]">
+              <Check className="h-3 w-3" aria-hidden="true" />
+              Saved
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="text-[0.625rem]">
+              Auto-saves immediately
+            </Badge>
+          )
+        }
+      >
         {[
           {
+            id: "notif-tray",
             title: "Minimize to System Tray on Close",
             desc: "Keep SOCLens running quietly in your desktop tray when closing the window.",
             checked: preferences.minimize_to_tray && !preferences.quit_on_close,
@@ -95,6 +97,7 @@ export function NotificationsChatPanel({
               }),
           },
           {
+            id: "notif-os-alerts",
             title: "Native OS Notifications on Queue Sync",
             desc: "Alert you via desktop notification when new high-priority notables arrive.",
             checked: preferences.desktop_notifications,
@@ -102,6 +105,7 @@ export function NotificationsChatPanel({
               void saveInstant({ ...preferences, desktop_notifications: checked }),
           },
           {
+            id: "notif-thinking",
             title: "Show AI Thinking Steps by Default",
             desc: "Expand model reasoning traces automatically in Threat Hunt and Queue Copilot.",
             checked: preferences.show_thinking,
@@ -109,6 +113,7 @@ export function NotificationsChatPanel({
               void saveInstant({ ...preferences, show_thinking: checked }),
           },
           {
+            id: "notif-tools",
             title: "Show AI Tool Traces by Default",
             desc: "Display executed read-only connector queries inline beneath assistant replies.",
             checked: preferences.show_tools,
@@ -116,6 +121,7 @@ export function NotificationsChatPanel({
               void saveInstant({ ...preferences, show_tools: checked }),
           },
           {
+            id: "notif-findings",
             title: "Show Matched Findings Badges by Default",
             desc: "Surface tenant knowledge matches and IOC hits directly on investigation threads.",
             checked: preferences.show_matched_findings,
@@ -123,19 +129,18 @@ export function NotificationsChatPanel({
               void saveInstant({ ...preferences, show_matched_findings: checked }),
           },
         ].map((row) => (
-          <label
-            key={row.title}
-            className="flex cursor-pointer items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
+          <SettingsRow
+            key={row.id}
+            label={row.title}
+            htmlFor={row.id}
+            description={row.desc}
+            controlClassName="sm:min-w-0"
           >
-            <div>
-              <div className="text-xs font-semibold text-bright">{row.title}</div>
-              <div className="text-[0.6875rem] text-muted-foreground">{row.desc}</div>
-            </div>
-            <Switch checked={row.checked} onCheckedChange={row.onChange} />
-          </label>
+            <Switch id={row.id} checked={row.checked} onCheckedChange={row.onChange} />
+          </SettingsRow>
         ))}
-      </div>
-    </Card>
+      </SettingsGroup>
+    </div>
   );
 }
 
@@ -178,29 +183,36 @@ export function ConnectedServicesSummary({
 
   return (
     <div className="space-y-4" data-testid="settings-connected-services">
-      <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
-        {isAdmin && onOpenIntegrationsHub && (
-          <div className="flex items-center justify-end">
+      <SettingsGroup
+        title="Organization Integrations"
+        actions={
+          isAdmin && onOpenIntegrationsHub ? (
             <Button type="button" variant="outline" size="xs" onClick={onOpenIntegrationsHub}>
               Manage in Integrations Hub →
             </Button>
-          </div>
-        )}
-
+          ) : undefined
+        }
+      >
         {configuredServices.length === 0 ? (
-          <div className="rounded-md border border-dashed border-border/70 px-4 py-5 text-center text-xs text-muted-foreground">
+          <div className="px-4 py-5 text-center text-xs text-muted-foreground">
             No organization integrations are configured yet. Contact your SOC administrator to
             connect platforms.
           </div>
         ) : (
-          <div className="divide-y divide-border/35">
-            {configuredServices.map((svc) => (
-              <div
+          configuredServices.map((svc) => {
+            const rawDetail =
+              svc.healthDetail &&
+              !svc.healthDetail.toLowerCase().includes("configure credentials below")
+                ? svc.healthDetail
+                : svc.descriptor.description;
+            const detailText = rawDetail.replace(/\s*\(add optional api keys below\)/i, "");
+            return (
+              <SettingsRow
                 key={svc.descriptor.id}
-                className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                label={svc.descriptor.label}
+                description={detailText}
+                badge={
+                  <span className="inline-flex items-center gap-1.5">
                     <span
                       className={cn(
                         "h-2 w-2 rounded-full",
@@ -208,21 +220,13 @@ export function ConnectedServicesSummary({
                       )}
                       aria-hidden="true"
                     />
-                    <span className="text-xs font-semibold text-bright">
-                      {svc.descriptor.label}
-                    </span>
                     <Badge variant="secondary" className="text-[0.59375rem]">
                       {domainLabel(svc.descriptor.domain)}
                     </Badge>
-                  </div>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {svc.healthDetail &&
-                    !svc.healthDetail.toLowerCase().includes("configure credentials below")
-                      ? svc.healthDetail
-                      : svc.descriptor.description}
-                  </p>
-                </div>
-
+                  </span>
+                }
+                controlClassName="sm:min-w-0"
+              >
                 <div className="flex items-center gap-2">
                   <span className="text-[0.6875rem] text-muted-foreground">{svc.statusLabel}</span>
                   <Badge variant="secondary" className="gap-1 text-[0.625rem]">
@@ -230,40 +234,34 @@ export function ConnectedServicesSummary({
                     Managed by Org Admin
                   </Badge>
                 </div>
-              </div>
-            ))}
-          </div>
+              </SettingsRow>
+            );
+          })
         )}
-      </Card>
+      </SettingsGroup>
 
       {unlockedWorkspaceOverrides.length > 0 && (
-        <Card className="sl-card space-y-3 border-border/60 bg-card p-5">
-          <div className="border-b border-border/45 pb-2.5">
-            <h4 className="text-xs font-semibold text-bright">Unlocked Overrides</h4>
-            <p className="text-[0.6875rem] text-muted-foreground">
-              Workspace settings unlocked by your administrator for personal customization.
-            </p>
-          </div>
-          <div className="space-y-3">
-            {unlockedWorkspaceOverrides.map((item) => (
-              <div
-                key={item.key}
-                className="grid grid-cols-1 items-center gap-2 md:grid-cols-[1fr_240px]"
-              >
-                <div>
-                  <div className="text-xs font-semibold text-bright">{item.label}</div>
-                  <div className="text-[0.6875rem] text-dim">{item.description}</div>
-                </div>
-                <Input
-                  className="font-mono text-xs"
-                  value={draft[item.key] ?? ""}
-                  onChange={(e) => onChangeDraft(item.key, e.target.value)}
-                  placeholder={item.description}
-                />
-              </div>
-            ))}
-          </div>
-        </Card>
+        <SettingsGroup
+          title="Unlocked Overrides"
+          description="Workspace settings unlocked by your administrator for personal customization."
+        >
+          {unlockedWorkspaceOverrides.map((item) => (
+            <SettingsRow
+              key={item.key}
+              label={item.label}
+              htmlFor={`override-${item.key}`}
+              description={item.description}
+            >
+              <Input
+                id={`override-${item.key}`}
+                className="font-mono text-xs"
+                value={draft[item.key] ?? ""}
+                onChange={(e) => onChangeDraft(item.key, e.target.value)}
+                placeholder={item.description}
+              />
+            </SettingsRow>
+          ))}
+        </SettingsGroup>
       )}
     </div>
   );
@@ -312,39 +310,47 @@ export function ProfilesStoragePanel({
 
   return (
     <div className="space-y-4" data-testid="settings-profiles-storage">
-      <Card className="sl-card space-y-4 border-border/60 bg-card p-5">
-        <SettingsFeedbackBanner
-          error={errorMsg}
-          success={successMsg}
-          onDismissError={() => setErrorMsg(null)}
-          onDismissSuccess={() => setSuccessMsg(null)}
-        />
+      <SettingsFeedbackBanner
+        error={errorMsg}
+        success={successMsg}
+        onDismissError={() => setErrorMsg(null)}
+        onDismissSuccess={() => setSuccessMsg(null)}
+      />
 
-        <div className="grid grid-cols-1 gap-3 rounded-md bg-surface/70 p-3 text-xs sm:grid-cols-2">
-          <div>
-            <span className="text-[0.6875rem] text-dim">Active Store</span>
-            <div className="flex items-center gap-1.5 font-mono text-[0.71875rem] text-bright">
-              <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
-              {data.encryption_summary || "Encrypted Local Vault"}
-            </div>
+      <SettingsGroup title="Storage &amp; Encryption">
+        <SettingsRow
+          label="Active Store"
+          description="Local secret encryption status."
+          controlClassName="sm:min-w-0"
+        >
+          <div className="flex items-center gap-1.5 font-mono text-[0.71875rem] text-bright">
+            <ShieldCheck className="h-3.5 w-3.5 text-ok-bright" aria-hidden="true" />
+            {data.encryption_summary || "Encrypted Local Vault"}
           </div>
-          <div>
-            <span className="text-[0.6875rem] text-dim">Backend Dialect</span>
-            <div className="font-mono text-[0.71875rem] text-bright">
-              {data.db_backend || "sqlite"} · profile &ldquo;{data.target_profile}&rdquo;
-            </div>
+        </SettingsRow>
+        <SettingsRow
+          label="Backend Dialect"
+          description="Active database dialect and profile."
+          controlClassName="sm:min-w-0"
+        >
+          <div className="font-mono text-[0.71875rem] text-bright">
+            {data.db_backend || "sqlite"} · profile &ldquo;{data.target_profile}&rdquo;
           </div>
-        </div>
+        </SettingsRow>
+      </SettingsGroup>
 
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-bright">Active Profile</label>
+      <SettingsGroup title="Configuration Profiles">
+        <SettingsRow
+          label="Active Profile"
+          description="Switch between isolated configuration profiles."
+        >
+          <div className="flex items-center gap-2">
             <Select
               value={data.target_profile}
               disabled={!isAdmin}
               onValueChange={(v) => void runAction(() => onSwitchProfile(v), `Activated profile "${v}".`)}
             >
-              <SelectTrigger className="h-8 w-52">
+              <SelectTrigger className="h-8 w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -355,79 +361,92 @@ export function ProfilesStoragePanel({
                 ))}
               </SelectContent>
             </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={rehydrating}
+              onClick={() => void runAction(() => onRehydrate(), "Re-hydrated settings from storage.")}
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", rehydrating && "animate-spin")}
+                aria-hidden="true"
+              />
+              {rehydrating ? "Re-Hydrating..." : "Re-Hydrate"}
+            </Button>
           </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={rehydrating}
-            onClick={() => void runAction(() => onRehydrate(), "Re-hydrated settings from storage.")}
-          >
-            <RefreshCw
-              className={cn("h-3 w-3", rehydrating && "animate-spin")}
-              aria-hidden="true"
-            />
-            {rehydrating ? "Re-Hydrating..." : "Re-Hydrate from Storage"}
-          </Button>
-        </div>
+        </SettingsRow>
 
         {isAdmin && (
-          <div className="space-y-3 border-t border-border/40 pt-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                className="h-8 max-w-xs text-xs"
-                value={newProfile}
-                onChange={(e) => setNewProfile(e.target.value)}
-                placeholder="New profile name..."
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!newProfile.trim() || saving}
-                onClick={async () => {
-                  const name = newProfile.trim();
-                  if (!name) return;
-                  await runAction(async () => {
-                    await onCreateProfile(name);
-                    setNewProfile("");
-                  }, `Created & activated profile "${name}".`);
-                }}
-              >
-                <Plus className="h-3 w-3" aria-hidden="true" />
-                Create Profile
-              </Button>
-            </div>
+          <>
+            <SettingsRow
+              label="Create Profile"
+              htmlFor="new-profile-name"
+              description="Create and activate a new configuration profile."
+            >
+              <div className="flex w-full items-center gap-2">
+                <Input
+                  id="new-profile-name"
+                  className="h-8 flex-1 text-xs"
+                  value={newProfile}
+                  onChange={(e) => setNewProfile(e.target.value)}
+                  placeholder="New profile name..."
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!newProfile.trim() || saving}
+                  onClick={async () => {
+                    const name = newProfile.trim();
+                    if (!name) return;
+                    await runAction(async () => {
+                      await onCreateProfile(name);
+                      setNewProfile("");
+                    }, `Created & activated profile "${name}".`);
+                  }}
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Create
+                </Button>
+              </div>
+            </SettingsRow>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                className="h-8 max-w-md font-mono text-xs"
-                value={importPath}
-                onChange={(e) => setImportPath(e.target.value)}
-                placeholder="Path to settings.json to import..."
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={!importPath.trim() || saving}
-                onClick={async () => {
-                  const p = importPath.trim();
-                  if (!p) return;
-                  await runAction(async () => {
-                    await onImportPath(p);
-                    setImportPath("");
-                  }, "Imported encrypted settings store.");
-                }}
-              >
-                <FolderInput className="h-3 w-3" aria-hidden="true" />
-                Import settings.json
-              </Button>
-            </div>
-          </div>
+            <SettingsRow
+              label="Import Settings Store"
+              htmlFor="import-settings-path"
+              description="Import an existing encrypted settings.json file."
+            >
+              <div className="flex w-full items-center gap-2">
+                <Input
+                  id="import-settings-path"
+                  className="h-8 flex-1 font-mono text-xs"
+                  value={importPath}
+                  onChange={(e) => setImportPath(e.target.value)}
+                  placeholder="Path to settings.json..."
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!importPath.trim() || saving}
+                  onClick={async () => {
+                    const p = importPath.trim();
+                    if (!p) return;
+                    await runAction(async () => {
+                      await onImportPath(p);
+                      setImportPath("");
+                    }, "Imported encrypted settings store.");
+                  }}
+                >
+                  <FolderInput className="h-3 w-3" aria-hidden="true" />
+                  Import
+                </Button>
+              </div>
+            </SettingsRow>
+          </>
         )}
-      </Card>
+      </SettingsGroup>
 
       <DangerZoneCard
         actions={[

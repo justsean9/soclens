@@ -267,16 +267,19 @@ export function AppearanceSection({
                         <span className="theme-preview-pill bg-ok-bg text-ok-bright">splunk_es</span>
                         <span className="theme-preview-pill bg-cyan-bg text-cyan-bright">s1_dv</span>
                       </div>
-                      <select
-                        aria-label="Theme preview dropdown"
-                        value={previewEnv}
-                        onChange={(e) => setPreviewEnv(e.target.value)}
-                        className="h-5 rounded border border-input bg-deep px-1.5 text-[0.59375rem] text-foreground"
-                      >
-                        <option value="splunk_es">Source: Splunk ES</option>
-                        <option value="sentinel_one">Source: SentinelOne</option>
-                        <option value="defender_xdr">Source: Defender XDR</option>
-                      </select>
+                      <Select value={previewEnv} onValueChange={setPreviewEnv}>
+                        <SelectTrigger
+                          aria-label="Theme preview dropdown"
+                          className="h-6 w-auto min-w-[140px] px-2 text-[0.625rem]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="splunk_es">Source: Splunk ES</SelectItem>
+                          <SelectItem value="sentinel_one">Source: SentinelOne</SelectItem>
+                          <SelectItem value="defender_xdr">Source: Defender XDR</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </div>
                   </div>
                 </div>

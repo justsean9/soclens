@@ -878,7 +878,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
 
     mockInvoke.mockClear();
     await user.type(screen.getByPlaceholderText("New profile name..."), "incident-ops");
-    await user.click(screen.getByRole("button", { name: /Create Profile/i }));
+    await user.click(screen.getByRole("button", { name: /^Create$/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("switch_or_create_profile", {

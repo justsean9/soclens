@@ -43,6 +43,8 @@ pub fn is_privileged_setting_key(key: &str) -> bool {
             | "soclens_tenant_field"
             | "soclens_admin_analysts"
             | "soclens_tier2_analysts"
+            | "ai_task_routing"
+            | "ai_task_routing_json"
             | "swarm_max_concurrent_workers"
             | "learning_mode"
             | "max_tool_steps"

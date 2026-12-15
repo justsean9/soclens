@@ -4,6 +4,13 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
 import { cn } from "../../lib/utils";
 
 export type LogStreamKind =
@@ -199,56 +206,65 @@ export function LogsFilterBar({
         <label htmlFor="logs-filter-level" className="sr-only">
           Level
         </label>
-        <select
-          id="logs-filter-level"
-          aria-label="Level"
-          value={levelFilter}
-          onChange={(e) => onLevelChange(e.target.value)}
-          className="h-7 rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-        >
-          <option value="ALL">Level: All</option>
-          <option value="INFO">INFO</option>
-          <option value="WARN">WARN</option>
-          <option value="ERROR">ERROR</option>
-          <option value="BLOCKED">BLOCKED</option>
-          <option value="AUDIT">AUDIT</option>
-        </select>
+        <Select value={levelFilter} onValueChange={onLevelChange}>
+          <SelectTrigger
+            id="logs-filter-level"
+            aria-label="Level"
+            className="h-7 w-auto min-w-[115px] px-2 text-[0.6875rem]"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ALL">Level: All</SelectItem>
+            <SelectItem value="INFO">INFO</SelectItem>
+            <SelectItem value="WARN">WARN</SelectItem>
+            <SelectItem value="ERROR">ERROR</SelectItem>
+            <SelectItem value="BLOCKED">BLOCKED</SelectItem>
+            <SelectItem value="AUDIT">AUDIT</SelectItem>
+          </SelectContent>
+        </Select>
 
         <label htmlFor="logs-filter-event" className="sr-only">
           Event Type
         </label>
-        <select
-          id="logs-filter-event"
-          aria-label="Event Type"
-          value={eventFilter}
-          onChange={(e) => onEventChange(e.target.value)}
-          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-        >
-          <option value="ALL">Event Type: All</option>
-          {eventTypes.map((ev) => (
-            <option key={ev} value={ev}>
-              {ev}
-            </option>
-          ))}
-        </select>
+        <Select value={eventFilter} onValueChange={onEventChange}>
+          <SelectTrigger
+            id="logs-filter-event"
+            aria-label="Event Type"
+            className="h-7 w-auto min-w-[140px] max-w-[175px] px-2 text-[0.6875rem]"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ALL">Event Type: All</SelectItem>
+            {eventTypes.map((ev) => (
+              <SelectItem key={ev} value={ev}>
+                {ev}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         <label htmlFor="logs-filter-module" className="sr-only">
           Service / Module
         </label>
-        <select
-          id="logs-filter-module"
-          aria-label="Service / Module"
-          value={moduleFilter}
-          onChange={(e) => onModuleChange(e.target.value)}
-          className="h-7 max-w-[175px] rounded border border-input bg-deep px-2 text-[0.6875rem] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-        >
-          <option value="ALL">Service / Module: All</option>
-          {modules.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
+        <Select value={moduleFilter} onValueChange={onModuleChange}>
+          <SelectTrigger
+            id="logs-filter-module"
+            aria-label="Service / Module"
+            className="h-7 w-auto min-w-[155px] max-w-[175px] px-2 text-[0.6875rem]"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ALL">Service / Module: All</SelectItem>
+            {modules.map((m) => (
+              <SelectItem key={m} value={m}>
+                {m}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         <label className="flex cursor-pointer select-none items-center gap-1.5 px-1 text-[0.6875rem] text-muted-foreground">
           <Checkbox

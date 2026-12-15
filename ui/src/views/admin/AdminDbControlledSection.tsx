@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Database, Lock, RefreshCw, Trash2, Unlock } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import {
+  SearchableCombobox,
+  type ComboboxOption,
+} from "../../components/ui/searchable-combobox";
 import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
 import type { AdminControlledSettingItem, SanitizedSettingItem } from "../../types";
@@ -15,6 +19,7 @@ interface AdminDbControlledSectionProps {
   targetProfile: string;
   settingSpecs: SanitizedSettingItem[];
   enabledIntegrations?: ReadonlySet<string>;
+  showTechnicalKeys?: boolean;
   onChanged: (message: string) => Promise<void>;
   onStatus: (msg: string) => void;
 }
@@ -24,6 +29,7 @@ export function AdminDbControlledSection({
   targetProfile,
   settingSpecs,
   enabledIntegrations,
+  showTechnicalKeys = false,
   onChanged,
   onStatus,
 }: AdminDbControlledSectionProps) {
@@ -167,13 +173,55 @@ export function AdminDbControlledSection({
     }
   }
 
+  const settingKeyOptions = useMemo<ComboboxOption[]>(() => {
+    const filtered = settingSpecs.filter(
+      (s) =>
+        !enabledIntegrations ||
+        !ALL_INTEGRATION_IDS.has(s.category) ||
+        enabledIntegrations.has(s.category) ||
+        INTEGRATION_ENABLED_KEYS.has(s.key),
+    );
+    const opts: ComboboxOption[] = filtered.map((s) => ({
+      value: s.key,
+      label: s.label ? `${s.label} (${s.key})` : s.key,
+      description: s.key,
+      group: s.category || "general",
+      keywords: [s.key, s.label, s.category],
+    }));
+    const trimmed = keyInput.trim();
+    if (trimmed && !opts.some((o) => o.value === trimmed)) {
+      opts.unshift({ value: trimmed, label: trimmed });
+    }
+    return opts;
+  }, [settingSpecs, enabledIntegrations, keyInput]);
+
+  const categoryOptions = useMemo<ComboboxOption[]>(() => {
+    const cats = new Set<string>(["general"]);
+    for (const s of settingSpecs) {
+      if (s.category) cats.add(s.category);
+    }
+    if (categoryInput.trim()) cats.add(categoryInput.trim());
+    return Array.from(cats)
+      .sort()
+      .map((cat) => ({
+        value: cat,
+        label: cat.replace(/_/g, " "),
+        keywords: [cat],
+      }));
+  }, [settingSpecs, categoryInput]);
+
   return (
     <Card className="sl-card space-y-3 border-border/60 bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Database className="h-3.5 w-3.5 text-cyan-bright" />
           <strong className="text-xs text-bright">
-            DB-Controlled Organization Settings (admin_controlled_settings)
+            DB-Controlled Organization Settings
+            {showTechnicalKeys && (
+              <span className="ml-1.5 font-mono text-[0.65625rem] font-normal text-dim">
+                (admin_controlled_settings)
+              </span>
+            )}
           </strong>
           <Badge variant={backend === "postgres" ? "cyan" : "secondary"}>
             {backend}
@@ -215,29 +263,15 @@ export function AdminDbControlledSection({
 
       <div className="grid grid-cols-1 gap-2 rounded-md bg-surface p-2.5 md:grid-cols-12">
         <div className="md:col-span-3">
-          <Input
-            aria-label="Admin DB Setting Key"
-            list="soclens-admin-setting-keys"
+          <SearchableCombobox
+            ariaLabel="Admin DB Setting Key"
             value={keyInput}
-            onChange={(e) => handleSelectSpecKey(e.target.value)}
-            placeholder="Setting key (e.g. splunk_host)..."
-            className="h-7 font-mono text-[0.6875rem]"
+            options={settingKeyOptions}
+            onValueChange={handleSelectSpecKey}
+            placeholder="Select setting key..."
+            searchPlaceholder="Search setting keys..."
+            emptyMessage="No matching setting keys."
           />
-          <datalist id="soclens-admin-setting-keys">
-            {settingSpecs
-              .filter(
-                (s) =>
-                  !enabledIntegrations ||
-                  !ALL_INTEGRATION_IDS.has(s.category) ||
-                  enabledIntegrations.has(s.category) ||
-                  INTEGRATION_ENABLED_KEYS.has(s.key),
-              )
-              .map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.label} ({s.category})
-                </option>
-              ))}
-          </datalist>
         </div>
         <div className="md:col-span-4">
           <Input
@@ -250,16 +284,18 @@ export function AdminDbControlledSection({
                 ? "Enter secret value (blank keeps existing when editing)"
                 : "Enter value..."
             }
-            className="h-7 font-mono text-[0.6875rem]"
+            className="h-8 font-mono text-[0.6875rem]"
           />
         </div>
         <div className="md:col-span-2">
-          <Input
-            aria-label="Admin DB Setting Category"
+          <SearchableCombobox
+            ariaLabel="Admin DB Setting Category"
             value={categoryInput}
-            onChange={(e) => setCategoryInput(e.target.value)}
-            placeholder="Category"
-            className="h-7 text-[0.6875rem]"
+            options={categoryOptions}
+            onValueChange={setCategoryInput}
+            placeholder="Category..."
+            searchPlaceholder="Search categories..."
+            emptyMessage="No matching categories."
           />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-3">

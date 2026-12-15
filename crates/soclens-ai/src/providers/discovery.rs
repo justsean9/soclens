@@ -110,6 +110,16 @@ pub fn curated_models_for_provider(provider: &str) -> Vec<&'static str> {
     }
 }
 
+/// Curated fallback embedding model IDs for providers that support embeddings.
+pub fn curated_embedding_models_for_provider(provider: &str) -> Vec<&'static str> {
+    match provider {
+        "ollama" => vec!["nomic-embed-text", "mxbai-embed-large"],
+        "openai" => vec!["text-embedding-3-small", "text-embedding-3-large"],
+        "gemini" => vec!["text-embedding-004", "gemini-embedding-001"],
+        _ => vec![],
+    }
+}
+
 fn default_base_url_for_provider(provider: &str) -> &'static str {
     match provider {
         "ollama" => "http://127.0.0.1:11434",
@@ -216,6 +226,221 @@ pub fn can_attach_provider_key(
     }
 
     false
+}
+
+struct ProviderProbeInput {
+    idx: usize,
+    prov: &'static str,
+    eff_base: String,
+    api_key: String,
+    configured: bool,
+    is_loopback_origin: bool,
+    allowed_origin: bool,
+    curated: Vec<String>,
+}
+
+struct ProviderProbeOutput {
+    idx: usize,
+    prov: &'static str,
+    configured: bool,
+    ok: bool,
+    live_verified: bool,
+    models: Vec<String>,
+    embedding_models: Vec<String>,
+    eff_base: String,
+    error: serde_json::Value,
+}
+
+async fn probe_single_provider(
+    http: Option<reqwest::Client>,
+    input: ProviderProbeInput,
+) -> ProviderProbeOutput {
+    let ProviderProbeInput {
+        idx,
+        prov,
+        eff_base,
+        api_key,
+        configured,
+        is_loopback_origin,
+        allowed_origin,
+        curated,
+    } = input;
+
+    let mut ok = false;
+    let mut live_verified = false;
+    let mut error = serde_json::Value::Null;
+    let mut models = Vec::new();
+    let mut embedding_models = Vec::new();
+
+    if let Some(http) = http {
+        match prov {
+            "ollama" => {
+                if !configured {
+                    error = serde_json::json!("Ollama is not configured");
+                } else if !(is_loopback_origin || allowed_origin) {
+                    error = serde_json::json!(
+                        "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTPS endpoint in Settings first."
+                    );
+                } else if let Err(e) = validate_outbound_url(&eff_base) {
+                    error = serde_json::json!(redact_secrets(&e.to_string()));
+                } else {
+                    match http.get(format!("{eff_base}/api/tags")).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            if let Ok(json) =
+                                read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES).await
+                            {
+                                let discovered: Vec<String> = json
+                                    .get("models")
+                                    .and_then(|v| v.as_array())
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
+                                            .map(str::to_string)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                ok = true;
+                                live_verified = true;
+                                if !discovered.is_empty() {
+                                    let catalog = partition_chat_and_embedding_models(discovered);
+                                    models = catalog.chat_models;
+                                    embedding_models = catalog.embedding_models;
+                                }
+                            }
+                        }
+                        Ok(resp) => {
+                            error = serde_json::json!(format!("HTTP {}", resp.status()));
+                        }
+                        Err(e) => {
+                            error = serde_json::json!(redact_secrets(&e.to_string()));
+                        }
+                    }
+                }
+            }
+            "openai" | "anthropic" | "gemini" if configured => {
+                if !allowed_origin {
+                    error = serde_json::json!(
+                        "Refused to attach stored API key to untrusted base_url origin; save the provider endpoint in Settings first."
+                    );
+                } else {
+                    let req_builder = match prov {
+                        "openai" => {
+                            let b = http.get(format!("{eff_base}/models"));
+                            if api_key.is_empty() {
+                                b
+                            } else {
+                                b.bearer_auth(&api_key)
+                            }
+                        }
+                        "anthropic" => http
+                            .get(format!("{eff_base}/models"))
+                            .header("x-api-key", &api_key)
+                            .header("anthropic-version", "2023-06-01"),
+                        _ => http
+                            .get(format!("{eff_base}/models"))
+                            .header("x-goog-api-key", &api_key),
+                    };
+                    match req_builder.send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            if let Ok(json) =
+                                read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES).await
+                            {
+                                let discovered: Vec<String> = if prov == "gemini" {
+                                    json.get("models")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter(|m| {
+                                                    match m
+                                                        .get("supportedGenerationMethods")
+                                                        .and_then(|v| v.as_array())
+                                                    {
+                                                        Some(methods) => methods.iter().any(|x| {
+                                                            matches!(
+                                                                x.as_str(),
+                                                                Some("generateContent")
+                                                                    | Some("embedContent")
+                                                            )
+                                                        }),
+                                                        None => true,
+                                                    }
+                                                })
+                                                .filter_map(|m| {
+                                                    m.get("name").and_then(|n| n.as_str())
+                                                })
+                                                .map(|s| {
+                                                    s.strip_prefix("models/")
+                                                        .unwrap_or(s)
+                                                        .to_string()
+                                                })
+                                                .take(200)
+                                                .collect()
+                                        })
+                                        .unwrap_or_default()
+                                } else {
+                                    json.get("data")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|m| {
+                                                    m.get("id").and_then(|n| n.as_str())
+                                                })
+                                                .take(200)
+                                                .map(str::to_string)
+                                                .collect()
+                                        })
+                                        .unwrap_or_default()
+                                };
+                                ok = true;
+                                live_verified = true;
+                                if !discovered.is_empty() {
+                                    let catalog = partition_chat_and_embedding_models(discovered);
+                                    models = catalog.chat_models;
+                                    embedding_models = catalog.embedding_models;
+                                }
+                            }
+                        }
+                        Ok(resp) => {
+                            error = serde_json::json!(format!("HTTP {}", resp.status()));
+                        }
+                        Err(e) => {
+                            error = serde_json::json!(redact_secrets(&e.to_string()));
+                        }
+                    }
+                }
+            }
+            "openai" | "anthropic" | "gemini" => {
+                error = serde_json::json!("API key not configured");
+            }
+            _ => {
+                if configured {
+                    ok = true;
+                    models = curated;
+                } else {
+                    error = serde_json::json!("Credentials not configured");
+                }
+            }
+        }
+    }
+
+    if ok && embedding_models.is_empty() && matches!(prov, "ollama" | "openai" | "gemini") {
+        embedding_models = curated_embedding_models_for_provider(prov)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    }
+
+    ProviderProbeOutput {
+        idx,
+        prov,
+        configured,
+        ok,
+        live_verified,
+        models,
+        embedding_models,
+        eff_base,
+        error,
+    }
 }
 
 pub async fn discover_ai_models(
@@ -348,7 +573,10 @@ pub async fn discover_ai_models(
             "error": format!("Unsupported AI provider: {safe_unknown}"),
         }));
     }
-    for prov in targets {
+    let mut probe_results: Vec<ProviderProbeOutput> = Vec::with_capacity(targets.len());
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for (idx, prov) in targets.into_iter().enumerate() {
         let curated: Vec<String> = curated_models_for_provider(prov)
             .into_iter()
             .map(str::to_string)
@@ -390,207 +618,89 @@ pub async fn discover_ai_models(
             }
             _ => !api_key.is_empty(),
         };
-        let mut ok = if probe { false } else { configured };
-        let mut live_verified = false;
-        let mut error = serde_json::Value::Null;
-        let mut models = if probe { Vec::new() } else { curated.clone() };
-        let mut embedding_models: Vec<String> = Vec::new();
 
-        if probe {
-            if let Some(http) = &client {
-                match prov {
-                    "ollama" => {
-                        if !configured {
-                            ok = false;
-                            error = serde_json::json!("Ollama is not configured");
-                        } else {
-                            let allowed_ollama = is_loopback_origin
-                                || can_attach_provider_key("ollama", &eff_base, settings);
-                            if !allowed_ollama {
-                                ok = false;
-                                error = serde_json::json!(
-                                    "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTPS endpoint in Settings first."
-                                );
-                            } else if let Err(e) = validate_outbound_url(&eff_base) {
-                                ok = false;
-                                error = serde_json::json!(redact_secrets(&e.to_string()));
-                            } else {
-                                match http.get(format!("{eff_base}/api/tags")).send().await {
-                                    Ok(resp) if resp.status().is_success() => {
-                                        if let Ok(json) =
-                                            read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES)
-                                                .await
-                                        {
-                                            let discovered: Vec<String> = json
-                                                .get("models")
-                                                .and_then(|v| v.as_array())
-                                                .map(|arr| {
-                                                    arr.iter()
-                                                        .filter_map(|m| {
-                                                            m.get("name").and_then(|n| n.as_str())
-                                                        })
-                                                        .map(str::to_string)
-                                                        .collect()
-                                                })
-                                                .unwrap_or_default();
-                                            ok = true;
-                                            live_verified = true;
-                                            if !discovered.is_empty() {
-                                                let catalog =
-                                                    partition_chat_and_embedding_models(discovered);
-                                                models = catalog.chat_models;
-                                                embedding_models = catalog.embedding_models;
-                                            }
-                                        }
-                                    }
-                                    Ok(resp) => {
-                                        ok = false;
-                                        error =
-                                            serde_json::json!(format!("HTTP {}", resp.status()));
-                                    }
-                                    Err(e) => {
-                                        ok = false;
-                                        error = serde_json::json!(redact_secrets(&e.to_string()));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "openai" | "anthropic" | "gemini" if configured => {
-                        let allowed_origin = can_attach_provider_key(prov, &eff_base, settings)
-                            || (prov == "openai" && api_key.is_empty() && is_loopback_origin);
-                        if !allowed_origin {
-                            ok = false;
-                            error = serde_json::json!(
-                                "Refused to attach stored API key to untrusted base_url origin; save the provider endpoint in Settings first."
-                            );
-                        } else {
-                            let req_builder = match prov {
-                                "openai" => {
-                                    let b = http.get(format!("{eff_base}/models"));
-                                    if api_key.is_empty() {
-                                        b
-                                    } else {
-                                        b.bearer_auth(&api_key)
-                                    }
-                                }
-                                "anthropic" => http
-                                    .get(format!("{eff_base}/models"))
-                                    .header("x-api-key", &api_key)
-                                    .header("anthropic-version", "2023-06-01"),
-                                _ => http
-                                    .get(format!("{eff_base}/models"))
-                                    .header("x-goog-api-key", &api_key),
-                            };
-                            match req_builder.send().await {
-                                Ok(resp) if resp.status().is_success() => {
-                                    if let Ok(json) =
-                                        read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES).await
-                                    {
-                                        let discovered: Vec<String> = if prov == "gemini" {
-                                            json.get("models")
-                                                .and_then(|v| v.as_array())
-                                                .map(|arr| {
-                                                    arr.iter()
-                                                        .filter(|m| {
-                                                            match m
-                                                                .get("supportedGenerationMethods")
-                                                                .and_then(|v| v.as_array())
-                                                            {
-                                                                Some(methods) => {
-                                                                    methods.iter().any(|x| {
-                                                                        matches!(
-                                                                            x.as_str(),
-                                                                            Some("generateContent")
-                                                                                | Some(
-                                                                                    "embedContent"
-                                                                                )
-                                                                        )
-                                                                    })
-                                                                }
-                                                                None => true,
-                                                            }
-                                                        })
-                                                        .filter_map(|m| {
-                                                            m.get("name").and_then(|n| n.as_str())
-                                                        })
-                                                        .map(|s| {
-                                                            s.strip_prefix("models/")
-                                                                .unwrap_or(s)
-                                                                .to_string()
-                                                        })
-                                                        .take(200)
-                                                        .collect()
-                                                })
-                                                .unwrap_or_default()
-                                        } else {
-                                            json.get("data")
-                                                .and_then(|v| v.as_array())
-                                                .map(|arr| {
-                                                    arr.iter()
-                                                        .filter_map(|m| {
-                                                            m.get("id").and_then(|n| n.as_str())
-                                                        })
-                                                        .take(200)
-                                                        .map(str::to_string)
-                                                        .collect()
-                                                })
-                                                .unwrap_or_default()
-                                        };
-                                        ok = true;
-                                        live_verified = true;
-                                        if !discovered.is_empty() {
-                                            let catalog =
-                                                partition_chat_and_embedding_models(discovered);
-                                            models = catalog.chat_models;
-                                            embedding_models = catalog.embedding_models;
-                                        }
-                                    }
-                                }
-                                Ok(resp) => {
-                                    ok = false;
-                                    error = serde_json::json!(format!("HTTP {}", resp.status()));
-                                }
-                                Err(e) => {
-                                    ok = false;
-                                    error = serde_json::json!(redact_secrets(&e.to_string()));
-                                }
-                            }
-                        }
-                    }
-                    "openai" | "anthropic" | "gemini" => {
-                        ok = false;
-                        error = serde_json::json!("API key not configured");
-                    }
-                    _ => {
-                        if configured {
-                            ok = true;
-                            models = curated.clone();
-                        } else {
-                            ok = false;
-                            error = serde_json::json!("Credentials not configured");
-                        }
-                    }
-                }
-            }
+        if !probe {
+            let (models, embedding_models) = if configured || selected.is_some() {
+                (
+                    curated,
+                    curated_embedding_models_for_provider(prov)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            probe_results.push(ProviderProbeOutput {
+                idx,
+                prov,
+                configured,
+                ok: configured,
+                live_verified: false,
+                models,
+                embedding_models,
+                eff_base,
+                error: serde_json::Value::Null,
+            });
+            continue;
         }
 
-        for em in &embedding_models {
+        if selected.is_none() && !configured {
+            probe_results.push(ProviderProbeOutput {
+                idx,
+                prov,
+                configured: false,
+                ok: false,
+                live_verified: false,
+                models: Vec::new(),
+                embedding_models: Vec::new(),
+                eff_base,
+                error: serde_json::Value::Null,
+            });
+            continue;
+        }
+
+        let allowed_origin = can_attach_provider_key(prov, &eff_base, settings)
+            || (prov == "openai" && api_key.is_empty() && is_loopback_origin);
+        let http = client.clone();
+        join_set.spawn(probe_single_provider(
+            http,
+            ProviderProbeInput {
+                idx,
+                prov,
+                eff_base,
+                api_key,
+                configured,
+                is_loopback_origin,
+                allowed_origin,
+                curated,
+            },
+        ));
+    }
+
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(out) = res {
+            probe_results.push(out);
+        }
+    }
+    probe_results.sort_by_key(|r| r.idx);
+
+    for out in probe_results {
+        for em in &out.embedding_models {
             if !all_embedding_models.contains(em) {
                 all_embedding_models.push(em.clone());
             }
         }
-
         providers_out.push(serde_json::json!({
-            "provider": prov,
-            "configured": configured,
-            "ok": ok,
-            "live_verified": live_verified,
-            "swarm_supported": matches!(prov, "openai" | "anthropic" | "gemini" | "ollama"),
-            "models": models,
-            "embedding_models": embedding_models,
-            "base_url": eff_base,
-            "error": error,
+            "provider": out.prov,
+            "configured": out.configured,
+            "ok": out.ok,
+            "live_verified": out.live_verified,
+            "swarm_supported": matches!(out.prov, "openai" | "anthropic" | "gemini" | "ollama"),
+            "models": out.models,
+            "embedding_models": out.embedding_models,
+            "base_url": out.eff_base,
+            "error": out.error,
         }));
     }
 
@@ -603,4 +713,27 @@ pub async fn discover_ai_models(
         "embedding_models": all_embedding_models,
         "providers": providers_out,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::curated_embedding_models_for_provider;
+
+    #[test]
+    fn curated_embedding_models_match_supported_providers() {
+        assert_eq!(
+            curated_embedding_models_for_provider("ollama"),
+            vec!["nomic-embed-text", "mxbai-embed-large"]
+        );
+        assert_eq!(
+            curated_embedding_models_for_provider("openai"),
+            vec!["text-embedding-3-small", "text-embedding-3-large"]
+        );
+        assert_eq!(
+            curated_embedding_models_for_provider("gemini"),
+            vec!["text-embedding-004", "gemini-embedding-001"]
+        );
+        assert!(curated_embedding_models_for_provider("anthropic").is_empty());
+        assert!(curated_embedding_models_for_provider("unknown").is_empty());
+    }
 }

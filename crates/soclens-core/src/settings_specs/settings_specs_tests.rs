@@ -381,6 +381,7 @@ fn all_setting_specs_have_valid_scopes_and_privileged_keys_are_admin_scoped() {
         "s1_api_token",
         "db_backend",
         "db_dsn",
+        "token_expiry_warning_days",
     ];
     let workspace_keys = ["rf_llm_provider", "rf_llm_model", "rf_llm_reasoning_effort"];
 
@@ -602,6 +603,8 @@ fn setting_scope_and_privilege_classification_covers_specs_non_specs_and_sanitiz
         "soclens_tenant_field",
         "SOCLENS_ADMIN_ANALYSTS",
         "soclens_tier2_analysts",
+        "ai_task_routing",
+        "ai_task_routing_json",
         "swarm_max_concurrent_workers",
         "learning_mode",
         "max_tool_steps",
@@ -730,4 +733,33 @@ fn sanitize_effective_settings_handles_mixed_case_keys_uniformly() {
     assert_eq!(tok.source, "db_admin");
     assert!(tok.locked);
     assert!(tok.db_controlled);
+}
+
+#[test]
+fn ai_task_routing_and_tier2_analysts_specs_exist_with_admin_scope() {
+    for (key, category, label) in [
+        ("ai_task_routing", "ai", "AI Task & Swarm Role Routing"),
+        ("soclens_tier2_analysts", "ai", "Tier-2 Swarm Operators"),
+    ] {
+        let spec = SETTING_SPECS
+            .iter()
+            .find(|s| s.key == key)
+            .unwrap_or_else(|| panic!("missing SettingSpec for {key}"));
+        assert_eq!(spec.category, category);
+        assert_eq!(spec.label, label);
+        assert_eq!(spec.value_type, "str");
+        assert_eq!(spec.default_val, "");
+        assert_eq!(spec.scope, SETTING_SCOPE_ADMIN);
+        assert!(is_privileged_setting_key(key));
+    }
+    assert!(is_privileged_setting_key("ai_task_routing_json"));
+
+    let expiry_spec = SETTING_SPECS
+        .iter()
+        .find(|s| s.key == "token_expiry_warning_days")
+        .expect("missing SettingSpec for token_expiry_warning_days");
+    assert_eq!(expiry_spec.category, "workspace");
+    assert_eq!(expiry_spec.label, "Token Expiration Warning (Days)");
+    assert_eq!(expiry_spec.default_val, "14");
+    assert_eq!(expiry_spec.scope, SETTING_SCOPE_PERSONAL);
 }

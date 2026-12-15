@@ -32,9 +32,17 @@ export interface SettingsNavItem {
   keywords: string;
   icon: ComponentType<{ className?: string }>;
   badge?: string;
+  adminOnly?: boolean;
 }
 
-export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
+export interface SettingsNavGroup {
+  id: "account" | "workspace" | "governance" | "observability";
+  label: string;
+  adminOnly?: boolean;
+  items: readonly SettingsNavItem[];
+}
+
+export const ACCOUNT_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "profile",
     label: "Profile & Identity",
@@ -48,13 +56,6 @@ export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "Your personal API token overrides and local vault passphrase.",
     keywords: "api token key vault passphrase pam credentials secret",
     icon: KeyRound,
-  },
-  {
-    id: "database",
-    label: "Database & Storage",
-    description: "Switch between local SQLite and shared Team PostgreSQL.",
-    keywords: "postgres sqlite dsn pool database engine",
-    icon: Database,
   },
   {
     id: "appearance",
@@ -84,6 +85,16 @@ export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
     keywords: "org integrations status overrides connected services",
     icon: Server,
   },
+];
+
+export const WORKSPACE_NAV_ITEMS: readonly SettingsNavItem[] = [
+  {
+    id: "database",
+    label: "Database & Storage",
+    description: "Switch between local SQLite and shared Team PostgreSQL.",
+    keywords: "postgres sqlite dsn pool database engine",
+    icon: Database,
+  },
   {
     id: "profiles",
     label: "Profiles & Storage",
@@ -91,32 +102,21 @@ export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
     keywords: "profile encryption import backup danger zone storage reset",
     icon: FolderCog,
   },
-];
-
-export const LOGS_NAV_ITEMS: readonly SettingsNavItem[] = [
-  {
-    id: "forensic_logs",
-    label: "Forensic Logs",
-    description: "Searchable OCSF audit, AI, UI, and runtime forensic event stream.",
-    keywords: "forensic logs audit ocsf trace run stream expanded",
-    icon: ScrollText,
-  },
-];
-
-export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "integrations",
     label: "Integrations Hub",
     description: "Admin: enable, configure, and test org SIEM, EDR, ITSM, and OSINT.",
     keywords: "connectors siem edr itsm osint splunk salesforce servicenow grafana webhooks",
     icon: Blocks,
+    adminOnly: true,
   },
   {
     id: "ai_policy",
-    label: "AI Provider & Policy",
+    label: "AI Models & Policy",
     description: "LLM provider, model selection, tool allowlist, and emergency kill switch.",
     keywords: "llm model openai anthropic gemini ollama copilot tools kill switch policy",
     icon: Bot,
+    adminOnly: true,
   },
   {
     id: "personas",
@@ -124,20 +124,7 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "Create and customize AI investigation personas and system prompts.",
     keywords: "personas prompts investigator hunter system prompt",
     icon: Users,
-  },
-  {
-    id: "role_access",
-    label: "Role Access & Lockout",
-    description: "Configure Tier 2 / Admin elevation passphrases, idle auto-lockout, and Org Key.",
-    keywords: "role tier2 admin password elevation idle auto lock timeout org key",
-    icon: Shield,
-  },
-  {
-    id: "secret_manager",
-    label: "Secret Manager (PAM)",
-    description: "Admin: connect org PAM (Vault, 1Password, Bitwarden, Delinea, Akeyless).",
-    keywords: "pam vault hashicorp 1password bitwarden delinea akeyless secret mapping",
-    icon: KeyRound,
+    adminOnly: true,
   },
   {
     id: "network",
@@ -145,13 +132,7 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "TLS 1.2+ enforcement, custom PEM CA bundles, and outbound proxy settings.",
     keywords: "tls ssl ca bundle proxy certificates network pki",
     icon: GlobeLock,
-  },
-  {
-    id: "admin_locks",
-    label: "Admin Locks & Sources",
-    description: "DB-controlled locked org settings and pluggable custom alert sources.",
-    keywords: "db controlled locks rbac pluggable alert sources custom provider",
-    icon: Lock,
+    adminOnly: true,
   },
   {
     id: "branding",
@@ -159,6 +140,44 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "Customize workspace title, logo monogram, and environment banner.",
     keywords: "branding title logo monogram banner accent color",
     icon: Sparkles,
+    adminOnly: true,
+  },
+];
+
+export const GOVERNANCE_NAV_ITEMS: readonly SettingsNavItem[] = [
+  {
+    id: "role_access",
+    label: "Role Access & Lockout",
+    description: "Configure Tier 2 / Admin elevation passphrases, idle auto-lockout, and Org Key.",
+    keywords: "role tier2 admin password elevation idle auto lock timeout org key",
+    icon: Shield,
+    adminOnly: true,
+  },
+  {
+    id: "secret_manager",
+    label: "Secret Manager (PAM)",
+    description: "Admin: connect org PAM (Vault, 1Password, Bitwarden, Delinea, Akeyless).",
+    keywords: "pam vault hashicorp 1password bitwarden delinea akeyless secret mapping",
+    icon: KeyRound,
+    adminOnly: true,
+  },
+  {
+    id: "admin_locks",
+    label: "Admin Locks & Sources",
+    description: "DB-controlled locked org settings and pluggable custom alert sources.",
+    keywords: "db controlled locks rbac pluggable alert sources custom provider",
+    icon: Lock,
+    adminOnly: true,
+  },
+];
+
+export const OBSERVABILITY_NAV_ITEMS: readonly SettingsNavItem[] = [
+  {
+    id: "forensic_logs",
+    label: "Forensic Logs",
+    description: "Searchable OCSF audit, AI, UI, and runtime forensic event stream.",
+    keywords: "forensic logs audit ocsf trace run stream expanded",
+    icon: ScrollText,
   },
   {
     id: "diagnostics",
@@ -166,7 +185,35 @@ export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "Verify runtime posture, database health, and connector readiness.",
     keywords: "diagnostics doctor health status sync system",
     icon: Activity,
+    adminOnly: true,
   },
+];
+
+export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
+  { id: "account", label: "Account", items: ACCOUNT_NAV_ITEMS },
+  { id: "workspace", label: "Workspace", items: WORKSPACE_NAV_ITEMS },
+  {
+    id: "governance",
+    label: "Access & Governance",
+    adminOnly: true,
+    items: GOVERNANCE_NAV_ITEMS,
+  },
+  { id: "observability", label: "Observability", items: OBSERVABILITY_NAV_ITEMS },
+];
+
+export const PERSONAL_NAV_ITEMS: readonly SettingsNavItem[] = [
+  ...ACCOUNT_NAV_ITEMS,
+  ...WORKSPACE_NAV_ITEMS.filter((item) => !item.adminOnly),
+];
+
+export const LOGS_NAV_ITEMS: readonly SettingsNavItem[] = OBSERVABILITY_NAV_ITEMS.filter(
+  (item) => !item.adminOnly,
+);
+
+export const ADMIN_NAV_ITEMS: readonly SettingsNavItem[] = [
+  ...WORKSPACE_NAV_ITEMS.filter((item) => item.adminOnly),
+  ...GOVERNANCE_NAV_ITEMS,
+  ...OBSERVABILITY_NAV_ITEMS.filter((item) => item.adminOnly),
 ];
 
 interface SettingsSidebarProps {
@@ -199,9 +246,12 @@ export function SettingsSidebar({
     item.keywords.includes(q) ||
     item.id.includes(q);
 
-  const visiblePersonal = PERSONAL_NAV_ITEMS.filter(matches);
-  const visibleLogs = LOGS_NAV_ITEMS.filter(matches);
-  const visibleAdmin = isAdmin ? ADMIN_NAV_ITEMS.filter(matches) : [];
+  const visibleGroups = SETTINGS_NAV_GROUPS.filter((g) => !g.adminOnly || isAdmin)
+    .map((group) => ({
+      ...group,
+      visibleItems: group.items.filter((item) => (!item.adminOnly || isAdmin) && matches(item)),
+    }))
+    .filter((group) => group.visibleItems.length > 0);
 
   const renderItem = (item: SettingsNavItem) => {
     const Icon = item.icon;
@@ -274,35 +324,22 @@ export function SettingsSidebar({
       </div>
 
       <nav className="sl-scroll-thin flex-1 space-y-4 overflow-y-auto pr-0.5">
-        {visiblePersonal.length > 0 && (
-          <div className="space-y-0.5">
-            <div className="px-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
-              Personal
-            </div>
-            {visiblePersonal.map(renderItem)}
-          </div>
-        )}
-
-        {visibleLogs.length > 0 && (
-          <div className="space-y-0.5 border-t border-border/45 pt-3">
-            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-dim">
-              Research &amp; Logs
-            </div>
-            {visibleLogs.map(renderItem)}
-          </div>
-        )}
-
-        {isAdmin && visibleAdmin.length > 0 && (
-          <div className="space-y-0.5 border-t border-border/45 pt-3">
+        {visibleGroups.map((group, idx) => (
+          <div
+            key={group.id}
+            className={cn("space-y-0.5", idx > 0 && "border-t border-border/45 pt-3")}
+          >
             <div className="flex items-center gap-1.5 px-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
-              <Shield className="h-3 w-3 text-cyan-bright/80" aria-hidden="true" />
-              <span>Administration</span>
+              {group.adminOnly && (
+                <Shield className="h-3 w-3 text-cyan-bright/80" aria-hidden="true" />
+              )}
+              <span>{group.label}</span>
             </div>
-            {visibleAdmin.map(renderItem)}
+            {group.visibleItems.map(renderItem)}
           </div>
-        )}
+        ))}
 
-        {q && visiblePersonal.length === 0 && visibleLogs.length === 0 && visibleAdmin.length === 0 && (
+        {q && visibleGroups.length === 0 && (
           <div className="px-2 py-3 text-[11px] text-dim">
             No matching navigation sections.
           </div>
