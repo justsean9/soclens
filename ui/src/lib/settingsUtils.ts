@@ -145,7 +145,8 @@ export function computeDirtySettingUpdates(
     if (rawValue === initialVal) continue;
 
     const trimmed = rawValue.trim();
-    if (spec?.secret) {
+    const isDynamicInstanceSecret = key.includes("_instance_");
+    if (spec?.secret || isDynamicInstanceSecret) {
       // Never submit masked placeholders or accidental empty strings for secrets unless explicitly cleared
       if (!trimmed || isMaskedSecretPlaceholder(trimmed)) continue;
       updates[key] = trimmed;

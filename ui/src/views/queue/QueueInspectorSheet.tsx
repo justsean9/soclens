@@ -12,6 +12,7 @@ import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
 import type {
   AlertQueueItem, ConnectorSettings, CustomCloseButton, ProviderDescriptor, ViewId,
 } from "../../types";
@@ -267,8 +268,10 @@ export function QueueInspectorSheet({
     }
   };
 
+  const instanceLabel = resolveAlertInstanceLabel(alert);
   const highlightFields = [
     { label: "Source", value: provider.display_name || alert.source },
+    { label: "Instance", value: instanceLabel ?? undefined },
     { label: "Site / Tenant", value: alert.evidence?.endpoint?.site_name || alert.tenant_id || "global" },
     { label: "Host", value: alert.evidence?.endpoint?.hostname || alert.evidence?.network?.src_host || alert.evidence?.network?.dest_host },
     { label: "User / Sender", value: alert.evidence?.endpoint?.username || alert.evidence?.endpoint?.user || alert.evidence?.email?.sender_email },
@@ -290,6 +293,16 @@ export function QueueInspectorSheet({
             <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[0.625rem]">
               {provider.short_badge}
             </Badge>
+            {instanceLabel && (
+              <Badge
+                variant="cyan"
+                data-testid="inspector-instance-badge"
+                className="mt-0.5 shrink-0 font-mono text-[0.625rem]"
+                title={`Originating instance: ${instanceLabel}`}
+              >
+                {instanceLabel}
+              </Badge>
+            )}
             <h2 className="line-clamp-2 min-w-0 text-[0.8125rem] font-bold leading-snug text-bright">
               {alert.title}
             </h2>

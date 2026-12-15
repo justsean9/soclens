@@ -78,6 +78,44 @@ export interface PostgresOnboardingProbe {
   locked_personal_keys: string[];
 }
 
+export interface OnboardingNetworkConfig {
+  caBundle?: string | null;
+  httpsProxy?: string | null;
+  verifySsl?: boolean | null;
+}
+
+export interface OnboardingPamConfig {
+  secretProvider: string;
+  url?: string | null;
+  token?: string | null;
+}
+
+export interface OnboardingIntegrationInstanceInput {
+  id: string;
+  name: string;
+  enabled: boolean;
+  settings: Record<string, string>;
+  secrets: Record<string, string>;
+}
+
+export interface OnboardingIntegrationEntry {
+  integrationId: string;
+  enabled: boolean;
+  instances: OnboardingIntegrationInstanceInput[];
+}
+
+export interface OnboardingAiConfig {
+  provider: string;
+  model?: string | null;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+  reasoningEffort?: string | null;
+  copilotAuthMode?: string | null;
+  copilotTenantId?: string | null;
+  copilotClientId?: string | null;
+  copilotClientSecret?: string | null;
+}
+
 export interface CompleteOnboardingPayload {
   setupMode: "team_join" | "team_admin" | "local_sqlite" | string;
   unlockMode: UnlockMode;
@@ -88,4 +126,41 @@ export interface CompleteOnboardingPayload {
   initialAdminPassword?: string | null;
   initialTier2Password?: string | null;
   roleSessionTtlMinutes?: number | null;
+  displayName?: string | null;
+  timezone?: string | null;
+  network?: OnboardingNetworkConfig | null;
+  pam?: OnboardingPamConfig | null;
+  integrations?: OnboardingIntegrationEntry[];
+  ai?: OnboardingAiConfig | null;
+  personalOverrides?: Record<string, string>;
+}
+
+export interface TestOnboardingIntegrationPayload {
+  integrationId: string;
+  instanceId?: string | null;
+  instanceName?: string | null;
+  settings: Record<string, string>;
+  secrets: Record<string, string>;
+  network?: OnboardingNetworkConfig | null;
+}
+
+export interface TestOnboardingAiPayload {
+  provider: string;
+  model?: string | null;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+  reasoningEffort?: string | null;
+  copilotAuthMode?: string | null;
+  copilotTenantId?: string | null;
+  copilotClientId?: string | null;
+  copilotClientSecret?: string | null;
+  network?: OnboardingNetworkConfig | null;
+}
+
+export interface OnboardingConnectionTestResult {
+  ok: boolean;
+  latency_ms?: number | null;
+  detail: string;
+  error?: string | null;
+  models?: string[];
 }

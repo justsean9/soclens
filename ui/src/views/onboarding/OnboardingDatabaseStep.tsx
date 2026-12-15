@@ -79,7 +79,8 @@ export function OnboardingDatabaseStep({
 
   if (setupMode === "local_sqlite") {
     return (
-      <div className="space-y-4">
+      <fieldset className="space-y-4">
+        <legend className="sr-only">Local SQLite Storage Options</legend>
         <div className="rounded-lg border border-border bg-surface-subtle p-4 space-y-2">
           <div className="flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -118,14 +119,15 @@ export function OnboardingDatabaseStep({
             </p>
           </div>
         </div>
-      </div>
+      </fieldset>
     );
   }
 
   const isRaw = pgFields.inputMode === "raw";
 
   return (
-    <div className="space-y-4">
+    <fieldset className="space-y-4">
+      <legend className="sr-only">PostgreSQL Connection Details</legend>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Database className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -421,6 +423,6 @@ export function OnboardingDatabaseStep({
           )}
         </div>
       )}
-    </div>
+    </fieldset>
   );
 }

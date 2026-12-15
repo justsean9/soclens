@@ -4,6 +4,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { TableCell, TableRow } from "../../components/ui/table";
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
 import type { AlertCluster, QueueAlertGroup } from "../../lib/queueGrouping";
 import { computeAlertSla, type QueueSlaConfig } from "../../lib/queueSla";
 import { cn } from "../../lib/utils";
@@ -95,12 +96,25 @@ export function renderQueueTableCell(
   const { cellPad, rowPadding, density, allowTwoLineWrap, ultraTight, slaConfig, slaHighlightMode } = ctx;
 
   switch (colKey) {
-    case "source":
+    case "source": {
+      const instanceLabel = resolveAlertInstanceLabel(item);
       return (
         <TableCell key="source" className={cellPad}>
-          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.625rem]" title={prov.display_name}>{prov.short_badge}</Badge>
+          <div className="flex flex-col items-start gap-0.5">
+            <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.625rem]" title={prov.display_name}>{prov.short_badge}</Badge>
+            {instanceLabel && (
+              <span
+                data-testid={`alert-instance-badge-${item.id}`}
+                title={`Instance: ${instanceLabel}`}
+                className="max-w-[92px] truncate rounded bg-cyan-bg/35 px-1 py-px font-mono text-[0.5625rem] font-medium text-cyan-bright"
+              >
+                {instanceLabel}
+              </span>
+            )}
+          </div>
         </TableCell>
       );
+    }
     case "severity": {
       const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig) : null;
       const isHighSev = ["critical", "p1", "high", "p2"].includes(item.severity.toLowerCase());

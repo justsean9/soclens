@@ -574,3 +574,24 @@ dialog.sl-native-dialog::backdrop {
     transform: none;
   }
 }
+
+/* Browserbase-inspired Onboarding Split-Panel Container Query */
+.sl-onboarding-shell {
+  container-type: inline-size;
+  container-name: onboarding-shell;
+}
+
+.sl-onboarding-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+@container onboarding-shell (min-width: 720px) {
+  .sl-onboarding-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(240px, 0.72fr);
+    align-items: start;
+    gap: 1.5rem;
+  }
+}

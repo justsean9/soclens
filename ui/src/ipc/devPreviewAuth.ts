@@ -3,9 +3,12 @@ import type {
   AuthStatusPayload,
   BootstrapState,
   CompleteOnboardingPayload,
+  OnboardingConnectionTestResult,
   PostgresOnboardingProbe,
   RoleElevationPolicySummary,
   RoleElevationStatusPayload,
+  TestOnboardingAiPayload,
+  TestOnboardingIntegrationPayload,
   UnlockMode,
   UpdateAuthPreferencesPayload,
 } from "../types";
@@ -300,6 +303,70 @@ export function buildAuthDevPreviewHandlers(
         locked_personal_keys: ["splunk_base_url", "s1_base_url"],
       };
     },
+    test_onboarding_integration_connection: (a): OnboardingConnectionTestResult => {
+      if (phase !== "onboarding_required" && phase !== "unlocked") {
+        throw new Error("Permission denied: workspace must be unlocked or in onboarding.");
+      }
+      const payload = (a.payload ?? {}) as Partial<TestOnboardingIntegrationPayload>;
+      const id = String(payload.integrationId ?? "").trim();
+      if (!id) {
+        return {
+          ok: false,
+          latency_ms: 12,
+          detail: "Missing integration ID.",
+          error: "Select an integration before testing.",
+        };
+      }
+      const hasUrlOrSecret =
+        Object.values(payload.settings ?? {}).some((v) => String(v).trim().length > 0) ||
+        Object.values(payload.secrets ?? {}).some((v) => String(v).trim().length > 0);
+      if (!hasUrlOrSecret && id !== "osint") {
+        return {
+          ok: false,
+          latency_ms: 18,
+          detail: `${id} endpoint or credentials are empty.`,
+          error: "Enter an endpoint URL or API token before testing.",
+        };
+      }
+      return {
+        ok: true,
+        latency_ms: 42,
+        detail: `Connected to ${payload.instanceName || payload.instanceId || id} (Preview).`,
+        error: null,
+      };
+    },
+    test_onboarding_ai_connection: (a): OnboardingConnectionTestResult => {
+      if (phase !== "onboarding_required" && phase !== "unlocked") {
+        throw new Error("Permission denied: workspace must be unlocked or in onboarding.");
+      }
+      const payload = (a.payload ?? {}) as Partial<TestOnboardingAiPayload>;
+      const provider = String(payload.provider ?? "openai").trim().toLowerCase();
+      if (provider !== "ollama" && !payload.apiKey?.trim() && !payload.copilotClientId?.trim()) {
+        return {
+          ok: false,
+          latency_ms: 15,
+          detail: `${provider} credentials are missing.`,
+          error: "Provide an API key or Copilot credentials before testing.",
+        };
+      }
+      const sampleModelsByProvider: Record<string, string[]> = {
+        openai: ["gpt-4.1", "gpt-4o-mini", "o4-mini"],
+        anthropic: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
+        gemini: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        ollama: ["llama3.1:8b", "qwen2.5:14b"],
+        m365_copilot: ["m365-copilot"],
+        copilot_studio: ["copilot-studio"],
+        copilot_directline: ["copilot-directline"],
+        security_copilot: ["security-copilot"],
+      };
+      return {
+        ok: true,
+        latency_ms: 64,
+        detail: `Verified ${provider} AI endpoint (Preview).`,
+        error: null,
+        models: sampleModelsByProvider[provider] ?? ["default-model"],
+      };
+    },
     complete_onboarding: (a) => {
       if (phase !== "onboarding_required") {
         throw new Error("Onboarding has already been completed.");
@@ -324,6 +391,25 @@ export function buildAuthDevPreviewHandlers(
         }
         backendKind = "postgres";
         adminSettingsKeyPresent = setupMode === "team_admin" || Boolean(payload.adminSettingsKeyB64?.trim());
+      }
+      if (payload.displayName?.trim()) {
+        bootstrap.identity.display_name = payload.displayName.trim();
+        bootstrap.preferences.manual_analyst_id = payload.displayName.trim();
+      }
+      if (payload.timezone?.trim()) {
+        bootstrap.preferences.timezone = payload.timezone.trim();
+      }
+      if (payload.ai?.provider?.trim()) {
+        bootstrap.settings.llm_provider = payload.ai.provider.trim();
+        if (payload.ai.model?.trim()) bootstrap.settings.llm_model = payload.ai.model.trim();
+        if (payload.ai.baseUrl?.trim()) bootstrap.settings.llm_base_url = payload.ai.baseUrl.trim();
+      }
+      if (Array.isArray(payload.integrations) && payload.integrations.length > 0) {
+        const enabledIds = new Set(bootstrap.enabled_integrations ?? []);
+        for (const entry of payload.integrations) {
+          if (entry.enabled) enabledIds.add(entry.integrationId);
+        }
+        bootstrap.enabled_integrations = Array.from(enabledIds);
       }
       phase = "unlocked";
       emitWindowEvent("auth:state_changed", {});

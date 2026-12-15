@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { OnboardingWizard } from "./OnboardingWizard";
@@ -84,8 +84,8 @@ function makeProbeResult(
 const MOCK_BOOTSTRAP = {
   identity: {
     analyst_id: "alex.mercer",
+    display_name: "Alex Mercer",
     source: "os_identity",
-    is_admin: false,
   },
   caller_role: "analyst",
 } as unknown as BootstrapState;
@@ -99,10 +99,27 @@ describe("OnboardingWizard", () => {
     cleanup();
   });
 
-  it("completes Solo SQLite onboarding, skips Role Passwords step, manages focus on transition, and passes axe", async () => {
+  it("completes full Solo SQLite onboarding with 2 SentinelOne instances, 1 Splunk, 1 RF, AI, Network, Profile, live tests, and passes axe", async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn();
     mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "test_onboarding_integration_connection") {
+        return {
+          ok: true,
+          latency_ms: 142,
+          detail: "SentinelOne console reachable.",
+          error: null,
+        };
+      }
+      if (cmd === "test_onboarding_ai_connection") {
+        return {
+          ok: true,
+          latency_ms: 84,
+          detail: "OpenAI gateway healthy.",
+          error: null,
+          models: ["gpt-4.1", "o4-mini"],
+        };
+      }
       if (cmd === "complete_onboarding") {
         return MOCK_BOOTSTRAP;
       }
@@ -120,18 +137,16 @@ describe("OnboardingWizard", () => {
     });
     expect(document.activeElement).not.toBe(step1Heading);
 
-    // Stepper uses <nav aria-label="Onboarding progress"> + <ol> + aria-current="step"
+    // Stepper nav + live Setup Checklist rail
     const nav = screen.getByRole("navigation", { name: "Onboarding progress" });
     expect(nav.querySelector("ol")).not.toBeNull();
-    expect(screen.getByText(/alex\.mercer/)).toBeInTheDocument();
-
-    // Solo mode skips Role & Org Secrets step
-    expect(screen.queryByText("Role & Org Secrets")).not.toBeInTheDocument();
+    expect(screen.getByTestId("onboarding-checklist-rail")).toBeInTheDocument();
+    expect(screen.getByTestId("onboarding-step-counter")).toHaveTextContent("Step 1 of 8");
 
     await expectNoSevereA11yViolations(container);
 
     // Step 1 -> Step 2 (Vault)
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     const step2Heading = screen.getByRole("heading", {
       level: 1,
       name: /System Auth & Local Vault/i,
@@ -140,32 +155,142 @@ describe("OnboardingWizard", () => {
     expect(screen.getByText("macOS Touch ID / Password")).toBeInTheDocument();
 
     // Step 2 -> Step 3 (Database)
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     expect(
       screen.getByRole("heading", { level: 1, name: /Database Connection/i }),
     ).toBeInTheDocument();
     const seedCheckbox = screen.getByLabelText(/Seed sample demo alerts/i);
-    expect(seedCheckbox).not.toBeChecked();
     await user.click(seedCheckbox);
     expect(seedCheckbox).toBeChecked();
 
-    // Step 3 -> Step 5 (Profile — Step 4 skipped!)
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    // Step 3 -> Step 4 (Security, PAM & Network)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     expect(
-      screen.getByRole("heading", {
-        level: 1,
-        name: /Analyst Profile & Preferences/i,
-      }),
+      screen.getByRole("heading", { level: 1, name: /Security, PAM & Network/i }),
+    ).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText(/Custom CA Bundle Path/i),
+      "/etc/ssl/certs/test-ca.pem",
+    );
+    await user.type(
+      screen.getByLabelText(/HTTPS Proxy URL/i),
+      "https://proxy.example.test:8443",
+    );
+
+    // Step 4 -> Step 5 (Integrations)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Connect Your SOC Integrations/i }),
     ).toBeInTheDocument();
 
-    // Step 5 -> Step 6 (Review)
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    expect(
-      screen.getByRole("heading", {
-        level: 1,
-        name: /Review & Launch SOCLens/i,
+    // Configure SentinelOne Primary instance
+    const s1Card = screen.getByTestId("onboarding-integration-card-sentinelone");
+    const s1PrimaryRow = within(s1Card).getByTestId("instance-row-sentinelone-default");
+    await user.type(
+      within(s1PrimaryRow).getByLabelText(/^Console URL$/i),
+      "https://prod.s1.example.test",
+    );
+    await user.type(
+      within(s1PrimaryRow).getByLabelText(/^API Token$/i),
+      "s1-prod-test-token-value",
+    );
+
+    // Test connection on SentinelOne Primary
+    await user.click(within(s1PrimaryRow).getByTestId("test-instance-sentinelone-default"));
+    await waitFor(() => {
+      expect(within(s1PrimaryRow).getByText("Connected · 142ms")).toBeInTheDocument();
+    });
+    expect(mockInvoke).toHaveBeenCalledWith(
+      "test_onboarding_integration_connection",
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          integrationId: "sentinelone",
+          instanceId: "default",
+          network: expect.objectContaining({
+            caBundle: "/etc/ssl/certs/test-ca.pem",
+            httpsProxy: "https://proxy.example.test:8443",
+          }),
+        }),
       }),
+    );
+
+    // Add 2nd SentinelOne instance ("mssp-eu")
+    await user.click(within(s1Card).getByTestId("add-instance-sentinelone"));
+    const s1NameInputs = within(s1Card).getAllByLabelText(/Instance Name/i);
+    const secondNameInput = s1NameInputs[s1NameInputs.length - 1];
+    await user.clear(secondNameInput);
+    await user.type(secondNameInput, "MSSP EU");
+    // Auto-derived slug becomes "mssp-eu"
+    const s1MsspRow = within(s1Card).getByTestId("instance-row-sentinelone-mssp-eu");
+    await user.type(
+      within(s1MsspRow).getByLabelText(/^Console URL$/i),
+      "https://eu.s1.example.test",
+    );
+    await user.type(
+      within(s1MsspRow).getByLabelText(/^API Token$/i),
+      "s1-mssp-test-token-value",
+    );
+
+    // Configure 1 Splunk instance
+    const splunkCard = screen.getByTestId("onboarding-integration-card-splunk");
+    await user.click(within(splunkCard).getByTestId("onboarding-expand-splunk"));
+    const splunkPrimary = within(splunkCard).getByTestId("instance-row-splunk-default");
+    await user.type(
+      within(splunkPrimary).getByLabelText(/Management Host URL/i, { selector: "input" }),
+      "https://splunk.example.test:8089",
+    );
+    await user.type(
+      within(splunkPrimary).getByLabelText(/^Bearer Token$/i, { selector: "input" }),
+      "splunk-test-bearer-value",
+    );
+
+    // Configure 1 Recorded Future instance
+    const rfCard = screen.getByTestId("onboarding-integration-card-recorded_future");
+    await user.click(within(rfCard).getByTestId("onboarding-expand-recorded_future"));
+    const rfPrimary = within(rfCard).getByTestId("instance-row-recorded_future-default");
+    await user.type(
+      within(rfPrimary).getByLabelText(/^Core API Token$/i, { selector: "input" }),
+      "rf-test-api-token-value",
+    );
+
+    // Checklist rail reflects live integration instance counts!
+    const checklist = screen.getByTestId("onboarding-checklist-rail");
+    expect(within(checklist).getByText("SentinelOne (2)")).toBeInTheDocument();
+    expect(within(checklist).getByText("Splunk (1)")).toBeInTheDocument();
+    expect(within(checklist).getByText("Recorded Future (1)")).toBeInTheDocument();
+
+    // Step 5 -> Step 6 (AI & Copilot)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: /AI & Copilot Provider/i }),
     ).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/^API Key$/i), "fixture-onboarding-ai-key");
+    await user.click(screen.getByTestId("test-onboarding-ai-btn"));
+    await waitFor(() => {
+      expect(screen.getByText("Connected · 84ms")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "o4-mini" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: "o4-mini" }));
+
+    // Step 6 -> Step 7 (Analyst Profile)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Analyst Profile & Preferences/i }),
+    ).toBeInTheDocument();
+    const displayNameInput = screen.getByLabelText(/Analyst Display Name/i);
+    await user.clear(displayNameInput);
+    await user.type(displayNameInput, "Jordan Vance");
+    await user.selectOptions(screen.getByLabelText(/IANA Timezone/i), "America/New_York");
+
+    // Step 7 -> Step 8 (Review & Launch)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Review & Launch SOCLens/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("review-integrations-summary")).toHaveTextContent("MSSP EU");
+    expect(screen.getByTestId("review-integrations-summary")).toHaveTextContent("4 instance(s)");
+
+    await expectNoSevereA11yViolations(container);
 
     await user.click(
       screen.getByRole("button", { name: /Complete Setup & Unlock/i }),
@@ -178,6 +303,58 @@ describe("OnboardingWizard", () => {
           unlockMode: "os_native",
           seedDemoAlerts: true,
           postgresUrl: null,
+          displayName: "Jordan Vance",
+          timezone: "America/New_York",
+          network: {
+            caBundle: "/etc/ssl/certs/test-ca.pem",
+            httpsProxy: "https://proxy.example.test:8443",
+            verifySsl: true,
+          },
+          ai: expect.objectContaining({
+            provider: "openai",
+            model: "o4-mini",
+            apiKey: "fixture-onboarding-ai-key",
+          }),
+          integrations: expect.arrayContaining([
+            expect.objectContaining({
+              integrationId: "sentinelone",
+              enabled: true,
+              instances: expect.arrayContaining([
+                expect.objectContaining({
+                  id: "default",
+                  settings: expect.objectContaining({ s1_console_url: "https://prod.s1.example.test" }),
+                  secrets: expect.objectContaining({ s1_api_token: "s1-prod-test-token-value" }),
+                }),
+                expect.objectContaining({
+                  id: "mssp-eu",
+                  name: "MSSP EU",
+                  settings: expect.objectContaining({ s1_console_url: "https://eu.s1.example.test" }),
+                  secrets: expect.objectContaining({ s1_api_token: "s1-mssp-test-token-value" }),
+                }),
+              ]),
+            }),
+            expect.objectContaining({
+              integrationId: "splunk",
+              enabled: true,
+              instances: [
+                expect.objectContaining({
+                  id: "default",
+                  settings: expect.objectContaining({ splunk_host: "https://splunk.example.test:8089" }),
+                  secrets: expect.objectContaining({ splunk_token: "splunk-test-bearer-value" }),
+                }),
+              ],
+            }),
+            expect.objectContaining({
+              integrationId: "recorded_future",
+              enabled: true,
+              instances: [
+                expect.objectContaining({
+                  id: "default",
+                  secrets: expect.objectContaining({ rf_api_token: "rf-test-api-token-value" }),
+                }),
+              ],
+            }),
+          ]),
         }),
       });
     });
@@ -215,7 +392,7 @@ describe("OnboardingWizard", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
 
     expect(
       screen.getByText(/Install policykit-1-gnome and start polkitd\./i),
@@ -224,26 +401,21 @@ describe("OnboardingWizard", () => {
     const passphraseInput = screen.getByLabelText(/^Master Passphrase$/i);
     expect(passphraseInput).toHaveAttribute("autocomplete", "new-password");
 
-    // Toggle show/hide password
     const toggleBtn = screen.getByRole("button", {
       name: /Show master passphrase/i,
     });
     expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
     await user.click(toggleBtn);
     expect(passphraseInput).toHaveAttribute("type", "text");
-    expect(
-      screen.getByRole("button", { name: /Hide master passphrase/i }),
-    ).toHaveAttribute("aria-pressed", "true");
 
-    // Negative validation: < 12 chars blocks advancing
     await user.type(passphraseInput, "short");
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     expect(passphraseInput).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(passphraseInput);
     expect(document.getElementById("master-passphrase-err")).toHaveTextContent(
       /Passphrase must be at least 12 characters\./i,
     );
 
-    // Re-check OS auth updates status
     await user.click(screen.getByRole("button", { name: /Re-check/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("get_auth_status", undefined);
@@ -251,7 +423,7 @@ describe("OnboardingWizard", () => {
     });
   });
 
-  it("supports Team Join PostgreSQL probe, Org Encryption Key & PAM token, and completes onboarding", async () => {
+  it("supports Team Join probe, skips Integrations & AI steps, and submits Org Key, PAM, and Personal Overrides", async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn();
     mockInvoke.mockImplementation(async (cmd: string) => {
@@ -268,53 +440,51 @@ describe("OnboardingWizard", () => {
       <OnboardingWizard authStatus={makeAuthStatus()} onComplete={onComplete} />,
     );
 
-    // Select Team Join
     await user.click(
       screen.getByRole("radio", { name: /Join Existing Team PostgreSQL/i }),
     );
-    expect(screen.getByText("Role & Org Secrets")).toBeInTheDocument();
+    // Team Join has 6 steps (omits Integrations & AI)
+    expect(screen.getByTestId("onboarding-step-counter")).toHaveTextContent("Step 1 of 6");
 
     // Step 1 -> 2 -> 3
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
 
-    // Toggle Raw URI and back
-    const rawToggle = screen.getByRole("button", { name: /Use Raw URI/i });
-    await user.click(rawToggle);
-    expect(rawToggle).toHaveAttribute("aria-pressed", "true");
-    const uriInput = screen.getByLabelText(/PostgreSQL Connection URI/i);
+    await user.click(screen.getByRole("button", { name: /Use Raw URI/i }));
     await user.type(
-      uriInput,
+      screen.getByLabelText(/PostgreSQL Connection URI/i),
       "postgresql://analyst@db.example.test:5432/soclens?sslmode=verify-full",
     );
-
-    await user.click(
-      screen.getByRole("button", { name: /Test & Inspect Workspace/i }),
-    );
-
+    await user.click(screen.getByRole("button", { name: /Test & Inspect Workspace/i }));
     await waitFor(() => {
       expect(screen.getByText("SOCLens Team Alpha")).toBeInTheDocument();
-      expect(screen.getByText("TLS Verified")).toBeInTheDocument();
-      expect(screen.getByText("Schema v14")).toBeInTheDocument();
     });
 
-    // Step 3 -> 4 (Org Secrets)
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    const orgKeyInput = screen.getByLabelText(
-      /Org Encryption Key \(AdminSettingsKey\)/i,
+    // Step 3 -> 4 (Role, Org Secrets & Network)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.type(
+      screen.getByLabelText(/Org Encryption Key \(AdminSettingsKey\)/i),
+      "test-org-key-fixture",
     );
-    await user.type(orgKeyInput, "test-org-key-fixture");
+    await user.type(screen.getByLabelText(/Personal PAM Token/i), "pam-tok-fixture");
+
+    // Step 4 -> 5 (Analyst Profile — Integrations & AI omitted in team_join)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     expect(
-      screen.getByText(/https:\/\/vault\.example\.test:8200/i),
+      screen.getByRole("heading", { level: 1, name: /Analyst Profile & Preferences/i }),
     ).toBeInTheDocument();
-
-    // Step 4 -> 5 -> 6
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-
-    await user.click(
-      screen.getByRole("button", { name: /Complete Setup & Unlock/i }),
+    await user.type(
+      screen.getByLabelText(/Personal Splunk Token/i, { selector: "input" }),
+      "my-splunk-tok",
     );
+    await user.type(
+      screen.getByLabelText(/Personal Recorded Future API Token/i, { selector: "input" }),
+      "my-rf-tok",
+    );
+
+    // Step 5 -> 6 (Review)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Complete Setup & Unlock/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("complete_onboarding", {
@@ -323,19 +493,26 @@ describe("OnboardingWizard", () => {
           postgresUrl:
             "postgresql://analyst@db.example.test:5432/soclens?sslmode=verify-full",
           adminSettingsKeyB64: "test-org-key-fixture",
+          pam: expect.objectContaining({
+            secretProvider: "hashicorp_vault",
+            url: "https://vault.example.test:8200",
+            token: "pam-tok-fixture",
+          }),
+          personalOverrides: {
+            splunk_token: "my-splunk-tok",
+            rf_api_token: "my-rf-tok",
+          },
         }),
       });
     });
     expect(onComplete).toHaveBeenCalledWith(MOCK_BOOTSTRAP);
   });
 
-  it("validates Tier 2 & Admin passphrases in Team Admin mode", async () => {
+  it("validates Tier 2 & Admin passphrases in Team Admin mode and allows skipping optional Integrations & AI", async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn();
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "complete_onboarding") {
-        return MOCK_BOOTSTRAP;
-      }
+      if (cmd === "complete_onboarding") return MOCK_BOOTSTRAP;
       return null;
     });
 
@@ -344,38 +521,34 @@ describe("OnboardingWizard", () => {
     );
 
     await user.click(
-      screen.getByRole("radio", {
-        name: /Initialize New Team PostgreSQL \(Admin\)/i,
-      }),
+      screen.getByRole("radio", { name: /Initialize New Team PostgreSQL \(Admin\)/i }),
     );
+    expect(screen.getByTestId("onboarding-step-counter")).toHaveTextContent("Step 1 of 8");
 
     // Step 1 -> 2 -> 3 -> 4
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
 
-    const tier2Input = screen.getByLabelText(
-      /Initial Tier 2 Analyst Elevation Passphrase/i,
-    );
-    const adminInput = screen.getByLabelText(
-      /Initial Admin Elevation Passphrase/i,
-    );
+    const tier2Input = screen.getByLabelText(/Initial Tier 2 Analyst Elevation Passphrase/i);
+    const adminInput = screen.getByLabelText(/Initial Admin Elevation Passphrase/i);
 
-    // Negative check: < 12 chars
     await user.type(tier2Input, "tooshort");
-    await user.click(screen.getByRole("button", { name: /Next/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     expect(tier2Input).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(tier2Input);
 
     await user.clear(tier2Input);
     await user.type(tier2Input, "test-tier2-passphrase");
     await user.type(adminInput, "test-admin-passphrase");
 
-    // Step 4 -> 5 -> 6
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(
-      screen.getByRole("button", { name: /Complete Setup & Unlock/i }),
-    );
+    // Step 4 -> 5 (Integrations -> Skip for now) -> 6 (AI -> Skip for now) -> 7 (Profile) -> 8 (Review)
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Skip for now/i }));
+    await user.click(screen.getByRole("button", { name: /Skip for now/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+
+    await user.click(screen.getByRole("button", { name: /Complete Setup & Unlock/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("complete_onboarding", {

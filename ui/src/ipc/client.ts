@@ -43,6 +43,7 @@ import type {
   KnowledgeConsolidationReport,
   LearningProposalCard,
   LiveChatState,
+  OnboardingConnectionTestResult,
   OsintFeedCatalogResponse,
   OsintLookupBundle,
   Persona,
@@ -76,6 +77,8 @@ import type {
   StaticContextImportReport,
   StructuredSettingsPayload,
   SyncConnectorsReport,
+  TestOnboardingAiPayload,
+  TestOnboardingIntegrationPayload,
   ToolDefinition,
   UiBranding,
   UpdateAuthPreferencesPayload,
@@ -826,6 +829,10 @@ export const soclensApi = {
     ipcInvoke<RoleElevationStatusPayload>("drop_elevated_role"),
   probeOnboardingDatabase: (postgresUrl: string) =>
     ipcInvoke<PostgresOnboardingProbe>("probe_onboarding_database", { postgresUrl }),
+  testOnboardingIntegrationConnection: (payload: TestOnboardingIntegrationPayload) =>
+    ipcInvoke<OnboardingConnectionTestResult>("test_onboarding_integration_connection", { payload }),
+  testOnboardingAiConnection: (payload: TestOnboardingAiPayload) =>
+    ipcInvoke<OnboardingConnectionTestResult>("test_onboarding_ai_connection", { payload }),
   completeOnboarding: (payload: CompleteOnboardingPayload) =>
     ipcInvoke<BootstrapState>("complete_onboarding", { payload }),
   ...createSwarmApi(ipcInvoke, isLiveTauriRuntime),

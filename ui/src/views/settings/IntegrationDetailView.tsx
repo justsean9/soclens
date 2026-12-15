@@ -5,6 +5,10 @@ import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Switch } from "../../components/ui/switch";
 import { soclensApi } from "../../ipc/client";
+import {
+  instancesJsonKey,
+  isMultiInstanceIntegration,
+} from "../../lib/integrationFields";
 import { getToolsForIntegration } from "../../lib/toolCatalog";
 import { cn } from "../../lib/utils";
 import type {
@@ -25,6 +29,7 @@ import { NotificationTargetsTestBar } from "./NotificationTargetsTestBar";
 import { SalesforceInstancesEditor } from "./SalesforceInstancesEditor";
 import { SettingsCategoryPanel } from "./SettingsCategoryPanel";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
+import { SettingsMultiInstanceCard } from "./SettingsMultiInstanceCard";
 import { SlackSettingsSection } from "./SlackSettingsSection";
 import { WebhookTargetsAndRulesEditor } from "./WebhookTargetsAndRulesEditor";
 
@@ -136,6 +141,19 @@ export function IntegrationDetailView({
   const title = summary?.descriptor.label ?? integrationId;
   const enabled = summary?.enabled ?? false;
   const enabledKey = summary?.descriptor.enabledKey ?? `${integrationId}_enabled`;
+  const isGenericMultiInstance = isMultiInstanceIntegration(integrationId);
+  const dynamicInstanceKeys = isGenericMultiInstance
+    ? [
+        instancesJsonKey(integrationId),
+        ...data.settings
+          .filter(
+            (s) =>
+              s.category === integrationId &&
+              s.key.startsWith(`${integrationId}_instance_`),
+          )
+          .map((s) => s.key),
+      ]
+    : [];
   const integrationTools = getToolsForIntegration(integrationId);
   const disabledSet = new Set((policy.disabled_tools ?? []).map((t) => t.toLowerCase()));
 
@@ -269,6 +287,7 @@ export function IntegrationDetailView({
               searchQuery=""
               hiddenKeys={[
                 enabledKey,
+                ...dynamicInstanceKeys,
                 ...(EXTRA_HIDDEN_KEYS_BY_INTEGRATION[integrationId] ?? []),
               ]}
               draft={draft}
@@ -297,6 +316,21 @@ export function IntegrationDetailView({
               onSettingsUpdated={onSettingsUpdated}
               onNavigateNetworkPki={onNavigateNetworkPki}
               onStatus={onStatus}
+            />
+          )}
+
+          {isGenericMultiInstance && (
+            <SettingsMultiInstanceCard
+              integrationId={integrationId}
+              integrationLabel={title}
+              enabledKey={enabledKey}
+              data={data}
+              bootstrap={bootstrap}
+              draft={draft}
+              healthCards={healthCards}
+              saving={saving}
+              onChangeDraft={onChangeDraft}
+              onClearKey={onClearKey}
             />
           )}
 
