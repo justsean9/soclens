@@ -161,6 +161,7 @@ export function App() {
   );
   const userNavigatedRef = useRef(false);
   const bootstrapAppliedRef = useRef(false);
+  const deepLinkAlertRef = useRef(false);
   const restoredAlertIdRef = useRef<string | null>(getInitialShellUiState().selectedAlertId);
   const [focusedQueueContext, setFocusedQueueContext] = useState<FocusedQueueContext | null>(null);
 
@@ -221,8 +222,10 @@ export function App() {
     if (Array.isArray(state.active_runs)) setActiveRuns(state.active_runs);
     setActiveChannelId((prev) => (prev && state.channels.some((c) => c.id === prev) ? prev : state.channels[0]?.id ?? ""));
     setSelectedAlert((prev) => {
-      const targetId = prev?.id ?? (shouldRestore ? restoredAlertIdRef.current : null);
-      if (targetId && !prev && shouldRestore) {
+      const queueViewMode = loadWorkspaceUiState().queue.viewMode;
+      const allowRestore = queueViewMode === "split" || deepLinkAlertRef.current;
+      const targetId = prev?.id ?? (shouldRestore && allowRestore ? restoredAlertIdRef.current : null);
+      if (targetId && !prev && shouldRestore && allowRestore) {
         pendingQueueThreadIdRef.current = activeQueueThreadRef.current || null;
       }
       return targetId ? state.queue_items.find((q) => q.id === targetId) ?? null : null;
@@ -478,6 +481,12 @@ export function App() {
         setToolsTab(undefined);
       }
     }
+    if (resolved.view === "queue-chat") {
+      if (!deepLinkAlertRef.current && loadWorkspaceUiState().queue.viewMode === "table") {
+        setSelectedAlert(null);
+      }
+      deepLinkAlertRef.current = false;
+    }
     setActiveView(resolved.view);
   }, []);
 
@@ -516,6 +525,7 @@ export function App() {
     if (target && bootstrap) {
       const alert = bootstrap.queue_items.find((q) => q.id === target.alertId) ?? null;
       if (alert) {
+        deepLinkAlertRef.current = true;
         pendingQueueThreadIdRef.current = target.threadId || null;
         setSelectedAlert(alert);
         setActiveQueueThreadId(target.threadId || "default");
@@ -579,7 +589,10 @@ export function App() {
   const handleJumpToRun = useCallback((run: ActiveRunInfo) => {
     if (run.scope_type === "queue" && bootstrap) {
       const targetAlert = bootstrap.queue_items.find((q) => q.id === run.scope_id) ?? null;
-      if (targetAlert) setSelectedAlert(targetAlert);
+      if (targetAlert) {
+        deepLinkAlertRef.current = true;
+        setSelectedAlert(targetAlert);
+      }
       if (run.sub_id) setActiveQueueThreadId(run.sub_id);
       setActiveView("queue-chat");
       return;
@@ -886,7 +899,7 @@ export function App() {
                 {activeView === "queue-chat" && (
                   <QueueCloseoutView
                     items={bootstrap.queue_items} availableTools={availableTools}
-                    enabledIntegrations={bootstrap.enabled_integrations ?? []} configuredSecrets={bootstrap.configured_secrets}
+                    enabledIntegrations={bootstrap.enabled_integrations} configuredSecrets={bootstrap.configured_secrets}
                     selectedAlert={selectedAlert} threads={alertThreads} activeThreadId={activeQueueThreadId}
                     messages={queueMessages} liveStates={queueLiveStates}
                     showThinking={bootstrap.preferences.show_thinking} showTools={bootstrap.preferences.show_tools}
@@ -962,7 +975,7 @@ export function App() {
                     initialIndicator={osintIndicator}
                     navigationRevision={navRevision}
                     queueItems={bootstrap.queue_items}
-                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
+                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) { deepLinkAlertRef.current = true; setSelectedAlert(found); } handleNavigate({ view: "queue-chat" }); }}
                     onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
                     onOpenOsintSettings={() => handleNavigate({ view: "settings", settingsSection: "integrations", integrationId: "osint" })}
                     onStatus={setStatusBanner}
@@ -994,7 +1007,7 @@ export function App() {
                     onRefreshBootstrap={async () => { await loadBootstrap(); }}
                     onStatus={setStatusBanner}
                     onOpenView={(v) => handleNavigate({ view: v })}
-                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) setSelectedAlert(found); handleNavigate({ view: "queue-chat" }); }}
+                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) { deepLinkAlertRef.current = true; setSelectedAlert(found); } handleNavigate({ view: "queue-chat" }); }}
                     onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
                     onUseInThreatHunt={handleUseInThreatHunt}
                   />

@@ -547,29 +547,29 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
 
     // Navigate to Queue & Closeout
     await user.click(screen.getByText("Queue & Closeout"));
-    const visibleBadge = await screen.findByText("5 Visible");
+    const visibleBadge = await screen.findByTestId("queue-visible-count");
+    expect(visibleBadge).toHaveTextContent("5");
     expect(visibleBadge.className).toContain("sl-badge-meta");
     expect(visibleBadge.className).not.toContain("bg-primary/20");
 
-    // Queue SOURCES: chips must NOT use green ok styling and must use compiled Tailwind tokens
-    const splunkSourceChip = screen.getAllByTitle(/Splunk ES/i).find((el) => el.tagName === "BUTTON")!;
+    // Queue SOURCES: chips must NOT use green ok styling
+    const splunkSourceChip = screen.getByTestId("queue-sidebar-source-splunk_es");
     expect(splunkSourceChip.className).not.toContain("text-ok-bright");
     expect(splunkSourceChip.className).not.toContain("bg-ok-bg");
     expect(splunkSourceChip.className).not.toContain("border-ok");
-    expect(splunkSourceChip.className).toContain("bg-card");
 
     // Toggling a source switches to subtle accent selection (still never green ok)
     await user.click(splunkSourceChip);
     await waitFor(() => {
-      const s1Chip = screen.getAllByTitle(/SentinelOne/i).find((el) => el.tagName === "BUTTON")!;
-      expect(s1Chip.className).toContain("bg-accent-active");
-      expect(s1Chip.className).toContain("border-accent-brand");
-      expect(s1Chip.className).not.toContain("text-ok-bright");
-      expect(splunkSourceChip.className).toContain("opacity-55");
+      const s1Chip = screen.getByTestId("queue-sidebar-source-sentinel_one");
+      expect(splunkSourceChip.className).toContain("bg-accent-active");
+      expect(splunkSourceChip.className).toContain("border-accent-brand");
+      expect(splunkSourceChip.className).not.toContain("text-ok-bright");
+      expect(s1Chip.className).toContain("opacity-60");
     });
 
     // Re-enable all sources so all 5 alerts render in the table
-    await user.click(screen.getByRole("button", { name: /All Sources/i }));
+    await user.click(screen.getByTitle("Show all active sources"));
     const table = screen.getByRole("table");
 
     // SOURCE table badges use quiet meta styling

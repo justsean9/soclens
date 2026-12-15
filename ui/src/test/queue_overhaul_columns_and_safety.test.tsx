@@ -48,7 +48,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     await waitFor(() => {
       expect(within(floating).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
     });
-    expect(screen.getByText("Unified Security Queue")).toBeInTheDocument();
+    expect(screen.getByTestId("queue-command-bar")).toBeInTheDocument();
     expect(mockInvoke).not.toHaveBeenCalledWith("send_chat_message", expect.objectContaining({ scopeType: "channel" }));
   });
 
@@ -61,8 +61,8 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["source", "severity", "tenant"]);
 
-    // Move SEV up via View & Actions popover
-    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
+    // Move SEV up via Display popover
+    await user.click(screen.getByRole("button", { name: /Display/i }));
     await user.click(screen.getByLabelText("Move SEV up"));
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["severity", "source", "tenant"]);
@@ -133,6 +133,13 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     const user = userEvent.setup();
     await openQueueView(user);
 
+    // Cross-tenant correlation block + bulk closeout (CP-EVT-88412 is acme-corp, KB4-MSG-99204 is contoso-prod)
+    await user.click(screen.getByLabelText("Select CP-EVT-88412"));
+    await user.click(screen.getByLabelText("Select KB4-MSG-99204"));
+    expect(screen.getByTestId("bulk-multitenant-warning")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /AI Correlate in Copilot/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Bulk Approve AI Closeouts/i })).toBeDisabled();
+
     // Destructive safety gate on Check Point Restore
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
@@ -153,14 +160,8 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
       );
     });
 
-    // Cross-tenant correlation block + bulk closeout
-    await user.click(screen.getByLabelText("Select CP-EVT-88412"));
-    await user.click(screen.getByLabelText("Select KB4-MSG-99204"));
-    await user.click(screen.getByRole("button", { name: /AI Correlate in Copilot/i }));
-    expect(await screen.findByText(/Blocked cross-tenant correlation/i)).toBeInTheDocument();
-
     // AI Threat Hunt non-regression via Open in Tile Workspace and Back to Queue
-    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    await user.click(within(screen.getByTestId("queue-table")).getByText("Encoded PowerShell Staging"));
     const secondDialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(secondDialog).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(secondDialog).getByRole("button", { name: /Pop Out/i }));
@@ -170,9 +171,9 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     expect(screen.getAllByText("general-hunt").length).toBeGreaterThan(0);
 
     await user.click(topbarBackBtn);
-    await screen.findByText("Unified Security Queue");
+    await screen.findByTestId("queue-command-bar");
     const restoredDialog = await screen.findByRole("region", { name: "Alert Details" });
-    expect(within(restoredDialog).getByRole("heading", { name: "URGENT: Q4 Vendor Wire Instructions" })).toBeInTheDocument();
+    expect(within(restoredDialog).getByRole("heading", { name: "Encoded PowerShell Staging" })).toBeInTheDocument();
   });
 
 });

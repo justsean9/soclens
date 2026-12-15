@@ -1,0 +1,287 @@
+import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { ChevronDown, ChevronRight, GitMerge, Link2, Loader2, ShieldCheck, Sparkles, UserCheck } from "lucide-react";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { TableCell, TableRow } from "../../components/ui/table";
+import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import type { AlertCluster, QueueAlertGroup } from "../../lib/queueGrouping";
+import { computeAlertSla, type QueueSlaConfig } from "../../lib/queueSla";
+import { cn } from "../../lib/utils";
+import type { AlertQueueItem, ProviderDescriptor, QueueColKey, QueueDensity } from "../../types";
+
+export function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "meta" {
+  const s = sev.toLowerCase();
+  if (s === "critical" || s === "p1") return "destructive";
+  if (s === "high" || s === "p2") return "sevHigh";
+  if (s === "medium" || s === "moderate" || s === "p3") return "default";
+  return "meta";
+}
+
+export function verdictPillInfo(item: AlertQueueItem): {
+  label: string;
+  variant: "destructive" | "ok" | "warn" | "benign" | "meta";
+} {
+  const ai = item.ai_triage;
+  if (ai?.status === "ready") {
+    const v = ai.verdict.toLowerCase();
+    const pct = `${Math.round(ai.confidence)}%`;
+    if (v === "true_positive" || v === "threat") return { label: `TP ${pct}`, variant: "destructive" };
+    if (v === "false_positive" || v === "clean") return { label: `FP ${pct}`, variant: "ok" };
+    if (v === "benign_positive" || v === "spam" || v === "benign") {
+      return { label: v === "spam" ? `SPAM ${pct}` : `BENIGN ${pct}`, variant: "benign" };
+    }
+    if (v === "suspicious") return { label: `SUSP ${pct}`, variant: "warn" };
+  }
+  const disp = (item.disposition || "").toLowerCase();
+  if (disp === "true_positive" || disp === "threat" || disp === "disposition:1" || disp === "disposition:7") {
+    return { label: "TP", variant: "destructive" };
+  }
+  if (disp === "false_positive" || disp === "clean" || disp === "disposition:3" || disp === "disposition:4") {
+    return { label: "FP", variant: "ok" };
+  }
+  if (disp === "benign_positive" || disp === "spam" || disp === "benign" || disp === "disposition:2") {
+    return { label: disp === "spam" ? "SPAM" : "BENIGN", variant: "benign" };
+  }
+  return { label: "Untriaged", variant: "meta" };
+}
+
+function formatAgeCompact(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso;
+  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (mins < 1) return "now";
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.round(mins / 60);
+  return hrs < 24 ? `${hrs}h` : `${Math.round(hrs / 24)}d`;
+}
+
+function formatVerdictBreakdown(group: QueueAlertGroup): string {
+  const parts: string[] = [];
+  if (group.verdictCounts.tp > 0) parts.push(`${group.verdictCounts.tp} TP`);
+  if (group.verdictCounts.fp > 0) parts.push(`${group.verdictCounts.fp} FP`);
+  if (group.verdictCounts.benign > 0) parts.push(`${group.verdictCounts.benign} Benign`);
+  if (group.verdictCounts.suspicious > 0) parts.push(`${group.verdictCounts.suspicious} Susp`);
+  if (group.verdictCounts.untriaged > 0) parts.push(`${group.verdictCounts.untriaged} Untriaged`);
+  return parts.join(" · ");
+}
+
+export interface RenderCellContext {
+  cellPad: string;
+  rowPadding: string;
+  density: QueueDensity;
+  allowTwoLineWrap: boolean;
+  ultraTight: boolean;
+  slaConfig: QueueSlaConfig;
+  slaHighlightMode: boolean;
+  triagingAlertIds?: ReadonlySet<string>;
+  siteByAlertId?: ReadonlyMap<string, string>;
+  clusterByAlertId?: ReadonlyMap<string, AlertCluster>;
+  currentAnalystId: string;
+  openClusterId: string | null;
+  setOpenClusterId: Dispatch<SetStateAction<string | null>>;
+  onSelectAlert: (alert: AlertQueueItem) => void;
+  onAssignToSelf?: (alert: AlertQueueItem) => void | Promise<void>;
+  onOpenCloseoutDialog?: (alert: AlertQueueItem) => void;
+}
+
+export function renderQueueTableCell(
+  colKey: QueueColKey,
+  item: AlertQueueItem,
+  prov: ProviderDescriptor,
+  ctx: RenderCellContext,
+): ReactNode {
+  const vp = verdictPillInfo(item);
+  const draftPreview = (item.closeout_note || item.ai_triage?.executive_summary || item.summary || "").replace(/\*\*/g, "");
+  const { cellPad, rowPadding, density, allowTwoLineWrap, ultraTight, slaConfig, slaHighlightMode } = ctx;
+
+  switch (colKey) {
+    case "source":
+      return (
+        <TableCell key="source" className={cellPad}>
+          <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.625rem]" title={prov.display_name}>{prov.short_badge}</Badge>
+        </TableCell>
+      );
+    case "severity": {
+      const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig) : null;
+      const isHighSev = ["critical", "p1", "high", "p2"].includes(item.severity.toLowerCase());
+      const emphasizeSla = Boolean(sla && (isHighSev || slaHighlightMode));
+      return (
+        <TableCell key="severity" className={cellPad}>
+          <div className="flex flex-col items-start gap-0.5">
+            <Badge variant={severityVariant(item.severity)} className="shrink-0 whitespace-nowrap capitalize">{item.severity}</Badge>
+            {sla && sla.status !== "closed" && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 whitespace-nowrap font-mono text-[0.625rem] tabular-nums leading-tight",
+                  emphasizeSla && sla.status === "breached" ? "font-semibold text-destructive-bright" : emphasizeSla && sla.status === "at_risk" ? "text-warn-bright" : "text-dim",
+                )}
+                title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
+              >
+                {emphasizeSla && sla.status === "breached" && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-bright" aria-hidden="true" />}
+                {emphasizeSla && sla.status === "at_risk" && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn-bright" aria-hidden="true" />}
+                <span>{sla.label}</span>
+              </span>
+            )}
+          </div>
+        </TableCell>
+      );
+    }
+    case "tenant": {
+      const resolvedSite = ctx.siteByAlertId?.get(item.id) || item.evidence?.endpoint?.site_name || item.tenant_id || "—";
+      const showSubTenant = Boolean(item.tenant_id && resolvedSite.toLowerCase() !== item.tenant_id.toLowerCase());
+      return (
+        <TableCell key="tenant" className={cellPad}>
+          <div className="truncate font-semibold text-bright" title={resolvedSite}>{resolvedSite}</div>
+          {showSubTenant && <div className="truncate font-mono text-[10px] text-dim" title={item.tenant_id}>{item.tenant_id}</div>}
+        </TableCell>
+      );
+    }
+    case "rule": {
+      const cluster = ctx.clusterByAlertId?.get(item.id);
+      const relatedCount = cluster ? Math.max(0, cluster.alerts.length - 1) : 0;
+      const clusterKey = cluster ? `${item.id}:${cluster.id}` : null;
+      const canAssign = Boolean(ctx.onAssignToSelf && (!ctx.currentAnalystId || item.assignee !== ctx.currentAnalystId));
+      return (
+        <TableCell key="rule" className={cellPad}>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className={cn("font-semibold leading-snug text-bright", allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate")} title={item.title}>{item.title}</div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                {item.external_id && <span className="truncate font-mono text-[10px] text-dim">{item.external_id}</span>}
+                {cluster && relatedCount > 0 && clusterKey && (
+                  <div
+                    className="relative inline-flex"
+                    onMouseEnter={() => ctx.setOpenClusterId(clusterKey)}
+                    onMouseLeave={() => ctx.setOpenClusterId((prev) => (prev === clusterKey ? null : prev))}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button" data-testid={`cluster-badge-${item.id}`} aria-expanded={ctx.openClusterId === clusterKey}
+                      onClick={() => ctx.setOpenClusterId((prev) => (prev === clusterKey ? null : clusterKey))}
+                      className="inline-flex items-center gap-1 rounded bg-cyan-bg/35 px-1.5 py-0.5 font-mono text-[0.59375rem] font-semibold text-cyan-bright hover:bg-cyan-bg/60"
+                    >
+                      <Link2 className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>{relatedCount} related</span>
+                    </button>
+                    {ctx.openClusterId === clusterKey && (
+                      <div role="region" aria-label="Related clustered alerts" className="absolute left-0 top-full z-40 mt-1 w-64 rounded-md border border-border-strong bg-popover p-2 text-xs shadow-xl">
+                        <div className="mb-1 text-[0.625rem] font-semibold uppercase tracking-wider text-cyan-bright">{cluster.reason}</div>
+                        <div className="space-y-1">
+                          {cluster.alerts.filter((p) => p.id !== item.id).slice(0, 4).map((peer) => (
+                            <button key={peer.id} type="button" onClick={() => { ctx.setOpenClusterId(null); ctx.onSelectAlert(peer); }} className="flex w-full items-center justify-between gap-1.5 rounded px-1.5 py-1 text-left text-[0.6875rem] hover:bg-hover">
+                              <span className="truncate font-medium text-bright">{peer.title}</span>
+                              <span className="shrink-0 font-mono text-[0.59375rem] text-dim">{peer.external_id}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              {density === "spacious" && draftPreview && <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{draftPreview}</div>}
+            </div>
+            {(canAssign || ctx.onOpenCloseoutDialog) && (
+              <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" onClick={(e) => e.stopPropagation()}>
+                {canAssign && ctx.onAssignToSelf && (
+                  <button type="button" title="Assign to me" aria-label={`Assign ${item.external_id} to me`} onClick={() => void ctx.onAssignToSelf?.(item)} className="inline-flex h-6 items-center gap-1 rounded border border-border/80 bg-card px-1.5 text-[0.625rem] font-medium text-foreground hover:bg-hover hover:text-bright">
+                    <UserCheck className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                {ctx.onOpenCloseoutDialog && (
+                  <button type="button" title="Close Out..." aria-label={`Close Out ${item.external_id}`} onClick={() => ctx.onOpenCloseoutDialog?.(item)} className="inline-flex h-6 items-center gap-1 rounded border border-ok/40 bg-ok-bg/40 px-1.5 text-[0.625rem] font-medium text-ok-bright hover:bg-ok-bg/70">
+                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </TableCell>
+      );
+    }
+    case "notes": {
+      const isRowTriaging = Boolean(ctx.triagingAlertIds?.has(item.id));
+      return (
+        <TableCell key="notes" className={cellPad}>
+          <div className={cn("flex min-w-0 gap-1.5", allowTwoLineWrap ? "items-start" : "items-center")}>
+            {isRowTriaging ? (
+              <Badge variant="cyan" data-testid={`row-triaging-${item.id}`} className="mt-0.5 shrink-0 animate-pulse whitespace-nowrap font-mono text-[0.59375rem]">
+                <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />Triaging...
+              </Badge>
+            ) : (
+              <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">{vp.label}</Badge>
+            )}
+            {!ultraTight && draftPreview && (
+              <span title={draftPreview} className={cn("min-w-0 text-[0.6875rem] leading-snug text-muted-foreground", allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate")}>{draftPreview}</span>
+            )}
+          </div>
+        </TableCell>
+      );
+    }
+    case "assignee":
+      return (
+        <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[0.6875rem]")}>
+          {item.assignee ? <span className="truncate font-medium text-foreground">{item.assignee}</span> : <span data-testid="unassigned-pill" className="text-[0.6875rem] italic text-dim">unassigned</span>}
+        </TableCell>
+      );
+    case "time":
+      return <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[0.6875rem] text-dim")} title={item.occurred_at}>{formatAgeCompact(item.occurred_at)}</TableCell>;
+    case "id":
+      return <TableCell key="id" className={cn(rowPadding, "font-mono text-[0.6875rem]")}>{item.external_id}</TableCell>;
+    case "status":
+      return <TableCell key="status" className={cn(rowPadding, "max-w-[180px] truncate text-[0.6875rem]")} title={resolveStatusDisplayLabel(item, prov)}>{resolveStatusDisplayLabel(item, prov)}</TableCell>;
+    case "entities":
+      return (
+        <TableCell key="entities" className={rowPadding}>
+          <div className="flex flex-wrap gap-1">{item.entities.slice(0, 2).map((e) => <Badge key={e} variant="meta" className="font-mono text-[0.59375rem]">{e}</Badge>)}</div>
+        </TableCell>
+      );
+    case "verdict":
+      return <TableCell key="verdict" className={cn(rowPadding, "max-w-[200px] truncate text-[0.6875rem]")} title={resolveDispositionDisplayLabel(item, prov)}>{resolveDispositionDisplayLabel(item, prov)}</TableCell>;
+  }
+}
+
+export function QueueTableGroupRow({
+  group, collapsed, colSpan, rowRef, onToggleCollapse, onSelectGroupAlerts, onReviewGroupFps, onCorrelateGroup,
+}: {
+  group: QueueAlertGroup;
+  collapsed: boolean;
+  colSpan: number;
+  rowRef: (el: HTMLTableRowElement | null) => void;
+  onToggleCollapse: () => void;
+  onSelectGroupAlerts?: (ids: string[]) => void;
+  onReviewGroupFps?: (ids: string[]) => void;
+  onCorrelateGroup?: (ids: string[]) => void;
+}) {
+  const groupIds = group.alerts.map((a) => a.id);
+  const verdictSummary = formatVerdictBreakdown(group);
+  return (
+    <TableRow ref={rowRef} data-testid={`queue-table-group-${group.key}`} className="bg-bar/70 hover:bg-bar/90">
+      <TableCell colSpan={colSpan} className="px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button type="button" aria-expanded={!collapsed} onClick={onToggleCollapse} className="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-bright">
+            {collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />}
+            <span className="truncate">{group.label}</span>
+            {group.sublabel && <span className="truncate text-[0.6875rem] font-normal text-dim">{group.sublabel}</span>}
+            <Badge variant="meta" className="h-4 px-1.5 font-mono text-[0.625rem]">{group.count}</Badge>
+            <Badge variant={severityVariant(group.worstSeverity)} className="h-4 px-1.5 text-[0.59375rem] capitalize">{group.worstSeverity}</Badge>
+            {verdictSummary && <span className="hidden text-[0.6875rem] font-normal text-muted-foreground sm:inline">{verdictSummary}</span>}
+          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onSelectGroupAlerts && <Button type="button" size="xs" variant="ghost" onClick={() => onSelectGroupAlerts(groupIds)}>Select ({group.count})</Button>}
+            {group.singleTenant.ok && group.fpReviewCount > 0 && onReviewGroupFps && (
+              <Button type="button" size="xs" variant="ok" onClick={() => onReviewGroupFps(group.fpReviewAlertIds)}>
+                <Sparkles className="h-3 w-3" />Review &amp; Close FPs ({group.fpReviewCount})
+              </Button>
+            )}
+            {group.singleTenant.ok && group.canCorrelate && onCorrelateGroup && (
+              <Button type="button" size="xs" variant="cyan" onClick={() => onCorrelateGroup(groupIds)}>
+                <GitMerge className="h-3 w-3" />Correlate
+              </Button>
+            )}
+          </div>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}

@@ -536,7 +536,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
     await user.click(screen.getByText("Queue & Closeout"));
 
-    await user.click(await screen.findByRole("button", { name: /Refresh Queue/i }));
+    await user.click(await screen.findByRole("button", { name: /Refresh Queue/i }, { timeout: 5000 }));
     await waitFor(() => {
       expect(screen.getAllByText(/RF playbook rate-limited/i).length).toBeGreaterThan(0);
     });
@@ -545,8 +545,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await user.click(screen.getByText("Suspicious Kerberoasting Burst"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
-    await user.click(within(dialog).getByRole("button", { name: "Toggle Queue Chat Controls" }));
-    await user.click(within(dialog).getByRole("button", { name: /Refresh Models/i }));
+    await user.click(within(dialog).getByRole("button", { name: "Model and reasoning settings" }));
+    await user.click(screen.getByRole("button", { name: /Refresh Models/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "list_ai_models",

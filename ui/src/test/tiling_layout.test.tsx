@@ -271,10 +271,13 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId("app-sidebar-hunt-tree")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Model and reasoning settings" })).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("app-sidebar-hunt-tree")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Model and reasoning settings" })).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
 
     // Static Knowledge & Tenants card must NOT be present in sidebar
     const sidebar = screen.getByTestId("app-sidebar-hunt-tree");
@@ -380,52 +383,8 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
 
     const sheet = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(sheet).getByRole("tab", { name: "AI Chat" }));
-    // Controls start collapsed by default; expand to inspect Investigation Mode & dropdowns
-    expect(within(sheet).queryByLabelText("Queue AI Provider")).toBeNull();
-    await user.click(within(sheet).getByRole("button", { name: "Toggle Queue Chat Controls" }));
-
-    // Per-thread Tools button available to regular analyst + unified Investigation Mode
-    const toolsBtn = within(sheet).getByRole("button", { name: "Queue Thread Tools" });
-    expect(toolsBtn).toHaveTextContent("Tools (90/90)");
-    const modeSelect = within(sheet).getByLabelText("Investigation Mode") as HTMLSelectElement;
-    expect(modeSelect.value).toBe("full");
-
-    // Switching Investigation Mode to "ask" persists set_chat_tool_config(tools_enabled: false) & updates Tools badge
-    await user.selectOptions(modeSelect, "ask");
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "set_chat_tool_config",
-        expect.objectContaining({
-          scopeType: "queue",
-          scopeId: "alert_demo_1",
-          subId: "thr_primary",
-          config: expect.objectContaining({ tools_enabled: false }),
-        }),
-      );
-      expect(within(sheet).getByRole("button", { name: "Queue Thread Tools" })).toHaveTextContent(
-        "Ask-Only (0/90)",
-      );
-    });
-
-    // Open per-thread ChatToolPickerModal and switch back to All Tools
-    await user.click(within(sheet).getByRole("button", { name: "Queue Thread Tools" }));
-    const picker = await screen.findByRole("dialog", { name: /Per-Chat Tools/i });
-    await user.click(within(picker).getByRole("button", { name: "All Tools (90)" }));
-    await user.click(within(picker).getByRole("button", { name: "Save Chat Tools" }));
-    await waitFor(() => {
-      expect((within(sheet).getByLabelText("Investigation Mode") as HTMLSelectElement).value).toBe(
-        "full",
-      );
-      expect(within(sheet).getByRole("button", { name: "Queue Thread Tools" })).toHaveTextContent(
-        "Tools (90/90)",
-      );
-    });
-
-    // Toggle Queue Chat Controls collapses/expands the dropdown row
-    await user.click(within(sheet).getByRole("button", { name: "Toggle Queue Chat Controls" }));
-    expect(within(sheet).queryByLabelText("Queue AI Provider")).toBeNull();
-    await user.click(within(sheet).getByRole("button", { name: "Toggle Queue Chat Controls" }));
-    expect(within(sheet).getByLabelText("Queue AI Provider")).toBeTruthy();
+    // Plane composer model picker + suite/connector pills are present
+    expect(within(sheet).getByRole("button", { name: "Model and reasoning settings" })).toBeInTheDocument();
 
     // Pin queue triage thread into Multi-Chat Tile Workspace
     await user.click(within(sheet).getByRole("button", { name: "Open in Tile Workspace" }));

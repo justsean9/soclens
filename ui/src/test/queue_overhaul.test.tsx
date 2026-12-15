@@ -263,8 +263,8 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
   async function openQueueView(user: ReturnType<typeof userEvent.setup>) {
     render(<App />);
     await user.click(await screen.findByText("Queue & Closeout"));
-    await screen.findByText("Unified Security Queue");
-    await screen.findByText("Encoded PowerShell Staging");
+    await screen.findByTestId("queue-command-bar");
+    await screen.findByTestId("queue-table");
   }
 
   it("hides unconfigured 0-count providers from SOURCES bar, removes Quick Ingest from Queue, and supports presets", async () => {
@@ -278,13 +278,11 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(screen.queryByRole("button", { name: /SentinelOne/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Recorded Future/i })).toBeNull();
 
-    // Configured / non-zero providers render concisely with full label in title and aria-pressed=false when All Sources is active
-    const splunkChip = screen.getByRole("button", { name: /SPLUNK\s*\(2\)/i });
-    expect(splunkChip).toBeInTheDocument();
-    expect(splunkChip).toHaveAttribute("title", "Splunk ES (2)");
-    expect(splunkChip).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: /CP-EMAIL\s*\(1\)/i })).toHaveAttribute("title", "Check Point Harmony Email (1)");
-    expect(screen.getByRole("button", { name: /KB4\s*\(1\)/i })).toHaveAttribute("title", "KnowBe4 PhishER (1)");
+    // Configured / non-zero providers render concisely in AppSidebarQueueTree
+    const sourcesSection = screen.getByTestId("queue-sidebar-sources");
+    expect(within(sourcesSection).getByTestId("queue-sidebar-source-splunk_es")).toHaveTextContent("2");
+    expect(within(sourcesSection).getByTestId("queue-sidebar-source-checkpoint_harmony_email")).toHaveTextContent("1");
+    expect(within(sourcesSection).getByTestId("queue-sidebar-source-knowbe4_phisher")).toHaveTextContent("1");
     expect(screen.getAllByText("ACM-MAI").length).toBeGreaterThan(0);
 
     // AI Verdict & Draft column renders verdict + summary (never assignee)
@@ -293,9 +291,8 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(verdictCell).toHaveTextContent("TP 94%");
     expect(verdictCell).not.toHaveTextContent("carol-soc");
 
-    // Preset: Email Security filters out SIEM alerts
-    const presets = screen.getByRole("group", { name: "Saved Filter Presets" });
-    await user.click(within(presets).getByRole("button", { name: /Email Security/i }));
+    // Source toggle scopes to Check Point Harmony Email and filters out SIEM alerts
+    await user.click(within(sourcesSection).getByTestId("queue-sidebar-source-checkpoint_harmony_email"));
     expect(screen.queryByText("Encoded PowerShell Staging")).toBeNull();
     expect(screen.getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
   });
@@ -304,6 +301,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     const user = userEvent.setup();
     await openQueueView(user);
 
+    await user.click(screen.getByTestId("queue-sidebar-bucket-closed"));
     await user.click(screen.getByText("Already Closed Lateral Scan Notable"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
@@ -454,7 +452,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await waitFor(() => {
       expect(within(floating).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
     });
-    expect(screen.getByText("Unified Security Queue")).toBeInTheDocument();
+    expect(screen.getByTestId("queue-command-bar")).toBeInTheDocument();
     expect(mockInvoke).not.toHaveBeenCalledWith("send_chat_message", expect.objectContaining({ scopeType: "channel" }));
   });
 
@@ -467,10 +465,10 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["source", "severity", "tenant"]);
     expect(document.querySelector('thead th[data-col-key="time"]')).toHaveAttribute("aria-sort", "descending");
-    expect(document.querySelector('thead th[data-col-key="severity"]')).toHaveAttribute("aria-sort", "none");
+    expect(document.querySelector('thead th[data-col-key="severity"]')).not.toHaveAttribute("aria-sort");
 
-    // Move SEV up via View & Actions popover
-    await user.click(screen.getByRole("button", { name: /View & Actions/i }));
+    // Move SEV up via Display popover
+    await user.click(screen.getByRole("button", { name: /Display/i }));
     await user.click(screen.getByLabelText("Move SEV up"));
 
     expect(getHeaderKeys().slice(0, 3)).toEqual(["severity", "source", "tenant"]);
@@ -541,6 +539,13 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     const user = userEvent.setup();
     await openQueueView(user);
 
+    // Cross-tenant correlation block + bulk closeout (CP-EVT-88412 is acme-corp, KB4-MSG-99204 is contoso-prod)
+    await user.click(screen.getByLabelText("Select CP-EVT-88412"));
+    await user.click(screen.getByLabelText("Select KB4-MSG-99204"));
+    expect(screen.getByTestId("bulk-multitenant-warning")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /AI Correlate in Copilot/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Bulk Approve AI Closeouts/i })).toBeDisabled();
+
     // Destructive safety gate on Check Point Restore
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
@@ -561,14 +566,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
       );
     });
 
-    // Cross-tenant correlation block + bulk closeout
-    await user.click(screen.getByLabelText("Select CP-EVT-88412"));
-    await user.click(screen.getByLabelText("Select KB4-MSG-99204"));
-    await user.click(screen.getByRole("button", { name: /AI Correlate in Copilot/i }));
-    expect(await screen.findByText(/Blocked cross-tenant correlation/i)).toBeInTheDocument();
-
-    // AI Threat Hunt non-regression via Open in Tile Workspace and Back to Queue
-    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    await user.click(within(screen.getByTestId("queue-table")).getByText("Encoded PowerShell Staging"));
     const alertDialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(alertDialog).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(alertDialog).getByRole("button", { name: /Pop Out/i }));
@@ -578,9 +576,9 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(screen.getAllByText("general-hunt").length).toBeGreaterThan(0);
 
     await user.click(topbarBackBtn);
-    await screen.findByText("Unified Security Queue");
+    await screen.findByTestId("queue-command-bar");
     const restoredDialog = await screen.findByRole("region", { name: "Alert Details" });
-    expect(within(restoredDialog).getByRole("heading", { name: "URGENT: Q4 Vendor Wire Instructions" })).toBeInTheDocument();
+    expect(within(restoredDialog).getByRole("heading", { name: "Encoded PowerShell Staging" })).toBeInTheDocument();
   });
 
   it("opens verified end-system deep-link via Link to Event button and Finding Overview action", async () => {
@@ -658,7 +656,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(within(dialog).getByRole("button", { name: /Triaging\.\.\./i })).toBeDisabled();
     expect(screen.getByTestId("row-triaging-alert_es_1")).toBeInTheDocument();
     expect(screen.queryByTestId("row-triaging-alert_cp_1")).toBeNull();
-    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("1 Triaging");
+    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("Triaging 1");
 
     // Switch to Alert B (alert_cp_1) — MUST NOT appear triaging and MUST allow starting 2nd concurrent triage
     await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
@@ -678,7 +676,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(within(dialog).getByRole("button", { name: /Triaging\.\.\./i })).toBeDisabled();
     expect(screen.getByTestId("row-triaging-alert_es_1")).toBeInTheDocument();
     expect(screen.getByTestId("row-triaging-alert_cp_1")).toBeInTheDocument();
-    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("2 Triaging");
+    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("Triaging 2");
 
     // Resolve Alert A in background while viewing Alert B
     const alertA = queueItems.find((q) => q.id === "alert_es_1")!;
@@ -699,7 +697,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     });
     // Alert B is STILL triaging and its note was NOT clobbered by Alert A finishing!
     expect(screen.getByTestId("row-triaging-alert_cp_1")).toBeInTheDocument();
-    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("1 Triaging");
+    expect(screen.getByTestId("queue-triaging-count")).toHaveTextContent("Triaging 1");
     await user.click(within(dialog).getByTestId("dock-add-note-btn"));
     const noteDialogAfter = await screen.findByTestId("queue-closeout-dialog");
     expect((within(noteDialogAfter).getByLabelText(/Analyst Note/i) as HTMLTextAreaElement).value).toBe(
@@ -792,9 +790,9 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     ];
     await openQueueView(user);
 
-    // 1. QueueHeaderBar is scoped inside queue-left-pane, NOT spanning above Alert Details dialog
+    // 1. QueueCommandBar is scoped inside queue-left-pane, NOT spanning above Alert Details dialog
     const leftPane = screen.getByTestId("queue-left-pane");
-    expect(within(leftPane).getByTestId("queue-header-bar")).toBeInTheDocument();
+    expect(within(leftPane).getByTestId("queue-command-bar")).toBeInTheDocument();
 
     // 2. Unassigned alert renders distinct muted italic pill
     const unassignedRow = screen.getByText("Unassigned Credential Spray").closest("tr")!;
@@ -802,22 +800,18 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(unassignedPill).toHaveTextContent("unassigned");
     expect(unassignedPill.className).toContain("italic");
 
-    // 3. Compact Filters popover opens, applies severity + tenant filters, shows count + removable chips
-    await user.click(within(leftPane).getByRole("button", { name: /^Filters$/i }));
+    // 3. Compact Filters popover opens, applies severity + site/tenant filters via query token sync
+    await user.click(within(leftPane).getByRole("button", { name: /^Filters/i }));
     const popover = screen.getByTestId("queue-filters-popover");
-    await user.selectOptions(within(popover).getByLabelText("Severity"), "Critical");
-    await user.selectOptions(within(popover).getByLabelText("Tenant / FI"), "contoso-prod");
-    expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("2");
-    const chips = within(leftPane).getByTestId("active-filter-chips");
-    expect(chips).toHaveTextContent("Severity: Critical");
-    expect(chips).toHaveTextContent("Tenant: contoso-prod");
+    await user.click(within(popover).getByLabelText("Critical"));
+    await user.click(within(popover).getByLabelText("contoso-prod"));
     expect(within(leftPane).getByText("Unassigned Credential Spray")).toBeInTheDocument();
     expect(within(leftPane).queryByText("Encoded PowerShell Staging")).toBeNull();
 
-    // Remove Severity chip -> Encoded PowerShell Staging reappears
-    await user.click(within(chips).getByRole("button", { name: "Remove Severity filter" }));
-    expect(within(leftPane).getByTestId("active-filter-count")).toHaveTextContent("1");
+    // Clear Critical filter -> Encoded PowerShell Staging reappears
+    await user.click(within(popover).getByLabelText("Critical"));
     expect(within(leftPane).getByText("Encoded PowerShell Staging")).toBeInTheDocument();
+    await user.click(within(popover).getByRole("button", { name: /Reset Filters/i }));
 
     // 4. Opening alert shows compact Action Dock (not popped up by default); hotkeys (/, e) work cleanly
     await user.click(within(leftPane).getByText("Encoded PowerShell Staging"));
@@ -831,7 +825,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
     // Hotkey '/' focuses search input
     fireEvent.keyDown(window, { key: "/" });
-    expect(document.activeElement).toBe(screen.getByLabelText("Search queue alerts"));
+    expect(document.activeElement).toBe(screen.getByLabelText("Filter queue alerts"));
     (document.activeElement as HTMLElement).blur();
 
     // Hotkey 'e' pops up Add Note dialog and focuses note textarea
@@ -849,7 +843,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(screen.getByRole("region", { name: "Alert Details" })).toBeInTheDocument();
 
     // Zero-match filter state renders primary Reset Filters button in QueueTable
-    await user.type(screen.getByLabelText("Search queue alerts"), "nonexistent-zero-match-query-xyz");
+    await user.type(screen.getByLabelText("Filter queue alerts"), "nonexistent-zero-match-query-xyz");
     const queueTable = screen.getByTestId("queue-table");
     const resetFiltersBtn = within(queueTable).getByRole("button", { name: /^Reset Filters$/i });
     await user.click(resetFiltersBtn);

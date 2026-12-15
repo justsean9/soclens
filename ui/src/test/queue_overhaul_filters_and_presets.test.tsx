@@ -34,10 +34,11 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     expect(screen.queryByRole("button", { name: /SentinelOne/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Recorded Future/i })).toBeNull();
 
-    // Configured / non-zero providers render cleanly
-    expect(screen.getByRole("button", { name: /SPLUNK\s*\(2\)/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /CP-EMAIL\s*\(1\)/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /KB4\s*\(1\)/i })).toBeInTheDocument();
+    // Configured / non-zero providers render cleanly in AppSidebarQueueTree
+    const sourcesSection = screen.getByTestId("queue-sidebar-sources");
+    expect(within(sourcesSection).getByTestId("queue-sidebar-source-splunk_es")).toHaveTextContent("2");
+    expect(within(sourcesSection).getByTestId("queue-sidebar-source-checkpoint_harmony_email")).toHaveTextContent("1");
+    expect(within(sourcesSection).getByTestId("queue-sidebar-source-knowbe4_phisher")).toHaveTextContent("1");
     expect(screen.getAllByText("ACM-MAI").length).toBeGreaterThan(0);
 
     // AI Verdict & Draft column renders verdict + summary (never assignee)
@@ -46,9 +47,8 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     expect(verdictCell).toHaveTextContent("TP 94%");
     expect(verdictCell).not.toHaveTextContent("carol-soc");
 
-    // Preset: Email Security filters out SIEM alerts
-    const presets = screen.getByRole("group", { name: "Saved Filter Presets" });
-    await user.click(within(presets).getByRole("button", { name: /Email Security/i }));
+    // Source toggle scopes to Check Point Harmony Email and filters out SIEM alerts
+    await user.click(within(sourcesSection).getByTestId("queue-sidebar-source-checkpoint_harmony_email"));
     expect(screen.queryByText("Encoded PowerShell Staging")).toBeNull();
     expect(screen.getByText("URGENT: Q4 Vendor Wire Instructions")).toBeInTheDocument();
   });
@@ -57,6 +57,7 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
     const user = userEvent.setup();
     await openQueueView(user);
 
+    await user.click(screen.getByTestId("queue-sidebar-bucket-closed"));
     await user.click(screen.getByText("Already Closed Lateral Scan Notable"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
