@@ -1,10 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight, GitMerge, GripHorizontal, LayoutGrid, Lock, Maximize2,
-  Minimize2, Minus, PanelRight, Pencil, Pin, Sparkles, Trash2, Wrench, X,
+  Minimize2, Minus, PanelRight, Pin, Sparkles, X,
 } from "lucide-react";
 import { toggleSuiteInToolConfig } from "../../components/chat/ChatComposerPlusMenu";
-import { ChatContextMenu, type ContextMenuSection } from "../../components/chat/ChatContextMenu";
 import { ChatModelPopover } from "../../components/chat/ChatModelPopover";
 import {
   ChatToolPickerModal,
@@ -74,8 +73,8 @@ export interface QueueCopilotShellProps {
   toolCatalog?: ToolDefinition[];
   threadToolConfig?: ChatToolConfig | null;
   onRefreshModels?: (provider: string) => void;
-  onSelectThread: (threadId: string) => void;
-  onCreateThread: (alertId: string, title?: string) => void;
+  onSelectThread?: (threadId: string) => void;
+  onCreateThread?: (alertId: string, title?: string) => void;
   onRenameThread?: (threadId: string, title: string) => Promise<void> | void;
   onDeleteThread?: (threadId: string) => Promise<void> | void;
   onSetThreadToolConfig?: (threadId: string, cfg: ChatToolConfig) => Promise<void> | void;
@@ -123,13 +122,9 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const [toolConfig, setToolConfig] = useState<ChatToolConfig>(props.threadToolConfig ?? DEFAULT_CHAT_TOOL_CONFIG);
   const [toolPickerOpen, setToolPickerOpen] = useState(false);
   const [controlsExpanded, setControlsExpanded] = useState(false);
-  const [renamingThread, setRenamingThread] = useState(false);
-  const [threadTitleDraft, setThreadTitleDraft] = useState("");
-  const [threadTitleOverrides, setThreadTitleOverrides] = useState<Record<string, string>>({});
   const [activePersona, setActivePersona] = useState<Persona | null>(null);
   const [composerDraft, setComposerDraft] = useState("");
   const [varsModalCommand, setVarsModalCommand] = useState<SavedCommandItem | null>(null);
-  const [tabContextMenu, setTabContextMenu] = useState<{ thread: AlertTriageThread; x: number; y: number } | null>(null);
   const [selectedProvider, setSelectedProvider] = useState(props.defaultProvider || "ollama");
   const [selectedModel, setSelectedModel] = useState(AUTO_SENTINEL);
   const [manualModel, setManualModel] = useState("");
@@ -154,15 +149,14 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     liveDockedWidthRef.current = liveDockedWidth;
   }, [liveRect, liveDockedWidth]);
 
-  const resolvedThreadId = props.activeThreadId || threads[0]?.id || "_primary";
+  const resolvedThreadId = threads[0]?.id || props.activeThreadId || "_primary";
   const activeThread = threads.find((t) => t.id === resolvedThreadId);
-  const activeThreadTitle = threadTitleOverrides[resolvedThreadId] ?? activeThread?.title ?? "Triage Thread";
+  const activeThreadTitle = activeThread?.title ?? "Primary Triage";
   const showThinking = props.showThinking ?? localVis.show_thinking;
   const showTools = props.showTools ?? localVis.show_tools;
   const showMatchedFindings = props.showMatchedFindings ?? localVis.show_matched_findings;
 
   useEffect(() => { setSelectedProvider(props.defaultProvider || "ollama"); }, [props.defaultProvider]);
-  useEffect(() => { setRenamingThread(false); setTabContextMenu(null); }, [alert?.id]);
   useEffect(() => { setLiveRect(floatingRect); }, [floatingRect.x, floatingRect.y, floatingRect.width, floatingRect.height]);
   useEffect(() => { setLiveDockedWidth(clampDockedWidth(dockedWidth)); }, [dockedWidth]);
 
@@ -314,25 +308,6 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     void props.onRecordSavedCommandUse?.(cmd.id);
   }
 
-  async function commitRenameThread() {
-    const trimmed = threadTitleDraft.trim();
-    setRenamingThread(false);
-    if (!trimmed || trimmed === activeThreadTitle) return;
-    const prevOverride = threadTitleOverrides[resolvedThreadId];
-    setThreadTitleOverrides((prev) => ({ ...prev, [resolvedThreadId]: trimmed }));
-    try {
-      if (props.onRenameThread) await props.onRenameThread(resolvedThreadId, trimmed);
-      else await soclensApi.renameAlertThread(resolvedThreadId, trimmed);
-    } catch {
-      setThreadTitleOverrides((prev) => {
-        const next = { ...prev };
-        if (prevOverride === undefined) delete next[resolvedThreadId];
-        else next[resolvedThreadId] = prevOverride;
-        return next;
-      });
-    }
-  }
-
   function handleStopActiveRun(runIdOverride?: string) {
     const targetRunId = runIdOverride || activeRunId;
     if (targetRunId && props.onStopRun) void props.onStopRun(targetRunId);
@@ -428,76 +403,21 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const sourceBadge = provider?.short_badge || alert?.source_label || (alert ? alert.source.toUpperCase() : "");
   const showFollowSelected = Boolean(pinned && alert && selectedAlert && selectedAlert.id !== alert.id);
   const timelineMessages = messages.map((m) => learningOverrides[m.id] ? { ...m, learning_proposal: learningOverrides[m.id] } : m);
-  const canDeleteCtxThread = Boolean(tabContextMenu && tabContextMenu.thread.id !== "_primary" && !tabContextMenu.thread.id.endsWith("_primary") && threads.length > 1 && threads[0]?.id !== tabContextMenu.thread.id);
-  const contextMenuSections: ContextMenuSection[] = tabContextMenu && alert ? [
-    {
-      id: "thread-actions",
-      items: [
-        { id: "rename-thread", label: "Rename Thread", icon: <Pencil className="h-3.5 w-3.5" />, onSelect: () => { if (tabContextMenu.thread.id !== resolvedThreadId) props.onSelectThread(tabContextMenu.thread.id); setThreadTitleDraft(threadTitleOverrides[tabContextMenu.thread.id] ?? tabContextMenu.thread.title); setRenamingThread(true); } },
-        ...(props.onOpenInTileWorkspace ? [{ id: "open-tile", label: "Open in Tile Workspace", icon: <LayoutGrid className="h-3.5 w-3.5" />, onSelect: () => props.onOpenInTileWorkspace?.(alert.id, tabContextMenu.thread.id, `${alert.external_id}: ${threadTitleOverrides[tabContextMenu.thread.id] ?? tabContextMenu.thread.title}`) }] : []),
-        { id: "thread-tools", label: "Configure Tools...", icon: <Wrench className="h-3.5 w-3.5" />, onSelect: () => { if (tabContextMenu.thread.id !== resolvedThreadId) props.onSelectThread(tabContextMenu.thread.id); setToolPickerOpen(true); } },
-      ],
-    },
-    ...(canDeleteCtxThread ? [{
-      id: "thread-danger",
-      items: [{ id: "delete-thread", label: "Delete Thread", icon: <Trash2 className="h-3.5 w-3.5" />, destructive: true, onSelect: async () => { await props.onDeleteThread?.(tabContextMenu.thread.id); } }],
-    }] : []),
-  ] : [];
 
   const shellContent = (
     <div data-testid="queue-copilot-shell" data-mode={mode} data-user={props.currentUserId} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {mode === "embedded" ? (
         <div
           data-testid="copilot-embedded-bar"
-          className="flex h-[34px] min-h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-header/90 px-2"
+          className="flex h-[34px] min-h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-header/90 px-2.5"
         >
-          <div className="sl-scroll-thin flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {threads.map((th) => (
-              <Button
-                key={th.id}
-                type="button"
-                size="xs"
-                variant={th.id === resolvedThreadId ? "default" : "ghost"}
-                onClick={() => props.onSelectThread(th.id)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setTabContextMenu({ thread: th, x: e.clientX, y: e.clientY });
-                }}
-                className="h-6 max-w-[140px] shrink-0 gap-1 px-2 text-[0.65625rem]"
-              >
-                <span className="truncate">{threadTitleOverrides[th.id] ?? th.title}</span>
-                {th.auto_named && !th.title_locked && (
-                  <Badge variant="purple" className="px-1 py-0 text-[0.53125rem]">Auto</Badge>
-                )}
-              </Button>
-            ))}
-            {alert && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => props.onCreateThread(alert.id)}
-                className="h-6 shrink-0 px-1.5 text-[0.65625rem]"
-              >
-                + Tab
-              </Button>
-            )}
-            {activeThread && !renamingThread && (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Rename Queue Thread"
-                title="Rename thread"
-                className="h-6 w-6 shrink-0"
-                onClick={() => {
-                  setThreadTitleDraft(activeThreadTitle);
-                  setRenamingThread(true);
-                }}
-              >
-                <Pencil className="h-3 w-3" />
-              </Button>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
+            <span className="truncate text-xs font-semibold text-bright">AI Copilot</span>
+            {alert?.external_id && (
+              <span className="hidden truncate rounded bg-deep/90 px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright sm:inline">
+                {alert.external_id}
+              </span>
             )}
           </div>
 
@@ -650,8 +570,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
           </div>
 
           <QueueCopilotControls
-            alert={alert} threads={threads} activeThreadId={resolvedThreadId} threadTitleOverrides={threadTitleOverrides}
-            renamingThread={renamingThread} threadTitleDraft={threadTitleDraft} controlsExpanded={controlsExpanded}
+            alert={alert} controlsExpanded={controlsExpanded}
             investigationMode={toolConfig.tools_enabled ? "full" : "ask"} toolCount={toolCount} totalTools={totalTools}
             selectedProvider={selectedProvider} providerList={providerList} providerStatus={props.providerStatus}
             selectedModel={selectedModel} manualModel={manualModel} defaultModel={props.defaultModel} discoveredModels={discoveredModels}
@@ -659,10 +578,6 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
             effectiveModelError={effectiveModelError} selectedProvBaseUrl={selectedProvInfo?.base_url}
             showThinking={showThinking} showTools={showTools} showMatchedFindings={showMatchedFindings}
             hasActiveRun={hasActiveStream} tenantLearnings={props.tenantLearnings}
-            onSelectThread={props.onSelectThread} onCreateThread={() => { if (alert) props.onCreateThread(alert.id); }}
-            onStartRenameThread={() => { setThreadTitleDraft(activeThreadTitle); setRenamingThread(true); }}
-            onChangeThreadTitleDraft={setThreadTitleDraft} onCommitRenameThread={() => void commitRenameThread()}
-            onCancelRenameThread={() => setRenamingThread(false)} onThreadContextMenu={(thread, x, y) => setTabContextMenu({ thread, x, y })}
             onOpenToolPicker={() => setToolPickerOpen(true)}
             onOpenInTileWorkspace={props.onOpenInTileWorkspace && alert ? () => props.onOpenInTileWorkspace?.(alert.id, resolvedThreadId, `${alert.external_id}: ${activeThreadTitle}`) : undefined}
             onStopActiveRun={() => handleStopActiveRun()} onToggleControlsExpanded={() => setControlsExpanded((v) => !v)}
@@ -750,7 +665,6 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         }}
       />
 
-      <ChatContextMenu open={Boolean(tabContextMenu)} x={tabContextMenu?.x ?? 0} y={tabContextMenu?.y ?? 0} onClose={() => setTabContextMenu(null)} sections={contextMenuSections} />
       {alert && (
         <ChatToolPickerModal
           open={toolPickerOpen} onOpenChange={setToolPickerOpen} scopeType="queue" scopeId={alert.id} subId={resolvedThreadId}

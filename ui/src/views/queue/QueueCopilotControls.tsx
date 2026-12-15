@@ -1,10 +1,10 @@
-import { BookOpen, ChevronDown, ChevronUp, LayoutGrid, Pencil, RefreshCw, Square, Wrench } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Square, Wrench } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import type {
-  AlertQueueItem, AlertTriageThread, Persona, ProviderDescriptor, QueueFloatingRect, SocLearningEntry,
+  AlertQueueItem, Persona, ProviderDescriptor, QueueFloatingRect, SocLearningEntry,
 } from "../../types";
 
 export const AUTO_SENTINEL = "__auto__";
@@ -112,11 +112,6 @@ export function buildQuickPrompts(alert: AlertQueueItem | null, provider: Provid
 
 export interface QueueCopilotControlsProps {
   alert: AlertQueueItem | null;
-  threads: AlertTriageThread[];
-  activeThreadId: string;
-  threadTitleOverrides: Record<string, string>;
-  renamingThread: boolean;
-  threadTitleDraft: string;
   controlsExpanded: boolean;
   investigationMode: "full" | "ask";
   toolCount: number;
@@ -139,13 +134,6 @@ export interface QueueCopilotControlsProps {
   showMatchedFindings: boolean;
   hasActiveRun: boolean;
   tenantLearnings?: SocLearningEntry[];
-  onSelectThread: (threadId: string) => void;
-  onCreateThread: () => void;
-  onStartRenameThread: () => void;
-  onChangeThreadTitleDraft: (val: string) => void;
-  onCommitRenameThread: () => void;
-  onCancelRenameThread: () => void;
-  onThreadContextMenu: (thread: AlertTriageThread, x: number, y: number) => void;
   onOpenToolPicker: () => void;
   onOpenInTileWorkspace?: () => void;
   onStopActiveRun: () => void;
@@ -164,31 +152,12 @@ export interface QueueCopilotControlsProps {
 const SELECT_CLS = "h-6 rounded border border-input bg-deep px-1.5 text-[0.65625rem] text-foreground";
 
 export function QueueCopilotControls(p: QueueCopilotControlsProps) {
-  const activeThread = p.threads.find((t) => t.id === p.activeThreadId);
   const badgeVariant = p.isProbingModels ? "warn" : p.effectiveModelError ? "destructive" : p.discoveredModels.length > 0 ? "ok" : "secondary";
   const badgeText = p.isProbingModels ? "Probing..." : p.effectiveModelError ? `${p.selectedProvider}: error` : `${p.discoveredModels.length} model${p.discoveredModels.length === 1 ? "" : "s"}`;
 
   return (
     <div className="shrink-0 space-y-1.5 border-b border-border bg-header/90 px-2.5 py-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {p.threads.map((th) => (
-            <Button
-              key={th.id} type="button" size="xs" variant={th.id === p.activeThreadId ? "default" : "ghost"}
-              onClick={() => p.onSelectThread(th.id)}
-              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); p.onThreadContextMenu(th, e.clientX, e.clientY); }}
-              className="h-6 max-w-[150px] gap-1 px-2 text-[0.65625rem]"
-            >
-              <span className="truncate">{p.threadTitleOverrides[th.id] ?? th.title}</span>
-              {th.auto_named && !th.title_locked && <Badge variant="purple" className="px-1 py-0 text-[0.53125rem]">Auto</Badge>}
-            </Button>
-          ))}
-          {p.alert && <Button type="button" size="xs" variant="outline" onClick={p.onCreateThread} className="h-6 px-1.5 text-[0.65625rem]">+ Tab</Button>}
-          {activeThread && !p.renamingThread && (
-            <Button type="button" size="icon" variant="ghost" aria-label="Rename Queue Thread" title="Rename thread" className="h-6 w-6" onClick={p.onStartRenameThread}><Pencil className="h-3 w-3" /></Button>
-          )}
-        </div>
-
+      <div className="flex flex-wrap items-center justify-end gap-1">
         <div className="flex shrink-0 items-center gap-1">
           <Button type="button" size="xs" variant={p.toolCount === 0 ? "destructive" : "cyan"} aria-label="Queue Thread Tools" onClick={p.onOpenToolPicker} disabled={!p.alert} className="h-6 px-1.5 text-[0.65625rem]">
             <Wrench className="h-3 w-3" />
@@ -209,18 +178,6 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
           </Button>
         </div>
       </div>
-
-      {p.renamingThread && (
-        <div className="flex items-center gap-1.5">
-          <Input
-            value={p.threadTitleDraft} autoFocus onChange={(e) => p.onChangeThreadTitleDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); p.onCommitRenameThread(); } else if (e.key === "Escape") p.onCancelRenameThread(); }}
-            className="h-6 max-w-xs text-[0.6875rem]" aria-label="Queue Thread Title Input"
-          />
-          <Button type="button" size="xs" variant="ok" onClick={p.onCommitRenameThread}>Save</Button>
-          <Button type="button" size="xs" variant="ghost" onClick={p.onCancelRenameThread}>Cancel</Button>
-        </div>
-      )}
 
       {p.controlsExpanded && (
         <div className="space-y-1.5 border-t border-border/60 pt-1.5">
