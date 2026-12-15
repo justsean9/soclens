@@ -238,6 +238,8 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::role_elevation::drop_elevated_role,
             $crate::commands::onboarding::probe_onboarding_database,
             $crate::commands::onboarding::complete_onboarding,
+            $crate::commands::onboarding::test_onboarding_integration_connection,
+            $crate::commands::onboarding::test_onboarding_ai_connection,
         ]
     };
 }

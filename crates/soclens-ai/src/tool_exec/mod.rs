@@ -11,6 +11,7 @@ mod handlers_s1_threats;
 mod handlers_salesforce;
 mod handlers_trio;
 mod helpers;
+mod instance_routing;
 mod tenant_filter;
 
 pub use declarations::{build_native_tool_declarations, convert_declarations_to_openai_tools};
@@ -326,6 +327,38 @@ async fn execute_native_tool_inner(
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
     }
+
+    let routed_params = match instance_routing::resolve_params_for_multi_instance_tool(
+        storage, params, tool_name, args,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(err_out) => {
+            let final_out = ToolExecutionOutput {
+                summary: redact_secrets(&err_out.summary),
+                result_json: wrap_untrusted_tool_json(
+                    tool_name,
+                    err_out.result_json,
+                    MAX_TOOL_JSON_BYTES,
+                ),
+                status: err_out.status,
+                matched_findings: vec![],
+                sigma_card: None,
+            };
+            record_tool_audit(
+                storage,
+                params,
+                tool_name,
+                args,
+                &final_out.status,
+                &final_out.summary,
+            )
+            .await;
+            return final_out;
+        }
+    };
+    let params = routed_params.as_ref();
 
     let raw_out = match tool_name {
         "unified_research_target"

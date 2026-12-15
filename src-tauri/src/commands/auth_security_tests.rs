@@ -188,6 +188,13 @@ async fn t04_os_auth_denied_or_cancelled_fails_closed() {
             initial_admin_password: None,
             initial_tier2_password: None,
             role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: Default::default(),
         },
     )
     .await
@@ -215,6 +222,13 @@ async fn t05_post_onboarding_rejects_complete_and_locked_rejects_probe() {
             initial_admin_password: None,
             initial_tier2_password: None,
             role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: Default::default(),
         },
     )
     .await
@@ -289,6 +303,13 @@ async fn t07_solo_sqlite_resolves_admin_without_role_passwords() {
             initial_admin_password: None,
             initial_tier2_password: None,
             role_session_ttl_minutes: None,
+            display_name: None,
+            timezone: None,
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: Default::default(),
         },
     )
     .await
