@@ -5,8 +5,6 @@ import type {
   AlertQueueItem,
   CustomCloseButton,
   ProviderDescriptor,
-  QueueCopilotMode,
-  QueueUiPrefs,
 } from "../types";
 import type { CloseoutDialogMode } from "../views/queue/QueueCloseoutDialog";
 import type { InspectorTab } from "../views/queue/QueueInspectorSheet";
@@ -24,8 +22,6 @@ export interface UseQueueKeyboardShortcutsOptions {
   setCloseoutDialogMode: (mode: CloseoutDialogMode) => void;
   closeoutNote: string;
   setCloseoutNote: (note: string) => void;
-  effectiveCopilotOpen: boolean;
-  effectiveCopilotMode: QueueCopilotMode;
   inspectorExpanded: boolean;
   setInspectorExpanded: (expanded: boolean) => void;
   setDockTab: (tab: InspectorTab) => void;
@@ -36,7 +32,6 @@ export interface UseQueueKeyboardShortcutsOptions {
   noteTextareaRef: RefObject<HTMLTextAreaElement | null>;
   handleApproveAndClose: () => Promise<boolean>;
   handleAddNoteOnly: (noteText: string) => Promise<boolean>;
-  handleSwitchCopilotMode: (mode: QueueCopilotMode) => void;
   handleToggleCopilot: () => void;
   handleToggleViewMode?: () => void;
   handleRunTriage: (alertId: string, force?: boolean) => Promise<void>;
@@ -44,8 +39,6 @@ export interface UseQueueKeyboardShortcutsOptions {
   onCloseDrawer: () => void;
   onSelectAlert: (alert: AlertQueueItem) => void;
   handleAssignAlertToSelf: (alertId: string) => Promise<void>;
-  markCopilotToggled: () => void;
-  updatePrefs: (patch: Partial<QueueUiPrefs>) => void;
 }
 
 export function useQueueKeyboardShortcuts({
@@ -61,8 +54,6 @@ export function useQueueKeyboardShortcuts({
   setCloseoutDialogMode,
   closeoutNote,
   setCloseoutNote,
-  effectiveCopilotOpen,
-  effectiveCopilotMode,
   inspectorExpanded,
   setInspectorExpanded,
   setDockTab,
@@ -73,7 +64,6 @@ export function useQueueKeyboardShortcuts({
   noteTextareaRef,
   handleApproveAndClose,
   handleAddNoteOnly,
-  handleSwitchCopilotMode,
   handleToggleCopilot,
   handleToggleViewMode,
   handleRunTriage,
@@ -81,8 +71,6 @@ export function useQueueKeyboardShortcuts({
   onCloseDrawer,
   onSelectAlert,
   handleAssignAlertToSelf,
-  markCopilotToggled,
-  updatePrefs,
 }: UseQueueKeyboardShortcutsOptions) {
   const scheduleTimeout = useSafeTimeout();
   useEffect(() => {
@@ -105,20 +93,10 @@ export function useQueueKeyboardShortcuts({
         }
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "d") {
-        e.preventDefault();
-        handleSwitchCopilotMode(effectiveCopilotMode === "docked" ? "floating" : "docked");
-        return;
-      }
       if (e.key === "Escape") {
         if (inEdit) { target?.blur(); return; }
         if (closeoutDialogOpen) { setCloseoutDialogOpen(false); return; }
         if (closeModalOpen) { setCloseModalOpen(false); return; }
-        if (effectiveCopilotOpen && effectiveCopilotMode === "floating") {
-          markCopilotToggled();
-          updatePrefs({ copilotOpen: false });
-          return;
-        }
         if (inspectorExpanded) { setInspectorExpanded(false); return; }
         if (selectedAlert) { e.preventDefault(); onCloseDrawer(); return; }
       }
@@ -172,10 +150,10 @@ export function useQueueKeyboardShortcuts({
     filtered, selectedAlert, selectedProvider, selectedMatchingCustomButtons,
     closeModalOpen, setCloseModalOpen, closeoutDialogOpen, setCloseoutDialogOpen,
     closeoutDialogMode, setCloseoutDialogMode, closeoutNote, setCloseoutNote,
-    effectiveCopilotOpen, effectiveCopilotMode, inspectorExpanded, setInspectorExpanded,
+    inspectorExpanded, setInspectorExpanded,
     setDockTab, setSelectedActionId, setSelectedDisposition, setSelectedStatus,
     searchInputRef, noteTextareaRef, handleApproveAndClose, handleAddNoteOnly,
-    handleSwitchCopilotMode, handleToggleCopilot, handleToggleViewMode, handleRunTriage, toggleChecked,
-    onCloseDrawer, onSelectAlert, handleAssignAlertToSelf, markCopilotToggled, updatePrefs,
+    handleToggleCopilot, handleToggleViewMode, handleRunTriage, toggleChecked,
+    onCloseDrawer, onSelectAlert, handleAssignAlertToSelf,
   ]);
 }

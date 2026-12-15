@@ -1,4 +1,3 @@
-import { soclensApi } from "../../ipc/client";
 import type { SavedCommand } from "../../ipc/savedCommandsApi";
 import type {
   ActiveRunInfo, AlertQueueItem, AlertTriageThread, ChatMessage,
@@ -10,9 +9,6 @@ import type { CopilotBaseProps } from "./QueueInspectorSheet";
 export interface BuildQueueCopilotPropsArgs {
   selectedAlert: AlertQueueItem | null;
   selectedProvider: ProviderDescriptor | null;
-  copilotAlert: AlertQueueItem | null;
-  copilotProvider: ProviderDescriptor | null;
-  isPinnedDifferent: boolean;
   uiZoom?: number;
   prefs: QueueUiPrefs;
   checkedCount: number;
@@ -20,12 +16,6 @@ export interface BuildQueueCopilotPropsArgs {
   activeThreadId: string;
   messages: ChatMessage[];
   liveStates: LiveChatState[];
-  pinnedThreads: AlertTriageThread[];
-  pinnedThreadId: string;
-  pinnedMessages: ChatMessage[];
-  pinnedLiveStates: LiveChatState[];
-  setPinnedThreads: React.Dispatch<React.SetStateAction<AlertTriageThread[]>>;
-  setPinnedThreadId: (id: string) => void;
   personas: Persona[];
   currentAnalystId: string;
   killSwitchEngaged: boolean;
@@ -36,7 +26,6 @@ export interface BuildQueueCopilotPropsArgs {
   toolConfigRevision?: number;
   inlineError: string | null;
   savedCommands?: SavedCommand[];
-  markCopilotToggled: () => void;
   updatePrefs: (patch: Partial<QueueUiPrefs>) => void;
   onApplyToCloseoutNote: (content: string, mode: "replace" | "append") => void;
   onCorrelateSelected: () => void;
@@ -60,23 +49,22 @@ export interface BuildQueueCopilotPropsArgs {
 
 export function buildQueueCopilotProps(a: BuildQueueCopilotPropsArgs): {
   embeddedCopilotProps: CopilotBaseProps;
-  copilotBaseProps: CopilotBaseProps;
 } {
   const embeddedCopilotProps: CopilotBaseProps = {
     alert: a.selectedAlert, selectedAlert: a.selectedAlert, provider: a.selectedProvider, uiZoom: a.uiZoom,
-    minimized: a.prefs.copilotMinimized, expanded: a.prefs.copilotExpanded, pinned: a.prefs.copilotPinned,
+    minimized: false, expanded: false, pinned: false,
     floatingRect: a.prefs.floatingRect, dockedWidth: a.prefs.copilotDockWidth, selectedAlertCount: a.checkedCount,
-    onOpen: () => { a.markCopilotToggled(); a.updatePrefs({ copilotOpen: true, copilotMinimized: false }); },
-    onToggleMinimized: () => a.updatePrefs({ copilotMinimized: !a.prefs.copilotMinimized }),
-    onToggleExpanded: () => a.updatePrefs({ copilotExpanded: !a.prefs.copilotExpanded }),
-    onTogglePinned: () => a.updatePrefs({ copilotPinned: !a.prefs.copilotPinned }),
+    onOpen: () => {},
+    onToggleMinimized: () => {},
+    onToggleExpanded: () => {},
+    onTogglePinned: () => {},
     onChangeFloatingRect: (floatingRect) => a.updatePrefs({ floatingRect }),
     onChangeDockedWidth: (copilotDockWidth) => a.updatePrefs({ copilotDockWidth }),
     onApplyToCloseoutNote: a.onApplyToCloseoutNote, onCorrelateSelected: a.onCorrelateSelected,
     threads: a.threads, activeThreadId: a.activeThreadId, messages: a.messages, liveStates: a.liveStates,
     personas: a.personas, currentUserId: a.currentAnalystId, killSwitchEngaged: a.killSwitchEngaged,
     defaultProvider: a.settings.llm_provider || "ollama", defaultModel: a.settings.llm_model || "",
-    availableModels: [], providerStatus: {}, onSelectThread: a.onSelectThread,
+    availableModels: [], providerStatus: {}, toolCatalog: a.availableTools, onSelectThread: a.onSelectThread,
     onCreateThread: () => a.onCreateThread(), onDeleteThread: a.onDeleteThread,
     onSendMessage: (p, o) => a.sendToAlertChat(a.selectedAlert, o?.threadId || a.activeThreadId, p, o),
     onStopRun: a.onStopRun, onTyping: a.onTyping, showThinking: a.showThinking, showTools: a.showTools,
@@ -94,21 +82,5 @@ export function buildQueueCopilotProps(a: BuildQueueCopilotPropsArgs): {
     savedCommands: a.savedCommands, onRecordSavedCommandUse: a.onRecordSavedCommandUse, onOpenSavedCommandsModal: a.onOpenSavedCommandsModal,
   };
 
-  const copilotBaseProps: CopilotBaseProps = {
-    ...embeddedCopilotProps, toolCatalog: a.availableTools, alert: a.copilotAlert, provider: a.copilotProvider,
-    threads: a.isPinnedDifferent ? a.pinnedThreads : a.threads,
-    activeThreadId: a.isPinnedDifferent ? a.pinnedThreadId : a.activeThreadId,
-    messages: a.isPinnedDifferent ? a.pinnedMessages : a.messages,
-    liveStates: a.isPinnedDifferent ? a.pinnedLiveStates : a.liveStates,
-    onSelectThread: a.isPinnedDifferent ? a.setPinnedThreadId : a.onSelectThread,
-    onCreateThread: a.isPinnedDifferent && a.copilotAlert
-      ? () => { void soclensApi.createAlertThread(a.copilotAlert!.id, "Follow-up Triage").then((t) => { if (t?.id) { a.setPinnedThreads((prev) => [...prev, t]); a.setPinnedThreadId(t.id); } }).catch(() => {}); }
-      : () => a.onCreateThread(),
-    onTyping: a.isPinnedDifferent && a.copilotAlert
-      ? (active) => { void soclensApi.updateTypingPresence("queue", a.copilotAlert!.id, a.pinnedThreadId, active); }
-      : a.onTyping,
-    onSendMessage: (p, o) => a.sendToAlertChat(a.copilotAlert, o?.threadId || (a.isPinnedDifferent ? a.pinnedThreadId : a.activeThreadId), p, o),
-  };
-
-  return { embeddedCopilotProps, copilotBaseProps };
+  return { embeddedCopilotProps };
 }

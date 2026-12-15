@@ -13,7 +13,7 @@ import { Card } from "../../components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
 import type {
-  AlertQueueItem, ConnectorSettings, CustomCloseButton, ProviderDescriptor, QueueCopilotMode, ViewId,
+  AlertQueueItem, ConnectorSettings, CustomCloseButton, ProviderDescriptor, ViewId,
 } from "../../types";
 import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
 import { AttackGraphTimelineTab } from "./AttackGraphTimelineTab";
@@ -40,9 +40,7 @@ export interface QueueInspectorSheetProps {
   teachKnowledge: boolean;
   safetyConfirmed: boolean;
   noteTextareaRef: RefObject<HTMLTextAreaElement | null>;
-  copilotOpen: boolean;
-  copilotBaseProps: CopilotBaseProps;
-  embeddedCopilotProps?: CopilotBaseProps;
+  embeddedCopilotProps: CopilotBaseProps;
   notesLoading?: boolean;
   addingNote?: boolean;
   customCloseButtons?: CustomCloseButton[];
@@ -72,9 +70,6 @@ export interface QueueInspectorSheetProps {
   onPivotToOsint?: (indicator: string) => void;
   onSelectSimilarAlert: (alert: AlertQueueItem) => void;
   onAskCopilot: (prompt: string) => void;
-  onSwitchCopilotMode: (mode: QueueCopilotMode) => void;
-  onCloseCopilot: () => void;
-  onOpenCopilot: () => void;
   onEscalateOpenCopilot?: () => void;
   onQueueMutated?: () => void | Promise<void>;
   enabledIntegrations?: readonly string[];
@@ -168,14 +163,14 @@ function computeEvidenceCount(alert: AlertQueueItem): number {
 export function QueueInspectorSheet({
   alert, provider, similarAlerts, dockTab, expanded, triaging, submittingCloseout,
   closeoutNote, selectedActionId, selectedDisposition, selectedStatus, teachKnowledge,
-  safetyConfirmed, noteTextareaRef, copilotBaseProps, embeddedCopilotProps,
+  safetyConfirmed, noteTextareaRef, embeddedCopilotProps,
   notesLoading, addingNote, customCloseButtons, onAddCustomCloseButton, onDeleteCustomCloseButton,
   onRefreshNotes, onAddNoteOnly,
   onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onSelectActionId,
   onSelectDisposition, onSelectStatus, onToggleTeachKnowledge, onSafetyConfirmedChange,
   onRunAiTriage, onRefineNote, onApproveAndClose,
   onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onPivotToOsint, onSelectSimilarAlert,
-  onAskCopilot, onSwitchCopilotMode, onOpenCopilot, onEscalateOpenCopilot,
+  onAskCopilot, onEscalateOpenCopilot,
   onQueueMutated, enabledIntegrations, configuredSecrets, settings,
   closeoutDialogOpen: controlledDialogOpen, closeoutDialogMode: controlledDialogMode,
   onCloseoutDialogOpenChange, onCloseoutDialogModeChange,
@@ -594,16 +589,13 @@ export function QueueInspectorSheet({
 
         <TabsContent value="chat" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">
           <QueueCopilotShell
-            {...(embeddedCopilotProps ?? copilotBaseProps)}
+            {...embeddedCopilotProps}
             alert={alert}
             selectedAlert={alert}
             provider={provider}
             mode="embedded"
             open
-            onChangeMode={(nextMode) => {
-              onSwitchCopilotMode(nextMode);
-              if (nextMode !== "embedded") { onDockTabChange("details"); onOpenCopilot(); }
-            }}
+            onChangeMode={() => {}}
             onClose={() => onDockTabChange("details")}
           />
         </TabsContent>
@@ -647,7 +639,7 @@ export function QueueInspectorSheet({
           onApproveAndClose={onApproveAndClose}
           onEscalateToCopilot={() => {
             if (onEscalateOpenCopilot) onEscalateOpenCopilot();
-            else onOpenCopilot();
+            else onDockTabChange("chat");
           }}
           enabledIntegrations={enabledIntegrations}
           configuredSecrets={configuredSecrets}

@@ -1,4 +1,4 @@
-import { Columns2, Layers, Loader2, RefreshCw, Sparkles, Table2, X } from "lucide-react";
+import { Columns2, Layers, Loader2, RefreshCw, Table2, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -12,10 +12,8 @@ export interface QueueTopbarPortalProps {
   totalCount: number;
   triagingCount: number;
   viewMode: QueueViewMode;
-  copilotOpen: boolean;
   syncing: boolean;
   onChangeViewMode: (mode: QueueViewMode) => void;
-  onToggleCopilot: () => void;
   onRefreshQueue: () => void;
 }
 
@@ -25,10 +23,8 @@ export function QueueTopbarPortal({
   totalCount,
   triagingCount,
   viewMode,
-  copilotOpen,
   syncing,
   onChangeViewMode,
-  onToggleCopilot,
   onRefreshQueue,
 }: QueueTopbarPortalProps) {
   const countLabel = visibleCount === totalCount ? `${totalCount}` : `${visibleCount} / ${totalCount}`;
@@ -87,20 +83,6 @@ export function QueueTopbarPortal({
             <span className="hidden @[440px]:inline">Split</span>
           </button>
         </div>
-
-        <Button
-          type="button"
-          size="xs"
-          variant={copilotOpen ? "cyan" : "ghost"}
-          data-testid="queue-copilot-toggle-btn"
-          aria-pressed={copilotOpen}
-          title="Toggle AI Copilot (i)"
-          onClick={onToggleCopilot}
-          className="h-6 gap-1 px-2 text-[0.6875rem]"
-        >
-          <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span className="hidden @[520px]:inline">AI Copilot</span>
-        </Button>
 
         <Button
           type="button"

@@ -36,7 +36,7 @@ describe("Queue Triage Workbench UI & Safety", () => {
     expect(within(topbarSlot).getByTestId("queue-topbar-controls")).toBeInTheDocument();
     expect(within(topbarSlot).getByTestId("queue-view-mode-table")).toHaveAttribute("aria-pressed", "true");
     expect(within(topbarSlot).getByTestId("queue-view-mode-split")).toHaveAttribute("aria-pressed", "false");
-    expect(within(topbarSlot).getByTestId("queue-copilot-toggle-btn")).toBeInTheDocument();
+    expect(within(topbarSlot).queryByTestId("queue-copilot-toggle-btn")).toBeNull();
     expect(within(topbarSlot).getByTestId("queue-refresh-btn")).toBeInTheDocument();
   });
 
@@ -60,28 +60,25 @@ describe("Queue Triage Workbench UI & Safety", () => {
     await user.click(within(drawer).getByRole("tab", { name: /AI Chat/i }));
     expect(within(drawer).getByTestId("sticky-closeout-footer")).toBeInTheDocument();
 
-    // Plane composer model picker is present inside Queue AI Chat, and no multi-thread + Tab / Rename controls
+    // Plane composer model picker is present inside Queue AI Chat, with no multi-thread + Tab / Rename / Pop Out / Dock controls
     expect(within(drawer).getByRole("button", { name: /Model and reasoning settings/i })).toBeInTheDocument();
     expect(within(drawer).queryByRole("button", { name: "+ Tab" })).toBeNull();
     expect(within(drawer).queryByRole("button", { name: "Rename Queue Thread" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: /Pop Out/i })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: /^Dock$/i })).toBeNull();
+    expect(screen.queryByTestId("copilot-floating-window")).toBeNull();
+    expect(screen.queryByTestId("copilot-docked-rail")).toBeNull();
     expect(within(drawer).getByText("AI Copilot")).toBeInTheDocument();
     expect(within(drawer).getByRole("button", { name: /Open in Tile Workspace/i })).toBeInTheDocument();
 
-    // Open floating Copilot via 'i', verify Escape closes floating Copilot BEFORE closing Drawer
-    await user.click(within(drawer).getByRole("tab", { name: /Details/i }));
+    // Pressing 'i' toggles to Details tab and back to embedded AI Chat; Escape closes the Slide-Over Drawer
     fireEvent.keyDown(window, { key: "i" });
-    const floating = await screen.findByTestId("queue-copilot-shell");
-    expect(floating).toBeInTheDocument();
-    expect(within(floating).queryByRole("button", { name: "+ Tab" })).toBeNull();
-    expect(within(floating).queryByRole("button", { name: "Rename Queue Thread" })).toBeNull();
+    expect(within(drawer).getByRole("tab", { name: /Details/i })).toHaveAttribute("data-state", "active");
+    fireEvent.keyDown(window, { key: "i" });
+    expect(within(drawer).getByRole("tab", { name: /AI Chat/i })).toHaveAttribute("data-state", "active");
+    expect(screen.queryByTestId("copilot-floating-window")).toBeNull();
 
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByTestId("queue-copilot-shell")).toBeNull();
-    });
-    expect(screen.getByTestId("queue-inspector-drawer")).toBeInTheDocument();
-
-    // Second Escape closes the Slide-Over Drawer
+    // Escape closes the Slide-Over Drawer
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("queue-inspector-drawer")).toBeNull();

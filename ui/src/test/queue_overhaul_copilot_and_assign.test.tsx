@@ -50,25 +50,20 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
     });
   });
 
-  it("switches calmly between AI Chat tab and Pop-Out Copilot with a single active chat shell", async () => {
+  it("renders embedded AI Chat inside inspector with zero Pop Out or floating/docked Copilot windows", async () => {
     const user = userEvent.setup();
     await openQueueView(user);
 
     await user.click(screen.getByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
 
-    // Click AI Chat tab first, then Pop Out to open floating Copilot
+    // Click AI Chat tab: single embedded shell mounts without Pop Out or floating window
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
     expect(screen.queryByTestId("copilot-floating-window")).toBeNull();
+    expect(screen.queryByTestId("copilot-docked-rail")).toBeNull();
     expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
-    const popOutBtn = within(dialog).getByRole("button", { name: /Pop Out/i });
-    expect(popOutBtn).toBeInTheDocument();
-
-    // Clicking Pop Out smoothly returns to Details tab and opens hovering Copilot (still strictly 1 shell)
-    await user.click(popOutBtn);
-    expect(await screen.findByTestId("copilot-floating-window")).toBeInTheDocument();
-    expect(screen.getAllByTestId("queue-copilot-shell")).toHaveLength(1);
-    expect(within(dialog).getByRole("tab", { name: "Details" })).toHaveAttribute("data-state", "active");
+    expect(within(dialog).queryByRole("button", { name: /Pop Out/i })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: /Open in Tile Workspace/i })).toBeInTheDocument();
   });
 
   it("tracks concurrent AI triage strictly per alert without locking other alerts or clobbering active notes", async () => {
