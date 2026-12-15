@@ -57,6 +57,26 @@ export function AttackGraphTimelineTab({
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selected = nodeMap.get(selectedId) ?? nodes[0] ?? null;
 
+  const graphBounds = useMemo(() => {
+    if (nodes.length === 0) return { minX: 0, minY: 0, width: 680, height: 380 };
+    const pad = 48;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const n of nodes) {
+      if (n.x < minX) minX = n.x;
+      if (n.x > maxX) maxX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.y > maxY) maxY = n.y;
+    }
+    const minXPad = Math.floor(minX - pad);
+    const minYPad = Math.floor(minY - pad);
+    const width = Math.max(240, Math.ceil(maxX - minX + pad * 2));
+    const height = Math.max(180, Math.ceil(maxY - minY + pad * 2));
+    return { minX: minXPad, minY: minYPad, width, height };
+  }, [nodes]);
+
   async function handleCopyDefanged(val: string) {
     const defanged = defangIndicator(val);
     const ok = await copyTextSafely(defanged);
@@ -110,29 +130,53 @@ export function AttackGraphTimelineTab({
           </div>
         </div>
 
-        <div className="max-h-72 overflow-auto rounded border border-border/60 bg-deep">
+        <div className="h-72 overflow-auto rounded border border-border/60 bg-deep">
           <svg
-            viewBox="0 0 680 380"
-            width={Math.round(680 * zoom)}
-            height={Math.round(380 * zoom)}
+            viewBox={`${graphBounds.minX} ${graphBounds.minY} ${graphBounds.width} ${graphBounds.height}`}
+            preserveAspectRatio="xMidYMid meet"
+            style={
+              zoom === 1
+                ? { width: "100%", height: "100%" }
+                : { width: `${Math.round(zoom * 100)}%`, height: `${Math.round(zoom * 100)}%` }
+            }
             className="mx-auto block select-none"
             role="group"
             aria-label="Alert entity relationship graph"
           >
+            <defs>
+              <marker
+                id="sl-graph-arrow"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--border-strong)" />
+              </marker>
+            </defs>
             {edges.map((e) => {
               const from = nodeMap.get(e.from);
               const to = nodeMap.get(e.to);
               if (!from || !to) return null;
+              const dx = to.x - from.x;
+              const dy = to.y - from.y;
+              const dist = Math.hypot(dx, dy) || 1;
+              const targetR = to.kind === "alert" ? 22 : 16;
+              const x2 = dist > targetR ? to.x - (dx / dist) * targetR : to.x;
+              const y2 = dist > targetR ? to.y - (dy / dist) * targetR : to.y;
               return (
                 <g key={e.id}>
                   <line
                     x1={from.x}
                     y1={from.y}
-                    x2={to.x}
-                    y2={to.y}
+                    x2={x2}
+                    y2={y2}
                     stroke="var(--border-strong)"
                     strokeWidth={1.3}
                     strokeDasharray={e.label === "correlated" ? "4 3" : undefined}
+                    markerEnd="url(#sl-graph-arrow)"
                   />
                 </g>
               );

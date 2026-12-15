@@ -152,7 +152,7 @@ export function AppSidebar(props: AppSidebarProps) {
       >
         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
         {item.badge && (
-          <span className="absolute -right-1 -top-1 rounded-full bg-accent-brand px-1 text-[0.53125rem] font-bold leading-tight text-primary-foreground">
+          <span className="absolute -right-0.5 -top-0.5 rounded-full bg-accent-brand px-1 text-[0.53125rem] font-bold leading-tight text-primary-foreground">
             {item.badge}
           </span>
         )}
@@ -301,16 +301,24 @@ export function AppSidebar(props: AppSidebarProps) {
               {expandedNavBtn(navItems[5])}
             </nav>
 
-            <AppSidebarHuntTree
-              channels={props.channels} chatGroups={props.chatGroups} currentAnalystId={props.currentAnalystId}
-              activeChannelId={props.activeChannelId} personas={props.personas} activePersonaId={props.activePersonaId}
-              activeRuns={props.activeRuns} availableTools={props.availableTools} onSelectChannel={props.onSelectChannel}
-              onOpenChannelInNewTile={props.onOpenChannelInNewTile} onNewHunt={onNewHunt}
-              onSelectPersonaForHunt={props.onSelectPersonaForHunt} onDeleteThread={props.onDeleteThread}
-              onClearThread={props.onClearThread} onDuplicateThread={props.onDuplicateThread}
-              onPinThread={props.onPinThread} onBootstrapRefresh={props.onBootstrapRefresh}
-              onToolConfigChanged={props.onToolConfigChanged} onAfterSelect={closeNarrow}
-            />
+            {activeView === "free-chat" ? (
+              <AppSidebarHuntTree
+                channels={props.channels} chatGroups={props.chatGroups} currentAnalystId={props.currentAnalystId}
+                activeChannelId={props.activeChannelId} personas={props.personas} activePersonaId={props.activePersonaId}
+                activeRuns={props.activeRuns} availableTools={props.availableTools} onSelectChannel={props.onSelectChannel}
+                onOpenChannelInNewTile={props.onOpenChannelInNewTile} onNewHunt={onNewHunt}
+                onSelectPersonaForHunt={props.onSelectPersonaForHunt} onDeleteThread={props.onDeleteThread}
+                onClearThread={props.onClearThread} onDuplicateThread={props.onDuplicateThread}
+                onPinThread={props.onPinThread} onBootstrapRefresh={props.onBootstrapRefresh}
+                onToolConfigChanged={props.onToolConfigChanged} onAfterSelect={closeNarrow}
+              />
+            ) : (
+              <div
+                id="sidebar-view-slot"
+                data-testid="sidebar-view-slot"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              />
+            )}
           </div>
         )}
 

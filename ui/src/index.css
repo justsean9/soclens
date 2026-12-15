@@ -491,7 +491,7 @@
 }
 
 .sl-resize-gutter {
-  width: 6px;
+  width: 7px;
   flex-shrink: 0;
   cursor: col-resize;
   position: relative;
@@ -499,20 +499,42 @@
   transition: background-color 120ms ease;
 }
 
-.sl-resize-gutter::after {
+.sl-resize-gutter::before {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 2px;
-  width: 2px;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
   background: var(--border);
   transition: background-color 120ms ease;
+}
+
+.sl-resize-gutter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.75;
+  transition: background-color 120ms ease, opacity 120ms ease, height 120ms ease;
+}
+
+.sl-resize-gutter:hover::before,
+.sl-resize-gutter[data-dragging="true"]::before {
+  background: var(--accent);
 }
 
 .sl-resize-gutter:hover::after,
 .sl-resize-gutter[data-dragging="true"]::after {
   background: var(--accent);
+  opacity: 1;
+  height: 36px;
 }
 
 .sl-scroll-thin::-webkit-scrollbar {
@@ -613,4 +635,69 @@
 dialog.sl-native-dialog::backdrop {
   background: rgba(6, 9, 15, 0.72);
   backdrop-filter: blur(2px);
+}
+
+/* Container Query & Containment Helpers */
+.sl-cq-bar {
+  container-type: inline-size;
+  container-name: queue-bar;
+}
+
+.sl-contain-pane {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 400px;
+}
+
+@supports not (content-visibility: auto) {
+  .sl-contain-pane {
+    contain: layout style paint;
+  }
+}
+
+/* Native Popover API progressive enhancement */
+[popover="auto"] {
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+@supports (position-area: block-end) {
+  [popover="auto"] {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports (transition-behavior: allow-discrete) {
+  [popover="auto"] {
+    transition:
+      opacity 120ms ease,
+      transform 120ms ease,
+      display 120ms allow-discrete,
+      overlay 120ms allow-discrete;
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+
+  [popover="auto"]:popover-open {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  @starting-style {
+    [popover="auto"]:popover-open {
+      opacity: 0;
+      transform: translateY(-2px);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [popover="auto"] {
+    transition: none;
+    transform: none;
+  }
 }

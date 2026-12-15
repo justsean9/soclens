@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { toggleSuiteInToolConfig } from "../../components/chat/ChatComposerPlusMenu";
 import { ChatContextMenu, type ContextMenuSection } from "../../components/chat/ChatContextMenu";
+import { ChatModelPopover } from "../../components/chat/ChatModelPopover";
 import {
   ChatToolPickerModal,
   countEnabledTools,
@@ -445,113 +446,235 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
 
   const shellContent = (
     <div data-testid="queue-copilot-shell" data-mode={mode} data-user={props.currentUserId} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      {/* Compact Bar 1: Unified Header + Context */}
-      <div
-        onPointerDown={mode !== "embedded" ? handleDragPointerDown : undefined}
-        data-testid={mode !== "embedded" ? "copilot-drag-handle" : undefined}
-        className={cn(
-          "flex shrink-0 flex-col gap-1 border-b border-border bg-bar/95 px-2.5 py-1.5",
-          mode !== "embedded" && "select-none",
-          mode === "floating" && !expanded && (draggingFloating ? "cursor-grabbing" : "cursor-grab"),
-        )}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {mode === "floating" && <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-dim" />}
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" />
-            <span className="shrink-0 text-xs font-bold text-bright">AI Copilot</span>
-            {hasActiveStream && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-cyan/50 bg-cyan-bg px-1.5 py-0 text-[9.5px] font-semibold text-cyan-bright">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />Live
-              </span>
-            )}
-            {alert ? (
-              <div className="flex min-w-0 flex-1 items-center gap-1 text-[11px]">
-                <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{sourceBadge}</Badge>
-                <span className="truncate font-medium text-foreground" title={`${alert.title} (${alert.external_id})`}>{alert.title}</span>
-                {alert.tenant_id && <Badge variant="meta" className="hidden shrink-0 px-1.5 py-0 font-mono text-[9.5px] sm:inline-flex">{alert.tenant_id}</Badge>}
-              </div>
-            ) : (
-              <span className="truncate text-[11px] text-muted-foreground">Select an alert to focus context</span>
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            {showFollowSelected && selectedAlert && (
-              <Button type="button" size="xs" variant="cyan" className="h-5 px-1.5 text-[10px]" onClick={props.onTogglePinned} title={`Switch copilot context to ${selectedAlert.external_id}`}>Follow selected</Button>
-            )}
+      {mode === "embedded" ? (
+        <div
+          data-testid="copilot-embedded-bar"
+          className="flex h-[34px] min-h-[34px] shrink-0 items-center justify-between gap-1.5 border-b border-border bg-header/90 px-2"
+        >
+          <div className="sl-scroll-thin flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {threads.map((th) => (
+              <Button
+                key={th.id}
+                type="button"
+                size="xs"
+                variant={th.id === resolvedThreadId ? "default" : "ghost"}
+                onClick={() => props.onSelectThread(th.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTabContextMenu({ thread: th, x: e.clientX, y: e.clientY });
+                }}
+                className="h-6 max-w-[140px] shrink-0 gap-1 px-2 text-[0.65625rem]"
+              >
+                <span className="truncate">{threadTitleOverrides[th.id] ?? th.title}</span>
+                {th.auto_named && !th.title_locked && (
+                  <Badge variant="purple" className="px-1 py-0 text-[0.53125rem]">Auto</Badge>
+                )}
+              </Button>
+            ))}
             {alert && (
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-5 px-1.5 text-[10px]"
+                onClick={() => props.onCreateThread(alert.id)}
+                className="h-6 shrink-0 px-1.5 text-[0.65625rem]"
+              >
+                + Tab
+              </Button>
+            )}
+            {activeThread && !renamingThread && (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Rename Queue Thread"
+                title="Rename thread"
+                className="h-6 w-6 shrink-0"
+                onClick={() => {
+                  setThreadTitleDraft(activeThreadTitle);
+                  setRenamingThread(true);
+                }}
+              >
+                <Pencil className="h-3 w-3" />
+              </Button>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {alert && (
+              <Button
+                type="button"
+                size="xs"
+                variant={pinned ? "cyan" : "ghost"}
+                aria-pressed={pinned}
+                className="h-6 px-1.5 text-[0.625rem]"
+                onClick={props.onTogglePinned}
+                title={pinned ? "Context pinned — click to follow queue selection" : "Pin context while browsing queue"}
+              >
+                {pinned ? <Lock className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                <span className="hidden sm:inline">{pinned ? "Pinned" : "Pin"}</span>
+              </Button>
+            )}
+            {alert && props.onEscalateToSwarm && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="h-6 px-1.5 text-[0.625rem]"
                 onClick={() => props.onEscalateToSwarm?.(alert)}
                 title="Escalate alert to Investigation Swarm"
                 data-testid="queue-escalate-swarm"
               >
-                <Sparkles className="h-2.5 w-2.5 text-cyan-bright" />
-                <span>Escalate to Swarm</span>
+                <Sparkles className="h-3 w-3 text-cyan-bright" />
+                <span className="hidden md:inline">Escalate to Swarm</span>
               </Button>
             )}
-            {alert && (
-              <Button type="button" size="xs" variant={pinned ? "cyan" : "ghost"} aria-pressed={pinned} className="h-5 px-1.5 text-[10px]" onClick={props.onTogglePinned} title={pinned ? "Context pinned — click to follow queue selection" : "Pin context while browsing queue"}>
-                {pinned ? <Lock className="h-2.5 w-2.5" /> : <Pin className="h-2.5 w-2.5" />}<span>{pinned ? "Pinned" : "Pin"}</span>
+            {props.onOpenInTileWorkspace && alert && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  props.onOpenInTileWorkspace?.(alert.id, resolvedThreadId, `${alert.external_id}: ${activeThreadTitle}`)
+                }
+                title="Open in Tile Workspace"
+                className="h-6 px-1.5 text-[0.625rem]"
+              >
+                <LayoutGrid className="h-3 w-3" />
+                <span className="hidden lg:inline">Open in Tile Workspace</span>
               </Button>
             )}
-            {mode === "embedded" ? (
-              <>
-                <Button type="button" size="xs" variant="ghost" className="h-5 px-1.5 text-[10px]" onClick={() => props.onChangeMode("floating")} title="Pop out into hovering AI Copilot"><ArrowUpRight className="h-2.5 w-2.5" /><span>Pop Out</span></Button>
-                <Button type="button" size="xs" variant="ghost" className="h-5 px-1.5 text-[10px]" onClick={() => props.onChangeMode("docked")} title="Dock AI Copilot to right rail"><PanelRight className="h-2.5 w-2.5" /><span>Dock</span></Button>
-              </>
-            ) : mode === "floating" ? (
-              <>
-                <Button type="button" size="xs" variant="ghost" className="h-6 px-1.5 text-[10.5px]" title="Dock AI Copilot to right rail" onClick={() => props.onChangeMode("docked")}><PanelRight className="h-3 w-3" /><span>Dock</span></Button>
-                <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label={expanded ? "Compact AI Copilot" : "Expand AI Copilot"} title={expanded ? "Restore compact size" : "Expand for deep analysis"} onClick={props.onToggleExpanded}>{expanded ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}</Button>
-                <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Minimize AI Copilot" title="Minimize to floating pill" onClick={props.onToggleMinimized}><Minus className="h-3 w-3" /></Button>
-                <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Close AI Copilot" title="Close AI Copilot" onClick={props.onClose}><X className="h-3.5 w-3.5" /></Button>
-              </>
-            ) : (
-              <>
-                <Button type="button" size="xs" variant="ghost" className="h-6 px-1.5 text-[10.5px]" title="Switch to non-modal hovering AI Copilot" onClick={() => props.onChangeMode("floating")}><ArrowUpRight className="h-3 w-3" /><span>Float</span></Button>
-                <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Close AI Copilot" title="Close AI Copilot" onClick={props.onClose}><X className="h-3.5 w-3.5" /></Button>
-              </>
-            )}
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="h-6 px-1.5 text-[0.625rem]"
+              onClick={() => props.onChangeMode("floating")}
+              title="Pop out into hovering AI Copilot"
+            >
+              <ArrowUpRight className="h-3 w-3" />
+              <span>Pop Out</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="h-6 px-1.5 text-[0.625rem]"
+              onClick={() => props.onChangeMode("docked")}
+              title="Dock AI Copilot to right rail"
+            >
+              <PanelRight className="h-3 w-3" />
+              <span>Dock</span>
+            </Button>
           </div>
         </div>
+      ) : (
+        <>
+          {/* Compact Bar 1: Unified Header + Context (floating / docked) */}
+          <div
+            onPointerDown={handleDragPointerDown}
+            data-testid="copilot-drag-handle"
+            className={cn(
+              "flex shrink-0 select-none flex-col gap-1 border-b border-border bg-bar/95 px-2.5 py-1.5",
+              mode === "floating" && !expanded && (draggingFloating ? "cursor-grabbing" : "cursor-grab"),
+            )}
+          >
+            <div className="flex flex-nowrap items-center justify-between gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                {mode === "floating" && <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-dim" />}
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" />
+                <span className="shrink-0 whitespace-nowrap text-xs font-bold text-bright">AI Copilot</span>
+                {hasActiveStream && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-cyan/50 bg-cyan-bg px-1.5 py-0 text-[9.5px] font-semibold text-cyan-bright">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" />Live
+                  </span>
+                )}
+                {alert ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1 text-[11px]">
+                    <Badge variant="meta" className="shrink-0 px-1.5 py-0 font-mono text-[9.5px]">{sourceBadge}</Badge>
+                    <span className="truncate font-medium text-foreground" title={`${alert.title} (${alert.external_id})`}>{alert.title}</span>
+                    {alert.tenant_id && <Badge variant="meta" className="hidden shrink-0 px-1.5 py-0 font-mono text-[9.5px] sm:inline-flex">{alert.tenant_id}</Badge>}
+                  </div>
+                ) : (
+                  <span className="truncate text-[11px] text-muted-foreground">Select an alert to focus context</span>
+                )}
+              </div>
 
-        {(props.selectedAlertCount ?? 0) >= 2 && props.onCorrelateSelected && (
-          <div className="flex items-center justify-between gap-2 rounded border border-cyan/30 bg-cyan-bg/40 px-2 py-0.5 text-[10.5px]">
-            <span className="text-cyan-bright">{props.selectedAlertCount} alerts selected in queue</span>
-            <Button type="button" size="xs" variant="cyan" className="h-5 px-2 text-[10px]" onClick={props.onCorrelateSelected}><GitMerge className="h-3 w-3" />Correlate {props.selectedAlertCount} selected alerts</Button>
+              <div className="flex shrink-0 flex-nowrap items-center gap-1">
+                {showFollowSelected && selectedAlert && (
+                  <Button type="button" size="xs" variant="cyan" aria-label="Follow selected" className="h-5 whitespace-nowrap px-1.5 text-[10px]" onClick={props.onTogglePinned} title={`Switch copilot context to ${selectedAlert.external_id}`}>Follow</Button>
+                )}
+                {alert && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-5 whitespace-nowrap px-1.5 text-[10px]"
+                    onClick={() => props.onEscalateToSwarm?.(alert)}
+                    title="Escalate alert to Investigation Swarm"
+                    data-testid="queue-escalate-swarm"
+                  >
+                    <Sparkles className="h-2.5 w-2.5 text-cyan-bright" />
+                    {mode !== "floating" && <span>Escalate to Swarm</span>}
+                  </Button>
+                )}
+                {alert && (
+                  <Button type="button" size="xs" variant={pinned ? "cyan" : "ghost"} aria-pressed={pinned} aria-label={pinned ? "Pinned" : "Pin"} className="h-5 whitespace-nowrap px-1.5 text-[10px]" onClick={props.onTogglePinned} title={pinned ? "Context pinned — click to follow queue selection" : "Pin context while browsing queue"}>
+                    {pinned ? <Lock className="h-2.5 w-2.5" /> : <Pin className="h-2.5 w-2.5" />}
+                    {mode !== "floating" && <span>{pinned ? "Pinned" : "Pin"}</span>}
+                  </Button>
+                )}
+                {mode === "floating" ? (
+                  <>
+                    <Button type="button" size="xs" variant="ghost" className="h-6 whitespace-nowrap px-1.5 text-[10.5px]" title="Dock AI Copilot to right rail" onClick={() => props.onChangeMode("docked")}><PanelRight className="h-3 w-3" /><span>Dock</span></Button>
+                    <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label={expanded ? "Compact AI Copilot" : "Expand AI Copilot"} title={expanded ? "Restore compact size" : "Expand for deep analysis"} onClick={props.onToggleExpanded}>{expanded ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}</Button>
+                    <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Minimize AI Copilot" title="Minimize to floating pill" onClick={props.onToggleMinimized}><Minus className="h-3 w-3" /></Button>
+                    <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Close AI Copilot" title="Close AI Copilot" onClick={props.onClose}><X className="h-3.5 w-3.5" /></Button>
+                  </>
+                ) : (
+                  <>
+                    <Button type="button" size="xs" variant="ghost" className="h-6 whitespace-nowrap px-1.5 text-[10.5px]" title="Switch to non-modal hovering AI Copilot" onClick={() => props.onChangeMode("floating")}><ArrowUpRight className="h-3 w-3" /><span>Float</span></Button>
+                    <Button type="button" size="icon" variant="ghost" className="h-6 w-6" aria-label="Close AI Copilot" title="Close AI Copilot" onClick={props.onClose}><X className="h-3.5 w-3.5" /></Button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {(props.selectedAlertCount ?? 0) >= 2 && props.onCorrelateSelected && (
+              <div className="flex items-center justify-between gap-2 rounded border border-cyan/30 bg-cyan-bg/40 px-2 py-0.5 text-[10.5px]">
+                <span className="text-cyan-bright">{props.selectedAlertCount} alerts selected in queue</span>
+                <Button type="button" size="xs" variant="cyan" className="h-5 px-2 text-[10px]" onClick={props.onCorrelateSelected}><GitMerge className="h-3 w-3" />Correlate {props.selectedAlertCount} selected alerts</Button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      <QueueCopilotControls
-        alert={alert} threads={threads} activeThreadId={resolvedThreadId} threadTitleOverrides={threadTitleOverrides}
-        renamingThread={renamingThread} threadTitleDraft={threadTitleDraft} controlsExpanded={controlsExpanded}
-        investigationMode={toolConfig.tools_enabled ? "full" : "ask"} toolCount={toolCount} totalTools={totalTools}
-        selectedProvider={selectedProvider} providerList={providerList} providerStatus={props.providerStatus}
-        selectedModel={selectedModel} manualModel={manualModel} defaultModel={props.defaultModel} discoveredModels={discoveredModels}
-        personaId={personaId} personas={personas} reasoningEffort={reasoningEffort} isProbingModels={isProbing}
-        effectiveModelError={effectiveModelError} selectedProvBaseUrl={selectedProvInfo?.base_url}
-        showThinking={showThinking} showTools={showTools} showMatchedFindings={showMatchedFindings}
-        hasActiveRun={hasActiveStream} tenantLearnings={props.tenantLearnings}
-        onSelectThread={props.onSelectThread} onCreateThread={() => { if (alert) props.onCreateThread(alert.id); }}
-        onStartRenameThread={() => { setThreadTitleDraft(activeThreadTitle); setRenamingThread(true); }}
-        onChangeThreadTitleDraft={setThreadTitleDraft} onCommitRenameThread={() => void commitRenameThread()}
-        onCancelRenameThread={() => setRenamingThread(false)} onThreadContextMenu={(thread, x, y) => setTabContextMenu({ thread, x, y })}
-        onOpenToolPicker={() => setToolPickerOpen(true)}
-        onOpenInTileWorkspace={props.onOpenInTileWorkspace && alert ? () => props.onOpenInTileWorkspace?.(alert.id, resolvedThreadId, `${alert.external_id}: ${activeThreadTitle}`) : undefined}
-        onStopActiveRun={() => handleStopActiveRun()} onToggleControlsExpanded={() => setControlsExpanded((v) => !v)}
-        onChangeInvestigationMode={(m) => void handleInvestigationModeChange(m)}
-        onChangeProvider={(prov) => { setSelectedProvider(prov); setSelectedModel(AUTO_SENTINEL); }}
-        onChangeModel={setSelectedModel} onChangeManualModel={setManualModel} onChangePersonaId={setPersonaId}
-        onChangeReasoningEffort={setReasoningEffort} onRefreshModels={() => void handleRefreshModels()}
-        onToggleVisibility={(k, v) => { setLocalVis((prev) => ({ ...prev, [k]: v })); props.onToggleVisibility?.(k, v); }}
-        onTeachKnowledge={props.onTeachKnowledge && alert ? () => props.onTeachKnowledge?.(alert) : undefined}
-      />
+          <QueueCopilotControls
+            alert={alert} threads={threads} activeThreadId={resolvedThreadId} threadTitleOverrides={threadTitleOverrides}
+            renamingThread={renamingThread} threadTitleDraft={threadTitleDraft} controlsExpanded={controlsExpanded}
+            investigationMode={toolConfig.tools_enabled ? "full" : "ask"} toolCount={toolCount} totalTools={totalTools}
+            selectedProvider={selectedProvider} providerList={providerList} providerStatus={props.providerStatus}
+            selectedModel={selectedModel} manualModel={manualModel} defaultModel={props.defaultModel} discoveredModels={discoveredModels}
+            personaId={personaId} personas={personas} reasoningEffort={reasoningEffort} isProbingModels={isProbing}
+            effectiveModelError={effectiveModelError} selectedProvBaseUrl={selectedProvInfo?.base_url}
+            showThinking={showThinking} showTools={showTools} showMatchedFindings={showMatchedFindings}
+            hasActiveRun={hasActiveStream} tenantLearnings={props.tenantLearnings}
+            onSelectThread={props.onSelectThread} onCreateThread={() => { if (alert) props.onCreateThread(alert.id); }}
+            onStartRenameThread={() => { setThreadTitleDraft(activeThreadTitle); setRenamingThread(true); }}
+            onChangeThreadTitleDraft={setThreadTitleDraft} onCommitRenameThread={() => void commitRenameThread()}
+            onCancelRenameThread={() => setRenamingThread(false)} onThreadContextMenu={(thread, x, y) => setTabContextMenu({ thread, x, y })}
+            onOpenToolPicker={() => setToolPickerOpen(true)}
+            onOpenInTileWorkspace={props.onOpenInTileWorkspace && alert ? () => props.onOpenInTileWorkspace?.(alert.id, resolvedThreadId, `${alert.external_id}: ${activeThreadTitle}`) : undefined}
+            onStopActiveRun={() => handleStopActiveRun()} onToggleControlsExpanded={() => setControlsExpanded((v) => !v)}
+            onChangeInvestigationMode={(m) => void handleInvestigationModeChange(m)}
+            onChangeProvider={(prov) => { setSelectedProvider(prov); setSelectedModel(AUTO_SENTINEL); }}
+            onChangeModel={setSelectedModel} onChangeManualModel={setManualModel} onChangePersonaId={setPersonaId}
+            onChangeReasoningEffort={setReasoningEffort} onRefreshModels={() => void handleRefreshModels()}
+            onToggleVisibility={(k, v) => { setLocalVis((prev) => ({ ...prev, [k]: v })); props.onToggleVisibility?.(k, v); }}
+            onTeachKnowledge={props.onTeachKnowledge && alert ? () => props.onTeachKnowledge?.(alert) : undefined}
+          />
+        </>
+      )}
 
       <ChatTimeline
         compact messages={timelineMessages} liveStates={liveStates} showThinking={showThinking} showTools={showTools}
@@ -587,6 +710,31 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         savedCommands={props.savedCommands ?? DEFAULT_BUILTIN_SAVED_COMMANDS}
         onSelectSavedCommand={handleSelectSavedCommand}
         onOpenSavedCommandsModal={props.onOpenSavedCommandsModal}
+        footerLeft={
+          <ChatModelPopover
+            align="left"
+            provider={selectedProvider}
+            model={
+              selectedModel === AUTO_SENTINEL
+                ? ""
+                : selectedModel === MANUAL_MODEL_SENTINEL
+                  ? manualModel
+                  : selectedModel
+            }
+            reasoningEffort={reasoningEffort === AUTO_SENTINEL ? "auto" : reasoningEffort}
+            catalog={modelsCatalog}
+            loading={isProbing}
+            onProviderChange={(nextProv) => {
+              setSelectedProvider(nextProv);
+              setSelectedModel(AUTO_SENTINEL);
+            }}
+            onModelChange={(nextModel) => setSelectedModel(nextModel || AUTO_SENTINEL)}
+            onReasoningEffortChange={(nextEff) =>
+              setReasoningEffort(nextEff === "auto" ? AUTO_SENTINEL : nextEff)
+            }
+            onRefreshModels={() => void handleRefreshModels()}
+          />
+        }
         showPlusMenu
         showConnectorPill
       />

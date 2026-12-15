@@ -257,6 +257,9 @@ export function QueueCloseoutDialog({
                       triage?.recommended_action_id === action.id &&
                       !(isClosed && !isStatusClosed(action.default_status, provider));
                     const isDestructive = action.risk_level === "destructive";
+                    const disp = (action.default_disposition || "").toLowerCase();
+                    const isFpAction = /false_positive|clean|benign|spam/.test(disp);
+                    const isTpAction = /true_positive|threat|malicious/.test(disp);
                     return (
                       <button
                         key={action.id}
@@ -275,8 +278,16 @@ export function QueueCloseoutDialog({
                           active
                             ? isDestructive
                               ? "border-warn bg-warn-bg/50 text-warn-bright shadow-sm"
-                              : "border-primary-border bg-accent-active text-bright shadow-sm"
-                            : "border-border bg-deep/70 text-foreground hover:border-border-strong hover:bg-hover",
+                              : isFpAction
+                                ? "border-ok bg-ok-bg/35 text-bright shadow-sm"
+                                : isTpAction
+                                  ? "border-destructive bg-destructive-bg/35 text-bright shadow-sm"
+                                  : "border-primary-border bg-accent-active text-bright shadow-sm"
+                            : isFpAction
+                              ? "border-ok/35 bg-deep/70 text-foreground hover:border-ok/70 hover:bg-hover"
+                              : isTpAction
+                                ? "border-destructive/35 bg-deep/70 text-foreground hover:border-destructive/70 hover:bg-hover"
+                                : "border-border bg-deep/70 text-foreground hover:border-border-strong hover:bg-hover",
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
@@ -552,7 +563,7 @@ export function QueueCloseoutDialog({
                   : isClosed ? `Update Closeout in ${provider.display_name}` : `Approve & Close in ${provider.display_name}`}
               </span>
               <kbd className="ml-1 rounded border border-primary-foreground/30 bg-primary-foreground/15 px-1 py-0 font-mono text-[9.5px]">
-                ⌘↵
+                {typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
               </kbd>
             </Button>
           )}
