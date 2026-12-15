@@ -384,14 +384,11 @@ export function matchIntegrationHealthCards(
   cards: ConnectorHealthCard[],
 ): ConnectorHealthCard[] {
   const desc = INTEGRATION_CATALOG_BY_ID.get(integrationId);
-  const explicitIds = desc?.healthIds;
-  if (integrationId === "grafana") {
-    return cards.filter((c) => c.id === "grafana" || c.id.startsWith("grafana:"));
-  }
-  if (explicitIds && explicitIds.length > 0) {
-    return cards.filter((c) => explicitIds.includes(c.id));
-  }
-  return cards.filter((c) => c.id === integrationId);
+  const ids =
+    desc?.healthIds && desc.healthIds.length > 0 ? desc.healthIds : [integrationId];
+  return cards.filter((c) =>
+    ids.some((id) => c.id === id || c.id.startsWith(`${id}:`)),
+  );
 }
 
 export interface IntegrationRuntimeSummary {

@@ -1,71 +1,49 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Shield } from "lucide-react";
+import type { InstanceTestState } from "../../components/integrations/IntegrationInstancesEditor";
 import { Button } from "../../components/ui/button";
 import { soclensApi } from "../../ipc/client";
+import {
+  createPrimaryInstance,
+  type EditableIntegrationInstance,
+} from "../../lib/integrationFields";
 import { cn } from "../../lib/utils";
 import type {
   AuthStatusPayload,
   BootstrapState,
-  CompleteOnboardingPayload,
   PostgresOnboardingProbe,
   UnlockMode,
 } from "../../types";
+import { OnboardingAiStep } from "./OnboardingAiStep";
+import { OnboardingChecklistRail } from "./OnboardingChecklistRail";
 import {
   buildPostgresUrl,
   OnboardingDatabaseStep,
   type PgConnectionFields,
 } from "./OnboardingDatabaseStep";
+import { OnboardingIntegrationsStep } from "./OnboardingIntegrationsStep";
 import { OnboardingModeStep, type SetupMode } from "./OnboardingModeStep";
 import { OnboardingOrgSecretsStep } from "./OnboardingOrgSecretsStep";
-import {
-  OnboardingProfileStep,
-  type StarterAiProvider,
-} from "./OnboardingProfileStep";
+import { OnboardingProfileStep } from "./OnboardingProfileStep";
 import { OnboardingReviewStep } from "./OnboardingReviewStep";
 import { OnboardingVaultStep } from "./OnboardingVaultStep";
-
-type StepId =
-  | "mode"
-  | "vault"
-  | "database"
-  | "org_secrets"
-  | "profile"
-  | "review";
-
-interface StepMeta {
-  id: StepId;
-  label: string;
-  heading: string;
-  description: string;
-}
-
-const ALL_STEPS: StepMeta[] = [
-  { id: "mode", label: "Welcome & Mode", heading: "Welcome to SOCLens", description: "Select how this workstation will store investigation state and connect to your team." },
-  { id: "vault", label: "System Auth & Vault", heading: "System Auth & Local Vault", description: "Choose how SOCLens unlocks your encrypted local vault and OS keyring." },
-  { id: "database", label: "Database Connection", heading: "Database Connection", description: "Configure your encrypted local SQLite store or team PostgreSQL workspace." },
-  { id: "org_secrets", label: "Role & Org Secrets", heading: "Role Passwords & Org Secrets", description: "Configure role elevation passphrases or workspace encryption keys." },
-  { id: "profile", label: "Profile & Overrides", heading: "Analyst Profile & Preferences", description: "Set your display name, timezone, and optional personal connector or AI keys." },
-  { id: "review", label: "Review & Launch", heading: "Review & Launch SOCLens", description: "Confirm your setup summary and unlock your SOCLens workstation." },
-];
-
-function validatePassphrase(value: string, required: boolean): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return required ? "Master passphrase must be at least 12 characters." : null;
-  }
-  if (trimmed.length < 12) {
-    return "Passphrase must be at least 12 characters.";
-  }
-  return null;
-}
-
-function validatePostgresDsn(dsn: string): string | null {
-  const trimmed = dsn.trim();
-  if (!trimmed.startsWith("postgres://") && !trimmed.startsWith("postgresql://")) {
-    return "PostgreSQL DSN must start with postgres:// or postgresql://.";
-  }
-  return null;
-}
+import {
+  buildCompleteOnboardingPayload,
+  buildNetworkConfig,
+  createInitialAiDraft,
+  createInitialIntegrationsDraft,
+  getVisibleSteps,
+  summarizeConfiguredIntegrations,
+  validateHttpsProxyUrl,
+  validateIntegrationsDraft,
+  validatePassphrase,
+  validatePostgresDsn,
+  type OnboardingAiDraft,
+  type OnboardingNetworkDraft,
+  type OnboardingPamDraft,
+  type OnboardingPersonalOverridesDraft,
+  type StepId,
+} from "./onboardingState";
 
 export function OnboardingWizard({
   authStatus,
@@ -106,7 +84,27 @@ export function OnboardingWizard({
   const [adminError, setAdminError] = useState<string | null>(null);
   const [roleSessionTtlMinutes, setRoleSessionTtlMinutes] = useState("30");
   const [adminSettingsKeyB64, setAdminSettingsKeyB64] = useState("");
-  const [pamToken, setPamToken] = useState("");
+
+  const [networkDraft, setNetworkDraft] = useState<OnboardingNetworkDraft>({
+    caBundle: "",
+    httpsProxy: "",
+  });
+  const [proxyError, setProxyError] = useState<string | null>(null);
+  const [pamDraft, setPamDraft] = useState<OnboardingPamDraft>({
+    secretProvider: "none",
+    url: "",
+    token: "",
+  });
+
+  const [integrationsDraft, setIntegrationsDraft] = useState<
+    Record<string, EditableIntegrationInstance[]>
+  >(createInitialIntegrationsDraft);
+  const [integrationsError, setIntegrationsError] = useState<string | null>(null);
+  const [instanceTestStates, setInstanceTestStates] = useState<
+    Record<string, InstanceTestState>
+  >({});
+
+  const [aiDraft, setAiDraft] = useState<OnboardingAiDraft>(createInitialAiDraft);
 
   const [displayName, setDisplayName] = useState(authStatus.os_identity || "");
   const [timezone, setTimezone] = useState(() => {
@@ -116,12 +114,15 @@ export function OnboardingWizard({
       return "UTC";
     }
   });
-  const [personalSplunkToken, setPersonalSplunkToken] = useState("");
-  const [personalS1Token, setPersonalS1Token] = useState("");
-  const [starterAiProvider, setStarterAiProvider] = useState<StarterAiProvider>("openai");
-  const [starterAiKey, setStarterAiKey] = useState("");
+  const [personalOverrides, setPersonalOverrides] =
+    useState<OnboardingPersonalOverridesDraft>({
+      splunkToken: "",
+      s1ApiToken: "",
+      rfApiToken: "",
+    });
 
   const [activeStepId, setActiveStepId] = useState<StepId>("mode");
+  const [skippedSteps, setSkippedSteps] = useState<Set<StepId>>(() => new Set());
   const [completing, setCompleting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [liveMessage, setLiveMessage] = useState("");
@@ -133,12 +134,18 @@ export function OnboardingWizard({
     setCurrentAuthStatus(authStatus);
   }, [authStatus]);
 
-  const visibleSteps = useMemo(
-    () => (setupMode === "local_sqlite" ? ALL_STEPS.filter((s) => s.id !== "org_secrets") : ALL_STEPS),
-    [setupMode],
+  const visibleSteps = useMemo(() => getVisibleSteps(setupMode), [setupMode]);
+  const activeIndex = Math.max(
+    0,
+    visibleSteps.findIndex((s) => s.id === activeStepId),
   );
-  const activeIndex = Math.max(0, visibleSteps.findIndex((s) => s.id === activeStepId));
   const activeStep = visibleSteps[activeIndex] ?? visibleSteps[0];
+
+  const networkConfig = useMemo(() => buildNetworkConfig(networkDraft), [networkDraft]);
+  const configuredIntegrations = useMemo(
+    () => summarizeConfiguredIntegrations(integrationsDraft),
+    [integrationsDraft],
+  );
 
   useEffect(() => {
     if (hasNavigatedRef.current) headingRef.current?.focus();
@@ -179,6 +186,7 @@ export function OnboardingWizard({
     if (err) {
       setDsnError(err);
       setLiveMessage(err);
+      document.getElementById(pgFields.inputMode === "raw" ? "pg-raw-uri" : "pg-host")?.focus();
       return;
     }
     setDsnError(null);
@@ -187,6 +195,18 @@ export function OnboardingWizard({
     try {
       const result = await soclensApi.probeOnboardingDatabase(url);
       setProbeResult(result);
+      if (result.uses_pam_references && result.pam_provider) {
+        setPamDraft((prev) => ({
+          ...prev,
+          secretProvider:
+            prev.secretProvider === "none"
+              ? result.pam_provider === "vault"
+                ? "hashicorp_vault"
+                : result.pam_provider || "hashicorp_vault"
+              : prev.secretProvider,
+          url: prev.url || result.pam_url || "",
+        }));
+      }
       setLiveMessage(
         `Workspace inspected: ${result.workspace_name || result.pg_session_user}`,
       );
@@ -216,21 +236,36 @@ export function OnboardingWizard({
       setDsnError(err);
       if (err) {
         setLiveMessage(err);
+        document.getElementById(pgFields.inputMode === "raw" ? "pg-raw-uri" : "pg-host")?.focus();
         return false;
       }
     }
-    if (activeStep.id === "org_secrets" && setupMode === "team_admin") {
-      const t2Err = validatePassphrase(initialTier2Password, false);
-      const admErr = validatePassphrase(initialAdminPassword, false);
-      setTier2Error(t2Err);
-      setAdminError(admErr);
-      if (t2Err || admErr) {
-        setLiveMessage(t2Err || admErr || "");
-        if (t2Err) {
-          document.getElementById("tier2-elevation-password")?.focus();
-        } else {
-          document.getElementById("admin-elevation-password")?.focus();
+    if (activeStep.id === "org_secrets") {
+      if (setupMode === "team_admin") {
+        const t2Err = validatePassphrase(initialTier2Password, false);
+        const admErr = validatePassphrase(initialAdminPassword, false);
+        setTier2Error(t2Err);
+        setAdminError(admErr);
+        if (t2Err || admErr) {
+          setLiveMessage(t2Err || admErr || "");
+          if (t2Err) document.getElementById("tier2-elevation-password")?.focus();
+          else document.getElementById("admin-elevation-password")?.focus();
+          return false;
         }
+      }
+      const pErr = validateHttpsProxyUrl(networkDraft.httpsProxy);
+      setProxyError(pErr);
+      if (pErr) {
+        setLiveMessage(pErr);
+        document.getElementById("onboarding-https-proxy")?.focus();
+        return false;
+      }
+    }
+    if (activeStep.id === "integrations") {
+      const intErr = validateIntegrationsDraft(integrationsDraft);
+      setIntegrationsError(intErr);
+      if (intErr) {
+        setLiveMessage(intErr);
         return false;
       }
     }
@@ -239,6 +274,20 @@ export function OnboardingWizard({
 
   function handleNext() {
     if (!validateCurrentStep()) return;
+    setSkippedSteps((prev) => {
+      if (!prev.has(activeStep.id)) return prev;
+      const next = new Set(prev);
+      next.delete(activeStep.id);
+      return next;
+    });
+    const next = visibleSteps[activeIndex + 1];
+    if (next) navigateToStep(next.id);
+  }
+
+  function handleSkipStep() {
+    setSkippedSteps((prev) => new Set(prev).add(activeStep.id));
+    setIntegrationsError(null);
+    setProxyError(null);
     const next = visibleSteps[activeIndex + 1];
     if (next) navigateToStep(next.id);
   }
@@ -251,18 +300,25 @@ export function OnboardingWizard({
   async function handleCompleteSetup() {
     setCompleting(true);
     setSubmitError(null);
-    const parsedTtl = Number.parseInt(roleSessionTtlMinutes, 10);
-    const payload: CompleteOnboardingPayload = {
+    const payload = buildCompleteOnboardingPayload({
       setupMode,
       unlockMode,
-      masterPassphrase: unlockMode === "master_passphrase" ? masterPassphrase.trim() : null,
-      postgresUrl: setupMode === "local_sqlite" ? null : buildPostgresUrl(pgFields),
-      seedDemoAlerts: setupMode === "local_sqlite" ? seedDemoAlerts : false,
-      adminSettingsKeyB64: setupMode === "team_join" && adminSettingsKeyB64.trim() ? adminSettingsKeyB64.trim() : null,
-      initialAdminPassword: setupMode === "team_admin" && initialAdminPassword.trim() ? initialAdminPassword.trim() : null,
-      initialTier2Password: setupMode === "team_admin" && initialTier2Password.trim() ? initialTier2Password.trim() : null,
-      roleSessionTtlMinutes: setupMode === "team_admin" && Number.isFinite(parsedTtl) ? parsedTtl : null,
-    };
+      masterPassphrase,
+      pgFields,
+      seedDemoAlerts,
+      adminSettingsKeyB64,
+      initialAdminPassword,
+      initialTier2Password,
+      roleSessionTtlMinutes,
+      networkDraft,
+      pamDraft,
+      integrationsDraft,
+      aiDraft,
+      displayName,
+      timezone,
+      personalOverrides,
+      instanceTestStates,
+    });
 
     try {
       const bootstrap = await soclensApi.completeOnboarding(payload);
@@ -277,219 +333,322 @@ export function OnboardingWizard({
   }
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center overflow-y-auto bg-canvas p-4 sm:p-6">
-      <div className="w-full max-w-3xl rounded-xl border border-border bg-panel shadow-2xl">
-        <header className="flex items-center justify-between border-b border-border px-5 py-4">
-          <div className="flex items-center gap-2.5">
+    <div className="flex min-h-screen w-full items-start justify-center overflow-y-auto bg-canvas p-4 sm:p-6">
+      <div className="sl-onboarding-shell my-auto w-full max-w-5xl rounded-xl border border-border bg-panel shadow-2xl">
+        {/* Compact Browserbase-style top bar: Back link + Step X of Y + Brand */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+          <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary-border bg-primary/20 text-accent-bright">
               <Shield className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <p className="text-xs font-semibold text-bright">
-                SOCLens v4.0 Setup
-              </p>
-              <p className="text-[0.6875rem] text-muted-foreground">
+              <p className="text-xs font-semibold text-bright">SOCLens v4.0 Setup</p>
+              <p className="text-[0.6875rem] text-muted-foreground" data-testid="onboarding-step-counter">
                 Step {activeIndex + 1} of {visibleSteps.length}
               </p>
             </div>
           </div>
-        </header>
 
-        <nav
-          aria-label="Onboarding progress"
-          className="border-b border-border bg-bar/60 px-5 py-3"
-        >
-          <ol className="flex flex-wrap items-center gap-2">
-            {visibleSteps.map((step, index) => {
-              const isCurrent = step.id === activeStep.id;
-              const isCompleted = index < activeIndex;
-              return (
-                <li
-                  key={step.id}
-                  aria-current={isCurrent ? "step" : undefined}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[0.71875rem] transition-colors",
-                    isCurrent
-                      ? "border-2 border-primary-border bg-active/70 font-semibold text-bright"
-                      : isCompleted
-                        ? "border-ok/50 bg-ok-bg/40 font-medium text-ok-bright"
-                        : "border-border bg-deep/50 text-muted-foreground",
-                  )}
-                >
-                  {isCompleted ? (
-                    <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <span className="font-mono text-[0.6875rem]">
-                      {index + 1}.
-                    </span>
-                  )}
-                  <span>{step.label}</span>
-                </li>
-              );
-            })}
-          </ol>
-        </nav>
+          <nav aria-label="Onboarding progress" className="min-w-0">
+            <ol className="flex flex-wrap items-center gap-1.5">
+              {visibleSteps.map((step, index) => {
+                const isCurrent = step.id === activeStep.id;
+                const isCompleted = index < activeIndex;
+                return (
+                  <li
+                    key={step.id}
+                    aria-current={isCurrent ? "step" : undefined}
+                    className={cn(
+                      "flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.6875rem] transition-colors",
+                      isCurrent
+                        ? "border-primary-border bg-active/70 font-semibold text-bright"
+                        : isCompleted
+                          ? "border-ok/45 bg-ok-bg/35 font-medium text-ok-bright"
+                          : "border-border/70 bg-deep/50 text-muted-foreground",
+                    )}
+                  >
+                    {isCompleted ? (
+                      <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <span className="font-mono text-[0.625rem]">{index + 1}.</span>
+                    )}
+                    <span className="hidden sm:inline">{step.label}</span>
+                    <span className="sr-only sm:hidden">{step.label}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          </nav>
+        </header>
 
         <main className="p-5 sm:p-6">
           <div aria-live="polite" className="sr-only">
             {liveMessage}
           </div>
 
-          <form
-            noValidate
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (activeStep.id === "review") {
-                void handleCompleteSetup();
-              } else {
-                handleNext();
-              }
-            }}
-            className="space-y-5"
-          >
-            <div className="space-y-1">
-              <h1 ref={headingRef} tabIndex={-1} className="text-base font-bold tracking-tight text-bright focus:outline-none">
-                {activeStep.heading}
-              </h1>
-              <p className="text-xs text-muted-foreground">{activeStep.description}</p>
-            </div>
-
-            {activeStep.id === "mode" && (
-              <OnboardingModeStep
-                authStatus={currentAuthStatus}
-                setupMode={setupMode}
-                onSelectMode={(mode) => {
-                  setSetupMode(mode);
-                  setProbeResult(null);
-                  setProbeError(null);
-                  setDsnError(null);
-                }}
-              />
-            )}
-
-            {activeStep.id === "vault" && (
-              <OnboardingVaultStep
-                authStatus={currentAuthStatus}
-                unlockMode={unlockMode}
-                masterPassphrase={masterPassphrase}
-                passphraseError={passphraseError}
-                rechecking={recheckingAuth}
-                onSelectUnlockMode={(mode) => {
-                  setUnlockMode(mode);
-                  setPassphraseError(null);
-                }}
-                onChangeMasterPassphrase={(val) => {
-                  setMasterPassphrase(val);
-                  if (passphraseError) {
-                    setPassphraseError(validatePassphrase(val, true));
-                  }
-                }}
-                onBlurMasterPassphrase={() =>
-                  setPassphraseError(validatePassphrase(masterPassphrase, true))
+          <div className="sl-onboarding-layout">
+            {/* Left Primary Focused Column */}
+            <form
+              noValidate
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (activeStep.id === "review") {
+                  void handleCompleteSetup();
+                } else {
+                  handleNext();
                 }
-                onRecheckOsAuth={() => void handleRecheckOsAuth()}
-              />
-            )}
+              }}
+              className="min-w-0 space-y-5"
+            >
+              <div className="space-y-1.5">
+                {activeIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    disabled={completing}
+                    className="inline-flex items-center gap-1 text-[0.71875rem] font-medium text-muted-foreground transition-colors hover:text-bright disabled:opacity-50"
+                  >
+                    <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                    <span>Back</span>
+                  </button>
+                )}
+                <h1
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="text-base font-bold tracking-tight text-bright focus:outline-none"
+                >
+                  {activeStep.heading}
+                </h1>
+                <p className="text-xs text-muted-foreground">{activeStep.description}</p>
+              </div>
 
-            {activeStep.id === "database" && (
-              <OnboardingDatabaseStep
-                setupMode={setupMode}
-                seedDemoAlerts={seedDemoAlerts}
-                pgFields={pgFields}
-                probeResult={probeResult}
-                probeError={probeError}
-                probing={probing}
-                dsnError={dsnError}
-                onChangeSeedDemoAlerts={setSeedDemoAlerts}
-                onChangePgFields={(patch) => {
-                  setPgFields((prev) => ({ ...prev, ...patch }));
-                  setDsnError(null);
-                }}
-                onProbeDatabase={() => void handleProbeDatabase()}
-              />
-            )}
-
-            {activeStep.id === "org_secrets" && (
-              <OnboardingOrgSecretsStep
-                setupMode={setupMode}
-                probeResult={probeResult}
-                initialTier2Password={initialTier2Password}
-                initialAdminPassword={initialAdminPassword}
-                roleSessionTtlMinutes={roleSessionTtlMinutes}
-                tier2Error={tier2Error}
-                adminError={adminError}
-                adminSettingsKeyB64={adminSettingsKeyB64}
-                pamToken={pamToken}
-                onChangeTier2Password={(val) => {
-                  setInitialTier2Password(val);
-                  if (tier2Error) setTier2Error(validatePassphrase(val, false));
-                }}
-                onBlurTier2Password={() =>
-                  setTier2Error(validatePassphrase(initialTier2Password, false))
-                }
-                onChangeAdminPassword={(val) => {
-                  setInitialAdminPassword(val);
-                  if (adminError) setAdminError(validatePassphrase(val, false));
-                }}
-                onBlurAdminPassword={() =>
-                  setAdminError(validatePassphrase(initialAdminPassword, false))
-                }
-                onChangeRoleSessionTtl={setRoleSessionTtlMinutes}
-                onChangeAdminSettingsKey={setAdminSettingsKeyB64}
-                onChangePamToken={setPamToken}
-              />
-            )}
-
-            {activeStep.id === "profile" && (
-              <OnboardingProfileStep
-                setupMode={setupMode}
-                displayName={displayName}
-                timezone={timezone}
-                personalSplunkToken={personalSplunkToken}
-                personalS1Token={personalS1Token}
-                starterAiProvider={starterAiProvider}
-                starterAiKey={starterAiKey}
-                onChangeDisplayName={setDisplayName}
-                onChangeTimezone={setTimezone}
-                onChangePersonalSplunkToken={setPersonalSplunkToken}
-                onChangePersonalS1Token={setPersonalS1Token}
-                onChangeStarterAiProvider={setStarterAiProvider}
-                onChangeStarterAiKey={setStarterAiKey}
-              />
-            )}
-
-            {activeStep.id === "review" && (
-              <OnboardingReviewStep
-                setupMode={setupMode}
-                unlockMode={unlockMode}
-                osIdentity={currentAuthStatus.os_identity}
-                pgFields={pgFields}
-                seedDemoAlerts={seedDemoAlerts}
-                probeResult={probeResult}
-                hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
-                hasTier2Password={Boolean(initialTier2Password.trim())}
-                hasAdminPassword={Boolean(initialAdminPassword.trim())}
-                displayName={displayName}
-                timezone={timezone}
-                completing={completing}
-                submitError={submitError}
-                onCompleteSetup={() => void handleCompleteSetup()}
-              />
-            )}
-
-            <footer className="flex items-center justify-between border-t border-border pt-4">
-              <Button type="button" variant="outline" onClick={handleBack} disabled={activeIndex === 0 || completing}>
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                Back
-              </Button>
-              {activeStep.id !== "review" && (
-                <Button type="submit" variant="default">
-                  Next
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
+              {activeStep.id === "mode" && (
+                <OnboardingModeStep
+                  authStatus={currentAuthStatus}
+                  setupMode={setupMode}
+                  onSelectMode={(mode) => {
+                    setSetupMode(mode);
+                    setProbeResult(null);
+                    setProbeError(null);
+                    setDsnError(null);
+                  }}
+                />
               )}
-            </footer>
-          </form>
+
+              {activeStep.id === "vault" && (
+                <OnboardingVaultStep
+                  authStatus={currentAuthStatus}
+                  unlockMode={unlockMode}
+                  masterPassphrase={masterPassphrase}
+                  passphraseError={passphraseError}
+                  rechecking={recheckingAuth}
+                  onSelectUnlockMode={(mode) => {
+                    setUnlockMode(mode);
+                    setPassphraseError(null);
+                  }}
+                  onChangeMasterPassphrase={(val) => {
+                    setMasterPassphrase(val);
+                    if (passphraseError) {
+                      setPassphraseError(validatePassphrase(val, true));
+                    }
+                  }}
+                  onBlurMasterPassphrase={() =>
+                    setPassphraseError(validatePassphrase(masterPassphrase, true))
+                  }
+                  onRecheckOsAuth={() => void handleRecheckOsAuth()}
+                />
+              )}
+
+              {activeStep.id === "database" && (
+                <OnboardingDatabaseStep
+                  setupMode={setupMode}
+                  seedDemoAlerts={seedDemoAlerts}
+                  pgFields={pgFields}
+                  probeResult={probeResult}
+                  probeError={probeError}
+                  probing={probing}
+                  dsnError={dsnError}
+                  onChangeSeedDemoAlerts={setSeedDemoAlerts}
+                  onChangePgFields={(patch) => {
+                    setPgFields((prev) => ({ ...prev, ...patch }));
+                    setDsnError(null);
+                  }}
+                  onProbeDatabase={() => void handleProbeDatabase()}
+                />
+              )}
+
+              {activeStep.id === "org_secrets" && (
+                <OnboardingOrgSecretsStep
+                  setupMode={setupMode}
+                  probeResult={probeResult}
+                  initialTier2Password={initialTier2Password}
+                  initialAdminPassword={initialAdminPassword}
+                  roleSessionTtlMinutes={roleSessionTtlMinutes}
+                  tier2Error={tier2Error}
+                  adminError={adminError}
+                  adminSettingsKeyB64={adminSettingsKeyB64}
+                  networkDraft={networkDraft}
+                  proxyError={proxyError}
+                  pamDraft={pamDraft}
+                  onChangeTier2Password={(val) => {
+                    setInitialTier2Password(val);
+                    if (tier2Error) setTier2Error(validatePassphrase(val, false));
+                  }}
+                  onBlurTier2Password={() =>
+                    setTier2Error(validatePassphrase(initialTier2Password, false))
+                  }
+                  onChangeAdminPassword={(val) => {
+                    setInitialAdminPassword(val);
+                    if (adminError) setAdminError(validatePassphrase(val, false));
+                  }}
+                  onBlurAdminPassword={() =>
+                    setAdminError(validatePassphrase(initialAdminPassword, false))
+                  }
+                  onChangeRoleSessionTtl={setRoleSessionTtlMinutes}
+                  onChangeAdminSettingsKey={setAdminSettingsKeyB64}
+                  onChangeNetworkDraft={(patch) => {
+                    setNetworkDraft((prev) => ({ ...prev, ...patch }));
+                    if (proxyError) setProxyError(null);
+                  }}
+                  onBlurHttpsProxy={() =>
+                    setProxyError(validateHttpsProxyUrl(networkDraft.httpsProxy))
+                  }
+                  onChangePamDraft={(patch) =>
+                    setPamDraft((prev) => ({ ...prev, ...patch }))
+                  }
+                />
+              )}
+
+              {activeStep.id === "integrations" && (
+                <OnboardingIntegrationsStep
+                  integrationsDraft={integrationsDraft}
+                  testStates={instanceTestStates}
+                  networkConfig={networkConfig}
+                  validationError={integrationsError}
+                  onChangeIntegrationInstances={(integrationId, nextInstances) => {
+                    setIntegrationsDraft((prev) => ({ ...prev, [integrationId]: nextInstances }));
+                    if (integrationsError) setIntegrationsError(null);
+                  }}
+                  onAddIntegration={(integrationId) =>
+                    setIntegrationsDraft((prev) =>
+                      integrationId in prev
+                        ? prev
+                        : { ...prev, [integrationId]: [createPrimaryInstance(integrationId)] },
+                    )
+                  }
+                  onRemoveIntegration={(integrationId) =>
+                    setIntegrationsDraft((prev) => {
+                      const copy = { ...prev };
+                      delete copy[integrationId];
+                      return copy;
+                    })
+                  }
+                  onTestStateChange={(rowKey, state) =>
+                    setInstanceTestStates((prev) => ({ ...prev, [rowKey]: state }))
+                  }
+                />
+              )}
+
+              {activeStep.id === "ai" && (
+                <OnboardingAiStep
+                  aiDraft={aiDraft}
+                  networkConfig={networkConfig}
+                  onChangeAiDraft={(patch) => setAiDraft((prev) => ({ ...prev, ...patch }))}
+                />
+              )}
+
+              {activeStep.id === "profile" && (
+                <OnboardingProfileStep
+                  setupMode={setupMode}
+                  displayName={displayName}
+                  timezone={timezone}
+                  personalOverrides={personalOverrides}
+                  onChangeDisplayName={setDisplayName}
+                  onChangeTimezone={setTimezone}
+                  onChangePersonalOverrides={(patch) =>
+                    setPersonalOverrides((prev) => ({ ...prev, ...patch }))
+                  }
+                />
+              )}
+
+              {activeStep.id === "review" && (
+                <OnboardingReviewStep
+                  setupMode={setupMode}
+                  unlockMode={unlockMode}
+                  osIdentity={currentAuthStatus.os_identity}
+                  pgFields={pgFields}
+                  seedDemoAlerts={seedDemoAlerts}
+                  probeResult={probeResult}
+                  hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
+                  hasTier2Password={Boolean(initialTier2Password.trim())}
+                  hasAdminPassword={Boolean(initialAdminPassword.trim())}
+                  networkDraft={networkDraft}
+                  pamDraft={pamDraft}
+                  configuredIntegrations={configuredIntegrations}
+                  instanceTestStates={instanceTestStates}
+                  aiDraft={aiDraft}
+                  displayName={displayName}
+                  timezone={timezone}
+                  personalOverrides={personalOverrides}
+                  completing={completing}
+                  submitError={submitError}
+                  onCompleteSetup={() => void handleCompleteSetup()}
+                />
+              )}
+
+              <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleBack}
+                  disabled={activeIndex === 0 || completing}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Back
+                </Button>
+
+                {activeStep.id !== "review" && (
+                  <div className="flex items-center gap-2">
+                    {activeStep.optional && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={handleSkipStep}
+                        disabled={completing}
+                      >
+                        Skip for now
+                      </Button>
+                    )}
+                    <Button type="submit" variant="default">
+                      Continue
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
+              </footer>
+            </form>
+
+            {/* Right Contextual Setup Checklist Rail */}
+            <OnboardingChecklistRail
+              activeStepId={activeStep.id}
+              setupMode={setupMode}
+              unlockMode={unlockMode}
+              osIdentity={currentAuthStatus.os_identity}
+              pgFields={pgFields}
+              seedDemoAlerts={seedDemoAlerts}
+              probeResult={probeResult}
+              hasAdminKey={Boolean(adminSettingsKeyB64.trim())}
+              hasTier2Password={Boolean(initialTier2Password.trim())}
+              hasAdminPassword={Boolean(initialAdminPassword.trim())}
+              networkDraft={networkDraft}
+              pamDraft={pamDraft}
+              configuredIntegrations={configuredIntegrations}
+              aiDraft={aiDraft}
+              displayName={displayName}
+              timezone={timezone}
+              skippedSteps={skippedSteps}
+            />
+          </div>
         </main>
       </div>
     </div>

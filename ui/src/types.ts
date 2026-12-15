@@ -165,11 +165,49 @@ export interface LiveChatState {
   updated_at: string;
 }
 
+export const MULTI_INSTANCE_INTEGRATION_IDS = [
+  "splunk",
+  "sentinelone",
+  "recorded_future",
+  "checkpoint_email",
+  "knowbe4",
+  "servicenow",
+  "xmatters",
+  "wazuh",
+  "elastic_security",
+  "opensearch_siem",
+  "misp",
+  "opencti",
+  "dfir_iris",
+  "jira_cloud",
+  "okta",
+  "cloudflare",
+  "github_security",
+  "crowdstrike",
+  "ms_defender_xdr",
+  "ms_sentinel",
+  "cortex_xdr",
+  "proofpoint_tap",
+  "wiz",
+  "tenable_vm",
+] as const;
+
+export type MultiInstanceIntegrationId = (typeof MULTI_INSTANCE_INTEGRATION_IDS)[number];
+
+export interface IntegrationInstanceMeta {
+  id: string;
+  name: string;
+  enabled: boolean;
+  settings: Record<string, string>;
+}
+
 export interface AlertQueueItem {
   id: string;
   workspace_id: string;
   source: AlertSourceId;
   external_id: string;
+  instance_id?: string;
+  instance_name?: string;
   title: string;
   severity: string;
   status: string;

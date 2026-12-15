@@ -118,11 +118,15 @@ export function OnboardingVaultStep({
         )}
       </div>
 
-      <div
-        role="radiogroup"
-        aria-label="Choose workspace unlock method"
-        className="grid gap-3"
-      >
+      <fieldset className="space-y-2.5">
+        <legend className="text-xs font-semibold text-bright">
+          Vault Unlock Method
+        </legend>
+        <div
+          role="radiogroup"
+          aria-label="Choose workspace unlock method"
+          className="grid gap-3"
+        >
         <button
           type="button"
           role="radio"
@@ -191,10 +195,14 @@ export function OnboardingVaultStep({
             </p>
           </div>
         </button>
-      </div>
+        </div>
+      </fieldset>
 
       {unlockMode === "master_passphrase" && (
-        <div className="rounded-lg border border-border bg-card p-3.5 space-y-2">
+        <fieldset className="rounded-lg border border-border bg-card p-3.5 space-y-2">
+          <legend className="px-1 text-xs font-semibold text-bright">
+            Local Vault Passphrase
+          </legend>
           <label
             htmlFor="master-passphrase"
             className="block text-xs font-semibold text-bright"
@@ -214,6 +222,9 @@ export function OnboardingVaultStep({
               name="masterPassphrase"
               type={showPassphrase ? "text" : "password"}
               autoComplete="new-password"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               required
               minLength={12}
               value={masterPassphrase}
@@ -255,7 +266,7 @@ export function OnboardingVaultStep({
               <span>{passphraseError}</span>
             </p>
           )}
-        </div>
+        </fieldset>
       )}
     </div>
   );

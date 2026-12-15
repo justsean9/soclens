@@ -14,6 +14,7 @@ import { Badge } from "../../components/ui/badge";
 import { Checkbox } from "../../components/ui/checkbox";
 import { useVirtualList } from "../../components/ui/VirtualList";
 import { resolveProviderDescriptor } from "../../lib/alertProviders";
+import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
 import { cn } from "../../lib/utils";
 import type { AlertQueueItem, ProviderDescriptor, QueueDensity } from "../../types";
 
@@ -272,6 +273,7 @@ export function QueueCardList({
           const isChecked = checkedIds.has(alert.id);
           const isTriaging = triagingAlertIds?.has(alert.id) ?? false;
           const provider = resolveProviderDescriptor(alert.source, providers);
+          const instanceLabel = resolveAlertInstanceLabel(alert);
           const verdict = verdictPill(alert);
           const resolvedSite =
             resolvedSitesById?.get(alert.id) ??
@@ -324,6 +326,15 @@ export function QueueCardList({
                   <span className="rounded bg-bar px-1 py-0.5 font-mono text-[0.59375rem] font-semibold uppercase text-muted-foreground">
                     {provider?.short_badge ?? alert.source}
                   </span>
+                  {instanceLabel && (
+                    <span
+                      data-testid={`card-instance-badge-${alert.id}`}
+                      title={`Instance: ${instanceLabel}`}
+                      className="max-w-[110px] truncate rounded bg-cyan-bg/35 px-1 py-0.5 font-mono text-[0.5625rem] font-medium text-cyan-bright"
+                    >
+                      {instanceLabel}
+                    </span>
+                  )}
                   <Badge
                     variant={severityBadgeVariant(alert.severity)}
                     className="h-4 px-1.5 text-[0.59375rem] uppercase"

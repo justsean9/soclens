@@ -68,65 +68,70 @@ export function OnboardingModeStep({
         <Badge variant="meta">Native Identity</Badge>
       </div>
 
-      <div
-        role="radiogroup"
-        aria-label="Choose SOCLens deployment mode"
-        className="grid gap-3"
-      >
-        {MODE_OPTIONS.map((option) => {
-          const Icon = option.icon;
-          const selected = setupMode === option.id;
-          return (
-            <button
-              key={option.id}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              onClick={() => onSelectMode(option.id)}
-              className={cn(
-                "flex min-h-[24px] w-full items-start gap-3 rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                selected
-                  ? "border-2 border-primary-border bg-active/50 shadow-sm"
-                  : "border-border bg-card hover:bg-hover/60",
-              )}
-            >
-              <div
+      <fieldset className="space-y-2.5">
+        <legend className="text-xs font-semibold text-bright">
+          Deployment Mode
+        </legend>
+        <div
+          role="radiogroup"
+          aria-label="Choose SOCLens deployment mode"
+          className="grid gap-3"
+        >
+          {MODE_OPTIONS.map((option) => {
+            const Icon = option.icon;
+            const selected = setupMode === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => onSelectMode(option.id)}
                 className={cn(
-                  "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border",
+                  "flex min-h-[24px] w-full items-start gap-3 rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                   selected
-                    ? "border-primary-border bg-primary/20 text-accent-bright"
-                    : "border-border bg-deep text-muted-foreground",
+                    ? "border-2 border-primary-border bg-active/50 shadow-sm"
+                    : "border-border bg-card hover:bg-hover/60",
                 )}
               >
-                <Icon className="h-4 w-4" aria-hidden="true" />
-              </div>
-
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-bright">
-                    {option.title}
-                  </span>
-                  <Badge variant={selected ? "default" : "secondary"}>
-                    {option.badge}
-                  </Badge>
-                  {selected && (
-                    <span className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold text-ok-bright">
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      Selected
-                    </span>
+                <div
+                  className={cn(
+                    "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border",
+                    selected
+                      ? "border-primary-border bg-primary/20 text-accent-bright"
+                      : "border-border bg-deep text-muted-foreground",
                   )}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
                 </div>
-                <p className="text-[0.71875rem] font-medium text-accent-soft">
-                  {option.subtitle}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {option.description}
-                </p>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-bright">
+                      {option.title}
+                    </span>
+                    <Badge variant={selected ? "default" : "secondary"}>
+                      {option.badge}
+                    </Badge>
+                    {selected && (
+                      <span className="inline-flex items-center gap-1 text-[0.6875rem] font-semibold text-ok-bright">
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        Selected
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[0.71875rem] font-medium text-accent-soft">
+                    {option.subtitle}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {option.description}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
     </div>
   );
 }
