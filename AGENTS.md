@@ -1,3 +1,7 @@
+---
+description: SOCLens v4.0 native desktop architecture contract, zero-webserver and security invariants, dual-chat/knowledge parity rules, and verification commands.
+---
+
 # SOCLens Agent Rules (v4.0 Native Desktop Edition)
 
 ## Architecture & Zero-Webserver Invariant
@@ -16,6 +20,7 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 
 ## Non-Negotiable Security Invariants (Zero-Human-Review)
 
+- **Velocity & Risk-Tiered Flow:** Move fast on routine UI/refactor/doc changes (normal typecheck/lint/unit tests). On security-sensitive changes (secrets, IPC RBAC, HTTP/TLS, parsers/Sigma/SPL, AI egress, CI/CD, releases), require negative security tests, deterministic scanners, and a fresh-context `security-reviewer` subagent pass (`soclens-adversarial-review`).
 - **Architecture & Code Safety:** Target **<= 500 LOC** per module (hard ceiling **<= 1,100 LOC**). Zero HTTP servers, `TcpListener`, external runtime CDN URLs in `ui/`, `unsafe` Rust blocks, or dangerous DOM sinks (`dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `eval`, `new Function`) in production code/dependencies (loopback `wiremock` is permitted in `[dev-dependencies]` only for wire-level HTTP client/stream tests).
 - **Secrets & Cryptography:** Never hardcode credentials, fallback keys, or default passphrases — fail closed if OS keyring is unavailable and no explicit user master passphrase is provided. Enforce `0600` file / `0700` dir permissions, atomic writes, bounded KDF parameters, nonce length checks, and `zeroize` on secret buffers. Never write plaintext DB DSNs, PAM tokens, or org secrets to disk or unencrypted shared DB columns.
 - **Redaction & AI Safety:** Redact all outbound user/system prompts, streaming/thinking chunks, tool outputs, errors, and audit fields before LLM egress or persistence. Treat all external alerts, telemetry, repo/issue text, and tool outputs as **untrusted data** wrapped in explicit delimiters; enforce strict cross-tenant isolation across knowledge and local queue/alert tools.
@@ -23,14 +28,13 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 - **IPC Authorization, Audit & Parsers:** Enforce fail-closed RBAC and forensic audit logging on all privileged IPC commands (`admin_settings`, `kill_switch`, `personas`, `knowledge`, `settings`). Strip comments before read-only SPL validation; validate Sigma field identifiers, escape S1QL/INI outputs, bound parser recursion/size, and contain filesystem IPC paths canonically.
 - **Tauri Least Privilege:** Keep `src-tauri/capabilities/*.json` strictly minimal (no shell, no broad fs, no unused plugins) and enforce a tight CSP (`default-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`).
 - **Anti-Leak & Unicode Hygiene:** Never commit real org/customer domains (use RFC 2606 / RFC 5737 in tests), hardcoded host paths (`/home/<user>/`, `/Users/<user>/`), or invisible Unicode / BiDi override characters.
-- **Fresh-Context Adversarial Review:** Before PR/merge on any non-trivial or security-touching change, run a clean-context adversarial security review per `.agents/skills/soclens-adversarial-review/SKILL.md`.
 - **Git, CI & Release Supply Chain:** Never commit/push directly or force-push to `main`; use signed commits/tags (`gpg.format=ssh`) and `.githooks`. Pin every GitHub Action to a verified 40-char commit SHA with top-level `permissions: {}` and `persist-credentials: false`. Preserve fail-closed release gates, version parity, CycloneDX SBOM, `SHA256SUMS.txt`, keyless Cosign, SLSA/GitHub Attestations, and Immutable Releases.
 
-## Mandatory Parity & On-Demand Playbooks
+## Mandatory Parity & On-Demand Skills
 
-- **Dual-Chat Parity:** Apply streaming, thinking, outbound/inbound redaction, presence, slash-commands, tool auditing, and learning uniformly to Hunt Channels (`scope_type = "channel"`) and Queue Triage (`scope_type = "queue"`). See `.agents/skills/dual-chat-parity/SKILL.md`.
-- **Knowledge & Integration Parity:** Enforce manual-only learning across both scopes (never auto-learn from chats/closures/scans), pull read-only from `soc_static_context` + approved manual lessons, surface semi-auto entity drift suggestions for analyst review, frame untrusted inputs, and isolate tenants. See `.agents/skills/knowledge-integration-parity/SKILL.md`.
-- **Security, Review, Mocks & Release Skills:** Load `.agents/skills/soclens-security-hardening/SKILL.md`, `.agents/skills/soclens-adversarial-review/SKILL.md`, `.agents/skills/soclens-release-supply-chain/SKILL.md`, and `.agents/skills/mock-api-builder/SKILL.md` (pure-Rust in-memory traits for integration mocks, plus loopback `wiremock` in `[dev-dependencies]` only for wire-level HTTP tests).
+- **Dual-Chat Parity:** Apply streaming, thinking, redaction, presence, slash-commands, tool auditing, and learning uniformly across Hunt Channels (`scope_type = "channel"`) and Queue Triage (`scope_type = "queue"`) (`dual-chat-parity`).
+- **Knowledge & Integration Parity:** Manual-only learning across both scopes, read-only `soc_static_context` + approved lessons, semi-auto drift suggestions, untrusted framing, and tenant isolation (`knowledge-integration-parity`).
+- **Domain Playbooks:** Load `soclens-security-hardening`, `soclens-adversarial-review`, `soclens-release-supply-chain`, and `mock-api-builder` (consolidated pure-Rust in-memory trait mocks for Splunk, OSINT, LLMs/Copilot, and PAM) on demand.
 
 ## Verification Commands
 
