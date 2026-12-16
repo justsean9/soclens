@@ -441,10 +441,28 @@ pub fn resolve_effective_llm_request_with_tools(
                 String::new()
             }
         });
-    let eff_base_url = if same_provider {
+    let eff_base_url = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
+        crate::providers::resolve_provider_base_url("copilot_directline", &params.settings)
+    } else if same_provider {
         params.settings.llm_base_url.clone()
     } else {
         String::new()
+    };
+    let directline_token_endpoint = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
+        crate::providers::resolve_directline_token_endpoint(&params.secrets)
+    } else {
+        None
+    };
+    let session_key = if !params.scope_id.trim().is_empty() {
+        Some(format!(
+            "{}:{}:{}:{}",
+            params.tenant_id.trim(),
+            params.scope_type.trim(),
+            params.scope_id.trim(),
+            params.sub_id.trim()
+        ))
+    } else {
+        None
     };
     let eff_reasoning = params
         .reasoning_effort
@@ -561,5 +579,7 @@ pub fn resolve_effective_llm_request_with_tools(
         ca_bundle,
         https_proxy,
         tools,
+        session_key,
+        directline_token_endpoint,
     }
 }

@@ -436,6 +436,8 @@ pub async fn plan_swarm_conversation(
         ca_bundle,
         https_proxy,
         tools: Vec::new(),
+        session_key: None,
+        directline_token_endpoint: None,
     };
 
     let (d_tx, mut d_rx) = mpsc::unbounded_channel();

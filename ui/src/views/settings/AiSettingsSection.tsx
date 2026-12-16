@@ -572,7 +572,9 @@ export function AiSettingsSection({
                     {grp.isCopilot && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface px-3 py-2">
                         <div className="text-[0.6875rem] text-muted-foreground">
-                          Authenticate interactively via Microsoft Entra ID Device Code Flow.
+                          {grp.id === "copilot_directline"
+                            ? "Paste a Direct Line secret (Copilot Studio -> Settings -> Security -> Web channel security) or Token Endpoint below. Entra ID sign-in is optional."
+                            : "Authenticate interactively via Microsoft Entra ID Device Code Flow."}
                         </div>
                         <Button
                           type="button"

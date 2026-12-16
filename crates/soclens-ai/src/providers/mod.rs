@@ -1,9 +1,13 @@
+pub mod directline;
 mod discovery;
 mod openai;
 mod openai_sse;
 pub mod routing;
 mod streams;
 
+pub use directline::{
+    validate_directline_base_url, validate_directline_token_endpoint, DEFAULT_DIRECTLINE_BASE_URL,
+};
 pub use discovery::{
     can_attach_provider_key, curated_models_for_provider, discover_ai_models,
     is_embedding_model_id, is_non_chat_modality_model_id, partition_chat_and_embedding_models,
@@ -59,11 +63,19 @@ pub struct LlmStreamRequest {
     pub ca_bundle: Option<String>,
     pub https_proxy: Option<String>,
     pub tools: Vec<serde_json::Value>,
+    pub session_key: Option<String>,
+    pub directline_token_endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for LlmStreamRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let clean_proxy = self.https_proxy.as_deref().map(redact_secrets);
+        let clean_session = self.session_key.as_deref().map(redact_secrets);
+        let clean_token_ep = self
+            .directline_token_endpoint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|_| "[REDACTED]");
         f.debug_struct("LlmStreamRequest")
             .field("provider", &self.provider)
             .field("base_url", &redact_secrets(&self.base_url))
@@ -77,6 +89,8 @@ impl std::fmt::Debug for LlmStreamRequest {
             .field("ca_bundle", &self.ca_bundle)
             .field("https_proxy", &clean_proxy)
             .field("tools_count", &self.tools.len())
+            .field("session_key", &clean_session)
+            .field("directline_token_endpoint", &clean_token_ep)
             .finish()
     }
 }
@@ -111,14 +125,22 @@ pub fn resolve_dedicated_llm_api_key(provider: &str, secrets: &HashMap<String, S
         "openai" => pick("openai_api_key").unwrap_or_default(),
         "gemini" => pick("gemini_api_key").unwrap_or_default(),
         "anthropic" => pick("anthropic_api_key").unwrap_or_default(),
-        "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
-            pick("ms_copilot_bearer_token")
-                .or_else(|| pick("ms_copilot_client_secret"))
-                .or_else(|| pick("ms_copilot_directline_secret"))
-                .unwrap_or_default()
-        }
+        "copilot_directline" => pick("ms_copilot_directline_secret")
+            .or_else(|| pick("ms_copilot_bearer_token"))
+            .unwrap_or_default(),
+        "m365_copilot" | "copilot_studio" | "security_copilot" => pick("ms_copilot_bearer_token")
+            .or_else(|| pick("ms_copilot_client_secret"))
+            .unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+pub fn resolve_directline_token_endpoint(secrets: &HashMap<String, String>) -> Option<String> {
+    secrets
+        .get("ms_copilot_token_endpoint")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) -> String {
@@ -255,17 +277,24 @@ async fn stream_llm_completion_with_routing_inner(
     let provider = safe_req.provider.trim().to_lowercase();
     if !matches!(
         provider.as_str(),
-        "openai" | "anthropic" | "gemini" | "ollama"
+        "openai" | "anthropic" | "gemini" | "ollama" | "copilot_directline"
     ) {
         return Err(AiError::Provider(format!(
             "Unsupported streaming LLM provider `{}`",
             redact_secrets(&provider)
         )));
     }
-    if safe_req.api_key.trim().is_empty() && provider != "ollama" {
-        return Err(AiError::Provider(
-            "No external LLM API key configured".into(),
-        ));
+    let has_directline_token_ep = provider == "copilot_directline"
+        && safe_req
+            .directline_token_endpoint
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if safe_req.api_key.trim().is_empty() && provider != "ollama" && !has_directline_token_ep {
+        return Err(AiError::Provider(if provider == "copilot_directline" {
+            "No Copilot Studio Direct Line secret or token endpoint configured".into()
+        } else {
+            "No external LLM API key configured".into()
+        }));
     }
 
     let bypass_proxy = routing.map(|r| r.llm_bypass_proxy).unwrap_or(false);
@@ -297,6 +326,7 @@ async fn stream_llm_completion_with_routing_inner(
             .await
         }
         "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
+        "copilot_directline" => directline::stream_directline(&client, &safe_req, delta_tx).await,
         "openai" => {
             let default_routing = soclens_core::AiTaskRoutingConfig::default();
             openai::stream_openai_compat_with_routing(

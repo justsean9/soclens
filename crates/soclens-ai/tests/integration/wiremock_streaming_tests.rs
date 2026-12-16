@@ -23,6 +23,8 @@ fn base_req(provider: &str, base_url: String, model: &str) -> LlmStreamRequest {
         ca_bundle: None,
         https_proxy: None,
         tools: vec![],
+        session_key: None,
+        directline_token_endpoint: None,
     }
 }
 

@@ -450,6 +450,8 @@ async fn strict_openai_base_url_validation_discovery_isolation_and_debug_redacti
             ca_bundle: None,
             https_proxy: Some(proxy_secret.clone()),
             tools: vec![],
+            session_key: None,
+            directline_token_endpoint: None,
         };
         let dbg = format!("{req:?}");
         assert!(dbg.contains("[REDACTED]"));
@@ -636,11 +638,10 @@ async fn provider_override_isolates_generic_keys_and_stream_rejects_unsupported_
         resolve_effective_llm_request_with_tools(&with_dedicated, &ChatToolConfig::default());
     assert_eq!(anth_req.api_key, "dedicated-anth-key");
 
-    // 2. stream_llm_completion must fail closed for Copilot and unknown providers with zero egress.
+    // 2. stream_llm_completion must fail closed for unsupported Copilot transports and unknown providers with zero egress.
     for unsupported in [
         "m365_copilot",
         "copilot_studio",
-        "copilot_directline",
         "security_copilot",
         "",
         "unknown_provider",
@@ -658,6 +659,8 @@ async fn provider_override_isolates_generic_keys_and_stream_rejects_unsupported_
             ca_bundle: None,
             https_proxy: None,
             tools: vec![],
+            session_key: None,
+            directline_token_endpoint: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         let err = stream_llm_completion(&req, tx)
@@ -786,6 +789,8 @@ async fn ollama_supports_saved_http_and_https_while_blocking_unsaved_ssrf_and_ot
             ca_bundle: None,
             https_proxy: None,
             tools: vec![],
+            session_key: None,
+            directline_token_endpoint: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         assert!(
@@ -809,6 +814,8 @@ async fn ollama_supports_saved_http_and_https_while_blocking_unsaved_ssrf_and_ot
             ca_bundle: None,
             https_proxy: None,
             tools: vec![],
+            session_key: None,
+            directline_token_endpoint: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         let err = stream_llm_completion(&req, tx)

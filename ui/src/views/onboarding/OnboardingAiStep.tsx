@@ -39,6 +39,7 @@ const DEFAULT_BASE_URL_PLACEHOLDERS: Record<string, string> = {
   anthropic: "api.anthropic.com (optional)",
   gemini: "generativelanguage.googleapis.com (optional)",
   ollama: "127.0.0.1:11434",
+  copilot_directline: "https://directline.botframework.com/v3/directline (optional)",
 };
 
 export function OnboardingAiStep({
@@ -58,7 +59,8 @@ export function OnboardingAiStep({
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [baseUrlError, setBaseUrlError] = useState<string | null>(null);
 
-  const isCopilot = aiDraft.provider.includes("copilot");
+  const isDirectLine = aiDraft.provider === "copilot_directline";
+  const isCopilot = aiDraft.provider.includes("copilot") && !isDirectLine;
   const isOllama = aiDraft.provider === "ollama";
 
   function validateBaseUrl(raw: string): string | null {
@@ -199,7 +201,11 @@ export function OnboardingAiStep({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label htmlFor="onboarding-ai-base-url" className="block text-xs font-semibold text-bright">
-                  {isOllama ? "Ollama Base URL" : "Custom Base URL (Optional)"}
+                  {isOllama
+                    ? "Ollama Base URL"
+                    : isDirectLine
+                      ? "Direct Line Base URL (Optional)"
+                      : "Custom Base URL (Optional)"}
                 </label>
                 <Input
                   id="onboarding-ai-base-url"
@@ -256,7 +262,7 @@ export function OnboardingAiStep({
             {!isOllama && (
               <div className="space-y-1">
                 <label htmlFor="onboarding-ai-api-key" className="block text-xs font-semibold text-bright">
-                  API Key
+                  {isDirectLine ? "Direct Line Secret" : "API Key"}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <Input
@@ -269,7 +275,11 @@ export function OnboardingAiStep({
                     spellCheck={false}
                     value={aiDraft.apiKey}
                     onChange={(e) => onChangeAiDraft({ enabled: true, apiKey: e.target.value })}
-                    placeholder="Paste provider API key (encrypted in local vault)"
+                    placeholder={
+                      isDirectLine
+                        ? "Paste Direct Line secret from Copilot Studio -> Settings -> Security -> Web channel security"
+                        : "Paste provider API key (encrypted in local vault)"
+                    }
                     className="font-mono text-xs"
                   />
                   <Button

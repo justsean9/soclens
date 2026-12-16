@@ -222,6 +222,8 @@ async fn openai_client_side_failover_ring_retries_429_to_fallback_model() {
         ca_bundle: None,
         https_proxy: None,
         tools: Vec::new(),
+        session_key: None,
+        directline_token_endpoint: None,
     };
     let routing = AiTaskRoutingConfig {
         failover_chain: vec!["model-b".into()],

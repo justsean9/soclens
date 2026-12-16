@@ -262,10 +262,24 @@ pub fn build_llm_request_for_task(
     if prov.is_empty() {
         return None;
     }
+    let is_directline = prov.eq_ignore_ascii_case("copilot_directline");
+    let directline_token_endpoint = if is_directline {
+        crate::providers::resolve_directline_token_endpoint(&cfg.secrets)
+    } else {
+        None
+    };
     let key = resolve_llm_api_key(&prov, &cfg.secrets);
-    if key.is_empty() && !prov.eq_ignore_ascii_case("ollama") {
+    if key.is_empty()
+        && !prov.eq_ignore_ascii_case("ollama")
+        && !(is_directline && directline_token_endpoint.is_some())
+    {
         return None;
     }
+    let base_url = if is_directline {
+        crate::providers::resolve_provider_base_url("copilot_directline", &cfg.settings)
+    } else {
+        cfg.settings.llm_base_url.clone()
+    };
     let routing = resolve_routing_config(&cfg.settings, admin_routing);
     let model = resolve_task_model_with_routing(&cfg.settings, &routing, task_kind);
 
@@ -297,7 +311,7 @@ pub fn build_llm_request_for_task(
     };
     Some(LlmStreamRequest {
         provider: prov,
-        base_url: cfg.settings.llm_base_url.clone(),
+        base_url,
         api_key: key,
         model,
         system_prompt: redact_secrets(&sys),
@@ -308,6 +322,8 @@ pub fn build_llm_request_for_task(
         ca_bundle,
         https_proxy,
         tools: Vec::new(),
+        session_key: None,
+        directline_token_endpoint,
     })
 }
 

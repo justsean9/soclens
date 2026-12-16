@@ -551,3 +551,92 @@ async fn test_ollama_http_and_https_discovery_and_onboarding_guards() {
     assert_eq!(snap.settings.llm_provider, "ollama");
     assert_eq!(snap.settings.llm_base_url, "http://192.0.2.50:11434");
 }
+
+#[tokio::test]
+async fn test_copilot_directline_onboarding_saves_secret_and_url_and_blocks_bad_url() {
+    let ws = TestWorkspace::new("copilot_directline_onboarding");
+    let state = ws.state().await;
+    set_auth_phase(&state, AuthPhase::OnboardingRequired);
+
+    // Remote http:// Direct Line URL must fail closed during onboarding probe
+    let err_http = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "copilot_directline".into(),
+            model: None,
+            base_url: Some("http://directline.example.test/v3/directline".into()),
+            api_key: Some("dl-secret-test".into()),
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .expect_err("remote http:// Direct Line URL must be rejected");
+    assert!(err_http.contains("Invalid Direct Line URL"));
+
+    // Complete onboarding saves secret to ms_copilot_directline_secret (not ms_copilot_bearer_token)
+    let pass = "CorrectHorseBatteryStaple-2026!";
+    let payload = CompleteOnboardingPayload {
+        setup_mode: "local_sqlite".into(),
+        unlock_mode: UnlockMode::MasterPassphrase,
+        master_passphrase: Some(pass.into()),
+        postgres_url: None,
+        seed_demo_alerts: false,
+        allow_insecure_certs: false,
+        admin_settings_key_b64: None,
+        initial_admin_password: None,
+        initial_tier2_password: None,
+        role_session_ttl_minutes: None,
+        display_name: Some("dl.analyst".into()),
+        timezone: Some("UTC".into()),
+        network: None,
+        pam: None,
+        integrations: vec![],
+        personal_overrides: HashMap::new(),
+        ai_config: Some(OnboardingAiConfig {
+            provider: "copilot_directline".into(),
+            model: Some("copilot-directline-agent".into()),
+            base_url: Some("https://europe.directline.example.test/v3/directline/".into()),
+            api_key: Some("dl-secret-onboarding-99".into()),
+            reasoning_effort: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+        }),
+    };
+    complete_onboarding_inner(&state, payload)
+        .await
+        .expect("complete_onboarding should succeed for copilot_directline");
+
+    let snap = state.snapshot().unwrap();
+    assert_eq!(snap.settings.llm_provider, "copilot_directline");
+    assert_eq!(
+        snap.settings
+            .custom_fields
+            .get("ms_copilot_directline_url")
+            .map(String::as_str),
+        Some("https://europe.directline.example.test/v3/directline")
+    );
+
+    let secrets = load_encrypted_secrets_async(
+        ws.path().join("vault.enc.json"),
+        Zeroizing::new(pass.to_string()),
+        "ws_default".to_string(),
+    )
+    .await
+    .expect("load vault");
+    assert_eq!(
+        secrets
+            .get("ms_copilot_directline_secret")
+            .map(String::as_str),
+        Some("dl-secret-onboarding-99")
+    );
+    assert!(
+        !secrets.contains_key("ms_copilot_bearer_token"),
+        "Direct Line secret must not be stored under ms_copilot_bearer_token"
+    );
+}

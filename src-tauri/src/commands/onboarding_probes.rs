@@ -400,10 +400,16 @@ pub async fn test_onboarding_ai_connection_inner(
     if let Some(ref base) = custom_base {
         if provider == "ollama" {
             validate_ollama_base_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+            s.llm_base_url = base.clone();
+        } else if provider == "copilot_directline" {
+            let normalized = soclens_ai::providers::validate_directline_base_url(base)
+                .map_err(|e| format!("Invalid Direct Line URL: {e}"))?;
+            s.custom_fields
+                .insert("ms_copilot_directline_url".to_string(), normalized);
         } else {
             validate_outbound_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+            s.llm_base_url = base.clone();
         }
-        s.llm_base_url = base.clone();
     }
     if let Some(mode) = payload
         .copilot_auth_mode
@@ -441,9 +447,8 @@ pub async fn test_onboarding_ai_connection_inner(
             "openai" => "openai_api_key",
             "gemini" => "gemini_api_key",
             "anthropic" => "anthropic_api_key",
-            "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
-                "ms_copilot_bearer_token"
-            }
+            "copilot_directline" => "ms_copilot_directline_secret",
+            "m365_copilot" | "copilot_studio" | "security_copilot" => "ms_copilot_bearer_token",
             _ => "rf_llm_api_key",
         };
         sec.insert(secret_key.to_string(), key.to_string());
