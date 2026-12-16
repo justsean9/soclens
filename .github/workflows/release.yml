@@ -231,7 +231,17 @@ jobs:
               if [ "${#msis[@]}" -gt 0 ]; then
                 cp "${msis[@]}" "$STAGE_DIR/"
               fi
-              cp "target/release/soclens.exe" "$STAGE_DIR/SOCLens_${VERSION}_windows-x86_64-portable.exe"
+              portable_stage="$(mktemp -d)"
+              cp "target/release/soclens.exe" "$portable_stage/SOCLens.exe"
+              portable_zip="$STAGE_DIR/SOCLens_${VERSION}_windows-x86_64-portable.zip"
+              WIN_SRC="$(cygpath -w "$portable_stage/SOCLens.exe")" \
+              WIN_ZIP="$(cygpath -w "$portable_zip")" \
+                pwsh -NoProfile -NonInteractive -Command 'Compress-Archive -LiteralPath (Get-Item Env:WIN_SRC).Value -DestinationPath (Get-Item Env:WIN_ZIP).Value -Force'
+              rm -rf "$portable_stage"
+              if [ ! -s "$portable_zip" ]; then
+                echo "Failed to create non-empty Windows portable archive $portable_zip." >&2
+                exit 1
+              fi
               ;;
             macos-arm64)
               dmgs=("target/release/bundle/dmg/"*.dmg)
@@ -351,7 +361,7 @@ jobs:
           cp "$ASSETS_DIR"/* "$DIST_DIR/"
           cp "$SBOM_DIR/soclens-v${VERSION}-sbom.cdx.json" "$DIST_DIR/"
           for req in \
-            "$DIST_DIR/SOCLens_${VERSION}_windows-x86_64-portable.exe" \
+            "$DIST_DIR/SOCLens_${VERSION}_windows-x86_64-portable.zip" \
             "$DIST_DIR/SOCLens_${VERSION}_macos-arm64-portable.app.zip" \
             "$DIST_DIR/soclens-v${VERSION}-sbom.cdx.json"; do
             if [ ! -s "$req" ]; then

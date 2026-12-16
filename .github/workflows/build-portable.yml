@@ -120,7 +120,17 @@ jobs:
                 echo "Missing non-empty Windows portable executable target/release/soclens.exe." >&2
                 exit 1
               fi
-              cp "target/release/soclens.exe" "$STAGE_DIR/SOCLens_${VERSION}_windows-x86_64-portable.exe"
+              portable_stage="$(mktemp -d)"
+              cp "target/release/soclens.exe" "$portable_stage/SOCLens.exe"
+              portable_zip="$STAGE_DIR/SOCLens_${VERSION}_windows-x86_64-portable.zip"
+              WIN_SRC="$(cygpath -w "$portable_stage/SOCLens.exe")" \
+              WIN_ZIP="$(cygpath -w "$portable_zip")" \
+                pwsh -NoProfile -NonInteractive -Command 'Compress-Archive -LiteralPath (Get-Item Env:WIN_SRC).Value -DestinationPath (Get-Item Env:WIN_ZIP).Value -Force'
+              rm -rf "$portable_stage"
+              if [ ! -s "$portable_zip" ]; then
+                echo "Failed to create non-empty Windows portable archive $portable_zip." >&2
+                exit 1
+              fi
               ;;
             macos-arm64)
               if [ ! -f "target/release/bundle/macos/SOCLens.app/Contents/MacOS/soclens" ] || [ ! -s "target/release/bundle/macos/SOCLens.app/Contents/MacOS/soclens" ]; then

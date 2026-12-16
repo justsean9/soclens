@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-12-16
+
+### Changed
+- **Windows Portable Release Packaging (`.github/workflows/build-portable.yml`, `.github/workflows/release.yml`):**
+  - Bundled the Windows portable executable (`SOCLens.exe`) inside `SOCLens_4.0.2_windows-x86_64-portable.zip` (matching macOS `.app.zip` packaging) with SHA-256 checksums, Cosign signatures, and SLSA provenance.
+
 ## [4.0.1] - 2026-12-16
 
 ### Added
