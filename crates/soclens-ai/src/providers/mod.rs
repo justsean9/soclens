@@ -67,6 +67,28 @@ pub struct LlmStreamRequest {
     pub directline_token_endpoint: Option<String>,
 }
 
+impl LlmStreamRequest {
+    /// Returns `true` when the request specifies a non-empty provider and
+    /// valid credentials for that provider (or `ollama`, which can run keyless).
+    pub fn has_credentials(&self) -> bool {
+        let prov = self.provider.trim();
+        if prov.is_empty() {
+            return false;
+        }
+        if prov.eq_ignore_ascii_case("ollama") {
+            return true;
+        }
+        if !self.api_key.trim().is_empty() {
+            return true;
+        }
+        prov.eq_ignore_ascii_case("copilot_directline")
+            && self
+                .directline_token_endpoint
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
 impl std::fmt::Debug for LlmStreamRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let clean_proxy = self.https_proxy.as_deref().map(redact_secrets);
@@ -147,6 +169,12 @@ pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) ->
     let dedicated = resolve_dedicated_llm_api_key(provider, secrets);
     if !dedicated.is_empty() {
         return dedicated;
+    }
+    if matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "copilot_directline" | "m365_copilot" | "copilot_studio" | "security_copilot"
+    ) {
+        return String::new();
     }
     let pick = |key: &str| {
         secrets
@@ -284,12 +312,7 @@ async fn stream_llm_completion_with_routing_inner(
             redact_secrets(&provider)
         )));
     }
-    let has_directline_token_ep = provider == "copilot_directline"
-        && safe_req
-            .directline_token_endpoint
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-    if safe_req.api_key.trim().is_empty() && provider != "ollama" && !has_directline_token_ep {
+    if !safe_req.has_credentials() {
         return Err(AiError::Provider(if provider == "copilot_directline" {
             "No Copilot Studio Direct Line secret or token endpoint configured".into()
         } else {

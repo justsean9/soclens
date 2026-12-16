@@ -5,13 +5,13 @@ use soclens_ai::orchestrator::{
     KillSwitchController,
 };
 use soclens_ai::providers::directline::{
-    stream_directline_with_config, validate_directline_base_url,
-    validate_directline_token_endpoint, DirectLinePollConfig,
+    probe_directline, stream_directline_with_config, validate_directline_base_url,
+    validate_directline_token_endpoint, DirectLinePollConfig, MAX_DIRECTLINE_RESPONSE_BYTES,
 };
 use soclens_ai::providers::{
     can_attach_provider_key, discover_ai_models, resolve_dedicated_llm_api_key,
-    stream_llm_completion_with_policy, LlmStreamRequest, StreamDelta, StreamDeltaTx,
-    ToolLoopPolicy,
+    resolve_llm_api_key, resolve_provider_base_url, stream_llm_completion_with_policy,
+    LlmStreamRequest, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
 };
 use soclens_core::{AlertQueueItem, AlertSource, ChatToolConfig, ConnectorSettings};
 use soclens_storage::{queue_repo, StorageEngine};
@@ -170,7 +170,7 @@ async fn directline_secret_happy_path_watermark_greeting_filter_and_adaptive_car
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let req = dl_req(format!("{}/v3/directline", server.uri()), secret, None);
+    let req = dl_req(format!("{}/v3/directline", server.uri()), &secret, None);
     let (tx, rx) = mpsc::unbounded_channel();
     stream_directline_with_config(&client, &req, StreamDeltaTx::Unbounded(tx), fast_poll_cfg())
         .await
@@ -503,13 +503,42 @@ async fn directline_never_leaks_secret_or_token_endpoint_in_errors_or_debug_and_
         "dl-secret-123"
     );
 
-    // Without directline secret or bearer token, must NOT leak ms_copilot_client_secret
+    // Without directline secret or bearer token, must NOT leak ms_copilot_client_secret or generic LLM keys
     secrets.remove("ms_copilot_directline_secret");
     secrets.remove("ms_copilot_bearer_token");
+    secrets.insert("rf_llm_api_key".into(), "generic-rf-key".into());
+    secrets.insert("llm_api_key".into(), "generic-llm-key".into());
     assert_eq!(
         resolve_dedicated_llm_api_key("copilot_directline", &secrets),
         ""
     );
+    assert_eq!(resolve_llm_api_key("copilot_directline", &secrets), "");
+
+    // Origin-check precedence must match resolve_provider_base_url when both llm_base_url and ms_copilot_directline_url are set
+    let mut mixed_settings = ConnectorSettings {
+        llm_provider: "copilot_directline".into(),
+        llm_base_url: "https://prior-base.example.test/v3/directline".into(),
+        ..Default::default()
+    };
+    mixed_settings.custom_fields.insert(
+        "ms_copilot_directline_url".into(),
+        "https://regional-dl.example.test/v3/directline".into(),
+    );
+    let resolved_url = resolve_provider_base_url("copilot_directline", &mixed_settings);
+    assert_eq!(
+        resolved_url,
+        "https://regional-dl.example.test/v3/directline"
+    );
+    assert!(can_attach_provider_key(
+        "copilot_directline",
+        &resolved_url,
+        &mixed_settings
+    ));
+    assert!(!can_attach_provider_key(
+        "copilot_directline",
+        "https://prior-base.example.test/v3/directline",
+        &mixed_settings
+    ));
 
     let mut req = dl_req(
         "https://directline.example.test/v3/directline".into(),
@@ -522,6 +551,48 @@ async fn directline_never_leaks_secret_or_token_endpoint_in_errors_or_debug_and_
     assert!(!dbg.contains("dl-super-secret-canary-token-xyz"));
     assert!(!dbg.contains("ep-secret-canary"));
     assert!(dbg.contains("[REDACTED]"));
+
+    // Error paths from failing token endpoint (with ?code=...) and failing /conversations echoing raw secret must scrub both
+    let server = MockServer::start().await;
+    let raw_dl_sec = "raw-echoed-dl-sec-987654";
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/tokens/generate"))
+        .respond_with(
+            ResponseTemplate::new(500).set_body_string(format!("Upstream rejected {raw_dl_sec}")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/pva/token"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("token ep boom"))
+        .mount(&server)
+        .await;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let probe_err = probe_directline(
+        &client,
+        &format!("{}/v3/directline", server.uri()),
+        raw_dl_sec,
+        None,
+    )
+    .await
+    .expect_err("500 probe must fail");
+    assert!(!probe_err.to_string().contains(raw_dl_sec));
+
+    let secret_ep = format!("{}/pva/token?code=ep-query-secret-val", server.uri());
+    let ep_err = probe_directline(
+        &client,
+        &format!("{}/v3/directline", server.uri()),
+        "",
+        Some(&secret_ep),
+    )
+    .await
+    .expect_err("500 token endpoint must fail");
+    assert!(!ep_err.to_string().contains("ep-query-secret-val"));
+    assert!(!ep_err.to_string().contains(&secret_ep));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -736,6 +807,35 @@ async fn directline_enforces_response_size_and_poll_timeout_bounds() {
     .await
     .expect_err("empty polls must time out");
     assert!(err.to_string().contains("timed out"));
+
+    // Oversized JSON response (> MAX_DIRECTLINE_RESPONSE_BYTES) must fail closed
+    server.reset().await;
+    let oversized_conv = "A".repeat(MAX_DIRECTLINE_RESPONSE_BYTES + 1024);
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations"))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_string(format!(r#"{{"conversationId":"{oversized_conv}"}}"#)),
+        )
+        .mount(&server)
+        .await;
+    let (tx_big, _rx_big) = mpsc::unbounded_channel();
+    let big_err = stream_directline_with_config(
+        &client,
+        &dl_req(format!("{}/v3/directline", server.uri()), "dl-sec", None),
+        StreamDeltaTx::Unbounded(tx_big),
+        fast_poll_cfg(),
+    )
+    .await
+    .expect_err("oversized JSON response must be rejected");
+    let big_msg = big_err.to_string().to_lowercase();
+    assert!(
+        big_msg.contains("exceed")
+            || big_msg.contains("limit")
+            || big_msg.contains("large")
+            || big_msg.contains("bytes"),
+        "unexpected oversized response error: {big_err}"
+    );
 }
 
 #[tokio::test]
@@ -980,4 +1080,84 @@ async fn directline_refreshes_expiring_cached_token_before_next_turn() {
     .await
     .unwrap();
     assert_eq!(collect_tokens(rx2), "Turn 2 refreshed token");
+}
+
+#[tokio::test]
+async fn directline_dual_chat_parity_works_with_token_endpoint_only() {
+    let server = MockServer::start().await;
+    let dl_base = format!("{}/v3/directline", server.uri());
+    let ep_url = format!(
+        "{}/powervirtualagents/token?api-version=2022-03-01-preview",
+        server.uri()
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/powervirtualagents/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "token": "ep-only-tok",
+            "expires_in": 1800
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "conversationId": "conv-ep-dual",
+            "token": "ep-only-tok",
+            "expires_in": 1800
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations/conv-ep-dual/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "u-ep" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v3/directline/conversations/conv-ep-dual/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "activities": [{
+                "id": "b-ep",
+                "type": "message",
+                "replyToId": "u-ep",
+                "from": { "id": "bot" },
+                "text": "Token-endpoint-only dual chat ok."
+            }],
+            "watermark": "1"
+        })))
+        .mount(&server)
+        .await;
+
+    let mut settings = ConnectorSettings {
+        llm_provider: "copilot_directline".into(),
+        ..Default::default()
+    };
+    settings
+        .custom_fields
+        .insert("ms_copilot_directline_url".into(), dl_base);
+
+    let mut secrets = HashMap::new();
+    secrets.insert("ms_copilot_token_endpoint".into(), ep_url);
+
+    let dir = TempDir::new().unwrap();
+    let storage = StorageEngine::connect_sqlite(&dir.path().join("dl_ep_dual.db"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let params = ChatTurnParams {
+        scope_type: "channel".into(),
+        scope_id: "ch-ep-only".into(),
+        sub_id: "main".into(),
+        analyst: "alice".into(),
+        tenant_id: "tenant-dl".into(),
+        prompt: "Hello via token endpoint".into(),
+        settings,
+        secrets,
+        enable_tools: false,
+        ..Default::default()
+    };
+    let msg = execute_dual_chat_turn(&storage, &ks, params)
+        .await
+        .expect("token-endpoint-only copilot_directline must work in Dual-Chat");
+    assert_eq!(msg.content, "Token-endpoint-only dual chat ok.");
 }

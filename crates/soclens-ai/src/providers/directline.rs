@@ -74,9 +74,9 @@ pub fn validate_directline_base_url(raw: &str) -> Result<String, AiError> {
             "Direct Line base URL must not contain query strings, fragments, backslashes, or whitespace.".into(),
         ));
     }
-    validate_outbound_url(trimmed)
+    let parsed = validate_outbound_url(trimmed)
         .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    Ok(trimmed.trim_end_matches('/').to_string())
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 pub fn validate_directline_token_endpoint(raw: &str) -> Result<String, AiError> {
@@ -86,13 +86,14 @@ pub fn validate_directline_token_endpoint(raw: &str) -> Result<String, AiError> 
             "Copilot Studio Token Endpoint cannot be empty.".into(),
         ));
     }
-    if trimmed.contains('#')
+    if trimmed.contains('\\')
+        || trimmed.contains('#')
         || trimmed
             .chars()
             .any(|c| c.is_control() || c.is_ascii_whitespace())
     {
         return Err(AiError::Provider(
-            "Copilot Studio Token Endpoint must not contain fragments, control characters, or whitespace.".into(),
+            "Copilot Studio Token Endpoint must not contain backslashes, fragments, control characters, or whitespace.".into(),
         ));
     }
     validate_outbound_url(trimmed)
@@ -174,12 +175,23 @@ pub fn format_directline_activity_text(
     }
 }
 
-async fn read_error_detail(resp: reqwest::Response) -> String {
+fn scrub_directline_error(msg: &str, creds: &[&str]) -> String {
+    let mut scrubbed = msg.to_string();
+    for &c in creds {
+        let trimmed = c.trim();
+        if !trimmed.is_empty() {
+            scrubbed = scrubbed.replace(trimmed, "[REDACTED]");
+        }
+    }
+    redact_secrets(&scrubbed)
+}
+
+async fn read_error_detail(resp: reqwest::Response, creds: &[&str]) -> String {
     let status = resp.status();
     let body = read_bounded_text(resp, MAX_ERROR_BODY_BYTES)
         .await
         .unwrap_or_default();
-    let redacted = redact_secrets(body.trim());
+    let redacted = scrub_directline_error(body.trim(), creds);
     if redacted.is_empty() {
         format!("HTTP {status}")
     } else {
@@ -192,22 +204,23 @@ async fn fetch_token_from_endpoint(
     token_endpoint: &str,
 ) -> Result<(Zeroizing<String>, u64), AiError> {
     let validated = validate_directline_token_endpoint(token_endpoint)?;
+    let creds = [token_endpoint, validated.as_str()];
     let resp = client
         .get(&validated)
         .send()
         .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+        .map_err(|e| AiError::Provider(scrub_directline_error(&e.to_string(), &creds)))?;
     ensure_no_redirect_status(resp.status().as_u16(), "Direct Line")
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+        .map_err(|e| AiError::Provider(scrub_directline_error(&e.to_string(), &creds)))?;
     if !resp.status().is_success() {
-        let detail = read_error_detail(resp).await;
+        let detail = read_error_detail(resp, &creds).await;
         return Err(AiError::Provider(format!(
             "Copilot Studio token endpoint error ({detail})"
         )));
     }
     let json = read_bounded_json(resp, MAX_DIRECTLINE_RESPONSE_BYTES)
         .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+        .map_err(|e| AiError::Provider(scrub_directline_error(&e.to_string(), &creds)))?;
     let token = json["token"]
         .as_str()
         .map(str::trim)
@@ -246,7 +259,7 @@ async fn start_conversation(
     ensure_no_redirect_status(resp.status().as_u16(), "Direct Line")
         .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
     if !resp.status().is_success() {
-        let detail = read_error_detail(resp).await;
+        let detail = read_error_detail(resp, &[auth_token.as_str()]).await;
         return Err(AiError::Provider(format!(
             "Direct Line start conversation failed ({detail})"
         )));
@@ -305,7 +318,7 @@ async fn refresh_session_token(
     ensure_no_redirect_status(resp.status().as_u16(), "Direct Line")
         .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
     if !resp.status().is_success() {
-        let detail = read_error_detail(resp).await;
+        let detail = read_error_detail(resp, &[session.token.as_str()]).await;
         return Err(AiError::Provider(format!(
             "Direct Line token refresh failed ({detail})"
         )));
@@ -352,7 +365,7 @@ async fn post_user_activity(
     let status = resp.status();
     if !status.is_success() {
         let code = status.as_u16();
-        let detail = read_error_detail(resp).await;
+        let detail = read_error_detail(resp, &[session.token.as_str()]).await;
         return Err(AiError::Provider(format!(
             "Direct Line post activity failed ({detail}) [status={code}]"
         )));
@@ -585,7 +598,7 @@ pub async fn stream_directline_with_config(
         ensure_no_redirect_status(resp.status().as_u16(), "Direct Line")
             .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
         if !resp.status().is_success() {
-            let detail = read_error_detail(resp).await;
+            let detail = read_error_detail(resp, &[session.token.as_str(), secret]).await;
             if let Some(ref ck) = cache_key {
                 cache_remove(ck);
             }
@@ -600,7 +613,7 @@ pub async fn stream_directline_with_config(
         if let Some(next_wm) = json["watermark"]
             .as_str()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
         {
             session.watermark = Some(next_wm.to_string());
         }
@@ -737,7 +750,7 @@ pub async fn probe_directline(
             .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let detail = read_error_detail(resp).await;
+            let detail = read_error_detail(resp, &[secret]).await;
             if status.as_u16() == 401 || status.as_u16() == 403 {
                 return Err(AiError::Provider(format!(
                     "Direct Line authentication rejected ({detail}). Verify your Direct Line secret under Copilot Studio -> Settings -> Security -> Web channel security."

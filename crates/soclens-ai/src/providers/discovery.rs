@@ -211,16 +211,6 @@ pub fn can_attach_provider_key(
         return false;
     }
 
-    let saved_provider = if settings.llm_provider.trim().is_empty() {
-        "ollama"
-    } else {
-        settings.llm_provider.trim()
-    };
-    let saved_base = settings.llm_base_url.trim();
-    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
-        return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
-    }
-
     let prov_lc = provider.trim().to_ascii_lowercase();
     if prov_lc == "copilot_directline" {
         if let Some(dl_url) = settings
@@ -232,6 +222,16 @@ pub fn can_attach_provider_key(
         {
             return normalized_origin(dl_url).is_some_and(|s| target_origin == s);
         }
+    }
+
+    let saved_provider = if settings.llm_provider.trim().is_empty() {
+        "ollama"
+    } else {
+        settings.llm_provider.trim()
+    };
+    let saved_base = settings.llm_base_url.trim();
+    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
+        return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
     }
 
     let prov_cf_key = format!("{prov_lc}_base_url");

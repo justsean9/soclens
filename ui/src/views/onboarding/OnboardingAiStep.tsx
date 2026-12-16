@@ -39,7 +39,7 @@ const DEFAULT_BASE_URL_PLACEHOLDERS: Record<string, string> = {
   anthropic: "api.anthropic.com (optional)",
   gemini: "generativelanguage.googleapis.com (optional)",
   ollama: "127.0.0.1:11434",
-  copilot_directline: "https://directline.botframework.com/v3/directline (optional)",
+  copilot_directline: "directline.botframework.com/v3/directline (optional)",
 };
 
 export function OnboardingAiStep({

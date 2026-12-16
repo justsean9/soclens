@@ -401,8 +401,7 @@ pub(super) async fn run_inner_turn(
                 .cloned()
                 .filter(|s| !s.trim().is_empty())
         };
-        let has_external = !req.provider.is_empty()
-            && (!req.api_key.is_empty() || req.provider.eq_ignore_ascii_case("ollama"));
+        let has_external = req.has_credentials();
 
         if has_external {
             let loop_policy = ToolLoopPolicy {
