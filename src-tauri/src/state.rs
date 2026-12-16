@@ -45,6 +45,7 @@ pub const ES_SCHEMA_CACHE_TTL_SECS: u64 = 300;
 pub const ES_USERS_CACHE_TTL_SECS: u64 = 300;
 pub const SNOW_HYDRATION_CACHE_TTL_SECS: u64 = 300;
 pub const INTEGRATION_USERS_CACHE_TTL_SECS: u64 = 300;
+pub const SPLUNK_TOKEN_IDENTITY_CACHE_TTL_SECS: u64 = 120;
 type EsSchemaCacheSlot = Option<(String, String, Instant, EsClosingSchema)>;
 type EsUsersCacheSlot = Option<(String, String, Instant, Vec<SplunkEsUser>)>;
 type SnowHydrationCacheMap = HashMap<String, (Instant, ServiceNowHydrationBundle)>;
@@ -55,6 +56,7 @@ type IntegrationUsersCacheMap = HashMap<
         soclens_connectors::user_directory::IntegrationUsersResponse,
     ),
 >;
+type SplunkTokenIdentityCacheMap = HashMap<String, (Instant, String)>;
 
 #[derive(Clone, Default)]
 pub struct RuntimeSnapshot {
@@ -120,6 +122,7 @@ pub struct AppState {
     pub es_users_cache: Arc<Mutex<EsUsersCacheSlot>>,
     pub snow_hydration_cache: Arc<Mutex<SnowHydrationCacheMap>>,
     pub integration_users_cache: Arc<Mutex<IntegrationUsersCacheMap>>,
+    pub splunk_token_identity_cache: Arc<Mutex<SplunkTokenIdentityCacheMap>>,
     pub notification_cooldowns: Arc<Mutex<soclens_connectors::teams::NotificationCooldownTracker>>,
     pub webhook_cooldowns: Arc<Mutex<soclens_connectors::webhooks::NotificationCooldownTracker>>,
     pub tray_icon: Arc<Mutex<Option<tauri::tray::TrayIcon>>>,
@@ -462,6 +465,7 @@ impl AppState {
         self.invalidate_es_users_cache();
         self.invalidate_snow_hydration_cache();
         self.invalidate_integration_users_cache();
+        self.invalidate_splunk_token_identity_cache();
     }
 
     pub fn get_cached_snow_hydration(&self, key: &str) -> Option<ServiceNowHydrationBundle> {
@@ -542,6 +546,31 @@ impl AppState {
 
     pub fn invalidate_integration_users_cache(&self) {
         if let Ok(mut guard) = self.integration_users_cache.lock() {
+            guard.clear();
+        }
+    }
+
+    pub fn get_cached_splunk_token_identity(&self, key: &str) -> Option<String> {
+        let guard = self.splunk_token_identity_cache.lock().ok()?;
+        let (cached_at, username) = guard.get(key)?;
+        if cached_at.elapsed() < Duration::from_secs(SPLUNK_TOKEN_IDENTITY_CACHE_TTL_SECS) {
+            Some(username.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_splunk_token_identity(&self, key: String, username: String) {
+        if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(key, (Instant::now(), username));
+        }
+    }
+
+    pub fn invalidate_splunk_token_identity_cache(&self) {
+        if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
             guard.clear();
         }
     }
@@ -868,6 +897,7 @@ impl AppState {
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
             integration_users_cache: Arc::new(Mutex::new(HashMap::new())),
+            splunk_token_identity_cache: Arc::new(Mutex::new(HashMap::new())),
             notification_cooldowns: Arc::new(Mutex::new(
                 soclens_connectors::teams::NotificationCooldownTracker::new(),
             )),
@@ -929,6 +959,7 @@ impl AppState {
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
             integration_users_cache: Arc::new(Mutex::new(HashMap::new())),
+            splunk_token_identity_cache: Arc::new(Mutex::new(HashMap::new())),
             notification_cooldowns: Arc::new(Mutex::new(
                 soclens_connectors::teams::NotificationCooldownTracker::new(),
             )),

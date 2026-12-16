@@ -76,6 +76,7 @@ pub fn perform_lock_workspace_sync(state: &AppState) {
         snap.settings = Default::default();
         snap.db_admin_rows.clear();
     });
+    state.invalidate_splunk_token_identity_cache();
     if let Ok(mut rbac) = state.rbac.lock() {
         rbac.elevated_role = None;
         rbac.elevated_until = None;

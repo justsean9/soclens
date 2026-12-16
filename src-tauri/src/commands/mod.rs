@@ -23,6 +23,7 @@ pub(crate) mod grafana_sync;
 pub mod integration_users;
 pub mod notifications;
 pub mod onboarding;
+pub(crate) mod personal_token_guard;
 pub(crate) mod platform_notes;
 pub(crate) mod platform_owner;
 pub mod queue_event_link;
@@ -89,6 +90,8 @@ mod integration_toggle_tests;
 mod ipc_runtime_tests;
 #[cfg(test)]
 mod notifications_tests;
+#[cfg(test)]
+mod personal_token_guard_tests;
 #[cfg(test)]
 mod queue_v2_tests;
 #[cfg(test)]

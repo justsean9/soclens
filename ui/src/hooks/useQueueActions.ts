@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { soclensApi } from "../ipc/client";
+import { formatIpcError, soclensApi } from "../ipc/client";
 import {
   computeDefaultQueueUiPrefs, DEFAULT_BUILT_IN_PROVIDERS, loadQueueUiPrefs,
   mergeQueueUiPrefs, persistQueueUiPrefs, resolveProviderDescriptor,
@@ -191,7 +191,7 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
       await onRefreshBootstrap?.();
       return null;
     } catch (err) {
-      onStatus?.(`Provider action failed: ${String(err)}`);
+      onStatus?.(`Provider action failed: ${formatIpcError(err)}`);
       throw err;
     }
   }, [onAlertMutated, onRefreshBootstrap, onStatus]);
@@ -211,7 +211,7 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
       );
       return list;
     } catch (err) {
-      onStatus?.(`Bulk closeout failed: ${String(err)}`);
+      onStatus?.(`Bulk closeout failed: ${formatIpcError(err)}`);
       throw err;
     }
   }, [onRefreshBootstrap, onStatus]);
@@ -294,7 +294,7 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
       }
       return null;
     } catch (err) {
-      onStatusRef.current?.(`Add note failed: ${String(err)}`);
+      onStatusRef.current?.(`Add note failed: ${formatIpcError(err)}`);
       throw err;
     }
   }, []);

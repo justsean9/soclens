@@ -428,6 +428,42 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(within(notesSection).getByText("Waiting for AP lead callback before releasing.")).toBeInTheDocument();
   });
 
+  it("surfaces personal token IPC rejection error and preserves typed note text", async () => {
+    const user = userEvent.setup();
+    const baseImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "add_alert_note") {
+        throw {
+          code: "ipc_error",
+          message:
+            "Personal Splunk ES token required to send notes or closeout comments (currently using shared org token (db_admin)). Configure your personal Splunk ES token in Settings → Personal Vault.",
+        };
+      }
+      return baseImpl ? baseImpl(cmd, args) : undefined;
+    });
+
+    await openQueueView(user);
+    await user.click(screen.getByText("URGENT: Q4 Vendor Wire Instructions"));
+    const dialog = await screen.findByRole("region", { name: "Alert Details" });
+    await user.click(within(dialog).getByTestId("dock-close-out-btn"));
+    const closeDialog = await screen.findByTestId("queue-closeout-dialog");
+
+    await user.click(within(closeDialog).getByRole("button", { name: /^Add Note$/i }));
+    const noteBox = within(closeDialog).getByLabelText(/Analyst Note/i);
+    await user.clear(noteBox);
+    await user.type(noteBox, "Do not lose this analyst note");
+    await user.click(within(closeDialog).getByRole("button", { name: /Add Note Only/i }));
+
+    const matches = await screen.findAllByText(/Personal Splunk ES token required/i);
+    expect(matches.length).toBeGreaterThanOrEqual(1);
+    expect(
+      await screen.findByText(/Add note failed: Personal Splunk ES token required/i),
+    ).toBeInTheDocument();
+    expect(within(closeDialog).getByLabelText(/Analyst Note/i)).toHaveValue(
+      "Do not lose this analyst note",
+    );
+  });
+
   it("rewires Escalate to open embedded Queue AI Chat for selected alert without switching to AI Threat Hunt", async () => {
     const user = userEvent.setup();
     await openQueueView(user);

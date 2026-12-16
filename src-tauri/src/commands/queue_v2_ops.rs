@@ -3,8 +3,9 @@ use crate::commands::connectors::{
     build_s1_connector, build_splunk_connector, get_or_fetch_es_closing_schema_for_instance,
     resolve_connector_http_options,
 };
+use crate::commands::personal_token_guard::VerifiedPersonalWritebackAuth;
 pub(crate) use crate::commands::platform_notes::{
-    dispatch_add_alert_note, dispatch_fetch_alert_notes,
+    dispatch_add_alert_note_with_auth, dispatch_fetch_alert_notes,
 };
 use crate::commands::queue_v2_validate::{has_destructive_confirmation, is_destructive_action};
 use crate::commands::rbac::{refresh_and_is_caller_admin, resolve_verified_identity};
@@ -249,6 +250,7 @@ pub(crate) async fn maybe_record_closeout_learning(
     Ok(true)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_upstream_writeback(
     state: &AppState,
@@ -260,7 +262,7 @@ pub(crate) async fn dispatch_upstream_writeback(
     extra_params: Option<&Value>,
     self_owner: Option<&str>,
 ) -> (bool, String) {
-    dispatch_upstream_writeback_with_schema(
+    dispatch_upstream_writeback_with_auth(
         state,
         alert,
         action_id,
@@ -268,14 +270,14 @@ pub(crate) async fn dispatch_upstream_writeback(
         disposition,
         clean_comment,
         extra_params,
-        None,
         self_owner,
+        None,
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn dispatch_upstream_writeback_with_schema(
+pub(crate) async fn dispatch_upstream_writeback_with_auth(
     state: &AppState,
     alert: &AlertQueueItem,
     action_id: &str,
@@ -283,10 +285,10 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
     disposition: &str,
     clean_comment: &str,
     extra_params: Option<&Value>,
-    es_schema: Option<&EsClosingSchema>,
     self_owner: Option<&str>,
+    verified_auth: Option<&VerifiedPersonalWritebackAuth>,
 ) -> (bool, String) {
-    dispatch_upstream_writeback_with_schema_and_transport(
+    dispatch_upstream_writeback_with_schema_and_transport_and_auth(
         state,
         alert,
         action_id,
@@ -294,13 +296,15 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema(
         disposition,
         clean_comment,
         extra_params,
-        es_schema,
+        None,
         self_owner,
         None,
+        verified_auth,
     )
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
     state: &AppState,
@@ -313,6 +317,36 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
     es_schema: Option<&EsClosingSchema>,
     self_owner: Option<&str>,
     tx_override: Option<&dyn HttpJsonTransport>,
+) -> (bool, String) {
+    dispatch_upstream_writeback_with_schema_and_transport_and_auth(
+        state,
+        alert,
+        action_id,
+        status,
+        disposition,
+        clean_comment,
+        extra_params,
+        es_schema,
+        self_owner,
+        tx_override,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_auth(
+    state: &AppState,
+    alert: &AlertQueueItem,
+    action_id: &str,
+    status: &str,
+    disposition: &str,
+    clean_comment: &str,
+    extra_params: Option<&Value>,
+    es_schema: Option<&EsClosingSchema>,
+    self_owner: Option<&str>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+    verified_auth: Option<&VerifiedPersonalWritebackAuth>,
 ) -> (bool, String) {
     let Ok(settings) = state.snapshot().map(|s| s.settings.clone()) else {
         return (false, "Saved locally (settings lock unavailable).".into());
@@ -338,7 +372,10 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
                     Ok(i) => i,
                     Err(msg) => return (false, format!("Saved locally ({msg})")),
                 };
-            let conn = build_splunk_connector(&inst.settings, &inst.secrets);
+            let mut conn = build_splunk_connector(&inst.settings, &inst.secrets);
+            if verified_auth.is_some() {
+                conn.password = None;
+            }
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
                 return (false, "Saved locally (Splunk ES not configured).".into());
             }

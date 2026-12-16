@@ -95,6 +95,7 @@ pub fn is_dynamic_secret_key(key: &str) -> bool {
         || is_salesforce_instance_secret_key(&lower)
         || is_notification_target_secret_key(&lower)
         || is_webhook_target_secret_key(&lower)
+        || soclens_core::multi_instance::parse_integration_instance_secret_key(&lower).is_some()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -368,26 +369,36 @@ pub fn build_effective_profile(
                 })
                 .unwrap_or("vault")
                 .to_string();
-            view.sources.insert((*spec_key).to_string(), src);
+            view.sources.insert((*spec_key).to_string(), src.clone());
+            if runtime_key != spec_key {
+                view.values
+                    .insert((*runtime_key).to_string(), val.to_string());
+                view.sources.insert((*runtime_key).to_string(), src);
+            }
         }
     }
     // Also fill dynamic per-instance/target secret keys from vault/PAM, respecting locks.
     for (k, v) in vault_secrets {
         let key = k.trim().to_ascii_lowercase();
         let val = v.trim();
+        let has_explicit_vault = lookup_ci(existing_secret_sources, &key)
+            .or_else(|| lookup_ci(existing_secret_sources, k.trim()))
+            .is_some_and(|s| s == "vault")
+            && soclens_core::settings_specs::setting_scope_for_key(&key)
+                == soclens_core::settings_specs::SETTING_SCOPE_PERSONAL
+            && view.sources.get(&key).map(String::as_str) != Some("settings_file");
         if val.is_empty()
             || !is_dynamic_secret_key(&key)
             || view.locked_keys.contains(&key)
-            || view.values.contains_key(&key)
+            || (view.values.contains_key(&key) && !has_explicit_vault)
         {
             continue;
         }
         view.values.insert(key.clone(), val.to_string());
-        let src = existing_secret_sources
-            .get(&key)
-            .or_else(|| existing_secret_sources.get(k.trim()))
-            .cloned()
-            .unwrap_or_else(|| "vault".to_string());
+        let src = lookup_ci(existing_secret_sources, &key)
+            .or_else(|| lookup_ci(existing_secret_sources, k.trim()))
+            .unwrap_or("vault")
+            .to_string();
         view.sources.insert(key, src);
     }
 

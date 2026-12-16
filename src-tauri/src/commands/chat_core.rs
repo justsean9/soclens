@@ -761,7 +761,18 @@ pub async fn closeout_alert_inner(
         .ok_or_else(|| format!("Not found: Queue alert `{alert_id}` not found."))?;
     let self_owner =
         crate::commands::splunk_owner::resolve_closeout_self_owner(state, &alert.source, &actor)?;
-    let upstream = queue_v2::dispatch_upstream_writeback(
+    let verified_auth = if !clean_comment.is_empty() {
+        crate::commands::personal_token_guard::enforce_personal_note_token(
+            state,
+            &alert,
+            &actor,
+            "closeout_comment",
+        )
+        .await?
+    } else {
+        None
+    };
+    let upstream = queue_v2::dispatch_upstream_writeback_with_auth(
         state,
         &alert,
         "closeout",
@@ -770,6 +781,7 @@ pub async fn closeout_alert_inner(
         &clean_comment,
         None,
         Some(self_owner.as_str()),
+        verified_auth.as_ref(),
     )
     .await;
 

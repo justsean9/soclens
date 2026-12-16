@@ -19,8 +19,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 chrono = { workspace = true }
 dirs = { workspace = true }
+hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 soclens-ai = { path = "../crates/soclens-ai" }
 soclens-connectors = { path = "../crates/soclens-connectors" }
 soclens-core = { path = "../crates/soclens-core" }
@@ -42,6 +44,7 @@ zeroize = { workspace = true }
 soclens-connectors = { path = "../crates/soclens-connectors", features = ["test-fixtures"] }
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
+wiremock = "0.6"
 
 [lints]
 workspace = true
