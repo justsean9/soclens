@@ -133,10 +133,8 @@ pub(crate) fn configure_client_builder(
         .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
         .redirect(redirect::Policy::none())
         .min_tls_version(tls::Version::TLS_1_2)
-        .user_agent("SOCLens-Desktop/4.0");
-    if !verify_ssl {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
+        .user_agent("SOCLens-Desktop/4.0")
+        .danger_accept_invalid_certs(!verify_ssl);
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = read_ca_bundle_cached_sync(path)?;
@@ -340,10 +338,8 @@ pub fn build_streaming_http_client(
         .dns_resolver(std::sync::Arc::new(SsrfValidatingDnsResolver {
             require_public_ip: false,
             allow_loopback: true,
-        }));
-    if !verify_ssl {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
+        }))
+        .danger_accept_invalid_certs(!verify_ssl);
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = read_ca_bundle_cached_sync(path)?;

@@ -741,7 +741,7 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
     let redacted_frag_prompt =
         format!("/ioc https://app.example.com/callback#access_token={defang_pw}");
 
-    for prompt in [
+    for (idx, prompt) in [
         format!("/spl index=main token={secret} | delete"),
         "/ioc 10.0.0.1".to_string(),
         defang_ioc_prompt,
@@ -752,7 +752,10 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
         redacted_query_prompt,
         redacted_frag_prompt,
         "/sigma".to_string(),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut p = turn_params("channel", "ch_general_hunt", "tenant-alpha", &prompt);
         p.settings
             .custom_fields
@@ -763,14 +766,13 @@ async fn fast_path_skills_emit_redacted_forensic_audit_logs() {
             assert!(
                 turn.content.contains("OSINT Enrichment **BLOCKED**")
                     && !turn.content.to_lowercase().contains("disabled"),
-                "/ioc must exercise IOC guard (not policy-disabled) for `{prompt}`: {}",
-                turn.content
+                "/ioc must exercise IOC guard (not policy-disabled) for prompt #{idx}"
             );
         }
         let turn_json = serde_json::to_string(&turn).unwrap();
         assert!(
             !turn_json.contains(defang_pw),
-            "defanged credential leaked into /ioc fast-path ChatMessage: {turn_json}"
+            "defanged credential leaked into /ioc fast-path ChatMessage for prompt #{idx}"
         );
     }
 

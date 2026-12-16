@@ -420,16 +420,20 @@ mod tests {
         let hex32 = "0123456789abcdef0123456789abcdef";
         let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let vault_tok = ["hvs.", "CAESIG1234567890abcdefgh"].concat();
-        for secret_sample in [
+        for (idx, secret_sample) in [
             format!("{}://alice:{hex32}@internal.example/api", "https"),
             format!("https://api.example.com/v1?api_key={hex64}"),
             format!("Authorization: Bearer {hex64}"),
             format!("VAULT_TOKEN={vault_tok}"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let extracted = extract_iocs(&secret_sample);
             assert!(
                 extracted.is_empty(),
-                "must never extract IOCs from secret-bearing `{secret_sample}`: {extracted:?}"
+                "must never extract IOCs from secret-bearing sample #{idx}: count={}",
+                extracted.len()
             );
         }
     }

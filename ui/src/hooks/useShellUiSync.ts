@@ -5,6 +5,7 @@ import {
   subscribeWorkspaceUiState,
 } from "../lib/workspaceUiState";
 import type { AlertQueueItem, ViewId } from "../types";
+import type { SettingsSectionId } from "../lib/navigation";
 
 interface UseShellUiSyncArgs {
   activeView: ViewId;
@@ -94,14 +95,25 @@ const VALID_INITIAL_VIEWS: readonly ViewId[] = [
   "tools",
 ];
 
-export function resolveInitialView(): { activeView: ViewId; hasQueryParam: boolean } {
+export function resolveInitialView(): {
+  activeView: ViewId;
+  settingsSection?: SettingsSectionId;
+  hasQueryParam: boolean;
+} {
   if (typeof window !== "undefined") {
     const v = new URLSearchParams(window.location.search).get("view");
     if (v && (VALID_INITIAL_VIEWS as readonly string[]).includes(v)) {
+      if (v === "logs") {
+        return { activeView: "settings", settingsSection: "forensic_logs", hasQueryParam: true };
+      }
       return { activeView: v as ViewId, hasQueryParam: true };
     }
   }
-  return { activeView: getInitialShellUiState().activeView, hasQueryParam: false };
+  const storedView = getInitialShellUiState().activeView;
+  if (storedView === "logs") {
+    return { activeView: "settings", settingsSection: "forensic_logs", hasQueryParam: false };
+  }
+  return { activeView: storedView, hasQueryParam: false };
 }
 
 export function useE2eCaptureDataset(): void {

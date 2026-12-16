@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import App from "../App";
+import { resolveInitialView } from "../hooks/useShellUiSync";
 import { NOW_ISO, setupAppMock } from "./helpers/appFixture";
 
 const mockInvoke = vi.fn();
@@ -214,6 +215,22 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     expect(screen.getByLabelText("Reasoning Effort")).toBeTruthy();
     expect(within(dialog).getByText("Matched Findings (1):")).toBeTruthy();
     expect(within(dialog).getByText("CORRELATED-HOST-042")).toBeTruthy();
+  });
+
+  it("normalizes ?view=logs deep link to settings forensic_logs section", () => {
+    const prevSearch = window.location.search;
+    window.history.replaceState({}, "", "/?view=logs");
+    try {
+      expect(resolveInitialView()).toEqual({
+        activeView: "settings",
+        settingsSection: "forensic_logs",
+        hasQueryParam: true,
+      });
+      window.history.replaceState({}, "", "/?view=__proto__");
+      expect(resolveInitialView().hasQueryParam).toBe(false);
+    } finally {
+      window.history.replaceState({}, "", `/${prevSearch}`);
+    }
   });
 
 });

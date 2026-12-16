@@ -54,17 +54,20 @@ async fn t01_locked_and_onboarding_states_reject_operational_ipc() {
         .await
         .unwrap_err()
         .contains("locked"));
-    assert!(configure_role_password_inner(
-        &state,
-        "tier2".into(),
-        "correct-horse-battery-123".into(),
-        Some(30)
-    )
-    .await
-    .unwrap_err()
-    .contains("locked"));
+    fn random_test_password() -> String {
+        uuid::Uuid::new_v4().simple().to_string()
+    }
+
+    let locked_tier2_pw = random_test_password();
+    let locked_elevate_pw = random_test_password();
     assert!(
-        elevate_session_role_inner(&state, "tier2".into(), "pw".into(), None, None)
+        configure_role_password_inner(&state, "tier2".into(), locked_tier2_pw, Some(30))
+            .await
+            .unwrap_err()
+            .contains("locked")
+    );
+    assert!(
+        elevate_session_role_inner(&state, "tier2".into(), locked_elevate_pw, None, None)
             .await
             .unwrap_err()
             .contains("locked")
@@ -105,25 +108,20 @@ async fn t02_cold_boot_locked_and_onboarding_hold_zero_secrets() {
 async fn t03_role_elevation_rate_limits_after_five_failures_and_audits() {
     let ws = TestWorkspace::new("t03_ratelimit");
     let state = ws.state().await;
-    configure_role_password_inner(
-        &state,
-        "tier2".to_string(),
-        "valid-tier2-passphrase-99".to_string(),
-        Some(30),
-    )
-    .await
-    .unwrap();
+    let valid_pw = uuid::Uuid::new_v4().simple().to_string();
+    let mut wrong_pw = uuid::Uuid::new_v4().simple().to_string();
+    while wrong_pw == valid_pw {
+        wrong_pw = uuid::Uuid::new_v4().simple().to_string();
+    }
+    configure_role_password_inner(&state, "tier2".to_string(), valid_pw.clone(), Some(30))
+        .await
+        .unwrap();
 
     for attempt in 1..=5 {
-        let err = elevate_session_role_inner(
-            &state,
-            "tier2".to_string(),
-            "wrong-password".to_string(),
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
+        let err =
+            elevate_session_role_inner(&state, "tier2".to_string(), wrong_pw.clone(), None, None)
+                .await
+                .unwrap_err();
         if attempt == 5 {
             assert!(
                 err.contains("Locked out"),
@@ -134,15 +132,9 @@ async fn t03_role_elevation_rate_limits_after_five_failures_and_audits() {
         }
     }
 
-    let locked_err = elevate_session_role_inner(
-        &state,
-        "tier2".to_string(),
-        "valid-tier2-passphrase-99".to_string(),
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let locked_err = elevate_session_role_inner(&state, "tier2".to_string(), valid_pw, None, None)
+        .await
+        .unwrap_err();
     assert!(locked_err.contains("Too many failed role elevation attempts"));
 
     let logs = audit_repo::list_audit_logs(&state.pool(), 20)
@@ -547,11 +539,13 @@ async fn t12_shared_pg_enabled_role_passwords_cap_db_admin_to_tier1_until_elevat
 
     let ws = TestWorkspace::new("t12_shared_pg_role_gate");
     let state = ws.state().await;
+    let tier2_pw = uuid::Uuid::new_v4().simple().to_string();
+    let admin_pw = uuid::Uuid::new_v4().simple().to_string();
 
-    configure_role_password_inner(&state, "tier2".into(), "password1234".into(), Some(60))
+    configure_role_password_inner(&state, "tier2".into(), tier2_pw.clone(), Some(60))
         .await
         .expect("configure tier2 password");
-    configure_role_password_inner(&state, "admin".into(), "password1234".into(), Some(30))
+    configure_role_password_inner(&state, "admin".into(), admin_pw.clone(), Some(30))
         .await
         .expect("configure admin password");
 
@@ -573,20 +567,18 @@ async fn t12_shared_pg_enabled_role_passwords_cap_db_admin_to_tier1_until_elevat
     assert_eq!(status_before.effective_role, "analyst");
     assert!(status_before.elevated_until_epoch_ms.is_none());
 
-    let t2_status =
-        elevate_session_role_inner(&state, "tier2".into(), "password1234".into(), None, None)
-            .await
-            .expect("elevate tier2");
+    let t2_status = elevate_session_role_inner(&state, "tier2".into(), tier2_pw, None, None)
+        .await
+        .expect("elevate tier2");
     assert_eq!(t2_status.effective_role, "tier2_analyst");
     assert_eq!(
         resolve_caller_role(&state).unwrap(),
         CallerRole::Tier2Analyst
     );
 
-    let adm_status =
-        elevate_session_role_inner(&state, "admin".into(), "password1234".into(), None, None)
-            .await
-            .expect("elevate admin");
+    let adm_status = elevate_session_role_inner(&state, "admin".into(), admin_pw, None, None)
+        .await
+        .expect("elevate admin");
     assert_eq!(adm_status.effective_role, "admin");
     assert!(adm_status.elevated_until_epoch_ms.is_some());
     assert_eq!(resolve_caller_role(&state).unwrap(), CallerRole::Admin);

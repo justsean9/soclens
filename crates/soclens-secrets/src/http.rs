@@ -98,10 +98,8 @@ fn build_client_with_pem(
         .redirect(reqwest::redirect::Policy::none())
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .connect_timeout(cfg.connect_timeout)
-        .timeout(cfg.request_timeout);
-    if !cfg.verify_ssl {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
+        .timeout(cfg.request_timeout)
+        .danger_accept_invalid_certs(!cfg.verify_ssl);
 
     if let Some((ca_path, pem_bytes)) = ca_pem {
         let path = Path::new(ca_path);

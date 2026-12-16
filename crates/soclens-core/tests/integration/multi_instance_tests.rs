@@ -67,11 +67,11 @@ fn all_24_generic_integrations_have_specs_and_secret_round_trip() {
                 assert_eq!(
                     parse_integration_instance_secret_key(&dyn_key),
                     Some((integ.to_string(), slug.to_string(), sec.key.to_string())),
-                    "failed to parse {dyn_key}"
+                    "failed to parse dynamic instance secret key for {integ}/{slug}"
                 );
                 assert!(
                     is_secret_setting_key(&dyn_key),
-                    "dynamic instance secret key {dyn_key} must be classified as secret"
+                    "dynamic instance secret key for {integ}/{slug} must be classified as secret"
                 );
                 assert_eq!(setting_category_for_key(&dyn_key), integ);
             }
