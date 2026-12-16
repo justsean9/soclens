@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-16
+
+### Added
+- **Microsoft Copilot Studio Direct Line v3 (`crates/soclens-ai/src/providers/directline.rs`, `src-tauri/`, `ui/`):**
+  - Added native Direct Line v3 REST transport supporting Direct Line secret (`ms_copilot_directline_secret`) and Mobile/Web Token Endpoint (`ms_copilot_token_endpoint`) authentication, custom/regional Direct Line base URLs (`ms_copilot_directline_url`), watermark polling, Adaptive Card text extraction, bounded in-memory session caching with automatic token refresh, and live connection probing (`POST /tokens/generate`).
+  - Wired `copilot_directline` cleanly into Dual-Chat (Hunt Channels & Queue Triage), Onboarding Wizard, and Settings UI with fail-closed RBAC (`is_privileged_setting_key`), cross-provider key isolation, SSRF/redirect guards, and error scrubbing.
+- **Local/LAN Ollama HTTP & HTTPS Base URL Support (`crates/soclens-connectors/src/http_client/url_guards.rs`, `crates/soclens-ai/`, `src-tauri/`):**
+  - Added `validate_ollama_base_url` allowing `http://` and `https://` for local and LAN Ollama endpoints while strictly blocking cloud metadata IPs/hosts, link-local/reserved/obfuscated numeric IPs, embedded credentials, and query/fragment smuggling.
+
+### Fixed
+- **CI / Dependabot:** Fixed `.github/dependabot.yml` cooldown schema for `github-actions` and enforced 7-day patch cooldown.
+
 ## [4.0.0] - 2026-12-16
 
 ### Breaking / Architectural Changes

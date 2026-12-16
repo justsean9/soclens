@@ -21,7 +21,7 @@ export const PROVIDER_ACCORDIONS: AiProviderAccordionConfig[] = [
   {
     id: "ollama",
     label: "Ollama (Local LLM)",
-    desc: "Local Ollama endpoint (e.g. 127.0.0.1:11434) and TLS settings.",
+    desc: "Local or LAN Ollama endpoint (supports HTTP and HTTPS, e.g. 127.0.0.1:11434) and TLS settings.",
     keys: ["rf_llm_base_url"],
   },
   {
@@ -76,12 +76,12 @@ export const PROVIDER_ACCORDIONS: AiProviderAccordionConfig[] = [
   {
     id: "copilot_directline",
     label: "Copilot Studio (Direct Line v3)",
-    desc: "Bot Framework Direct Line v3 / Token Endpoint with optional Entra ID SSO.",
+    desc: "Copilot Studio Direct Line secret (Web channel security) or Token Endpoint with optional Entra ID SSO.",
     isCopilot: true,
     keys: [
+      "ms_copilot_directline_secret",
       "ms_copilot_directline_url",
       "ms_copilot_token_endpoint",
-      "ms_copilot_directline_secret",
       "ms_copilot_auth_mode",
       "ms_copilot_tenant_id",
       "ms_copilot_client_id",

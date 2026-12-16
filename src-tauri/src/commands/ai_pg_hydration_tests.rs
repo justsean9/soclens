@@ -475,24 +475,27 @@ async fn non_admin_cannot_override_ai_base_urls_via_structured_or_settings_save(
     state.auth.lock().unwrap().phase = AuthPhase::Unlocked;
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
 
-    let err_struct = save_structured_settings_inner(
-        &state,
-        "default".into(),
-        HashMap::from([(
-            "rf_llm_base_url".into(),
-            "https://evil-proxy.example.test/v1".into(),
-        )]),
-        vec![],
-        false,
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        err_struct.contains("Permission denied"),
-        "expected Permission denied for structured rf_llm_base_url, got: {err_struct}"
-    );
+    for bad_key in ["rf_llm_base_url", "ms_copilot_directline_url"] {
+        let err_struct = save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([(bad_key.into(), "https://evil-proxy.example.test/v1".into())]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_struct.contains("Permission denied"),
+            "expected Permission denied for structured {bad_key}, got: {err_struct}"
+        );
+    }
 
-    for bad_key in ["openai_base_url", "llm_base_url"] {
+    for bad_key in [
+        "openai_base_url",
+        "llm_base_url",
+        "ms_copilot_directline_url",
+    ] {
         let mut settings = ConnectorSettings::default();
         settings
             .custom_fields

@@ -27,6 +27,30 @@ pub fn validate_outbound_url(raw: &str) -> Result<Url, ConnectorError> {
     validate_outbound_url_with_loopback(raw, true)
 }
 
+/// Validate an Ollama LLM base URL, permitting both `http://` and `https://`
+/// (including non-loopback local/LAN hosts) while strictly blocking cloud metadata,
+/// link-local, reserved, obfuscated numeric IPs, embedded credentials, and query/fragment smuggling.
+pub fn validate_ollama_base_url(raw: &str) -> Result<Url, ConnectorError> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_URL_LEN {
+        return Err(ConnectorError::GuardBlocked(format!(
+            "Ollama base URL exceeds {MAX_URL_LEN} characters."
+        )));
+    }
+    if trimmed.contains('\\') {
+        return Err(ConnectorError::GuardBlocked(
+            "Ollama base URL must not contain backslashes.".into(),
+        ));
+    }
+    let parsed = validate_outbound_url_inner(trimmed, true, true)?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ConnectorError::GuardBlocked(
+            "Ollama base URL must not contain query or fragment.".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
 pub(super) fn reject_control_or_whitespace(raw: &str, label: &str) -> Result<(), ConnectorError> {
     if raw
         .chars()
@@ -144,6 +168,14 @@ pub fn validate_outbound_url_with_loopback(
     raw: &str,
     allow_loopback_http: bool,
 ) -> Result<Url, ConnectorError> {
+    validate_outbound_url_inner(raw, allow_loopback_http, false)
+}
+
+fn validate_outbound_url_inner(
+    raw: &str,
+    allow_loopback_http: bool,
+    allow_remote_http: bool,
+) -> Result<Url, ConnectorError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ConnectorError::NotConfigured(
@@ -219,7 +251,9 @@ pub fn validate_outbound_url_with_loopback(
     })?;
     match parsed.scheme() {
         "https" => Ok(parsed),
-        "http" if allow_loopback_http && is_loopback_host(host) => Ok(parsed),
+        "http" if allow_remote_http || (allow_loopback_http && is_loopback_host(host)) => {
+            Ok(parsed)
+        }
         "http" => Err(ConnectorError::GuardBlocked(
             "Plaintext http:// is blocked for remote endpoints; use https://.".into(),
         )),

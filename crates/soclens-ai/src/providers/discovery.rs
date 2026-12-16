@@ -4,7 +4,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use soclens_connectors::http_client::{
     build_http_client_with_bypass_proxy, is_loopback_host, read_bounded_json,
-    validate_outbound_url, HttpClientOptions,
+    validate_ollama_base_url, HttpClientOptions,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ConnectorSettings;
@@ -137,6 +137,17 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
 /// entry in `settings.custom_fields`, and finally the built-in default endpoint.
 pub fn resolve_provider_base_url(provider: &str, settings: &ConnectorSettings) -> String {
     let prov = provider.trim().to_ascii_lowercase();
+    if prov == "copilot_directline" {
+        if let Some(dl_url) = settings
+            .custom_fields
+            .get("ms_copilot_directline_url")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return dl_url.to_string();
+        }
+    }
     if !prov.is_empty()
         && prov.eq_ignore_ascii_case(settings.llm_provider.trim())
         && !settings.llm_base_url.trim().is_empty()
@@ -191,8 +202,26 @@ pub fn can_attach_provider_key(
         return false;
     };
     let (ref scheme, ref host, _) = target_origin;
-    if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
+    let is_ollama = provider.trim().eq_ignore_ascii_case("ollama");
+    if is_ollama {
+        if validate_ollama_base_url(target_base_url).is_err() {
+            return false;
+        }
+    } else if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
         return false;
+    }
+
+    let prov_lc = provider.trim().to_ascii_lowercase();
+    if prov_lc == "copilot_directline" {
+        if let Some(dl_url) = settings
+            .custom_fields
+            .get("ms_copilot_directline_url")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return normalized_origin(dl_url).is_some_and(|s| target_origin == s);
+        }
     }
 
     let saved_provider = if settings.llm_provider.trim().is_empty() {
@@ -205,7 +234,7 @@ pub fn can_attach_provider_key(
         return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
     }
 
-    let prov_cf_key = format!("{}_base_url", provider.trim().to_ascii_lowercase());
+    let prov_cf_key = format!("{prov_lc}_base_url");
     if let Some(custom_base) = settings
         .custom_fields
         .get(&prov_cf_key)
@@ -237,6 +266,7 @@ struct ProviderProbeInput {
     is_loopback_origin: bool,
     allowed_origin: bool,
     curated: Vec<String>,
+    token_endpoint: Option<String>,
 }
 
 struct ProviderProbeOutput {
@@ -264,6 +294,7 @@ async fn probe_single_provider(
         is_loopback_origin,
         allowed_origin,
         curated,
+        token_endpoint,
     } = input;
 
     let mut ok = false;
@@ -279,9 +310,9 @@ async fn probe_single_provider(
                     error = serde_json::json!("Ollama is not configured");
                 } else if !(is_loopback_origin || allowed_origin) {
                     error = serde_json::json!(
-                        "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTPS endpoint in Settings first."
+                        "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTP/HTTPS endpoint in Settings first."
                     );
-                } else if let Err(e) = validate_outbound_url(&eff_base) {
+                } else if let Err(e) = validate_ollama_base_url(&eff_base) {
                     error = serde_json::json!(redact_secrets(&e.to_string()));
                 } else {
                     match http.get(format!("{eff_base}/api/tags")).send().await {
@@ -411,6 +442,37 @@ async fn probe_single_provider(
             }
             "openai" | "anthropic" | "gemini" => {
                 error = serde_json::json!("API key not configured");
+            }
+            "copilot_directline" => {
+                if !configured {
+                    error = serde_json::json!(
+                        "Copilot Studio Direct Line secret or token endpoint is not configured"
+                    );
+                } else if !api_key.is_empty() && !allowed_origin {
+                    error = serde_json::json!(
+                        "Refused to probe untrusted Direct Line base URL origin; save the HTTPS endpoint in Settings first."
+                    );
+                } else if let Err(e) = super::directline::validate_directline_base_url(&eff_base) {
+                    error = serde_json::json!(redact_secrets(&e.to_string()));
+                } else {
+                    match super::directline::probe_directline(
+                        &http,
+                        &eff_base,
+                        &api_key,
+                        token_endpoint.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            ok = true;
+                            live_verified = true;
+                            models = curated;
+                        }
+                        Err(e) => {
+                            error = serde_json::json!(redact_secrets(&e.to_string()));
+                        }
+                    }
+                }
             }
             _ => {
                 if configured {
@@ -597,6 +659,11 @@ pub async fn discover_ai_models(
         let is_loopback_origin = normalized_origin(&eff_base).is_some_and(|(scheme, host, _)| {
             (scheme == "http" || scheme == "https") && is_loopback_host(&host)
         });
+        let token_endpoint = if prov == "copilot_directline" {
+            super::resolve_directline_token_endpoint(secrets)
+        } else {
+            None
+        };
         let configured = match prov {
             "ollama" => {
                 prov == default_provider
@@ -611,6 +678,7 @@ pub async fn discover_ai_models(
                         && !settings.llm_base_url.trim().is_empty()
                         && is_loopback_origin)
             }
+            "copilot_directline" => !api_key.is_empty() || token_endpoint.is_some(),
             _ => !api_key.is_empty(),
         };
 
@@ -669,6 +737,7 @@ pub async fn discover_ai_models(
                 is_loopback_origin,
                 allowed_origin,
                 curated,
+                token_endpoint,
             },
         ));
     }

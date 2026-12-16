@@ -203,6 +203,8 @@ async fn execute_swarm_worker(
             ca_bundle: resolve_swarm_ca_bundle(&cfg.settings),
             https_proxy,
             tools: tools.clone(),
+            session_key: None,
+            directline_token_endpoint: None,
         };
         let tool_exec: Option<NativeToolExecutor> = if !tools.is_empty() {
             let st_c = storage.clone();

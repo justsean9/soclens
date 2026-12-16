@@ -1,5 +1,6 @@
 mod ai_collab_tests;
 mod ai_tests;
+mod directline_tests;
 mod grafana_tools_tests;
 mod integration_tool_gating_tests;
 mod multi_instance_tool_routing_tests;

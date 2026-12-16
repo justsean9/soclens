@@ -80,6 +80,8 @@ async fn redacts_prompts_at_orchestrator_and_provider_boundaries_across_both_sco
         ca_bundle: None,
         https_proxy: None,
         tools: vec![],
+        session_key: None,
+        directline_token_endpoint: None,
     };
     let sanitized = sanitize_llm_request(&raw_req);
     assert!(!sanitized.system_prompt.contains(&secret_canary));

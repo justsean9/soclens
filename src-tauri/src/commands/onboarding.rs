@@ -27,7 +27,7 @@ use crate::state_persistence::{
     VAULT_KEYRING_SERVICE,
 };
 use serde::Deserialize;
-use soclens_connectors::http_client::{is_loopback_host, validate_outbound_url};
+use soclens_connectors::http_client::{validate_ollama_base_url, validate_outbound_url};
 use soclens_core::integrations::integration_meta;
 use soclens_core::multi_instance::{
     canonicalize_integration_instances_json, integration_instance_secret_key,
@@ -478,15 +478,17 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let is_ollama_loopback = provider == "ollama"
-                && url::Url::parse(u)
-                    .ok()
-                    .and_then(|parsed| parsed.host_str().map(is_loopback_host))
-                    .unwrap_or(false);
-            if !is_ollama_loopback {
+            if provider == "ollama" {
+                validate_ollama_base_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+                prof.insert("rf_llm_base_url".to_string(), u.to_string());
+            } else if provider == "copilot_directline" {
+                let normalized = soclens_ai::providers::validate_directline_base_url(u)
+                    .map_err(|e| format!("Invalid Direct Line URL: {e}"))?;
+                prof.insert("ms_copilot_directline_url".to_string(), normalized);
+            } else {
                 validate_outbound_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+                prof.insert("rf_llm_base_url".to_string(), u.to_string());
             }
-            prof.insert("rf_llm_base_url".to_string(), u.to_string());
         }
         if let Some(re) = ai
             .reasoning_effort
@@ -538,9 +540,8 @@ fn populate_onboarding_settings_and_secrets(
                 "openai" => "openai_api_key",
                 "gemini" => "gemini_api_key",
                 "anthropic" => "anthropic_api_key",
-                "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
-                    "ms_copilot_bearer_token"
-                }
+                "copilot_directline" => "ms_copilot_directline_secret",
+                "m365_copilot" | "copilot_studio" | "security_copilot" => "ms_copilot_bearer_token",
                 _ => "rf_llm_api_key",
             };
             vault_secrets.insert(sec_key.to_string(), k.to_string());

@@ -695,4 +695,56 @@ describe("OnboardingWizard", () => {
       });
     });
   });
+
+  it("supports configuring Copilot Studio (Direct Line v3) with a Direct Line secret", async () => {
+    const user = userEvent.setup();
+    const onComplete = vi.fn();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "test_onboarding_ai_connection") {
+        return {
+          ok: true,
+          latency_ms: 42,
+          models: ["copilot-directline-agent"],
+          detail: "Direct Line verified",
+          error: null,
+        };
+      }
+      if (cmd === "complete_onboarding") {
+        return MOCK_BOOTSTRAP;
+      }
+      return null;
+    });
+
+    render(
+      <OnboardingWizard authStatus={makeAuthStatus()} onComplete={onComplete} />,
+    );
+
+    // Navigate to AI Provider step
+    while (
+      !screen.queryByLabelText(/AI Provider/i) &&
+      screen.queryByRole("button", { name: /Continue/i })
+    ) {
+      await user.click(screen.getByRole("button", { name: /Continue/i }));
+    }
+
+    await user.selectOptions(screen.getByLabelText(/AI Provider/i), "copilot_directline");
+    expect(screen.getByLabelText(/Direct Line Secret/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Direct Line Base URL/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Entra Tenant ID/i)).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Direct Line Secret/i), "dl-test-secret-01");
+    await user.click(screen.getByTestId("test-onboarding-ai-btn"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "test_onboarding_ai_connection",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            provider: "copilot_directline",
+            apiKey: "dl-test-secret-01",
+          }),
+        }),
+      );
+    });
+  });
 });
