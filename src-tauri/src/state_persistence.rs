@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::AppPreferences;
 use soclens_secrets::fs_secure::write_private_atomic;
+#[cfg(not(test))]
 use soclens_secrets::local_vault::{
     get_or_create_os_keyring_master_key, get_or_create_os_keyring_master_key_async,
     load_from_os_keyring_zeroizing, load_from_os_keyring_zeroizing_async, store_in_os_keyring,
@@ -19,6 +20,97 @@ pub const VAULT_KEYRING_SERVICE: &str = "soclens";
 pub const VAULT_KEYRING_ACCOUNT: &str = "vault_master";
 pub const ADMIN_KEYRING_ACCOUNT: &str = "admin_settings_key";
 pub const DB_DSN_KEYRING_ACCOUNT: &str = "postgres_db_dsn";
+
+pub(crate) fn os_keyring_load_zeroizing(service: &str, account: &str) -> Option<Zeroizing<String>> {
+    #[cfg(not(test))]
+    {
+        load_from_os_keyring_zeroizing(service, account)
+    }
+    #[cfg(test)]
+    {
+        let _ = (service, account);
+        None
+    }
+}
+
+pub(crate) async fn os_keyring_load_zeroizing_async(
+    service: String,
+    account: String,
+) -> Result<Option<Zeroizing<String>>, String> {
+    #[cfg(not(test))]
+    {
+        load_from_os_keyring_zeroizing_async(service, account)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(test)]
+    {
+        let _ = (service, account);
+        Ok(None)
+    }
+}
+
+pub(crate) fn os_keyring_store(service: &str, account: &str, secret: &str) -> Result<(), String> {
+    #[cfg(not(test))]
+    {
+        store_in_os_keyring(service, account, secret).map_err(|e| e.to_string())
+    }
+    #[cfg(test)]
+    {
+        let _ = (service, account, secret);
+        Err("OS keyring disabled in unit tests".into())
+    }
+}
+
+pub(crate) async fn os_keyring_store_async(
+    service: String,
+    account: String,
+    secret: Zeroizing<String>,
+) -> Result<(), String> {
+    #[cfg(not(test))]
+    {
+        store_in_os_keyring_async(service, account, secret)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(test)]
+    {
+        let _ = (service, account, secret);
+        Err("OS keyring disabled in unit tests".into())
+    }
+}
+
+fn os_keyring_get_or_create_master_key(
+    service: &str,
+    account: &str,
+) -> Result<Zeroizing<String>, String> {
+    #[cfg(not(test))]
+    {
+        get_or_create_os_keyring_master_key(service, account).map_err(|e| e.to_string())
+    }
+    #[cfg(test)]
+    {
+        let _ = (service, account);
+        Err("OS keyring disabled in unit tests".into())
+    }
+}
+
+async fn os_keyring_get_or_create_master_key_async(
+    service: String,
+    account: String,
+) -> Result<Zeroizing<String>, String> {
+    #[cfg(not(test))]
+    {
+        get_or_create_os_keyring_master_key_async(service, account)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(test)]
+    {
+        let _ = (service, account);
+        Err("OS keyring disabled in unit tests".into())
+    }
+}
 
 fn default_backend_kind() -> String {
     "sqlite".to_string()
@@ -191,7 +283,7 @@ pub fn sync_db_backend_file(
             Some("********") | None => return write_db_backend_kind(workspace_dir, "postgres"),
             Some(raw) => {
                 let valid = validate_postgres_dsn(raw)?;
-                let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT, &valid);
+                let _ = os_keyring_store(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT, &valid);
                 return write_db_backend_kind(workspace_dir, "postgres");
             }
         }
@@ -210,12 +302,12 @@ pub async fn sync_db_backend_file_async(
 }
 
 pub fn load_db_dsn_from_keyring() -> Option<Zeroizing<String>> {
-    load_from_os_keyring_zeroizing(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT)
+    os_keyring_load_zeroizing(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT)
         .filter(|u| !u.trim().is_empty() && u.trim() != "********")
 }
 
 pub async fn load_db_dsn_from_keyring_async() -> Option<Zeroizing<String>> {
-    load_from_os_keyring_zeroizing_async(
+    os_keyring_load_zeroizing_async(
         VAULT_KEYRING_SERVICE.to_string(),
         DB_DSN_KEYRING_ACCOUNT.to_string(),
     )
@@ -227,14 +319,14 @@ pub async fn load_db_dsn_from_keyring_async() -> Option<Zeroizing<String>> {
 
 pub fn store_db_dsn_in_keyring(dsn: &str) {
     if !dsn.trim().is_empty() {
-        let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT, dsn.trim());
+        let _ = os_keyring_store(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT, dsn.trim());
     }
 }
 
 pub async fn store_db_dsn_in_keyring_async(dsn: Zeroizing<String>) {
     let trimmed = dsn.trim().to_string();
     if !trimmed.is_empty() {
-        let _ = store_in_os_keyring_async(
+        let _ = os_keyring_store_async(
             VAULT_KEYRING_SERVICE.to_string(),
             DB_DSN_KEYRING_ACCOUNT.to_string(),
             Zeroizing::new(trimmed),
@@ -272,12 +364,12 @@ pub fn resolve_candidate_vault_key_for_new_vault(
         return Ok((cached.clone(), false));
     }
 
-    get_or_create_os_keyring_master_key(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT)
+    os_keyring_get_or_create_master_key(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT)
         .map(|k| (k, false))
         .map_err(|e| {
             format!(
                 "OS keyring is unavailable ({}); provide an explicit master passphrase to encrypt secrets.",
-                redact_secrets(&e.to_string())
+                redact_secrets(&e)
             )
         })
 }
@@ -298,7 +390,7 @@ pub async fn resolve_candidate_vault_key_for_new_vault_async(
         return Ok((cached, false));
     }
 
-    get_or_create_os_keyring_master_key_async(
+    os_keyring_get_or_create_master_key_async(
         VAULT_KEYRING_SERVICE.to_string(),
         VAULT_KEYRING_ACCOUNT.to_string(),
     )
@@ -307,17 +399,17 @@ pub async fn resolve_candidate_vault_key_for_new_vault_async(
     .map_err(|e| {
         format!(
             "OS keyring is unavailable ({}); provide an explicit master passphrase to encrypt secrets.",
-            redact_secrets(&e.to_string())
+            redact_secrets(&e)
         )
     })
 }
 
 pub fn persist_vault_master_key_to_keyring(pass: &Zeroizing<String>) {
-    let _ = store_in_os_keyring(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT, pass);
+    let _ = os_keyring_store(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT, pass);
 }
 
 pub async fn persist_vault_master_key_to_keyring_async(pass: Zeroizing<String>) {
-    let _ = store_in_os_keyring_async(
+    let _ = os_keyring_store_async(
         VAULT_KEYRING_SERVICE.to_string(),
         VAULT_KEYRING_ACCOUNT.to_string(),
         pass,
@@ -364,7 +456,7 @@ pub fn resolve_vault_master_key_for_read(
     if let Some(cached) = cached_key.filter(|k| !k.trim().is_empty()) {
         return Some(cached.clone());
     }
-    load_from_os_keyring_zeroizing(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT)
+    os_keyring_load_zeroizing(VAULT_KEYRING_SERVICE, VAULT_KEYRING_ACCOUNT)
         .filter(|k| !k.trim().is_empty())
 }
 
@@ -374,7 +466,7 @@ pub async fn resolve_vault_master_key_for_read_async(
     if let Some(cached) = cached_key.filter(|k| !k.trim().is_empty()) {
         return Some(cached);
     }
-    load_from_os_keyring_zeroizing_async(
+    os_keyring_load_zeroizing_async(
         VAULT_KEYRING_SERVICE.to_string(),
         VAULT_KEYRING_ACCOUNT.to_string(),
     )
@@ -407,8 +499,7 @@ pub fn load_or_provision_admin_settings_key() -> Option<AdminSettingsKey> {
         }
     }
 
-    if let Some(raw) = load_from_os_keyring_zeroizing(VAULT_KEYRING_SERVICE, ADMIN_KEYRING_ACCOUNT)
-    {
+    if let Some(raw) = os_keyring_load_zeroizing(VAULT_KEYRING_SERVICE, ADMIN_KEYRING_ACCOUNT) {
         if let Ok(key) = AdminSettingsKey::from_base64(&raw) {
             return Some(key);
         }
@@ -416,7 +507,7 @@ pub fn load_or_provision_admin_settings_key() -> Option<AdminSettingsKey> {
 
     let generated = AdminSettingsKey::generate();
     let encoded = generated.to_base64();
-    if store_in_os_keyring(VAULT_KEYRING_SERVICE, ADMIN_KEYRING_ACCOUNT, &encoded).is_ok() {
+    if os_keyring_store(VAULT_KEYRING_SERVICE, ADMIN_KEYRING_ACCOUNT, &encoded).is_ok() {
         Some(generated)
     } else {
         None
