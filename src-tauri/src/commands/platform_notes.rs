@@ -7,6 +7,7 @@ use crate::commands::connectors_top25::{
     build_opencti_connector,
 };
 use crate::commands::grafana_ops::pick_grafana_instance_for_alert;
+use crate::commands::personal_token_guard::VerifiedPersonalWritebackAuth;
 use crate::state::AppState;
 use chrono::Utc;
 use serde_json::Value;
@@ -179,11 +180,22 @@ pub(crate) async fn dispatch_fetch_alert_notes(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn dispatch_add_alert_note(
     state: &AppState,
     alert: &AlertQueueItem,
     actor: &str,
     clean_note: &str,
+) -> (bool, String, AlertNote) {
+    dispatch_add_alert_note_with_auth(state, alert, actor, clean_note, None).await
+}
+
+pub(crate) async fn dispatch_add_alert_note_with_auth(
+    state: &AppState,
+    alert: &AlertQueueItem,
+    actor: &str,
+    clean_note: &str,
+    verified_auth: Option<&VerifiedPersonalWritebackAuth>,
 ) -> (bool, String, AlertNote) {
     let Ok(settings) = state.snapshot().map(|s| s.settings.clone()) else {
         return (
@@ -214,12 +226,25 @@ pub(crate) async fn dispatch_add_alert_note(
                         );
                     }
                 };
-            let conn = build_splunk_connector(&inst.settings, &inst.secrets);
+            let mut conn = build_splunk_connector(&inst.settings, &inst.secrets);
+            if let Some(verified_user) = verified_auth
+                .and_then(|v| v.verified_splunk_username.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                conn.password = None;
+                conn.username = Some(verified_user.to_string());
+            }
+            let note_author = verified_auth
+                .and_then(|v| v.verified_splunk_username.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(actor);
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
                 return (
                     false,
                     "Saved note locally (Splunk ES not configured).".into(),
-                    make_local_note(actor, clean_note, "local_soclens", "local_note"),
+                    make_local_note(note_author, clean_note, "local_soclens", "local_note"),
                 );
             }
             let (ca, px) = resolve_connector_http_options(&inst.settings);
@@ -233,9 +258,9 @@ pub(crate) async fn dispatch_add_alert_note(
                 )
                 .await
             {
-                Ok(created) => finish_synced_note(created, actor, "Splunk ES"),
+                Ok(created) => finish_synced_note(created, note_author, "Splunk ES"),
                 Err(e) => local_fallback_failure(
-                    actor,
+                    note_author,
                     clean_note,
                     "local_soclens",
                     "local_note",

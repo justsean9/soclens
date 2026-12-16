@@ -1,6 +1,7 @@
 use crate::http_client::{
-    build_http_client_with_options, read_bounded_text, validate_outbound_url, HttpClientOptions,
-    MAX_ERROR_BODY_BYTES, MAX_PAYLOAD_BYTES,
+    build_http_client_with_options, ensure_no_redirect_status, read_bounded_json,
+    read_bounded_text, validate_outbound_url, HttpClientOptions, MAX_ERROR_BODY_BYTES,
+    MAX_PAYLOAD_BYTES,
 };
 use crate::splunk::SplunkConnector;
 use crate::ConnectorError;
@@ -238,6 +239,54 @@ pub fn parse_splunk_owners_lookup_rows(rows: &[Value]) -> Vec<SplunkEsUser> {
 }
 
 impl SplunkConnector {
+    /// Fetch the authenticated Splunk user from `/services/authentication/current-context?output_mode=json`.
+    /// Fails closed on missing config, redirects, HTTP errors, or missing/malformed username.
+    pub async fn fetch_current_context_user_with_http_options(
+        &self,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+    ) -> Result<SplunkEsUser, ConnectorError> {
+        if self.base_url.trim().is_empty() || !self.has_auth() {
+            return Err(ConnectorError::NotConfigured(
+                "Splunk URL or credentials not configured.".into(),
+            ));
+        }
+        validate_outbound_url(&self.base_url)?;
+        let client = build_http_client_with_options(&HttpClientOptions {
+            verify_ssl: self.verify_ssl,
+            ca_bundle_path: ca_bundle.or(self.ca_bundle.as_deref()),
+            https_proxy,
+            timeout_secs: 10,
+            connect_timeout_secs: 6,
+        })?;
+        let base = self.base_url.trim_end_matches('/');
+        let ctx_url = format!("{base}/services/authentication/current-context?output_mode=json");
+        let tok_opt = (!self.token.trim().is_empty()).then_some(self.token.trim());
+        let res = self
+            .apply_auth(client.get(&ctx_url))
+            .send()
+            .await
+            .map_err(|e| {
+                ConnectorError::Http(crate::osint::scrub_secret(&e.to_string(), tok_opt))
+            })?;
+        let status = res.status().as_u16();
+        ensure_no_redirect_status(status, "Splunk current-context")?;
+        if !(200..300).contains(&status) {
+            let detail = crate::osint::scrub_secret(
+                &read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+                    .await
+                    .unwrap_or_default(),
+                tok_opt,
+            );
+            return Err(ConnectorError::Upstream { status, detail });
+        }
+        let json = read_bounded_json(res, MAX_PAYLOAD_BYTES).await?;
+        parse_splunk_current_context_payload(&json).ok_or_else(|| ConnectorError::Upstream {
+            status: 200,
+            detail: "Splunk /services/authentication/current-context did not return a valid authenticated username.".into(),
+        })
+    }
+
     /// Hydrate active Splunk ES users via `/services/authentication/users?output_mode=json&count=0`,
     /// falling back to `es_notable_events_owners` lookup + `current-context` if HTTP 403 or empty.
     pub async fn fetch_es_users_with_http_options(
@@ -564,5 +613,100 @@ mod tests {
                 "expected MC bulk_update failure rejected: {failing_mc}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_current_context_user_handles_valid_401_redirect_and_malformed_payloads() {
+        use wiremock::matchers::{header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let conn = SplunkConnector {
+            base_url: server.uri(),
+            token: "tok-personal-daniel".into(),
+            verify_ssl: false,
+            ..Default::default()
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/services/authentication/current-context"))
+            .and(query_param("output_mode", "json"))
+            .and(header("authorization", "Bearer tok-personal-daniel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "entry": [{
+                    "content": {
+                        "username": "daniel.brooks",
+                        "realname": "Daniel Brooks",
+                        "email": "daniel.brooks@example.test",
+                        "roles": ["ess_analyst"]
+                    }
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let user = conn
+            .fetch_current_context_user_with_http_options(None, None)
+            .await
+            .expect("valid current-context");
+        assert_eq!(user.username, "daniel.brooks");
+
+        // 401 fails closed and scrubs both prefixed and unprefixed opaque tokens if echoed.
+        let s401 = MockServer::start().await;
+        let opaque_tok = ["opaque_splunk_", "tok_987654321"].concat();
+        Mock::given(method("GET"))
+            .and(path("/services/authentication/current-context"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(format!(
+                "Unauthorized Bearer tok-personal-daniel invalid {opaque_tok}"
+            )))
+            .mount(&s401)
+            .await;
+        let err_401 = SplunkConnector {
+            base_url: s401.uri(),
+            token: opaque_tok.clone(),
+            verify_ssl: false,
+            ..Default::default()
+        }
+        .fetch_current_context_user_with_http_options(None, None)
+        .await
+        .unwrap_err();
+        assert!(!err_401.to_string().contains(&opaque_tok));
+        assert!(!err_401.to_string().contains("tok-personal-daniel"));
+
+        // 302 redirect fails closed.
+        let s302 = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/services/authentication/current-context"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "https://evil.test"))
+            .mount(&s302)
+            .await;
+        assert!(SplunkConnector {
+            base_url: s302.uri(),
+            token: "tok-personal-daniel".into(),
+            verify_ssl: false,
+            ..Default::default()
+        }
+        .fetch_current_context_user_with_http_options(None, None)
+        .await
+        .is_err());
+
+        // 200 with empty/malformed username fails closed.
+        let s_bad = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/services/authentication/current-context"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "entry": [{ "content": { "username": "unassigned" } }]
+            })))
+            .mount(&s_bad)
+            .await;
+        assert!(SplunkConnector {
+            base_url: s_bad.uri(),
+            token: "tok-personal-daniel".into(),
+            verify_ssl: false,
+            ..Default::default()
+        }
+        .fetch_current_context_user_with_http_options(None, None)
+        .await
+        .is_err());
     }
 }

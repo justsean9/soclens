@@ -2,14 +2,16 @@ use crate::commands::connectors::{
     get_or_fetch_es_closing_schema, get_or_fetch_es_closing_schema_for_instance,
 };
 use crate::commands::connectors_extra::configured_builtin_provider_ids;
+use crate::commands::personal_token_guard::enforce_personal_note_token;
 use crate::commands::queue_v2_ops::{
-    append_audit, dispatch_add_alert_note, dispatch_fetch_alert_notes,
-    dispatch_upstream_writeback_with_schema_and_transport, ensure_custom_providers_unlocked,
-    maybe_record_closeout_learning, resolve_bulk_item_fields, save_custom_providers,
-    MAX_BULK_CLOSEOUT_ALERTS, MAX_CUSTOM_PROVIDERS, MAX_IMPORT_PAYLOAD_BYTES,
+    append_audit, dispatch_add_alert_note_with_auth, dispatch_fetch_alert_notes,
+    dispatch_upstream_writeback_with_schema_and_transport_and_auth,
+    ensure_custom_providers_unlocked, maybe_record_closeout_learning, resolve_bulk_item_fields,
+    save_custom_providers, MAX_BULK_CLOSEOUT_ALERTS, MAX_CUSTOM_PROVIDERS,
+    MAX_IMPORT_PAYLOAD_BYTES,
 };
 pub(crate) use crate::commands::queue_v2_ops::{
-    dispatch_upstream_writeback, load_custom_providers, resolve_actor,
+    dispatch_upstream_writeback_with_auth, load_custom_providers, resolve_actor,
 };
 use crate::commands::queue_v2_validate::{
     has_destructive_confirmation, is_destructive_action, validate_alert_note_text,
@@ -541,6 +543,14 @@ pub(crate) async fn execute_provider_action_core(
             .map_err(ProviderActionFailure::pre_upstream)?,
     };
 
+    let verified_auth = if !clean_comment.is_empty() {
+        enforce_personal_note_token(state, &alert, &actor, "closeout_comment")
+            .await
+            .map_err(ProviderActionFailure::pre_upstream)?
+    } else {
+        None
+    };
+
     let es_schema = if alert.source == AlertSource::SplunkEs {
         let settings = state.snapshot().ok().map(|s| s.settings.clone());
         let secrets = state.effective_secrets_snapshot().ok();
@@ -567,7 +577,7 @@ pub(crate) async fn execute_provider_action_core(
     };
 
     let (upstream_synced, upstream_message) =
-        dispatch_upstream_writeback_with_schema_and_transport(
+        dispatch_upstream_writeback_with_schema_and_transport_and_auth(
             state,
             &alert,
             &action_id,
@@ -578,6 +588,7 @@ pub(crate) async fn execute_provider_action_core(
             es_schema.as_ref(),
             Some(effective_owner.as_str()),
             tx_override,
+            verified_auth.as_ref(),
         )
         .await;
 
@@ -613,6 +624,12 @@ pub(crate) async fn execute_provider_action_core(
     .unwrap_or(alert);
 
     if !clean_comment.is_empty() {
+        let note_author = verified_auth
+            .as_ref()
+            .and_then(|v| v.verified_splunk_username.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&actor);
         let mut next_notes = updated.notes.clone();
         next_notes.insert(
             0,
@@ -620,7 +637,7 @@ pub(crate) async fn execute_provider_action_core(
                 id: format!("closeout_note_{}", Uuid::new_v4().simple()),
                 text: clean_comment.clone(),
                 title: String::new(),
-                author: redact_secrets(&actor),
+                author: redact_secrets(note_author),
                 created_at: Utc::now().to_rfc3339(),
                 source: updated.source.as_str().to_string(),
                 kind: "comment".into(),
@@ -897,8 +914,17 @@ pub async fn add_alert_note_inner(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
 
-    let (upstream_synced, upstream_message, created_note) =
-        dispatch_add_alert_note(state, &alert, &actor, &clean_note).await;
+    let verified_auth =
+        enforce_personal_note_token(state, &alert, &actor, "add_alert_note").await?;
+
+    let (upstream_synced, upstream_message, created_note) = dispatch_add_alert_note_with_auth(
+        state,
+        &alert,
+        &actor,
+        &clean_note,
+        verified_auth.as_ref(),
+    )
+    .await;
 
     // Strictly append note to `notes_json` WITHOUT changing status, disposition, or closed_at!
     let merged = queue_repo::merge_and_save_alert_notes(&state.pool(), &alert.id, &[created_note])

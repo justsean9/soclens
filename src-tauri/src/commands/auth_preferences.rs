@@ -3,8 +3,12 @@
 
 use crate::auth_state::{load_onboarding_state, save_onboarding_state, AuthPhase, UnlockMode};
 use crate::commands::auth::{get_auth_status_inner, require_unlocked};
-use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log, require_admin};
+use crate::commands::rbac::{
+    authorize_analyst_or_admin, redacted_audit_log, require_admin, secret_key_aliases,
+};
 use crate::hydration::rehydrate_state_from_storage;
+use crate::hydration_commit::resolve_vault_baseline_async;
+use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::AppState;
 use crate::state_persistence::{ADMIN_KEYRING_ACCOUNT, VAULT_KEYRING_SERVICE};
 use serde::{Deserialize, Serialize};
@@ -221,7 +225,46 @@ pub async fn update_auth_preferences_inner(
         .clone();
     let settings_path = PathBuf::from(&state.settings_path);
     let vault_path = state.workspace_dir.join("vault.enc.json");
-    let existing_secrets: HashMap<String, Zeroizing<String>> = state.snapshot()?.secrets.clone();
+    let existing_secrets: HashMap<String, Zeroizing<String>> = if vault_path.is_file() {
+        let existing_vault = resolve_vault_baseline_async(state).await?.ok_or_else(|| {
+            "Existing local vault could not be decrypted with current credentials; unlock first before re-encrypting.".to_string()
+        })?;
+        existing_vault
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect()
+    } else {
+        let snap = state.snapshot()?;
+        snap.secrets
+            .iter()
+            .filter(|(k, v)| {
+                let kl = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                if kl.is_empty() || val.is_empty() || has_pam_ref_prefix(val) {
+                    return false;
+                }
+                let non_vault_src = [kl.as_str()]
+                    .into_iter()
+                    .chain(secret_key_aliases(&kl))
+                    .any(|alias| {
+                        matches!(
+                            snap.secret_sources.get(alias).map(String::as_str),
+                            Some("pam" | "pam_ref" | "db_admin" | "settings_file")
+                        )
+                    });
+                let supplied_by_db = snap.db_admin_rows.iter().any(|r| {
+                    let rk = r.key.trim().to_ascii_lowercase();
+                    !r.value_text.trim().is_empty()
+                        && (rk == kl
+                            || secret_key_aliases(&kl)
+                                .into_iter()
+                                .any(|a| a.eq_ignore_ascii_case(&rk)))
+                });
+                !non_vault_src && !supplied_by_db
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
 
     let (new_summary, next_vault_key, next_settings_pass) = match payload.unlock_mode {
         UnlockMode::MasterPassphrase => {
@@ -276,6 +319,7 @@ pub async fn update_auth_preferences_inner(
     if let Ok(mut vk) = state.vault_master_key.lock() {
         *vk = Some(next_vault_key);
     }
+    state.invalidate_splunk_token_identity_cache();
     if let Some(mut ob) = load_onboarding_state(&state.workspace_dir) {
         ob.unlock_mode = payload.unlock_mode;
         let _ = save_onboarding_state(&state.workspace_dir, &ob);
