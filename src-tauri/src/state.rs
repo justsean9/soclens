@@ -610,31 +610,6 @@ impl AppState {
         }
     }
 
-    pub fn get_cached_splunk_token_identity(&self, key: &str) -> Option<String> {
-        let guard = self.splunk_token_identity_cache.lock().ok()?;
-        let (cached_at, username) = guard.get(key)?;
-        if cached_at.elapsed() < Duration::from_secs(SPLUNK_TOKEN_IDENTITY_CACHE_TTL_SECS) {
-            Some(username.clone())
-        } else {
-            None
-        }
-    }
-
-    pub fn set_cached_splunk_token_identity(&self, key: String, username: String) {
-        if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
-            if guard.len() >= 32 {
-                guard.clear();
-            }
-            guard.insert(key, (Instant::now(), username));
-        }
-    }
-
-    pub fn invalidate_splunk_token_identity_cache(&self) {
-        if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
-            guard.clear();
-        }
-    }
-
     /// Schedule a debounced background entity-map rebuild so interactive knowledge/static-context
     /// writes return immediately without blocking on a full-corpus SQLite/Postgres rebuild.
     pub fn schedule_entity_map_rebuild(&self) {

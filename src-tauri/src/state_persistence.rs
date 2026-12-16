@@ -467,3 +467,32 @@ pub async fn probe_postgres_session_identity(pool: &DbPool) -> (Option<String>, 
     let (user, is_admin, _is_tier2) = probe_postgres_session_identity_with_tier2(pool).await;
     (user, is_admin)
 }
+
+impl crate::state::AppState {
+    pub fn get_cached_splunk_token_identity(&self, key: &str) -> Option<String> {
+        let guard = self.splunk_token_identity_cache.lock().ok()?;
+        let (cached_at, username) = guard.get(key)?;
+        if cached_at.elapsed()
+            < std::time::Duration::from_secs(crate::state::SPLUNK_TOKEN_IDENTITY_CACHE_TTL_SECS)
+        {
+            Some(username.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_splunk_token_identity(&self, key: String, username: String) {
+        if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(key, (std::time::Instant::now(), username));
+        }
+    }
+
+    pub fn invalidate_splunk_token_identity_cache(&self) {
+        if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
+            guard.clear();
+        }
+    }
+}
