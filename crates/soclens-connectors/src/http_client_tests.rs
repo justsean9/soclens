@@ -151,6 +151,13 @@ async fn opt_in_insecure_certs_builds_cleanly_while_guards_still_fail_closed() {
 }
 
 #[test]
+fn tls_cert_verification_policy_maps_verify_ssl_fail_closed() {
+    use crate::http_client::TlsCertVerification;
+    assert!(!TlsCertVerification::from_verify_ssl(true).should_accept_invalid_certs());
+    assert!(TlsCertVerification::from_verify_ssl(false).should_accept_invalid_certs());
+}
+
+#[test]
 fn missing_or_invalid_ca_bundle_fails_closed() {
     assert!(build_http_client(true, Some("/nonexistent/path/ca-bundle.pem")).is_err());
 

@@ -114,6 +114,29 @@ impl Default for HttpClientOptions<'_> {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TlsCertVerification {
+    Enforced = 0,
+    OptInInsecure = 1,
+}
+
+impl TlsCertVerification {
+    #[inline]
+    pub(crate) fn from_verify_ssl(verify_ssl: bool) -> Self {
+        if verify_ssl {
+            Self::Enforced
+        } else {
+            Self::OptInInsecure
+        }
+    }
+
+    #[inline]
+    pub(crate) fn should_accept_invalid_certs(self) -> bool {
+        (self as u8) != (Self::Enforced as u8)
+    }
+}
+
 pub fn build_http_client(
     verify_ssl: bool,
     ca_bundle_path: Option<&str>,
@@ -134,7 +157,9 @@ pub(crate) fn configure_client_builder(
         .redirect(redirect::Policy::none())
         .min_tls_version(tls::Version::TLS_1_2)
         .user_agent("SOCLens-Desktop/4.0")
-        .danger_accept_invalid_certs(!verify_ssl);
+        .danger_accept_invalid_certs(
+            TlsCertVerification::from_verify_ssl(verify_ssl).should_accept_invalid_certs(),
+        );
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = read_ca_bundle_cached_sync(path)?;
@@ -339,7 +364,9 @@ pub fn build_streaming_http_client(
             require_public_ip: false,
             allow_loopback: true,
         }))
-        .danger_accept_invalid_certs(!verify_ssl);
+        .danger_accept_invalid_certs(
+            TlsCertVerification::from_verify_ssl(verify_ssl).should_accept_invalid_certs(),
+        );
 
     if let Some(path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
         let pem = read_ca_bundle_cached_sync(path)?;

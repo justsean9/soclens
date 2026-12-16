@@ -88,6 +88,11 @@ pub fn build_mock_tauri_app(state: AppState) -> (App<MockRuntime>, WebviewWindow
     (app, webview)
 }
 
+#[cfg(windows)]
+const MOCK_IPC_ORIGIN: &str = "http://tauri.localhost";
+#[cfg(not(windows))]
+const MOCK_IPC_ORIGIN: &str = "tauri://localhost";
+
 pub fn invoke_ipc(
     webview: &WebviewWindow<MockRuntime>,
     cmd: &str,
@@ -97,7 +102,7 @@ pub fn invoke_ipc(
         cmd: cmd.to_string(),
         callback: CallbackFn(0),
         error: CallbackFn(1),
-        url: "tauri://localhost".parse().expect("valid tauri url"),
+        url: MOCK_IPC_ORIGIN.parse().expect("valid tauri url"),
         body: InvokeBody::Json(payload),
         headers: Default::default(),
         invoke_key: tauri::test::INVOKE_KEY.to_string(),

@@ -42,6 +42,24 @@ fn validate_raw_path_syntax(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+#[cfg(target_os = "macos")]
+fn is_macos_user_temp_dir(canonical: &Path) -> bool {
+    let Ok(canon_tmp) = fs::canonicalize(std::env::temp_dir()) else {
+        return false;
+    };
+    let tmp_norm = canon_tmp
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    tmp_norm.starts_with("/private/var/folders/")
+        && (canonical == canon_tmp || canonical.starts_with(&canon_tmp))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_macos_user_temp_dir(_canonical: &Path) -> bool {
+    false
+}
+
 fn is_forbidden_system_or_sensitive_path(canonical: &Path) -> bool {
     let norm = canonical.to_string_lossy().replace('\\', "/");
     let lower = norm.to_ascii_lowercase();
@@ -69,9 +87,11 @@ fn is_forbidden_system_or_sensitive_path(canonical: &Path) -> bool {
         if lower == "/" {
             return true;
         }
-        for root in UNIX_FORBIDDEN_ROOTS {
-            if lower == *root || lower.starts_with(&format!("{root}/")) {
-                return true;
+        if !is_macos_user_temp_dir(canonical) {
+            for root in UNIX_FORBIDDEN_ROOTS {
+                if lower == *root || lower.starts_with(&format!("{root}/")) {
+                    return true;
+                }
             }
         }
     }

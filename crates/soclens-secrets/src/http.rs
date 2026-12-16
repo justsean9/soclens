@@ -90,6 +90,29 @@ pub async fn build_hardened_http_client_async(
     )
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TlsCertVerification {
+    Enforced = 0,
+    OptInInsecure = 1,
+}
+
+impl TlsCertVerification {
+    #[inline]
+    fn from_verify_ssl(verify_ssl: bool) -> Self {
+        if verify_ssl {
+            Self::Enforced
+        } else {
+            Self::OptInInsecure
+        }
+    }
+
+    #[inline]
+    fn should_accept_invalid_certs(self) -> bool {
+        (self as u8) != (Self::Enforced as u8)
+    }
+}
+
 fn build_client_with_pem(
     cfg: &HardenedHttpConfig,
     ca_pem: Option<(&str, &[u8])>,
@@ -99,7 +122,9 @@ fn build_client_with_pem(
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .connect_timeout(cfg.connect_timeout)
         .timeout(cfg.request_timeout)
-        .danger_accept_invalid_certs(!cfg.verify_ssl);
+        .danger_accept_invalid_certs(
+            TlsCertVerification::from_verify_ssl(cfg.verify_ssl).should_accept_invalid_certs(),
+        );
 
     if let Some((ca_path, pem_bytes)) = ca_pem {
         let path = Path::new(ca_path);
@@ -210,5 +235,11 @@ mod tests {
             !err.contains("SuperSecretProxyPass99"),
             "proxy secret must not leak into error: {err}"
         );
+    }
+
+    #[test]
+    fn tls_cert_verification_policy_maps_verify_ssl_fail_closed() {
+        assert!(!TlsCertVerification::from_verify_ssl(true).should_accept_invalid_certs());
+        assert!(TlsCertVerification::from_verify_ssl(false).should_accept_invalid_certs());
     }
 }
