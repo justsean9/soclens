@@ -1,9 +1,1 @@
-{
-  "schemaVersion": 1,
-  "label": "CodeQL Alerts",
-  "message": "0 open",
-  "color": "brightgreen",
-  "namedLogo": "github",
-  "logoColor": "white",
-  "cacheSeconds": 300
-}
+{"schemaVersion":1,"label":"codeql alerts","message":"0","color":"brightgreen"}

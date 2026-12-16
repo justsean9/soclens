@@ -1,9 +1,1 @@
-{
-  "schemaVersion": 1,
-  "label": "CodeQL Languages",
-  "message": "Python · JS/TS · C · Swift · Actions",
-  "color": "blue",
-  "namedLogo": "github",
-  "logoColor": "white",
-  "cacheSeconds": 300
-}
+{"schemaVersion":1,"label":"codeql coverage","message":"Rust + TS + Actions","color":"blue"}

@@ -1,9 +1,1 @@
-{
-  "schemaVersion": 1,
-  "label": "Dependabot",
-  "message": "4 open PRs",
-  "color": "blue",
-  "namedLogo": "dependabot",
-  "logoColor": "white",
-  "cacheSeconds": 300
-}
+{"schemaVersion":1,"label":"dependency updates","message":"cargo + npm + actions","color":"blue"}
