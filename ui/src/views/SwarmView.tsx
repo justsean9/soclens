@@ -62,6 +62,13 @@ export function SwarmView({
   });
 
   const devPreview = !isLiveTauriRuntime();
+  const isE2eCapture =
+    typeof document !== "undefined" &&
+    (document.documentElement.dataset.e2eCapture === "true" ||
+      (typeof window !== "undefined" &&
+        ["1", "true"].includes(
+          new URLSearchParams(window.location.search).get("e2e")?.toLowerCase() ?? "",
+        )));
   const [railOpen, setRailOpen] = useState(true);
   const activeMission = useMemo(
     () => swarm.missions.find((m) => m.id === swarm.activeMissionId) ?? null,
@@ -118,7 +125,7 @@ export function SwarmView({
           )}
         </div>
 
-        {devPreview && (
+        {devPreview && !isE2eCapture && (
           <div
             className="flex items-center gap-1 rounded-md border border-border bg-bar px-2 py-1"
             data-testid="dev-preview-rbac-switcher"
