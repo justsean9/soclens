@@ -1,0 +1,28 @@
+# OSV-Scanner configuration for SOCLens
+# Strictly limited to zero-CVE `unmaintained` RUSTSEC notices with a fixed review deadline.
+# Real vulnerabilities (CVEs / GHSAs) are NEVER ignored here.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-06-01
+reason = "Unmaintained notice (0 CVEs) for chrono; tracked for coordinated workspace migration once sqlx supports jiff."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+effectiveUntil = 2027-06-01
+reason = "Unmaintained notice (0 CVEs) for chrono-tz; tracked for coordinated workspace migration alongside chrono."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+effectiveUntil = 2027-06-01
+reason = "Unmaintained notice (0 CVEs) for transitive zvariant pinned by latest Tauri v2 plugins and keyring."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+effectiveUntil = 2027-06-01
+reason = "Unmaintained notice (0 CVEs) for transitive zbus_names pinned by latest Tauri v2 plugins and keyring."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+effectiveUntil = 2027-06-01
+reason = "Unmaintained notice (0 CVEs) for transitive zvariant_derive pinned by latest Tauri v2 plugins and keyring."

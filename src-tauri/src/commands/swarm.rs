@@ -1,0 +1,580 @@
+//! Swarm IPC commands with fail-closed Tier-2 / Admin RBAC, Kill Switch enforcement,
+//! local-provider cron gating, cancellation tracking, and forensic audit logging.
+
+use crate::commands::rbac::{
+    authorize_analyst_or_admin, caller_role_str, redacted_audit_log, refresh_active_db_admin_rows,
+    require_swarm_operator, resolve_caller_role, resolve_verified_identity, CallerRole,
+};
+use crate::commands::swarm_ops::{collect_mission_evidence, resolve_cached_or_probe_swarm_models};
+pub use crate::commands::swarm_ops::{
+    create_swarm_schedule_inner, delete_swarm_schedule_inner, list_swarm_accessible_models_inner,
+    request_tier2_swarm_escalation_inner, steer_swarm_worker_inner, stop_swarm_mission_inner,
+};
+use crate::state::AppState;
+use serde::{Deserialize, Serialize};
+use soclens_ai::swarm::{
+    plan_swarm_conversation, run_swarm_mission, validate_swarm_assignments, SwarmRunConfig,
+    DEFAULT_MAX_CONCURRENT_WORKERS,
+};
+use soclens_core::integrations::list_enabled_integration_ids;
+use soclens_core::redaction::redact_secrets;
+use soclens_core::{
+    AIPolicyConfig, AccessibleSwarmModelsReport, ChatToolConfig, SwarmBoardEvent, SwarmDraftPlan,
+    SwarmEscalationRequest, SwarmEvidenceItem, SwarmMission, SwarmPlanMessage, SwarmSchedule,
+    SwarmStreamEvent, SwarmWorkerAssignment, SwarmWorkerState,
+};
+use soclens_storage::{audit_repo, swarm_repo};
+use tauri::ipc::Channel;
+use tauri::State;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerRbacRoleInfo {
+    pub role: String,
+    pub analyst_id: String,
+    pub can_launch_swarm: bool,
+    pub can_manage_standing_cron: bool,
+    pub can_manage_admin_policy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmMissionDetail {
+    pub mission: SwarmMission,
+    pub workers: Vec<SwarmWorkerState>,
+    pub events: Vec<SwarmBoardEvent>,
+    pub evidence: Vec<SwarmEvidenceItem>,
+}
+
+pub async fn get_caller_rbac_role_inner(state: &AppState) -> Result<CallerRbacRoleInfo, String> {
+    let identity = resolve_verified_identity(state)?;
+    let _ = refresh_active_db_admin_rows(state).await?;
+    let role = resolve_caller_role(state)?;
+    Ok(CallerRbacRoleInfo {
+        role: caller_role_str(role).to_string(),
+        analyst_id: identity.analyst_id,
+        can_launch_swarm: role >= CallerRole::Tier2Analyst,
+        can_manage_standing_cron: role == CallerRole::Admin,
+        can_manage_admin_policy: role == CallerRole::Admin,
+    })
+}
+
+#[tauri::command]
+pub async fn get_caller_rbac_role(
+    state: State<'_, AppState>,
+) -> Result<CallerRbacRoleInfo, String> {
+    crate::commands::auth::require_unlocked(&state)?;
+    get_caller_rbac_role_inner(&state).await
+}
+
+pub async fn list_swarm_missions_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: Option<String>,
+) -> Result<Vec<SwarmMission>, String> {
+    let _actor = authorize_analyst_or_admin(state, "list_swarm_missions").await?;
+    let eff_tenant = tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+    swarm_repo::list_missions(&state.pool(), workspace_id.trim(), eff_tenant, 100)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_swarm_missions(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: Option<String>,
+) -> Result<Vec<SwarmMission>, String> {
+    list_swarm_missions_inner(&state, workspace_id, tenant_id).await
+}
+
+pub async fn get_swarm_mission_detail_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
+    mission_id: String,
+) -> Result<SwarmMissionDetail, String> {
+    let _actor = authorize_analyst_or_admin(state, "get_swarm_mission_detail").await?;
+    let clean_ws = workspace_id.trim();
+    let clean_tenant = tenant_id.trim();
+    let clean_id = mission_id.trim();
+    if clean_ws.is_empty() || clean_tenant.is_empty() || clean_id.is_empty() {
+        return Err("Workspace ID, tenant ID, and mission ID are required.".into());
+    }
+    let mission = swarm_repo::get_mission(&state.pool(), clean_id, clean_ws, clean_tenant)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
+    if mission.workspace_id != clean_ws || mission.tenant_id != clean_tenant {
+        return Err(format!("Swarm mission `{clean_id}` not found."));
+    }
+    let workers = swarm_repo::list_mission_workers(&state.pool(), &mission.id, clean_tenant)
+        .await
+        .map_err(|e| e.to_string())?;
+    let events = swarm_repo::list_board_events(&state.pool(), &mission.id, clean_tenant, 500)
+        .await
+        .map_err(|e| e.to_string())?;
+    let evidence = collect_mission_evidence(&workers, &events);
+    Ok(SwarmMissionDetail {
+        mission,
+        workers,
+        events,
+        evidence,
+    })
+}
+
+#[tauri::command]
+pub async fn get_swarm_mission_detail(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    mission_id: String,
+) -> Result<SwarmMissionDetail, String> {
+    get_swarm_mission_detail_inner(&state, workspace_id, tenant_id, mission_id).await
+}
+
+#[tauri::command]
+pub async fn request_tier2_swarm_escalation(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    scope_type: String,
+    scope_id: String,
+    reason: String,
+) -> Result<SwarmEscalationRequest, String> {
+    request_tier2_swarm_escalation_inner(&state, workspace_id, scope_type, scope_id, reason).await
+}
+
+pub async fn list_swarm_escalations_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: Option<String>,
+) -> Result<Vec<SwarmEscalationRequest>, String> {
+    let _actor = authorize_analyst_or_admin(state, "list_swarm_escalations").await?;
+    let eff_tenant = tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+    swarm_repo::list_escalations(&state.pool(), workspace_id.trim(), eff_tenant)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_swarm_escalations(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: Option<String>,
+) -> Result<Vec<SwarmEscalationRequest>, String> {
+    list_swarm_escalations_inner(&state, workspace_id, tenant_id).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_swarm_mission_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
+    scope_type: String,
+    scope_id: String,
+    messages: Vec<SwarmPlanMessage>,
+    current_draft: Option<SwarmDraftPlan>,
+) -> Result<SwarmDraftPlan, String> {
+    let (actor, _role) = require_swarm_operator(state, "plan_swarm_mission").await?;
+    let snap = state.snapshot()?;
+    let policy: AIPolicyConfig = snap.policy.clone();
+    if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
+        return Err("Global AI Kill Switch is engaged.".into());
+    }
+    let clean_ws = workspace_id.trim();
+    let clean_scope_type = scope_type.trim();
+    let clean_scope_id = scope_id.trim();
+    if clean_ws.is_empty() || clean_scope_type.is_empty() || clean_scope_id.is_empty() {
+        return Err("Workspace ID, scope type, and scope ID are required.".into());
+    }
+    let eff_tenant = if tenant_id.trim().is_empty() {
+        "global".to_string()
+    } else {
+        tenant_id.trim().to_string()
+    };
+    let settings = snap.settings.clone();
+    let secrets = snap.effective_secrets.clone();
+    let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
+    let effective_cfg = ChatToolConfig {
+        disabled_tools: policy.disabled_tools.clone(),
+        ..Default::default()
+    };
+    let cfg = SwarmRunConfig {
+        workspace_id: clean_ws.to_string(),
+        tenant_id: eff_tenant.clone(),
+        scope_type: clean_scope_type.to_string(),
+        scope_id: clean_scope_id.to_string(),
+        created_by: actor.clone(),
+        settings,
+        secrets,
+        policy,
+        effective_cfg,
+        accessible_models: Some(accessible),
+        ..Default::default()
+    };
+    let cancel_token = CancellationToken::new();
+    match plan_swarm_conversation(
+        &state.storage(),
+        &state.kill_switch,
+        &cancel_token,
+        &cfg,
+        clean_scope_type,
+        clean_scope_id,
+        &messages,
+        current_draft.as_ref(),
+    )
+    .await
+    {
+        Ok(plan) => {
+            let _ = audit_repo::append_audit_log(
+                &state.pool(),
+                &redacted_audit_log(
+                    &actor,
+                    "plan_swarm_mission",
+                    &format!("{clean_scope_type}:{clean_scope_id}"),
+                    "ok",
+                    &format!(
+                        "Planned swarm mission on tenant '{}' (ready_to_launch={})",
+                        eff_tenant, plan.ready_to_launch
+                    ),
+                ),
+            )
+            .await;
+            Ok(plan)
+        }
+        Err(err) => {
+            let err_msg = err.to_string();
+            let _ = audit_repo::append_audit_log(
+                &state.pool(),
+                &redacted_audit_log(
+                    &actor,
+                    "plan_swarm_mission",
+                    &format!("{clean_scope_type}:{clean_scope_id}"),
+                    "failed",
+                    &format!("Swarm planning failed on tenant '{eff_tenant}': {err_msg}"),
+                ),
+            )
+            .await;
+            Err(err_msg)
+        }
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_swarm_mission(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    scope_type: String,
+    scope_id: String,
+    messages: Vec<SwarmPlanMessage>,
+    current_draft: Option<SwarmDraftPlan>,
+) -> Result<SwarmDraftPlan, String> {
+    plan_swarm_mission_inner(
+        &state,
+        workspace_id,
+        tenant_id,
+        scope_type,
+        scope_id,
+        messages,
+        current_draft,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_swarm_mission_inner(
+    state: &AppState,
+    workspace_id: String,
+    scope_type: String,
+    scope_id: String,
+    tenant_id: String,
+    objective: String,
+    max_workers: Option<usize>,
+    worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
+    event_tx: Option<mpsc::UnboundedSender<SwarmStreamEvent>>,
+) -> Result<SwarmMission, String> {
+    let (actor, _role) = require_swarm_operator(state, "start_swarm_mission").await?;
+    let snap = state.snapshot()?;
+    let policy: AIPolicyConfig = snap.policy.clone();
+    if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
+        return Err("Global AI Kill Switch is engaged.".into());
+    }
+    let clean_obj = redact_secrets(objective.trim());
+    if clean_obj.is_empty() {
+        return Err("Swarm objective cannot be empty.".into());
+    }
+    let settings = snap.settings.clone();
+    let secrets = snap.effective_secrets.clone();
+    let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
+    if let Some(ref ovs) = worker_overrides {
+        if !ovs.is_empty() {
+            if let Err(reason) = validate_swarm_assignments(ovs, &accessible, &settings, &secrets) {
+                let safe_reason = redact_secrets(&reason);
+                let _ = audit_repo::append_audit_log(
+                    &state.pool(),
+                    &redacted_audit_log(
+                        &actor,
+                        "start_swarm_mission",
+                        "model_validation",
+                        "denied",
+                        &safe_reason,
+                    ),
+                )
+                .await;
+                return Err(safe_reason);
+            }
+        }
+    }
+    let enabled_integrations = list_enabled_integration_ids(&settings, Some(&secrets));
+    let effective_cfg = ChatToolConfig {
+        disabled_tools: policy.disabled_tools.clone(),
+        ..Default::default()
+    };
+
+    let mission_id = format!("swarm_{}", Uuid::new_v4().simple());
+    let cancel_token = CancellationToken::new();
+    {
+        let mut tokens = state
+            .swarm_cancel_tokens
+            .lock()
+            .map_err(|_| "Swarm cancellation state unavailable.".to_string())?;
+        tokens.insert(mission_id.clone(), cancel_token.clone());
+    }
+
+    let cfg = SwarmRunConfig {
+        mission_id: mission_id.clone(),
+        workspace_id: workspace_id.trim().to_string(),
+        tenant_id: if tenant_id.trim().is_empty() {
+            "global".to_string()
+        } else {
+            tenant_id.trim().to_string()
+        },
+        scope_type: scope_type.trim().to_string(),
+        scope_id: scope_id.trim().to_string(),
+        sub_id: "default".to_string(),
+        title: format!("Swarm: {}", clean_obj.chars().take(48).collect::<String>()),
+        objective: clean_obj,
+        created_by: actor.clone(),
+        max_concurrent_workers: max_workers
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_WORKERS)
+            .clamp(1, 8),
+        settings,
+        secrets,
+        policy,
+        effective_cfg,
+        worker_overrides: worker_overrides.unwrap_or_default(),
+        accessible_models: Some(accessible),
+    };
+
+    let eff_tenant = cfg.tenant_id.clone();
+    let res = run_swarm_mission(
+        &state.storage(),
+        &state.kill_switch,
+        &cancel_token,
+        cfg,
+        event_tx,
+    )
+    .await;
+
+    if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
+        tokens.remove(&mission_id);
+    }
+
+    match res {
+        Ok(mission) => {
+            let audit_status = match mission.status.as_str() {
+                "cancelled" => "cancelled",
+                "failed" => "failed",
+                _ => "ok",
+            };
+            let _ = audit_repo::append_audit_log(
+                &state.pool(),
+                &redacted_audit_log(
+                    &actor,
+                    "start_swarm_mission",
+                    &mission.id,
+                    audit_status,
+                    &format!(
+                        "Swarm mission '{}' on tenant '{}' (status={}, enabled_integrations={})",
+                        mission.id,
+                        mission.tenant_id,
+                        mission.status,
+                        enabled_integrations.len()
+                    ),
+                ),
+            )
+            .await;
+            Ok(mission)
+        }
+        Err(err) => {
+            let audit_status = match err {
+                soclens_ai::AiError::Cancelled | soclens_ai::AiError::KillSwitchEngaged => {
+                    "cancelled"
+                }
+                _ => "failed",
+            };
+            let err_msg = err.to_string();
+            let _ = audit_repo::append_audit_log(
+                &state.pool(),
+                &redacted_audit_log(
+                    &actor,
+                    "start_swarm_mission",
+                    &mission_id,
+                    audit_status,
+                    &format!(
+                        "Swarm mission {audit_status} on tenant '{eff_tenant}' (enabled_integrations={}): {err_msg}",
+                        enabled_integrations.len()
+                    ),
+                ),
+            )
+            .await;
+            Err(err_msg)
+        }
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn start_swarm_mission(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    scope_type: String,
+    scope_id: String,
+    tenant_id: String,
+    objective: String,
+    max_workers: Option<usize>,
+    worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
+    on_event: Channel<SwarmStreamEvent>,
+) -> Result<SwarmMission, String> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<SwarmStreamEvent>();
+    let fwd = tokio::spawn(async move {
+        while let Some(evt) = rx.recv().await {
+            let _ = on_event.send(evt);
+        }
+    });
+    let res = start_swarm_mission_inner(
+        &state,
+        workspace_id,
+        scope_type,
+        scope_id,
+        tenant_id,
+        objective,
+        max_workers,
+        worker_overrides,
+        Some(tx),
+    )
+    .await;
+    let _ = fwd.await;
+    res
+}
+
+#[tauri::command]
+pub async fn steer_swarm_worker(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    mission_id: String,
+    worker_role: String,
+    instruction: String,
+) -> Result<(), String> {
+    steer_swarm_worker_inner(
+        &state,
+        workspace_id,
+        tenant_id,
+        mission_id,
+        worker_role,
+        instruction,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_swarm_mission(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    mission_id: String,
+) -> Result<(), String> {
+    stop_swarm_mission_inner(&state, workspace_id, tenant_id, mission_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn create_swarm_schedule(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    kind: String,
+    prompt: String,
+    cron_expr: Option<String>,
+    timezone: String,
+    ttl_secs: Option<u64>,
+) -> Result<SwarmSchedule, String> {
+    create_swarm_schedule_inner(
+        &state,
+        workspace_id,
+        tenant_id,
+        kind,
+        prompt,
+        cron_expr,
+        timezone,
+        ttl_secs,
+    )
+    .await
+}
+
+pub async fn list_swarm_schedules_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: Option<String>,
+) -> Result<Vec<SwarmSchedule>, String> {
+    let _actor = authorize_analyst_or_admin(state, "list_swarm_schedules").await?;
+    let eff_tenant = tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+    swarm_repo::list_schedules(&state.pool(), workspace_id.trim(), eff_tenant)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_swarm_schedules(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: Option<String>,
+) -> Result<Vec<SwarmSchedule>, String> {
+    list_swarm_schedules_inner(&state, workspace_id, tenant_id).await
+}
+
+#[tauri::command]
+pub async fn delete_swarm_schedule(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    tenant_id: String,
+    schedule_id: String,
+) -> Result<(), String> {
+    delete_swarm_schedule_inner(&state, workspace_id, tenant_id, schedule_id).await
+}
+
+#[tauri::command]
+pub async fn list_swarm_accessible_models(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<AccessibleSwarmModelsReport, String> {
+    list_swarm_accessible_models_inner(&state, force_refresh).await
+}

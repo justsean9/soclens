@@ -1,0 +1,16 @@
+mod ai_collab_tests;
+mod ai_tests;
+mod grafana_tools_tests;
+mod integration_tool_gating_tests;
+mod multi_instance_tool_routing_tests;
+mod openai_compat_tests;
+mod openai_sse_tools_tests;
+mod provider_error_tests;
+mod salesforce_tools_tests;
+mod security_hardening_tests;
+mod security_regression_tests;
+mod snow_tools_tests;
+mod top25_support;
+mod top25_tools_tests;
+mod triage_tests;
+mod wiremock_streaming_tests;

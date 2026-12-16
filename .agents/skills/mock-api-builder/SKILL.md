@@ -1,71 +1,43 @@
 ---
 name: mock-api-builder
-description: Architectural guide and checklist for building or extending configurable, DB-derived, strictly pseudonymized local mock HTTP API servers for any external integration in SOCLens, including AI/DB real-data isolation, Admin Lab UI, CLI wiring, and leak-audit verification.
+description: >-
+  Use when building or extending offline Rust test doubles, deterministic
+  fixtures, or simulation backends in SOCLens for Splunk Core/ES, OSINT feeds,
+  LLMs/Microsoft Copilot, PAM secret managers, SentinelOne, or Recorded Future.
 ---
 
-# Mock API Builder Skill (SOCLens Integrations)
+# Pure-Rust In-Memory Mock Builder (SOCLens v4.0)
 
-Use this skill whenever adding a new fake/mock HTTP API endpoint (or extending Recorded Future / SentinelOne in `soclens/mock_api.py`) so the user can test live workflows and AI search safely **without the AI or mock session ever seeing real customer/production data**.
+> **ZERO-WEBSERVER INVARIANT:** Production code and normal `[dependencies]` strictly forbid HTTP servers, `TcpListener`, `UdpSocket::bind`, `axum`, `actix_web`, `tiny_http`, or `hyper::server` (enforced by `soclens-arch-tests`). Build business-logic mocks as **Pure-Rust in-memory traits and fixture providers**; loopback `wiremock` is permitted in `[dev-dependencies]` **only** for wire-level HTTP client, redirect/TLS/timeout, bounded-read, and SSE chunking tests.
 
-## Integration Map & Sibling Skills
+## Integration Reference Map
 
-| Integration Family | Real Client Module(s) | Status / Skill |
+| Integration Family | Real Rust Modules | Detailed Fixture Contract |
 | :--- | :--- | :--- |
-| **Recorded Future (RF)** | `soclens/client.py`, `soclens/watchlist.py`, `soclens/research.py` | Implemented in `soclens/mock_api.py` (`MockRFHTTPServer`) |
-| **SentinelOne (S1)** | `soclens/sentinelone.py`, `soclens/s1_site_mapper.py` | Implemented in `soclens/mock_api.py` (`MockS1HTTPServer`) |
-| **Splunk Core, ES & Mission Control** | `soclens/splunk.py`, `soclens/splunk_es.py` | Use [`mock-splunk-es-api`](../mock-splunk-es-api/SKILL.md) |
-| **16 Passive OSINT Feeds (21 URLs)** | `soclens/osint.py` | Use [`mock-osint-feeds-api`](../mock-osint-feeds-api/SKILL.md) |
-| **LLMs & Microsoft Copilot (7 providers)** | `soclens/llm.py`, `soclens/copilot.py` | Use [`mock-llm-copilot-api`](../mock-llm-copilot-api/SKILL.md) |
-| **Secret Managers / PAM (5 backends)** | `soclens/secret_stores/*.py` | Use [`mock-secret-managers-api`](../mock-secret-managers-api/SKILL.md) |
+| **Splunk Core, ES & Mission Control** | `crates/soclens-connectors/src/splunk.rs` | [references/splunk-es.md](references/splunk-es.md) |
+| **16 Passive OSINT Feeds** | `crates/soclens-connectors/src/osint.rs` | [references/osint-feeds.md](references/osint-feeds.md) |
+| **LLMs & Microsoft Copilot** | `crates/soclens-ai/src/providers.rs`, `copilot.rs` | [references/llm-copilot.md](references/llm-copilot.md) |
+| **Secret Managers / PAM (5 backends)** | `crates/soclens-secrets/src/pam.rs` | [references/secret-managers.md](references/secret-managers.md) |
+| **Recorded Future & SentinelOne** | `crates/soclens-connectors/src/recorded_future.rs`, `sentinelone.rs` | Follow Core Design Invariants below |
 
-## Core Design Invariants (Mandatory)
+## Core Design Invariants
 
-1. **Configurable Loopback HTTP Server (`MockEndpointConfig` + `ThreadingHTTPServer`)**
-   - Always bind strictly to `127.0.0.1` or `localhost` (reject non-loopback hosts like `0.0.0.0`).
-   - Support configuration fields:
-     - `enabled` (`bool`), `host`, `port` (`0` = ephemeral auto-port), `api_token` (or credentials)
-     - `require_auth` (`bool`), `latency_ms` (`int`, `0..5000`), `max_page_size` (`int`)
-   - Capture bounded wire request logs (`requests_log`, deque `<= 250`) with timestamps, method, path, query, status, and duration — redacting secret auth headers before returning to UI.
-   - Mirror real client pagination, filtering, auth headers, and stateful mutations (`POST`/`PUT`/`PATCH`/`DELETE`) so closeout/update flows reflect immediately in subsequent Queue refreshes and detail fetches.
+1. **In-Memory Trait / Fixture Injection:**
+   - Inject narrow async traits (or `#[cfg(test)]` transports) backed by `Arc<Mutex<MockState>>` with deterministic fault injection (`401`, `403`, `429`, `503`, timeout, malformed JSON, redirect rejection) and bounded request capture (`VecDeque`, max 250 entries, auth headers redacted).
+   - Mirror real pagination, filtering, and stateful mutations inside `MockState`.
+2. **Deterministic Pseudonymization & RFC-Safe Fixtures:**
+   - Never embed real customer names, production domains, live IPs, real analyst IDs, or realistic API key prefixes.
+   - Use strictly synthetic values: RFC 2606 domains (`*.sim-threat.invalid`, `*.sim-corp.test`, `*.example.com`), RFC 5737 / RFC 3849 IPs (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `simuser_<hex>`, `sim.analyst@sim-corp.test`, and non-triggering tokens (`mock-rf-token-01`).
+   - Shift fixture timestamps relative to `chrono::Utc::now()` at construction time.
+3. **Storage, AI & Frontend Isolation:**
+   - Use ephemeral `tempfile::tempdir()` or `:memory:` SQLite pools — never user home dirs.
+   - Assert zero unredacted secrets, zero cross-tenant IDs, and zero external URLs leak in captured mock requests; verify across both `channel` and `queue` scopes (`dual-chat-parity`).
+   - In `ui/`, mock Tauri IPC via Vitest module mocks of `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`).
 
-2. **DB-Derived Pseudonymization & Zero-Leak Audit (`_EntityPseudonymizer`)**
-   - Never pass raw production DB strings, notes, screenshots, usernames, domains, IPs, URLs, or hashes into mock payloads or images.
-   - Seed an HMAC-based pseudonymizer fresh per generation and collect literals from `alert_snapshots` / `alerts_history` / mappings before synthesizing records:
-     - Organizations -> `Meridian Financial XXXX` style names
-     - Domains -> `dom-<hex>.sim-threat.invalid` (IOCs) or `brand-<hex>.sim-corp.test` (brands/targets)
-     - Hostnames -> `{srv|wkstn}-sim-<hex>.ad.sim-corp.test`
-     - IPv4/IPv6 -> RFC 5737 / `10.240.0.0/16` / RFC 3849 (`2001:db8::/32`) only
-     - Emails -> `sim.user.<hex>@sim-corp.test`
-     - Users -> `simuser_<hex>` / `SIMCORP\simuser_<hex>`
-     - Hashes (MD5/SHA-1/SHA-256) -> deterministic HMAC hex of matching length (cross-record consistent!)
-     - Filepaths / filenames -> `sim_sample_<hex>.<ext>` (preserving safe system binary names like `powershell.exe`, `cmd.exe`)
-     - Binary screenshots/logos -> synthesize fresh minimal RGB PNG cards in Python (`zlib` + `struct`), never reuse real image bytes.
-   - Remember Python `re.sub` safety: always pass a callable `lambda _m, _r=rep: _r` instead of a bare replacement string so Windows `\s` (`SIMCORP\simuser`) never raises `re.PatternError`.
-   - Use compiled longest-first regex batches (frozen base batches + incremental delta batches) so large Postgres datasets synthesize in sub-second time.
-   - Run `verify_clean_bundle()` over serialized leaf string values (skipping `images_b64` binary payloads and JSON schema key names) and assert `verified_clean == True` (`leaks_detected == 0`).
-
-3. **Live Timestamp Shifting (`_TimestampShifter`)**
-   - Preserve relative gaps between alerts while shifting `max(alert_ts)` to `now - 5m` (capped at `UTC now`) *before* deriving secondary timelines/notes so `last_24h` / `last_7d` UI Queue views show realistic active incidents immediately.
-
-4. **Strict Runtime AI & Real-DB Isolation**
-   - Point the isolated profile (`mock-lab`) either at an isolated PostgreSQL DB (e.g. `soclens_mock`) or SQLite (`<workspace>/.soclens_cache/mock_api/mock_soclens.db`) and enable `mock_ai_real_data_isolation=true`.
-   - Always update `no_proxy` (and check `_is_loopback_url`) so corporate `http_proxy` / `https_proxy` never intercepts `127.0.0.1` traffic.
-   - Inside `WebRuntimeState`, `SocAgentOrchestrator`, `agent_tools.py`, and `S1SiteResolver`:
-     - When `is_mock_isolation_active()` is True:
-       - Block fallback to non-mock/global `default` tokens and unmocked external integrations unless explicitly pointing at loopback.
-       - If sharing a DB (`_is_real_db_blocked_for_ai()`), block `_gather_local_db_precheck()`, `soc_learnings` prompt injection, real `event_ai_panels`, real `alert_snapshots`, and `s1_site_mappings`, serving `local_search_alerts_history` / `local_lookup_ioc_sightings` strictly from the sanitized mock dataset.
-   - Apply **Dual-Chat Parity** (see `.agents/skills/dual-chat-parity/SKILL.md`) so Free-Form Chat and Queue Triage display identical `Mock Isolation` indicators and obey the exact same isolation rules.
-
-5. **UI, CLI & Static Invariants**
-   - Never hardcode literal URL scheme strings in `soclens/web/static/` (`test_static_assets_are_100_percent_offline_and_secret_free` forbids `http://`, `https://`, `ws://`, `wss://` in static HTML/CSS/JS).
-   - Expose start/stop/config/generate/inject/apply-profile/restore-profile routes behind Admin gating in `soclens/web/api_*.py` and CLI subcommands in `soclens/cli.py`.
-
-## Verification Checklist
-
-1. JS syntax (if web assets edited):
-   `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`
-2. Static & repository leak checks:
-   `uv run python scripts/check_leaks.py`
-3. Lint & tests:
-   `uv run --with ruff ruff check soclens tests`
-   `uv run --with pytest pytest tests/test_mock_api.py tests/test_web_launcher_and_static.py tests/test_web_server.py -v`
+## Verification
+```bash
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace && cargo test -p soclens-arch-tests
+cargo run --locked -p soclens-core --example leak_check
+npm --prefix ui run typecheck && npm --prefix ui test
+```

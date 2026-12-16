@@ -1,0 +1,87 @@
+name: Dependency Health & Supply-Chain Audit
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - ui/package.json
+      - ui/package-lock.json
+      - .github/workflows/dependency-health.yml
+  pull_request:
+    branches:
+      - main
+      - dev
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - ui/package.json
+      - ui/package-lock.json
+      - .github/workflows/dependency-health.yml
+  schedule:
+    - cron: "30 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  osv-scanner:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932  # v2.7.1
+    with:
+      scan-args: "--lockfile=Cargo.lock --lockfile=ui/package-lock.json"
+
+  cargo-audit-deny:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        with:
+          tool: cargo-audit@0.23.0
+          checksum: true
+          fallback: none
+
+      - name: Run cargo-audit (RustSec advisories)
+        run: cargo-audit audit --file Cargo.lock
+
+      - name: Run cargo-deny check (advisories, licenses, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
+        with:
+          command: check
+
+  ui-npm-audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Run npm audit on UI lockfile
+        run: npm --prefix ui audit --audit-level=moderate

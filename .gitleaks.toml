@@ -1,0 +1,12 @@
+title = "SOCLens Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exclude build artifacts and vendored dependencies"
+paths = [
+  '''(^|/)target/''',
+  '''(^|/)ui/dist/''',
+  '''(^|/)node_modules/''',
+]

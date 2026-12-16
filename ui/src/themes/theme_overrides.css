@@ -1,0 +1,103 @@
+/* High Contrast Theme Structural & Focus Guarantees */
+[data-theme="high-contrast"] .sl-card,
+[data-theme="high-contrast"] .sl-table-surface {
+  border-color: var(--border);
+}
+
+[data-theme="high-contrast"] :is(a, button, input, select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid #ffdf40;
+  outline-offset: 2px;
+}
+
+[data-theme="high-contrast"] input[type="checkbox"]:focus-visible {
+  outline: none;
+  border-color: #ffdf40;
+  box-shadow: 0 0 0 2px #000000, 0 0 0 4px #ffdf40;
+}
+
+[data-theme="high-contrast"] .sl-popover,
+[data-theme="high-contrast"] .sl-select-content,
+[data-theme="high-contrast"] [role="listbox"],
+[data-theme="high-contrast"] [role="menu"] {
+  border-width: 2px;
+  border-color: var(--border-strong);
+}
+
+/* Modern Light-Mode Contrast, Checkbox & Surface Elevation */
+[data-theme-mode="light"] {
+  --json-key: #0550ae;
+  --json-string: #116329;
+  --json-number: #953800;
+  --json-boolean: #6639ba;
+  --json-null: #57606a;
+  --json-punct: #6e7781;
+}
+
+[data-theme-mode="light"] .sl-statusbar {
+  background: var(--bg-header);
+  border-top-color: var(--border);
+}
+
+[data-theme-mode="light"] input:not([type="checkbox"]),
+[data-theme-mode="light"] textarea,
+[data-theme-mode="light"] select,
+[data-theme-mode="light"] [role="combobox"] {
+  background: var(--bg-surface);
+}
+
+[data-theme-mode="light"] input[type="checkbox"] {
+  background-color: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+[data-theme-mode="light"] input[type="checkbox"]:hover:not(:disabled):not(:checked) {
+  background-color: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+[data-theme-mode="light"] input[type="checkbox"]:checked,
+[data-theme-mode="light"] input[type="checkbox"]:indeterminate {
+  background-color: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+}
+
+[data-theme-mode="light"] .sl-card,
+[data-theme-mode="light"] .sl-table-surface {
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme-mode="light"] table th {
+  color: var(--text);
+}
+
+[data-theme-mode="light"] [role="dialog"],
+[data-theme-mode="light"] .sl-popover,
+[data-theme-mode="light"] .sl-select-content,
+[data-theme-mode="light"] [role="listbox"] {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+
+[data-theme-mode="light"] select option {
+  background-color: var(--bg-surface);
+  color: var(--text);
+}
+
+[data-theme-mode="light"] select option:checked {
+  background-color: var(--bg-active);
+  color: var(--text-bright);
+}
+
+[data-theme-mode="light"] .sl-floating-copilot,
+[data-theme-mode="light"] .sl-floating-pill {
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+[data-theme-hc="true"] .sl-card,
+[data-theme-hc="true"] .sl-table-surface,
+[data-theme-hc="true"] input,
+[data-theme-hc="true"] select,
+[data-theme-hc="true"] textarea {
+  border-color: var(--border-strong) !important;
+}

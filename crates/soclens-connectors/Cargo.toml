@@ -1,0 +1,36 @@
+[package]
+name = "soclens-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+percent-encoding = { workspace = true }
+rand = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+soclens-core = { path = "../soclens-core" }
+soclens-guards = { path = "../soclens-guards" }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[features]
+test-fixtures = []
+
+[dev-dependencies]
+soclens-connectors = { path = ".", features = ["test-fixtures"] }
+tempfile = { workspace = true }
+wiremock = "0.6"
+
+[lints]
+workspace = true

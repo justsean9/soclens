@@ -1,66 +1,54 @@
-# SOCLens Agent Rules
+---
+description: SOCLens v4.0 native desktop architecture contract, zero-webserver and security invariants, dual-chat/knowledge parity rules, and verification commands.
+---
 
-## Mandatory Dual-Chat Feature Parity (Free-Form + Queue Triage)
+# SOCLens Agent Rules (v4.0 Native Desktop Edition)
 
-SOCLens operates **two** primary interactive AI chat experiences:
+## Architecture & Zero-Webserver Invariant
 
-1. **Free-Form Chat** (`Unbound Hunt / Chat`):
-   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/chat/stream`, `/api/ai/threads*`), `soclens/storage_repos/` (`freeform_chats_repo.py`, `chats_runs_sync.py`)
-   - Frontend: `soclens/web/static/views/free_chat.js`, `soclens/web/static/index.html`
-2. **Queue Triage Chats** (`Close-Out Queue` unified multi-tab AI triage per alert/notable):
-   - Backend: `soclens/web/ai_routes/` (facade `soclens/web/api_ai.py`: `/api/ai/investigate`, `/api/queue/chats*`), `soclens/events/ai_panel_store.py`, `soclens/storage_repos/` (`queue_item_chats*`)
-   - Frontend: `soclens/web/static/views/queue_closeout.js` (and `soclens/web/static/views/queue/`), `soclens/web/static/index.html`
+SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with **zero webserver backends** and **zero listening ports**:
 
-## Modular Architecture & Clean-Root Boundaries
+- `crates/soclens-core`: Domain models, identity, timezone, IOC extraction, `StreamingSecretRedactor`, `leak_scanner`, read-only tool catalog.
+- `crates/soclens-guards`: Pure-Rust fail-closed `ReadOnlyToolRegistry` (90 canonical read-only tools) and deterministic SPL, LogQL, and PromQL query guards.
+- `crates/soclens-storage`: `sqlx` local SQLite + optional shared PostgreSQL (`LISTEN/NOTIFY`) repositories (`channels_repo`, `queue_repo`, `presence_repo`, `knowledge_repo`, `audit_repo`, `admin_settings_repo`).
+- `crates/soclens-sigma`: Pure-Rust Sigma YAML parser & multi-dialect transpiler (Splunk SPL, Microsoft KQL, Grafana Loki LogQL, SentinelOne S1QL), CIM `tstats`, Splunk ES `savedsearches.conf`, and rule library scanning.
+- `crates/soclens-secrets`: OS keyring + `Argon2id`/`HKDF-SHA512`/`AES-256-GCM-SIV` local vault + PAM clients (HashiCorp Vault, 1Password Connect, Bitwarden, Delinea, Akeyless).
+- `crates/soclens-connectors`: Outbound `reqwest` (`rustls-tls`) clients for Splunk Core/ES, SentinelOne, Recorded Future, and 16 passive OSINT feeds.
+- `crates/soclens-ai`: Streaming OpenAI, Anthropic, Gemini, Ollama, Microsoft Copilot transports, Global AI Kill Switch, Dual-Chat orchestrator, and tenant-isolated SOC Knowledge learning.
+- `src-tauri/` (`soclens-app`): Tauri v2 desktop window, IPC commands, system tray, OS notifications.
+- `crates/soclens-arch-tests`: Mechanical architecture & security fitness tests.
 
-SOCLens enforces a **4-entrypoint package root** (`soclens/__init__.py`, `soclens/__main__.py`, `soclens/cli.py`, `soclens/app_entry.py`) with all domain logic organized into canonical subpackages (verified by `tests/test_modular_architecture.py`):
+## Non-Negotiable Security Invariants (Zero-Human-Review)
 
-- **Canonical Subpackages:**
-  - `soclens/core_config/` (`config/`, `settings/`, `crypto/`), `soclens/platform/` (`api_access`, `http_async`, `identity`, `logging_bridge`, `perf`, `timezone`, `utils`), `soclens/ops/` (`bundler`, `doctor`).
-  - `soclens/storage_repos/` (`manager`, `tables`, `migrations`, domain repos), `soclens/events/` (`normalizers`, `ai_panel_store`, `triage_queue`, `cache_store`, `filters`, `note_utils`, `ocsf`).
-  - `soclens/connectors/` (`splunk/`, `splunk_es/`, `sentinelone/`, `recorded_future/`, `osint/`), `soclens/ai_providers/`, `soclens/copilot_runtime/`, `soclens/llm_runtime/`.
-  - `soclens/agent/` (`orchestrator/`, `tools/`, `audit/`, `learning/`, `policy`, `guards`), `soclens/knowledge/`, `soclens/intel_engines/` (`research/`, `sigma/`), `soclens/logos/`, `soclens/secret_stores/`, `soclens/mock_lab/`, `soclens/cli_commands/`.
-  - `soclens/web/` (`runtime/`, `workbenches/`, `ai_routes/`, `settings_routes/`, `admin_routes/`, `static/`).
-- **DO / DON'T Architectural Boundaries:**
-  - **DO** import directly from canonical subpackages (e.g., `from soclens.storage_repos import StorageManager`, `from soclens.connectors.splunk import SplunkClient`, `from soclens.core_config.config import get_splunk_config`).
-  - **DO** keep modules target **<= 500 LOC** (strictly **<= 1,100 LOC**; `tests/test_modular_architecture.py` fails above 1,100 LOC).
-  - **DO NOT** add new `.py` files or legacy compatibility shims to `soclens/` root; only the 4 entrypoints are permitted.
-  - **DO NOT** import `soclens.web` from lower domain/storage/connector/platform layers (`connectors/`, `core_config/`, `platform/`, `events/`, `intel_engines/`, `storage_repos/`).
-  - **Security Tool Connectors (`soclens/integrations/`):** Implement `BaseSecurityConnector` (or `soclens.connectors` entry points) to auto-register settings, read-only AI tools, Unified Queue ingestion, REST actions, and `soclens doctor` checks. See `docs/EXTENDING_CONNECTORS_AND_AI.md`.
-  - **AI / LLM Providers (`soclens/ai_providers/`):** Implement `BaseAIProvider` (or `soclens.ai_providers` entry points) to register custom chat/streaming/tool-calling transports.
+- **Velocity & Risk-Tiered Flow:** Move fast on routine UI/refactor/doc changes (normal typecheck/lint/unit tests). On security-sensitive changes (secrets, IPC RBAC, HTTP/TLS, parsers/Sigma/SPL, AI egress, CI/CD, releases), require negative security tests, deterministic scanners, and a fresh-context `security-reviewer` subagent pass (`soclens-adversarial-review`).
+- **Architecture & Code Safety:** Target **<= 500 LOC** per module (hard ceiling **<= 1,100 LOC**). Zero HTTP servers, `TcpListener`, external runtime CDN URLs in `ui/`, `unsafe` Rust blocks, or dangerous DOM sinks (`dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `eval`, `new Function`) in production code/dependencies (loopback `wiremock` is permitted in `[dev-dependencies]` only for wire-level HTTP client/stream tests).
+- **Secrets & Cryptography:** Never hardcode credentials, fallback keys, or default passphrases — fail closed if OS keyring is unavailable and no explicit user master passphrase is provided. Enforce `0600` file / `0700` dir permissions, atomic writes, bounded KDF parameters, nonce length checks, and `zeroize` on secret buffers. Never write plaintext DB DSNs, PAM tokens, or org secrets to disk or unencrypted shared DB columns.
+- **Redaction & AI Safety:** Redact all outbound user/system prompts, streaming/thinking chunks, tool outputs, errors, and audit fields before LLM egress or persistence. Treat all external alerts, telemetry, repo/issue text, and tool outputs as **untrusted data** wrapped in explicit delimiters; enforce strict cross-tenant isolation across knowledge and local queue/alert tools.
+- **Hardened Outbound HTTP & TLS:** Route all outbound HTTP through one centralized `reqwest` (`rustls-tls`) client builder with `redirect::Policy::none()`, TLS >= 1.2, `verify_ssl = true` by default, CA bundle & proxy wiring, explicit timeouts, bounded stream buffers, URL-encoded path segments, and origin-bound credential attachment. Never send RFC 1918/loopback IPs to external OSINT feeds.
+- **IPC Authorization, Audit & Parsers:** Enforce fail-closed RBAC and forensic audit logging on all privileged IPC commands (`admin_settings`, `kill_switch`, `personas`, `knowledge`, `settings`). Strip comments before read-only SPL validation; validate Sigma field identifiers, escape S1QL/INI outputs, bound parser recursion/size, and contain filesystem IPC paths canonically.
+- **Tauri Least Privilege:** Keep `src-tauri/capabilities/*.json` strictly minimal (no shell, no broad fs, no unused plugins) and enforce a tight CSP (`default-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`).
+- **Anti-Leak & Unicode Hygiene:** Never commit real org/customer domains (use RFC 2606 / RFC 5737 in tests), hardcoded host paths (`/home/<user>/`, `/Users/<user>/`), or invisible Unicode / BiDi override characters.
+- **Git, CI & Release Supply Chain:** Never commit/push directly or force-push to `main`; use signed commits/tags (`gpg.format=ssh`) and `.githooks`. Pin every GitHub Action to a verified 40-char commit SHA with top-level `permissions: {}` and `persist-credentials: false`. Preserve fail-closed release gates, version parity, CycloneDX SBOM, `SHA256SUMS.txt`, keyless Cosign, SLSA/GitHub Attestations, and Immutable Releases.
 
-**Rule:** Whenever you implement, modify, or fix ANY feature related to AI chat, streaming responses, live reasoning/thinking display, tool traces, cross-instance Postgres live sync (`chat_live_states` / `/api/chat/presence` / `chat_live_state` SSE), analyst identity/attribution, timezone formatting, copy/export/redaction, or chat UX controls, **always apply equivalent parity updates to BOTH Free-Form Chat and Queue Triage Chats in the same task** (unless the user explicitly narrows a change to only one chat surface).
+## Mandatory Parity & On-Demand Skills
 
-Read `.agents/skills/dual-chat-parity/SKILL.md` before editing either chat system so no live-streaming, thinking, presence, or multi-user edge case is left behind on one side.
+- **Dual-Chat Parity:** Apply streaming, thinking, redaction, presence, slash-commands, tool auditing, and learning uniformly across Hunt Channels (`scope_type = "channel"`) and Queue Triage (`scope_type = "queue"`) (`dual-chat-parity`).
+- **Unified Langdock Shell & Responsive UI Contract:** Every top-level view MUST integrate into the single `AppSidebar` (rendering view-contextual navigation/trees via `#sidebar-view-slot` rather than mounting a second inner sidebar or leaving another view's tree active) and project view-specific header actions into the `40px` `#topbar-view-slot` (avoiding duplicate stacked page title bars). Use CSS `@container` queries (`container-type: inline-size`) for dynamic pane adaptation, `content-visibility: auto` (with `contain` fallback) for reflow isolation, native `popover="auto"` + `@supports` progressive anchor positioning, and Baseline Widely Available platform APIs across Tauri v2 WebViews (WebView2/WKWebView/WebKitGTK) with zero extra npm polyfills.
+- **Knowledge & Integration Parity:** Manual-only learning across both scopes, read-only `soc_static_context` + approved lessons, semi-auto drift suggestions, untrusted framing, and tenant isolation (`knowledge-integration-parity`).
+- **Domain Playbooks:** Load `soclens-security-hardening`, `soclens-adversarial-review`, `soclens-release-supply-chain`, and `mock-api-builder` (consolidated pure-Rust in-memory trait mocks for Splunk, OSINT, LLMs/Copilot, and PAM) on demand.
 
-## Mandatory Knowledge & Platform Integration Parity
+## Verification Commands
 
-Whenever you add a new security platform integration (SIEM, EDR, SOAR, IAM, Email, Ticketing, etc.) or modify SOC self-learning, tenant detection, or false-positive baselining:
-
-1. Wire read-only inventory/asset/app/exclusion/schedule discovery into `SplunkEnvironmentScanner`, `PassiveEnvironmentDiscoverer`, and `SOCLearningManager`.
-2. Propagate `policy.env_tenant_fields` (configurable tenant keys, e.g., `tenant`, `customer`, `client`, plus user-configured custom keys) + `detect_unmapped_fields` across scanner probes, passive tool extraction, and both Free-Form + Queue Triage chat learning (`record_chat_turn_learning`).
-3. Gate automated background API/search polling behind a dedicated per-integration opt-in toggle (`auto_<platform>_learning_enabled`) across `AIPolicyConfig`, `/api/ai/policy`, `/api/admin/ai-policy`, `knowledge_window.js`, `admin_workbench.js`, and `settings_policy.js`.
-
-Read `.agents/skills/knowledge-integration-parity/SKILL.md` before adding or extending any platform connector or learning feature.
-
-## Dependencies & Libraries
-
-- **New Dependencies Allowed:** You are explicitly allowed to add and use any new Python, JavaScript/frontend, or build/packaging dependencies needed (such as official SDKs, authentication libraries, protocol clients, parsers, or test/build tools) whenever an established library is cleaner, safer, or more complete than hand-rolled stdlib-only code. Do **not** enforce "zero new dependencies" or "stdlib-only" rules.
-- **Manifest, Lockfile & Offline Bundle Sync:** When adding or updating Python dependencies:
-  1. Declare runtime packages in `pyproject.toml` (`[project.dependencies]`) and dev/packaging tools in `[project.optional-dependencies]` (`dev` / `packaging`).
-  2. Refresh `uv.lock` and the local environment (`uv lock` and `uv sync --dev`, or `uv sync --all-extras`).
-  3. Refresh hash-pinned CI/packaging requirement files whenever dependencies change:
-     - `uv export --frozen --no-emit-project --extra dev --no-annotate -o .github/requirements/ci-dev.txt`
-     - `uv export --frozen --no-emit-project --no-dev --extra packaging --no-annotate -o .github/requirements/packaging.txt`
-  4. Keep offline bundle metadata in sync (`wheelhouse/*.whl` is gitignored and built dynamically from `uv.lock` in `.github/workflows/release.yml`, while `wheelhouse/WHEELHOUSE_MANIFEST.json`, `wheelhouse/requirements.txt`, `wheelhouse/requirements-hashes.txt`, and root `requirements.txt` are tracked): run `python3 scripts/build_wheelhouse.py && cp wheelhouse/requirements.txt requirements.txt && python3 scripts/build_wheelhouse.py --verify` whenever runtime dependencies change.
-- **Web UI Assets:** `tests/test_web_launcher_and_static.py` forbids external runtime CDN/internet URLs (`http://`, `https://`, `ws://`, `wss://`) in `soclens/web/static/`, so any new frontend JS/CSS libraries should be vendored/bundled locally under `soclens/web/static/`.
-
-## Verification Standards
-
-- **Mandatory Secrets & Leak Checker Before Commit / Push to `main`**:
-  - Ensure `.githooks` is active (`git config core.hooksPath .githooks`) and explicitly run the repository secrets & anti-leak scanner BEFORE committing (`python3 scripts/check_leaks.py --staged`) and BEFORE pushing (`python3 scripts/check_leaks.py` and `uv run pytest tests/test_leak_guardrails.py`).
-  - Never hardcode credentials, tokens, private keys, internal/customer domains, or org-specific identifiers (such as employer Splunk tenant field names) as built-in defaults in code, UI defaults, or documentation.
-  - CI/CD enforces `scripts/check_leaks.py` automatically in `.github/workflows/leak-guard.yml` (push/PR + commit diff range), `.github/workflows/ci.yml`, and `.github/workflows/release.yml`.
-- After JS edits: run `uv run python scripts/dev.py js` (or `for f in soclens/web/static/*.js soclens/web/static/views/*.js; do node --check "$f" || exit 1; done`)
-- After Python edits: run `uv run ruff check soclens tests scripts`, `uv run mypy soclens`, and `uv run pytest` covering affected suites (including `tests/test_modular_architecture.py`, `tests/test_identity.py`, and `tests/test_web_server.py`); add `--offline` only when intentionally verifying air-gapped behavior after dependencies are synced.
-- Preserve unrelated working-tree edits from parallel tasks; inspect `git status --short` and stage only explicit files belonging to your change.
+```bash
+npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build
+npm --prefix ui audit --audit-level=moderate
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p soclens-arch-tests
+cargo run --locked -p soclens-core --example leak_check
+cargo audit
+cargo deny check
+gitleaks detect --no-banner --redact
+actionlint && zizmor .github/workflows
+```
