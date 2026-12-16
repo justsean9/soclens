@@ -6,8 +6,9 @@ use crate::commands::auth::{get_auth_status_inner, require_unlocked};
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, secret_key_aliases,
 };
-use crate::hydration::rehydrate_state_from_storage;
-use crate::hydration_commit::resolve_vault_baseline_async;
+use crate::hydration_commit::{
+    rehydrate_state_from_storage_with_epoch_impl, resolve_vault_baseline_async,
+};
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::AppState;
 use crate::state_persistence::{ADMIN_KEYRING_ACCOUNT, VAULT_KEYRING_SERVICE};
@@ -22,7 +23,7 @@ use soclens_secrets::settings_store::{
     KeystoreFallbackPolicy, SettingsStore,
 };
 use soclens_secrets::OsAuthAvailability;
-use soclens_storage::{admin_crypto, audit_repo, AdminSettingsKey, DbPool};
+use soclens_storage::{audit_repo, AdminSettingsKey, DbPool};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use subtle::ConstantTimeEq;
@@ -354,39 +355,80 @@ pub async fn update_auth_preferences(
         .map_err(crate::ipc_error::IpcError::from)
 }
 
+pub(crate) async fn validate_admin_settings_key_against_db(
+    pool: &DbPool,
+    key: &AdminSettingsKey,
+) -> Result<(), String> {
+    soclens_storage::admin_settings_repo::validate_admin_settings_key_all_profiles(pool, key)
+        .await
+        .map_err(|e| match e {
+            soclens_storage::StorageError::Crypto(_) => {
+                "Provided AdminSettingsKey cannot decrypt existing encrypted admin settings.".into()
+            }
+            other => soclens_core::redaction::redact_secrets(&other.to_string()),
+        })
+}
+
+pub(crate) async fn commit_admin_settings_key_at_epoch_async(
+    state: &AppState,
+    key: AdminSettingsKey,
+    persist_keyring: bool,
+    auth_epoch: u64,
+) -> Result<(), String> {
+    let lock_err = || "Permission denied: workspace locked during key import.".to_string();
+    if !state.is_unlocked_at_epoch(auth_epoch) {
+        return Err(lock_err());
+    }
+    if persist_keyring {
+        let svc = VAULT_KEYRING_SERVICE.to_string();
+        let acct = ADMIN_KEYRING_ACCOUNT.to_string();
+        store_in_os_keyring_async(svc, acct, key.to_base64())
+            .await
+            .map_err(|e| {
+                let msg = soclens_core::redaction::redact_secrets(&e.to_string());
+                format!("Failed to store AdminSettingsKey in keyring: {msg}")
+            })?;
+    }
+    let prior = {
+        let mut guard = state.admin_settings_key.lock().map_err(|e| e.to_string())?;
+        if !state.is_unlocked_at_epoch(auth_epoch) {
+            return Err(lock_err());
+        }
+        guard.replace(key)
+    };
+    let storage = state.storage();
+    let rehydrate = rehydrate_state_from_storage_with_epoch_impl(
+        state,
+        &storage,
+        None,
+        false,
+        &[],
+        Some(auth_epoch),
+    );
+    if let Err(err) = rehydrate.await {
+        if let Ok(mut guard) = state.admin_settings_key.lock() {
+            if state.is_unlocked_at_epoch(auth_epoch) {
+                *guard = prior;
+            }
+        }
+        return Err(err);
+    }
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    Ok(())
+}
+
 pub async fn set_admin_settings_key_inner(
     state: &AppState,
     key_base64: String,
 ) -> Result<(), String> {
+    let key_base64 = Zeroizing::new(key_base64);
     require_unlocked(state)?;
+    let auth_epoch = state.current_auth_epoch();
     let actor = authorize_analyst_or_admin(state, "set_admin_settings_key").await?;
     let key = AdminSettingsKey::from_base64(key_base64.trim()).map_err(|e| e.to_string())?;
 
-    let rows =
-        soclens_storage::admin_settings_repo::list_admin_controlled_rows(&state.pool(), None)
-            .await
-            .map_err(|e| e.to_string())?;
-    for row in &rows {
-        if admin_crypto::is_encrypted_envelope(&row.value_text) {
-            admin_crypto::decrypt_admin_value(&key, &row.profile_name, &row.key, &row.value_text)
-                .map_err(|_| {
-                "Provided AdminSettingsKey cannot decrypt existing encrypted admin settings."
-                    .to_string()
-            })?;
-        }
-    }
-
-    store_in_os_keyring_async(
-        VAULT_KEYRING_SERVICE.to_string(),
-        ADMIN_KEYRING_ACCOUNT.to_string(),
-        key.to_base64(),
-    )
-    .await
-    .map_err(|e| format!("Failed to store AdminSettingsKey in keyring: {e}"))?;
-
-    state.set_admin_settings_key_in_memory(Some(key));
-    let storage = state.storage();
-    let _ = rehydrate_state_from_storage(state, &storage, None, false).await;
+    validate_admin_settings_key_against_db(&state.pool(), &key).await?;
+    commit_admin_settings_key_at_epoch_async(state, key, true, auth_epoch).await?;
 
     let _ = audit_repo::append_audit_log(
         &state.pool(),

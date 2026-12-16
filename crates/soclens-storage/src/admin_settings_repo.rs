@@ -220,6 +220,73 @@ pub async fn list_admin_controlled_rows(
     list_admin_controlled_rows_with_key(pool, profile_name, env_key.as_ref()).await
 }
 
+/// Strictly validate an `AdminSettingsKey` against every row across all profiles in
+/// `admin_controlled_settings`, failing closed on wrong keys, tampered envelopes, or
+/// unencrypted sensitive rows.
+pub async fn validate_admin_settings_key_all_profiles(
+    pool: &DbPool,
+    key: &AdminSettingsKey,
+) -> Result<(), StorageError> {
+    let rows: Vec<(String, String, String, bool)> = match pool {
+        DbPool::Sqlite(sq) => {
+            ensure_admin_settings_table(pool).await?;
+            let fetched = sqlx::query(
+                "SELECT profile_name, setting_key, value_text, is_sensitive FROM admin_controlled_settings",
+            )
+            .fetch_all(sq)
+            .await?;
+            fetched
+                .iter()
+                .map(|r| {
+                    let sens: i32 = r.try_get("is_sensitive")?;
+                    Ok((
+                        r.try_get("profile_name")?,
+                        r.try_get("setting_key")?,
+                        r.try_get("value_text")?,
+                        sens != 0,
+                    ))
+                })
+                .collect::<Result<Vec<_>, StorageError>>()?
+        }
+        DbPool::Postgres(pg) => {
+            let exists: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass('public.admin_controlled_settings')::text")
+                    .fetch_one(pg)
+                    .await?;
+            if exists.is_none() {
+                return Ok(());
+            }
+            let fetched = sqlx::query(
+                "SELECT profile_name, setting_key, value_text, is_sensitive FROM public.admin_controlled_settings",
+            )
+            .fetch_all(pg)
+            .await?;
+            fetched
+                .iter()
+                .map(|r| {
+                    Ok((
+                        r.try_get("profile_name")?,
+                        r.try_get("setting_key")?,
+                        r.try_get("value_text")?,
+                        r.try_get("is_sensitive")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, StorageError>>()?
+        }
+    };
+    for (profile_name, setting_key, value_text, is_sensitive) in rows {
+        let row_sensitive = is_sensitive || is_secret_setting_key(&setting_key);
+        unseal_admin_setting_value(
+            &profile_name,
+            &setting_key,
+            &value_text,
+            row_sensitive,
+            Some(key),
+        )?;
+    }
+    Ok(())
+}
+
 /// Load effective admin-controlled rows for hydration using an explicit encryption key.
 /// When `profile_name` is not `"default"`, loads `"default"` as org baseline
 /// and overlays any profile-specific rows.

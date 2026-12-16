@@ -1051,3 +1051,201 @@ async fn concurrent_lock_vs_save_settings_preserves_multi_profile_settings_file(
         );
     }
 }
+
+#[tokio::test]
+async fn set_admin_settings_key_validates_incoming_key_without_preexisting_key() {
+    use crate::commands::auth_preferences::{
+        commit_admin_settings_key_at_epoch_async, set_admin_settings_key_inner,
+        validate_admin_settings_key_against_db,
+    };
+    use soclens_storage::AdminSettingsKey;
+
+    let dir = TestWorkspace::new("admin_key_import_catch22");
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
+    state.auth.lock().unwrap().phase = AuthPhase::Unlocked;
+
+    let correct_key = AdminSettingsKey::generate();
+    let wrong_key = AdminSettingsKey::generate();
+
+    upsert_admin_controlled_setting_with_key(
+        &state.pool(),
+        Some("default"),
+        "gemini_api_key",
+        "demo-gemini-secret-123",
+        Some("ai"),
+        Some(true),
+        Some(true),
+        "admin",
+        Some(&correct_key),
+    )
+    .await
+    .unwrap();
+    upsert_admin_controlled_setting_with_key(
+        &state.pool(),
+        Some("prod"),
+        "openai_api_key",
+        "demo-prod-secret-456",
+        Some("ai"),
+        Some(true),
+        Some(true),
+        "admin",
+        Some(&correct_key),
+    )
+    .await
+    .unwrap();
+
+    // Simulate a team_join workstation starting with no AdminSettingsKey in memory/keyring.
+    state.set_admin_settings_key_in_memory(None);
+
+    let err_wrong = validate_admin_settings_key_against_db(&state.pool(), &wrong_key)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err_wrong,
+        "Provided AdminSettingsKey cannot decrypt existing encrypted admin settings."
+    );
+
+    validate_admin_settings_key_against_db(&state.pool(), &correct_key)
+        .await
+        .expect("matching incoming AdminSettingsKey must validate against encrypted DB rows");
+
+    let err_ipc = set_admin_settings_key_inner(&state, wrong_key.to_base64().to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err_ipc,
+        "Provided AdminSettingsKey cannot decrypt existing encrypted admin settings."
+    );
+    assert!(
+        state.admin_key_clone().is_none(),
+        "failed key import must leave admin_settings_key unset"
+    );
+
+    // Positive commit + hydration: starting from None key, committing correct_key hydrates gemini_api_key.
+    let epoch = state.current_auth_epoch();
+    commit_admin_settings_key_at_epoch_async(&state, correct_key.clone(), false, epoch)
+        .await
+        .expect("valid key commit must succeed and rehydrate");
+    assert!(state.admin_key_clone().is_some());
+    assert_eq!(
+        state
+            .effective_secrets_snapshot()
+            .unwrap()
+            .get("gemini_api_key")
+            .map(String::as_str),
+        Some("demo-gemini-secret-123")
+    );
+
+    // Negative stale-epoch rejection: after lock, committing correct_key with stale epoch must fail.
+    perform_lock_workspace_sync(&state);
+    let err_locked =
+        commit_admin_settings_key_at_epoch_async(&state, correct_key.clone(), false, epoch)
+            .await
+            .unwrap_err();
+    assert!(
+        err_locked.contains("workspace locked"),
+        "expected workspace locked error, got: {err_locked}"
+    );
+    assert!(state.admin_key_clone().is_none());
+    assert!(state.effective_secrets_snapshot().unwrap().is_empty());
+
+    // Cross-profile validation: when "default" has no encrypted rows and only "prod" does, wrong_key must fail.
+    let dir_prod = TestWorkspace::new("admin_key_cross_profile");
+    let state_prod = AppState::new_for_test(dir_prod.path_buf().clone()).await;
+    state_prod.auth.lock().unwrap().phase = AuthPhase::Unlocked;
+    upsert_admin_controlled_setting_with_key(
+        &state_prod.pool(),
+        Some("prod"),
+        "openai_api_key",
+        "demo-prod-only-secret-789",
+        Some("ai"),
+        Some(true),
+        Some(true),
+        "admin",
+        Some(&correct_key),
+    )
+    .await
+    .unwrap();
+    state_prod.set_admin_settings_key_in_memory(None);
+    let err_prod = set_admin_settings_key_inner(&state_prod, wrong_key.to_base64().to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err_prod,
+        "Provided AdminSettingsKey cannot decrypt existing encrypted admin settings."
+    );
+    assert!(state_prod.admin_key_clone().is_none());
+
+    // Tampered ciphertext and unencrypted sensitive rows must fail closed.
+    let pool_prod = state_prod.pool();
+    if let soclens_storage::DbPool::Sqlite(ref sq) = pool_prod {
+        sqlx::query("UPDATE admin_controlled_settings SET value_text = 'enc:v1:invalid' WHERE profile_name = 'prod'")
+            .execute(sq)
+            .await
+            .unwrap();
+        assert!(
+            validate_admin_settings_key_against_db(&pool_prod, &correct_key)
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE admin_controlled_settings SET value_text = 'plaintext-not-allowed' WHERE profile_name = 'prod'")
+            .execute(sq)
+            .await
+            .unwrap();
+        assert!(
+            validate_admin_settings_key_against_db(&pool_prod, &correct_key)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_lock_vs_admin_settings_key_commit_never_retains_key_or_secrets() {
+    use crate::commands::auth_preferences::commit_admin_settings_key_at_epoch_async;
+    use soclens_storage::AdminSettingsKey;
+
+    let dir = TestWorkspace::new("concurrent_key_commit_lock");
+    let state = Arc::new(AppState::new_for_test(dir.path_buf().clone()).await);
+    let correct_key = AdminSettingsKey::generate();
+
+    upsert_admin_controlled_setting_with_key(
+        &state.pool(),
+        Some("default"),
+        "gemini_api_key",
+        "demo-gemini-race-123",
+        Some("ai"),
+        Some(true),
+        Some(true),
+        "admin",
+        Some(&correct_key),
+    )
+    .await
+    .unwrap();
+
+    for _ in 0..15 {
+        state.auth.lock().unwrap().phase = AuthPhase::Unlocked;
+        state.set_admin_settings_key_in_memory(None);
+        let epoch = state.current_auth_epoch();
+
+        let s1 = Arc::clone(&state);
+        let s2 = Arc::clone(&state);
+        let k1 = correct_key.clone();
+        let h1 = tokio::spawn(async move {
+            let _ = commit_admin_settings_key_at_epoch_async(&s1, k1, false, epoch).await;
+        });
+        let h2 = tokio::task::spawn_blocking(move || {
+            perform_lock_workspace_sync(&s2);
+        });
+        let _ = tokio::join!(h1, h2);
+
+        assert!(
+            state.admin_key_clone().is_none(),
+            "locked state must never retain AdminSettingsKey after concurrent lock vs commit"
+        );
+        assert!(
+            state.effective_secrets_snapshot().unwrap().is_empty(),
+            "locked state must never retain decrypted secrets after concurrent lock vs commit"
+        );
+    }
+}
