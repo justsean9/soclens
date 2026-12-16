@@ -49,10 +49,16 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         );
     }
     let echo = obj.get("echo").and_then(|v| v.as_str()).expect("echo str");
-    for variant in [spaced_secret, pct_upper, pct_lower, form_upper, form_lower] {
+    for (label, variant) in [
+        ("spaced", spaced_secret),
+        ("pct_upper", pct_upper),
+        ("pct_lower", pct_lower),
+        ("form_upper", form_upper),
+        ("form_lower", form_lower),
+    ] {
         assert!(
             !echo.contains(variant),
-            "secret encoding variant `{variant}` leaked: {echo}"
+            "secret encoding variant `{label}` leaked"
         );
     }
 
@@ -418,21 +424,20 @@ async fn osint_adversarial_regressions_node_budget_header_keys_lowercase_pct_que
         format!("https://ok.example/?u=alice`:{{{secret_pw}}}@evil.example"),
         format!("https://ok.example/?u=alice:P\\{{{secret_pw}}}@evil.example"),
     ];
-    for raw in &blocked_secret_vectors {
+    for (idx, raw) in blocked_secret_vectors.iter().enumerate() {
         let res = lookup_ioc_across_16_feeds_with_transport(raw, &keys, &ws_mock).await;
         assert!(
             res.feeds.iter().all(|f| f.status == "blocked"),
-            "expected all feeds blocked with zero egress for `{raw}`"
+            "expected all feeds blocked with zero egress for blocked_secret_vectors[{idx}]"
         );
         assert!(
             !res.indicator.contains(secret_pw),
-            "password leaked in bundle.indicator for `{raw}`: {}",
-            res.indicator
+            "password leaked in bundle.indicator for blocked_secret_vectors[{idx}]"
         );
         let disp = redact_indicator_for_display(raw);
         assert!(
             !disp.contains(secret_pw),
-            "password leaked in redact_indicator_for_display for `{raw}`: {disp}"
+            "password leaked in redact_indicator_for_display for blocked_secret_vectors[{idx}]"
         );
     }
     assert!(ws_mock.recorded_requests().is_empty());

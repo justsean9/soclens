@@ -128,6 +128,20 @@ fn splunk_verify_ssl_defaults_true() {
                 !prod.contains("danger_accept_invalid_certs"),
                 "Disabling TLS certificate validation is forbidden in {rel}"
             );
+        } else {
+            for (idx, _) in prod.match_indices("danger_accept_invalid_certs(") {
+                let stmt = prod[idx + "danger_accept_invalid_certs(".len()..]
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                let valid = stmt.starts_with("TlsCertVerification::from_verify_ssl(verify_ssl).should_accept_invalid_certs()")
+                    || stmt.starts_with("TlsCertVerification::from_verify_ssl(cfg.verify_ssl).should_accept_invalid_certs()");
+                assert!(
+                    valid,
+                    "danger_accept_invalid_certs must use TlsCertVerification::from_verify_ssl(...) in {rel}, got `{stmt}`"
+                );
+            }
         }
         assert!(
             !prod.contains("danger_accept_invalid_hostnames"),

@@ -23,7 +23,8 @@ use crate::state::{
     AppState,
 };
 use crate::state_persistence::{
-    validate_postgres_dsn_with_insecure, ADMIN_KEYRING_ACCOUNT, VAULT_KEYRING_SERVICE,
+    os_keyring_store_async, validate_postgres_dsn_with_insecure, ADMIN_KEYRING_ACCOUNT,
+    VAULT_KEYRING_SERVICE,
 };
 use serde::Deserialize;
 use soclens_connectors::http_client::{is_loopback_host, validate_outbound_url};
@@ -38,9 +39,7 @@ use soclens_core::settings_specs::{
 };
 use soclens_core::timezone::validate_timezone;
 use soclens_core::BootstrapState;
-use soclens_secrets::local_vault::{
-    save_encrypted_secrets_zeroizing_async, store_in_os_keyring_async,
-};
+use soclens_secrets::local_vault::save_encrypted_secrets_zeroizing_async;
 use soclens_secrets::settings_store::{
     default_local_keyfile_path, save_settings_to_path_async, KeystoreFallbackPolicy, SettingsStore,
 };
@@ -847,7 +846,7 @@ pub async fn complete_onboarding_inner(
 
     let admin_key = match provided_admin_key {
         Some(k) => {
-            let _ = store_in_os_keyring_async(
+            let _ = os_keyring_store_async(
                 VAULT_KEYRING_SERVICE.to_string(),
                 ADMIN_KEYRING_ACCOUNT.to_string(),
                 k.to_base64(),
@@ -857,7 +856,7 @@ pub async fn complete_onboarding_inner(
         }
         None if setup_mode == "team_admin" || is_local_sqlite => {
             let k = AdminSettingsKey::generate();
-            let _ = store_in_os_keyring_async(
+            let _ = os_keyring_store_async(
                 VAULT_KEYRING_SERVICE.to_string(),
                 ADMIN_KEYRING_ACCOUNT.to_string(),
                 k.to_base64(),

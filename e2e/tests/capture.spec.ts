@@ -166,7 +166,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
         animations: "disabled",
       });
 
-      await page.getByTestId("nav-tab-logs").click();
+      await page.getByTestId("settings-nav-forensic_logs").click();
       await page.getByTestId("forensic-logs-view").waitFor({ state: "visible" });
       await waitForDeterministicRender(page);
       await expect(page.getByTestId("forensic-logs-view")).toBeVisible();

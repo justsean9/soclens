@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-16
+
+### Breaking / Architectural Changes
+- **Pure Rust + Tauri v2 + React 19 Native Desktop Architecture (`crates/`, `src-tauri/`, `ui/`):**
+  - Replaced the prior Python/FastAPI web server with a zero-webserver, zero-listening-port native desktop application (`soclens-core`, `soclens-guards`, `soclens-storage`, `soclens-sigma`, `soclens-secrets`, `soclens-connectors`, `soclens-ai`, `soclens-arch-tests`, `src-tauri`).
+  - Enforced strict Tauri v2 CSP (`default-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`), zero external runtime CDN assets, and least-privilege capabilities.
+
+### Added
+- **Unified Langdock Shell & OKLCH Theming Engine (`ui/src/`):**
+  - Consolidated navigation into a single `AppSidebar` (`#sidebar-view-slot`) and `40px` `#topbar-view-slot` across **AI Threat Hunt**, **Queue & Closeout**, **Investigation Swarm**, **Knowledge**, **Tools**, and **Settings** (including **Expanded Forensic Logs**).
+  - Added an OKLCH theming engine with 18 curated presets, a custom 3-seed studio, and zoom/text-scale controls.
+- **Multi-Instance Integrations, Onboarding & Dual-Chat / Swarm Parity (`crates/soclens-connectors`, `crates/soclens-ai`, `crates/soclens-sigma`):**
+  - Added multi-instance integration routing and health diagnostics across Splunk Core/ES, SentinelOne, Recorded Future, Grafana/Loki, Slack, Jira, Microsoft Teams, and 16 passive OSINT feeds.
+  - Added Browserbase-style Onboarding Wizard, Dual-Chat parity across Hunt Channels and Queue Triage Threads, Multi-Swarm mission rail & live board, native Rust Sigma Studio (SPL/KQL/LogQL/S1QL + CIM `tstats` + `savedsearches.conf`), and tenant-isolated SOC Knowledge Base.
+
+### Security & Supply-Chain Hardening
+- **Cryptographic Vault, Fail-Closed RBAC & Global TLS Policy (`crates/soclens-secrets`, `crates/soclens-storage`, `src-tauri/`):**
+  - Implemented OS keyring + `Argon2id`/`HKDF-SHA512`/`AES-256-GCM-SIV` local vault, 5 PAM connectors (HashiCorp Vault, 1Password Connect, Bitwarden, Delinea, Akeyless), fail-closed RBAC & rate-limited role elevation, and global `allow_insecure_certs` opt-in policy (defaulting to strict TLS verification `false` and admin-lockable).
+  - Enforced streaming secret redaction, read-only SPL/LogQL/PromQL query guards, SSRF-validated outbound HTTP, automated `soclens-arch-tests` fitness gates, CycloneDX SBOM, `SHA256SUMS.txt`, keyless Cosign, GitHub Artifact Attestations, SLSA Level 3 provenance, and Immutable Releases.
+
 ## [3.1.0] - 2026-12-02
 
 ### Added

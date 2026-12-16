@@ -11,12 +11,12 @@ use crate::hydration_commit::{
 };
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::AppState;
-use crate::state_persistence::{ADMIN_KEYRING_ACCOUNT, VAULT_KEYRING_SERVICE};
-use serde::{Deserialize, Serialize};
-use soclens_secrets::local_vault::{
-    load_from_os_keyring_zeroizing_async, save_encrypted_secrets_zeroizing_async,
-    store_in_os_keyring_async,
+use crate::state_persistence::{
+    os_keyring_load_zeroizing_async, os_keyring_store_async, ADMIN_KEYRING_ACCOUNT,
+    VAULT_KEYRING_SERVICE,
 };
+use serde::{Deserialize, Serialize};
+use soclens_secrets::local_vault::save_encrypted_secrets_zeroizing_async;
 use soclens_secrets::save_settings_with_passphrase_async;
 use soclens_secrets::settings_store::{
     default_local_keyfile_path, save_settings_store_async, save_settings_to_path_async,
@@ -107,7 +107,7 @@ pub(crate) async fn resolve_admin_key_on_unlock(
     if let Ok(Some(env_key)) = AdminSettingsKey::from_env() {
         return Some(env_key);
     }
-    if let Ok(Some(raw)) = load_from_os_keyring_zeroizing_async(
+    if let Ok(Some(raw)) = os_keyring_load_zeroizing_async(
         VAULT_KEYRING_SERVICE.to_string(),
         ADMIN_KEYRING_ACCOUNT.to_string(),
     )
@@ -122,7 +122,7 @@ pub(crate) async fn resolve_admin_key_on_unlock(
     }
     let generated = AdminSettingsKey::generate();
     let encoded = generated.to_base64();
-    if store_in_os_keyring_async(
+    if os_keyring_store_async(
         VAULT_KEYRING_SERVICE.to_string(),
         ADMIN_KEYRING_ACCOUNT.to_string(),
         encoded,
@@ -382,10 +382,10 @@ pub(crate) async fn commit_admin_settings_key_at_epoch_async(
     if persist_keyring {
         let svc = VAULT_KEYRING_SERVICE.to_string();
         let acct = ADMIN_KEYRING_ACCOUNT.to_string();
-        store_in_os_keyring_async(svc, acct, key.to_base64())
+        os_keyring_store_async(svc, acct, key.to_base64())
             .await
-            .map_err(|e| {
-                let msg = soclens_core::redaction::redact_secrets(&e.to_string());
+            .map_err(|msg| {
+                let msg = soclens_core::redaction::redact_secrets(&msg);
                 format!("Failed to store AdminSettingsKey in keyring: {msg}")
             })?;
     }

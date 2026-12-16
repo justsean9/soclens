@@ -95,9 +95,11 @@ export function App() {
   );
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => getInitialShellUiState().sidebarCollapsed);
   const [sidebarWidth, setSidebarWidthState] = useState<number>(() => getInitialShellUiState().sidebarWidth);
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(undefined);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | undefined>(
+    () => initialViewInfo.current.settingsSection,
+  );
   const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>(
-    () => loadWorkspaceUiState().settings.selectedSection,
+    () => initialViewInfo.current.settingsSection ?? loadWorkspaceUiState().settings.selectedSection,
   );
   const [settingsSearchQuery, setSettingsSearchQuery] = useState("");
   const [settingsSidebarStats, setSettingsSidebarStats] = useState({ connectedOrgCount: 0, dbManagedCount: 0 });

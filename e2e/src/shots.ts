@@ -82,9 +82,11 @@ export const SHOT_LIST: readonly ShotDefinition[] = [
     id: "forensic_logs_dark",
     filename: "07_forensic_logs_dark.png",
     description: "Expanded Forensic Logs & OCSF v1.3.0 Inspector",
-    view: "logs",
+    view: "settings",
     colorScheme: "dark",
     prepare: async (page) => {
+      await page.getByTestId("settings-view").waitFor({ state: "visible" });
+      await page.getByTestId("settings-nav-forensic_logs").click();
       await page.getByTestId("forensic-logs-view").waitFor({ state: "visible" });
     },
   },

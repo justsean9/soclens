@@ -114,45 +114,60 @@ pub fn verify_role_password(password: &str, phc_hash: &str) -> Result<bool, Secr
 mod tests {
     use super::*;
 
+    fn random_test_password(byte_len: usize) -> String {
+        use rand::{rngs::OsRng, Rng};
+        let mut bytes = vec![0u8; byte_len];
+        OsRng.fill(&mut bytes[..]);
+        hex::encode(bytes)
+    }
+
     #[test]
     fn hash_and_verify_role_password_roundtrip() {
-        let pw = "correct-horse-battery-staple";
-        let phc = hash_role_password(pw).expect("valid password should hash");
+        let pw = random_test_password(12);
+        let mut wrong_pw = random_test_password(12);
+        while wrong_pw == pw {
+            wrong_pw = random_test_password(12);
+        }
+        let phc = hash_role_password(&pw).expect("valid password should hash");
         assert!(phc.starts_with("$argon2id$v=19$m=131072,t=4,p=4$"));
-        assert!(verify_role_password(pw, &phc).expect("verify should succeed"));
-        assert!(!verify_role_password("wrong-horse-battery-staple", &phc)
-            .expect("wrong password should return Ok(false)"));
+        assert!(verify_role_password(&pw, &phc).expect("verify should succeed"));
+        assert!(
+            !verify_role_password(&wrong_pw, &phc).expect("wrong password should return Ok(false)")
+        );
     }
 
     #[test]
     fn hash_role_password_enforces_length_bounds() {
-        assert!(hash_role_password("short").is_err());
+        let short_pw = random_test_password(2);
+        assert!(hash_role_password(&short_pw).is_err());
         let too_long = "a".repeat(MAX_ROLE_PASSWORD_LEN + 1);
         assert!(hash_role_password(&too_long).is_err());
     }
 
     #[test]
     fn role_password_verify_rejects_out_of_bounds_argon2_params() {
+        let pw = random_test_password(12);
+
         // Excessively high memory_cost (above MAX_ARGON2_MEMORY_KIB = 262_144)
         let high_mem = "$argon2id$v=19$m=1048576,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        assert!(verify_role_password("correct-horse-battery-staple", high_mem).is_err());
+        assert!(verify_role_password(&pw, high_mem).is_err());
 
         // Weak memory_cost (below MIN_ARGON2_MEMORY_KIB = 8_192)
         let low_mem = "$argon2id$v=19$m=1024,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        assert!(verify_role_password("correct-horse-battery-staple", low_mem).is_err());
+        assert!(verify_role_password(&pw, low_mem).is_err());
 
         // Out-of-bounds time_cost (t=1 < MIN=2, and t=99 > MAX=10)
         let low_t = "$argon2id$v=19$m=131072,t=1,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        assert!(verify_role_password("correct-horse-battery-staple", low_t).is_err());
+        assert!(verify_role_password(&pw, low_t).is_err());
         let high_t = "$argon2id$v=19$m=131072,t=99,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        assert!(verify_role_password("correct-horse-battery-staple", high_t).is_err());
+        assert!(verify_role_password(&pw, high_t).is_err());
 
         // Short salt (< 16 bytes)
         let short_salt = "$argon2id$v=19$m=131072,t=4,p=4$AAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        assert!(verify_role_password("correct-horse-battery-staple", short_salt).is_err());
+        assert!(verify_role_password(&pw, short_salt).is_err());
 
         // Wrong algorithm
         let wrong_alg = "$argon2i$v=19$m=131072,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        assert!(verify_role_password("correct-horse-battery-staple", wrong_alg).is_err());
+        assert!(verify_role_password(&pw, wrong_alg).is_err());
     }
 }
