@@ -276,12 +276,26 @@ pub fn run() {
                 loop {
                     match rx.recv().await {
                         Ok(evt) => {
+                            if let Some(st) = sync_handle.try_state::<AppState>() {
+                                let _ = crate::hydration_commit::handle_workspace_sync_rehydration(
+                                    &st,
+                                    &evt.event_type,
+                                )
+                                .await;
+                            }
                             let _ = sync_handle.emit("workspace:sync_event", evt);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             eprintln!(
                                 "[soclens] workspace:sync_event lagged by {skipped} event(s); emitting resync"
                             );
+                            if let Some(st) = sync_handle.try_state::<AppState>() {
+                                let _ = crate::hydration_commit::handle_workspace_sync_rehydration(
+                                    &st,
+                                    "resync",
+                                )
+                                .await;
+                            }
                             let _ = sync_handle.emit(
                                 "workspace:sync_event",
                                 soclens_storage::WorkspaceSyncEvent {

@@ -65,10 +65,13 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         .ok_or_else(|| "No workspace configured".to_string())?;
     active_workspace.postgres_url = None;
 
+    let prev_db_rows = state.snapshot()?.db_admin_rows.clone();
+    let mut db_rows = refresh_active_db_admin_rows(state).await?;
+    crate::hydration_commit::rehydrate_if_admin_rows_changed(state, &prev_db_rows, &mut db_rows)
+        .await;
     let snap = state.snapshot()?;
     let mut prefs = snap.preferences.clone();
     let identity = resolve_verified_identity(state)?;
-    let db_rows = refresh_active_db_admin_rows(state).await?;
     let (is_admin, caller_role) = resolve_caller_rbac_role(state)?;
     let (channels, chat_groups, queue_items, discovered_tenants) = tokio::try_join!(
         async {

@@ -119,6 +119,53 @@ pub fn parse_admin_analysts_csv(raw: &str) -> HashSet<String> {
         .collect()
 }
 
+fn is_forbidden_label_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200D}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+pub(crate) fn valid_display_label(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed == "********"
+        || trimmed.eq_ignore_ascii_case("system")
+        || trimmed.chars().count() > 128
+        || trimmed.chars().any(is_forbidden_label_char)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn resolve_preferred_display_name(
+    snap: &crate::state::RuntimeSnapshot,
+    fallback: &str,
+    include_manual_id: bool,
+) -> String {
+    let custom_display = snap
+        .settings
+        .custom_fields
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("display_name"))
+        .and_then(|(_, v)| valid_display_label(Some(v.as_str())));
+    if let Some(disp) = custom_display {
+        return disp;
+    }
+    if include_manual_id {
+        if let Some(manual) = valid_display_label(snap.preferences.manual_analyst_id.as_deref()) {
+            return manual;
+        }
+    }
+    fallback.to_string()
+}
+
 /// Resolve the active analyst identity without allowing spoofing in shared database mode.
 pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, String> {
     let rbac = state
@@ -127,9 +174,12 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
         .map_err(|_| "Permission denied: RBAC state unavailable.".to_string())?
         .clone();
     let is_shared = matches!(state.pool(), DbPool::Postgres(_)) || rbac.shared_db_mode;
+    let snap = state
+        .snapshot()
+        .map_err(|_| "Permission denied: preferences state unavailable.".to_string())?;
 
     if is_shared {
-        let id = if let Some(db_user) = rbac
+        let mut id = if let Some(db_user) = rbac
             .db_session_user
             .as_deref()
             .map(str::trim)
@@ -150,24 +200,23 @@ pub fn resolve_verified_identity(state: &AppState) -> Result<AnalystIdentity, St
         if id.analyst_id.trim().is_empty() || id.analyst_id.trim().eq_ignore_ascii_case("system") {
             return Err("Permission denied: verified analyst identity is invalid.".into());
         }
+        id.display_name = resolve_preferred_display_name(&snap, &id.display_name, true);
         return Ok(id);
     }
 
-    let manual = state
-        .snapshot()
-        .map_err(|_| "Permission denied: preferences state unavailable.".to_string())?
-        .preferences
-        .manual_analyst_id
-        .clone();
-    if let Some(m) = manual.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let manual = snap.preferences.manual_analyst_id.clone();
+    let mut id = if let Some(m) = manual.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if m.eq_ignore_ascii_case("system") {
             return Err(
                 "Permission denied: reserved identity `system` cannot be impersonated.".into(),
             );
         }
-        return Ok(resolve_analyst_identity(Some(m)));
-    }
-    Ok(rbac.os_identity)
+        resolve_analyst_identity(Some(m))
+    } else {
+        rbac.os_identity
+    };
+    id.display_name = resolve_preferred_display_name(&snap, &id.display_name, false);
+    Ok(id)
 }
 
 /// Resolve the caller's un-elevated base RBAC role (`Analyst < Tier2Analyst < Admin`) fail-closed.
@@ -321,6 +370,8 @@ pub fn resolve_caller_rbac_role(state: &AppState) -> Result<(bool, String), Stri
 pub async fn refresh_active_db_admin_rows(
     state: &AppState,
 ) -> Result<Vec<AdminControlledSettingRow>, String> {
+    crate::commands::auth::require_unlocked(state)?;
+    let auth_epoch = state.current_auth_epoch();
     let active_profile = {
         let store = state
             .settings_store
@@ -341,7 +392,7 @@ pub async fn refresh_active_db_admin_rows(
     .await
     .map_err(|e| format!("Permission denied: administrator policy state unavailable ({e})."))?;
     state
-        .update_snapshot(|snap| {
+        .update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
             snap.db_admin_rows = db_rows.clone();
         })
         .map_err(|_| "Permission denied: admin settings state unavailable.".to_string())?;
@@ -511,6 +562,20 @@ pub(crate) fn secret_key_aliases(spec_key: &str) -> Vec<&'static str> {
     out
 }
 
+pub(crate) fn canonical_ai_setting_key(key: &str) -> Option<&'static str> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "llm_provider" => Some("rf_llm_provider"),
+        "llm_model" => Some("rf_llm_model"),
+        "llm_base_url" => Some("rf_llm_base_url"),
+        "llm_reasoning_effort" => Some("rf_llm_reasoning_effort"),
+        "llm_api_key" => Some("rf_llm_api_key"),
+        "copilot_auth_mode" => Some("ms_copilot_auth_mode"),
+        "copilot_tenant_id" => Some("ms_copilot_tenant_id"),
+        "copilot_client_id" => Some("ms_copilot_client_id"),
+        _ => None,
+    }
+}
+
 pub(crate) fn policy_key_aliases(spec_key: &str) -> Vec<&'static str> {
     let mut out = secret_key_aliases(spec_key);
     let key = spec_key.trim();
@@ -529,6 +594,20 @@ pub(crate) fn policy_key_aliases(spec_key: &str) -> Vec<&'static str> {
     {
         out.push("ai_task_routing");
         out.push("ai_task_routing_json");
+    }
+    for (alias, canon) in [
+        ("llm_provider", "rf_llm_provider"),
+        ("llm_model", "rf_llm_model"),
+        ("llm_base_url", "rf_llm_base_url"),
+        ("llm_reasoning_effort", "rf_llm_reasoning_effort"),
+        ("copilot_auth_mode", "ms_copilot_auth_mode"),
+        ("copilot_tenant_id", "ms_copilot_tenant_id"),
+        ("copilot_client_id", "ms_copilot_client_id"),
+    ] {
+        if key.eq_ignore_ascii_case(alias) || key.eq_ignore_ascii_case(canon) {
+            out.push(alias);
+            out.push(canon);
+        }
     }
     out
 }

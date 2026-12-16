@@ -21,7 +21,7 @@ use soclens_secrets::settings_store::{
 use soclens_secrets::{inspect_settings_protection_mode, SettingsProtectionMode};
 use soclens_storage::{audit_repo, DbPool, StorageEngine};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 use std::time::{Duration, Instant};
 use tauri::State;
 use zeroize::{Zeroize, Zeroizing};
@@ -50,6 +50,10 @@ fn read_idle_auto_lock_minutes(state: &AppState) -> u64 {
 
 /// Scrub all in-memory secrets, keys, elevated roles, and active runs, then set `Locked`.
 pub fn perform_lock_workspace_sync(state: &AppState) {
+    if let Ok(mut auth) = state.auth.lock() {
+        state.auth_epoch.fetch_add(1, Ordering::SeqCst);
+        auth.wipe_secrets_and_lock();
+    }
     if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
         for (_, tok) in tokens.drain() {
             tok.cancel();
@@ -80,9 +84,6 @@ pub fn perform_lock_workspace_sync(state: &AppState) {
         rbac.elevated_role = None;
         rbac.elevated_until = None;
         rbac.elevated_pg_session = false;
-    }
-    if let Ok(mut auth) = state.auth.lock() {
-        auth.wipe_secrets_and_lock();
     }
     if matches!(state.pool(), DbPool::Postgres(_)) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

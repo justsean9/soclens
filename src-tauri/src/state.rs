@@ -35,7 +35,7 @@ use soclens_storage::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -124,6 +124,7 @@ pub struct AppState {
     pub webhook_cooldowns: Arc<Mutex<soclens_connectors::webhooks::NotificationCooldownTracker>>,
     pub tray_icon: Arc<Mutex<Option<tauri::tray::TrayIcon>>>,
     pub entity_rebuild_pending: Arc<AtomicBool>,
+    pub auth_epoch: Arc<AtomicU64>,
     pub runtime_commit_gate: tokio::sync::Mutex<()>,
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
     pub swarm_cancel_tokens: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
@@ -201,6 +202,17 @@ impl AppState {
         self.rbac.lock().map(|r| r.shared_db_mode).unwrap_or(true)
     }
 
+    pub fn current_auth_epoch(&self) -> u64 {
+        self.auth_epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn is_unlocked_at_epoch(&self, expected_epoch: u64) -> bool {
+        self.auth.lock().is_ok_and(|a| {
+            a.phase == crate::auth_state::AuthPhase::Unlocked
+                && self.current_auth_epoch() == expected_epoch
+        })
+    }
+
     pub fn admin_key_clone(&self) -> Option<AdminSettingsKey> {
         self.admin_settings_key.lock().ok().and_then(|g| g.clone())
     }
@@ -267,6 +279,29 @@ impl AppState {
         }
     }
 
+    pub async fn commit_vault_master_key_at_epoch_async(
+        &self,
+        pass: &Zeroizing<String>,
+        persist_keyring: bool,
+        expected_epoch: u64,
+    ) -> Result<(), String> {
+        if !self.is_unlocked_at_epoch(expected_epoch) {
+            return Err("Permission denied: workspace locked during vault save.".into());
+        }
+        if persist_keyring {
+            persist_vault_master_key_to_keyring_async(pass.clone()).await;
+        }
+        let mut guard = self
+            .vault_master_key
+            .lock()
+            .map_err(|e| format!("Vault master key lock poisoned: {e}"))?;
+        if !self.is_unlocked_at_epoch(expected_epoch) {
+            return Err("Permission denied: workspace locked during vault save.".into());
+        }
+        *guard = Some(pass.clone());
+        Ok(())
+    }
+
     pub fn resolve_vault_master_key_for_write(
         &self,
         explicit_passphrase: Option<&str>,
@@ -303,10 +338,23 @@ impl AppState {
         &self,
         f: impl FnOnce(&mut RuntimeSnapshot) -> R,
     ) -> Result<R, String> {
+        self.update_snapshot_if_unlocked_at_epoch(None, f)
+    }
+
+    pub fn update_snapshot_if_unlocked_at_epoch<R>(
+        &self,
+        expected_auth_epoch: Option<u64>,
+        f: impl FnOnce(&mut RuntimeSnapshot) -> R,
+    ) -> Result<R, String> {
         let mut guard = self
             .runtime_snapshot
             .write()
             .map_err(|e| format!("Runtime snapshot lock poisoned: {e}"))?;
+        if let Some(epoch) = expected_auth_epoch {
+            if !self.is_unlocked_at_epoch(epoch) {
+                return Err("Permission denied: workspace locked during state update.".into());
+            }
+        }
         let mut next = (**guard).clone();
         let res = f(&mut next);
         next.recompute_effective();
@@ -340,7 +388,16 @@ impl AppState {
         fetched: HashMap<String, String>,
         allow_locked_pam_refs: bool,
     ) -> Result<usize, String> {
-        let count = self.update_snapshot(|snap| {
+        self.apply_pam_secrets_in_memory_guarded(fetched, allow_locked_pam_refs, None)
+    }
+
+    pub(crate) fn apply_pam_secrets_in_memory_guarded(
+        &self,
+        fetched: HashMap<String, String>,
+        allow_locked_pam_refs: bool,
+        expected_auth_epoch: Option<u64>,
+    ) -> Result<usize, String> {
+        let count = self.update_snapshot_if_unlocked_at_epoch(expected_auth_epoch, |snap| {
             let mut blocked_keys: HashSet<String> = HashSet::new();
             for row in snap.db_admin_rows.iter().filter(|r| r.locked_for_analysts) {
                 let key_lc = row.key.trim().to_ascii_lowercase();
@@ -457,6 +514,9 @@ impl AppState {
 
     pub fn invalidate_es_schema_cache(&self) {
         if let Ok(mut guard) = self.es_schema_cache.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.swarm_models_cache.lock() {
             *guard = None;
         }
         self.invalidate_es_users_cache();
@@ -620,12 +680,33 @@ pub fn apply_profile_to_runtime(
             .unwrap_or(true)
     };
     settings.rf_base_url = get("rf_base_url").unwrap_or("").to_string();
-    settings.llm_provider = get("rf_llm_provider").unwrap_or("").to_string();
-    settings.llm_model = get("rf_llm_model").unwrap_or("").to_string();
-    settings.llm_base_url = get("rf_llm_base_url").unwrap_or("").to_string();
-    settings.copilot_transport = get("ms_copilot_auth_mode").unwrap_or("").to_string();
-    settings.copilot_tenant_id = get("ms_copilot_tenant_id").unwrap_or("").to_string();
-    settings.copilot_client_id = get("ms_copilot_client_id").unwrap_or("").to_string();
+    settings.llm_provider = get("rf_llm_provider")
+        .or_else(|| get("llm_provider"))
+        .unwrap_or("")
+        .to_string();
+    settings.llm_model = get("rf_llm_model")
+        .or_else(|| get("llm_model"))
+        .unwrap_or("")
+        .to_string();
+    settings.llm_base_url = get("rf_llm_base_url")
+        .or_else(|| get("llm_base_url"))
+        .unwrap_or("")
+        .to_string();
+    settings.llm_bypass_proxy = get("llm_bypass_proxy")
+        .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+        .unwrap_or(false);
+    settings.copilot_transport = get("ms_copilot_auth_mode")
+        .or_else(|| get("copilot_auth_mode"))
+        .unwrap_or("")
+        .to_string();
+    settings.copilot_tenant_id = get("ms_copilot_tenant_id")
+        .or_else(|| get("copilot_tenant_id"))
+        .unwrap_or("")
+        .to_string();
+    settings.copilot_client_id = get("ms_copilot_client_id")
+        .or_else(|| get("copilot_client_id"))
+        .unwrap_or("")
+        .to_string();
     settings.pam_provider = match get("secret_provider") {
         Some(v) if v.eq_ignore_ascii_case("none") => String::new(),
         None => String::new(),
@@ -661,6 +742,7 @@ pub fn apply_profile_to_runtime(
         "rf_llm_provider",
         "rf_llm_model",
         "rf_llm_base_url",
+        "llm_bypass_proxy",
         "ms_copilot_auth_mode",
         "ms_copilot_tenant_id",
         "ms_copilot_client_id",
@@ -700,7 +782,11 @@ pub fn apply_profile_to_runtime(
         settings
             .custom_fields
             .retain(|k, _| !k.trim().eq_ignore_ascii_case(spec.key));
-        if let Some(val) = get(spec.key) {
+        if let Some(val) = get(spec.key).or_else(|| {
+            (spec.key == "rf_llm_reasoning_effort")
+                .then(|| get("llm_reasoning_effort"))
+                .flatten()
+        }) {
             settings
                 .custom_fields
                 .insert(spec.key.to_string(), val.to_string());
@@ -715,6 +801,15 @@ pub fn apply_profile_to_runtime(
             settings
                 .custom_fields
                 .insert(extra_key.to_string(), val.to_string());
+        }
+    }
+    for (key, &val) in &profile_lc {
+        if soclens_core::settings_specs::is_personal_profile_mapping_key(key)
+            && !crate::commands::rbac::is_secret_store_key(key)
+        {
+            settings
+                .custom_fields
+                .insert(key.to_string(), val.to_string());
         }
     }
     for cleared in &cleared_set {
@@ -876,6 +971,7 @@ impl AppState {
             )),
             tray_icon: Arc::new(Mutex::new(None)),
             entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
+            auth_epoch: Arc::new(AtomicU64::new(0)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
@@ -937,6 +1033,7 @@ impl AppState {
             )),
             tray_icon: Arc::new(Mutex::new(None)),
             entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
+            auth_epoch: Arc::new(AtomicU64::new(0)),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),

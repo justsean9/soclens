@@ -21,6 +21,7 @@ export interface UseWorkspaceSyncEventsOptions {
   refreshActiveRuns: () => Promise<void>;
   refreshFreeChat: (channelId: string) => Promise<void>;
   refreshQueueChat: (alertId: string, threadId: string) => Promise<void>;
+  onSettingsSynced?: () => void;
 }
 
 export function useWorkspaceSyncEvents({
@@ -42,6 +43,7 @@ export function useWorkspaceSyncEvents({
   refreshActiveRuns,
   refreshFreeChat,
   refreshQueueChat,
+  onSettingsSynced,
 }: UseWorkspaceSyncEventsOptions) {
   useEffect(() => {
     let disposed = false;
@@ -92,9 +94,17 @@ export function useWorkspaceSyncEvents({
         evt.event_type === "queue_updated" ||
         evt.event_type === "alert_updated" ||
         evt.event_type === "policy_updated" ||
-        evt.event_type === "settings_updated"
+        evt.event_type === "settings_updated" ||
+        evt.event_type === "resync"
       ) {
         void loadBootstrap();
+        if (
+          evt.event_type === "settings_updated" ||
+          evt.event_type === "policy_updated" ||
+          evt.event_type === "resync"
+        ) {
+          onSettingsSynced?.();
+        }
       }
 
       if (evt.scope_type === "channel") {
@@ -166,6 +176,7 @@ export function useWorkspaceSyncEvents({
     loadPendingKnowledge,
     refreshSavedCommands,
     mountedRef,
+    onSettingsSynced,
     refreshActiveRuns,
     refreshFreeChat,
     refreshQueueChat,

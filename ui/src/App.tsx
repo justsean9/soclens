@@ -151,6 +151,7 @@ export function App() {
 
   const [activeChannelId, setActiveChannelId] = useState(() => getInitialShellUiState().activeChannelId);
   const [syncRevision, setSyncRevision] = useState(0);
+  const [settingsSyncRevision, setSettingsSyncRevision] = useState(0);
   const [toolConfigRevision, setToolConfigRevision] = useState(0);
   const [pendingTileTarget, setPendingTileTarget] = useState<PendingTileTarget | null>(null);
 
@@ -448,12 +449,15 @@ export function App() {
     }
   }, [selectedAlert?.id, activeQueueThreadId, refreshQueueChat]);
 
+  const handleSettingsSynced = useCallback(() => setSettingsSyncRevision((v) => v + 1), []);
+
   useWorkspaceSyncEvents({
     mountedRef, activeViewRef, activeChannelRef, focusedQueueContextRef,
     selectedAlertIdRef, activeQueueThreadRef, alertThreadsSeqRef,
     setBootstrap, setAlertThreads, setSyncRevision, setToolConfigRevision,
     setStatusBanner, loadBootstrap, loadPendingKnowledge,
     refreshSavedCommands, refreshActiveRuns, refreshFreeChat, refreshQueueChat,
+    onSettingsSynced: handleSettingsSynced,
   });
 
   const handleNavigate = useCallback((target: NavigationTarget) => {
@@ -951,6 +955,7 @@ export function App() {
                     preferences={bootstrap.preferences} policy={bootstrap.policy} branding={bootstrap.branding} settings={bootstrap.settings}
                     isAdmin={isAdmin} personas={personas} providers={queueActions.providers} uiZoom={uiZoom} textScale={textScale}
                     initialSection={settingsSection} initialIntegrationId={settingsIntegrationId} navigationRevision={navRevision}
+                    settingsSyncRevision={settingsSyncRevision}
                     hideSidebar
                     externalSearchQuery={settingsSearchQuery} onExternalSearchQueryChange={setSettingsSearchQuery}
                     onSelectedSectionChange={setActiveSettingsSection}
@@ -1050,7 +1055,12 @@ export function App() {
               onZoomOut={() => void handleChangeUiZoom(stepUiZoom(uiZoomRef.current, -1))}
               onZoomReset={() => void handleChangeUiZoom(DEFAULT_UI_ZOOM)}
               onStopRun={handleStopRun}
-              onSaveDesktopPrefs={(prefs) => void handleSaveDesktopPrefs(prefs)}
+              settings={bootstrap.settings}
+              policy={bootstrap.policy}
+              branding={bootstrap.branding}
+              onBootstrapUpdated={applyBootstrap}
+              onStatus={setStatusBanner}
+              onSaveDesktopPrefs={(prefs) => handleSaveDesktopPrefs(prefs)}
             />
             {authStatus && (
               <RoleElevationModal

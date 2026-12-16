@@ -37,6 +37,7 @@ pub(crate) struct RuntimeCommitInputs<'a> {
     pub persist_kv: bool,
     pub persist_settings_file: bool,
     pub sync_db_backend: Option<(&'a Path, &'a HashMap<String, String>)>,
+    pub expected_auth_epoch: Option<u64>,
 }
 
 pub(crate) async fn resolve_vault_baseline_async(
@@ -147,6 +148,11 @@ pub(crate) async fn commit_profile_runtime_state(
     inputs: RuntimeCommitInputs<'_>,
 ) -> Result<EffectiveProfileView, String> {
     let _commit_guard = state.runtime_commit_gate.lock().await;
+    if let Some(epoch) = inputs.expected_auth_epoch {
+        if !state.is_unlocked_at_epoch(epoch) {
+            return Err("Permission denied: workspace locked during rehydration.".into());
+        }
+    }
     let apply_kill_switch = inputs.kv_policy.is_some();
     if inputs.persist_settings_file && inputs.new_store.is_none() {
         if let Ok(err_g) = state.settings_load_error.lock() {
@@ -223,14 +229,24 @@ pub(crate) async fn commit_profile_runtime_state(
     if let Some((dir, map)) = inputs.sync_db_backend {
         sync_db_backend_file_async(dir.to_path_buf(), map.clone()).await?;
     }
+    if let Some(epoch) = inputs.expected_auth_epoch {
+        if !state.is_unlocked_at_epoch(epoch) {
+            return Err("Permission denied: workspace locked during rehydration.".into());
+        }
+    }
 
     {
         let mut store_g = state.settings_store.lock().map_err(|e| e.to_string())?;
+        if let Some(epoch) = inputs.expected_auth_epoch {
+            if !state.is_unlocked_at_epoch(epoch) {
+                return Err("Permission denied: workspace locked during rehydration.".into());
+            }
+        }
         let mut enc_g = state.encryption_summary.lock().map_err(|e| e.to_string())?;
         *store_g = next_store;
         *enc_g = saved_summary.unwrap_or(next_enc);
     }
-    state.update_snapshot(|snap| {
+    state.update_snapshot_if_unlocked_at_epoch(inputs.expected_auth_epoch, |snap| {
         snap.branding = next_brand;
         snap.policy = next_pol;
         snap.preferences = next_pref;
@@ -302,6 +318,25 @@ pub(crate) async fn rehydrate_state_from_storage_with_cleared_impl(
     reload_local_file: bool,
     cleared_keys: &[String],
 ) -> Result<(), String> {
+    rehydrate_state_from_storage_with_epoch_impl(
+        state,
+        storage,
+        profile_override,
+        reload_local_file,
+        cleared_keys,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn rehydrate_state_from_storage_with_epoch_impl(
+    state: &AppState,
+    storage: &StorageEngine,
+    profile_override: Option<&str>,
+    reload_local_file: bool,
+    cleared_keys: &[String],
+    expected_auth_epoch: Option<u64>,
+) -> Result<(), String> {
     let (kv_policy, kv_branding, kv_prefs) = load_runtime_kv_overrides(state, storage).await;
 
     let (new_store, new_enc, active_profile, local_profile) = {
@@ -361,8 +396,90 @@ pub(crate) async fn rehydrate_state_from_storage_with_cleared_impl(
             persist_kv: false,
             persist_settings_file: false,
             sync_db_backend: None,
+            expected_auth_epoch,
         },
     )
     .await?;
     Ok(())
+}
+
+pub(crate) fn admin_rows_changed(
+    prev: &[AdminControlledSettingRow],
+    next: &[AdminControlledSettingRow],
+) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    prev.iter().zip(next.iter()).any(|(a, b)| {
+        a.profile_name != b.profile_name
+            || a.key != b.key
+            || a.category != b.category
+            || a.value_text != b.value_text
+            || a.is_sensitive != b.is_sensitive
+            || a.locked_for_analysts != b.locked_for_analysts
+            || a.updated_by != b.updated_by
+            || a.updated_at.to_bits() != b.updated_at.to_bits()
+    })
+}
+
+/// Rehydrate in-memory runtime state when a remote PostgreSQL `settings_updated`,
+/// `policy_updated`, or `resync` event arrives while the workspace is unlocked.
+pub async fn handle_workspace_sync_rehydration(state: &AppState, event_type: &str) -> bool {
+    if !matches!(event_type, "settings_updated" | "policy_updated" | "resync") {
+        return false;
+    }
+    let start_epoch = state.current_auth_epoch();
+    if !state.is_unlocked_at_epoch(start_epoch) {
+        return false;
+    }
+    let storage = state.storage();
+    if rehydrate_state_from_storage_with_epoch_impl(
+        state,
+        &storage,
+        None,
+        false,
+        &[],
+        Some(start_epoch),
+    )
+    .await
+    .is_err()
+    {
+        return false;
+    }
+    if !state.is_unlocked_at_epoch(start_epoch) {
+        return false;
+    }
+    let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+    true
+}
+
+pub(crate) async fn rehydrate_if_admin_rows_changed(
+    state: &AppState,
+    prev: &[AdminControlledSettingRow],
+    current: &mut Vec<AdminControlledSettingRow>,
+) {
+    if !state.is_shared_db_mode() || !admin_rows_changed(prev, current) {
+        return;
+    }
+    let start_epoch = state.current_auth_epoch();
+    if !state.is_unlocked_at_epoch(start_epoch) {
+        return;
+    }
+    let storage = state.storage();
+    if rehydrate_state_from_storage_with_epoch_impl(
+        state,
+        &storage,
+        None,
+        false,
+        &[],
+        Some(start_epoch),
+    )
+    .await
+    .is_ok()
+    {
+        let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
+        if let Ok(snap) = state.snapshot() {
+            *current = snap.db_admin_rows.clone();
+        }
+    }
 }

@@ -5,9 +5,11 @@ mod db_admin_sync;
 mod runtime_sync;
 mod validation;
 
+#[cfg(test)]
+pub(crate) use db_admin_sync::PendingDbAdminUpdate;
 pub(crate) use db_admin_sync::{
-    apply_admin_db_updates, build_validation_overlay_map, collect_admin_db_updates,
-    is_postgres_pool,
+    apply_admin_db_sync, build_validation_overlay_map, collect_admin_db_deletes,
+    collect_admin_db_updates, is_postgres_pool,
 };
 pub(crate) use runtime_sync::{
     apply_profile_runtime_and_sync, commit_profile_candidate, load_profile_pair_db_rows,
@@ -38,6 +40,7 @@ pub(crate) const DEDICATED_RUNTIME_KEYS: &[&str] = &[
     "rf_llm_provider",
     "rf_llm_model",
     "rf_llm_base_url",
+    "llm_bypass_proxy",
     "ms_copilot_auth_mode",
     "ms_copilot_tenant_id",
     "ms_copilot_client_id",

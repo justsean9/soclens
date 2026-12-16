@@ -298,6 +298,7 @@ fn populate_onboarding_settings_and_secrets(
         .filter(|s| !s.is_empty())
     {
         prof.insert("soclens_analyst_id".to_string(), name.to_string());
+        prof.insert("display_name".to_string(), name.to_string());
     }
     if let Some(tz) = payload
         .timezone
@@ -467,10 +468,10 @@ fn populate_onboarding_settings_and_secrets(
     if let Some(ref ai) = payload.ai_config {
         let provider = ai.provider.trim().to_ascii_lowercase();
         if !provider.is_empty() {
-            prof.insert("llm_provider".to_string(), provider.clone());
+            prof.insert("rf_llm_provider".to_string(), provider.clone());
         }
         if let Some(m) = ai.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            prof.insert("llm_model".to_string(), m.to_string());
+            prof.insert("rf_llm_model".to_string(), m.to_string());
         }
         if let Some(u) = ai
             .base_url
@@ -486,7 +487,7 @@ fn populate_onboarding_settings_and_secrets(
             if !is_ollama_loopback {
                 validate_outbound_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
             }
-            prof.insert("llm_base_url".to_string(), u.to_string());
+            prof.insert("rf_llm_base_url".to_string(), u.to_string());
         }
         if let Some(re) = ai
             .reasoning_effort
@@ -494,7 +495,7 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            prof.insert("llm_reasoning_effort".to_string(), re.to_string());
+            prof.insert("rf_llm_reasoning_effort".to_string(), re.to_string());
         }
         if let Some(cm) = ai
             .copilot_auth_mode
@@ -502,7 +503,7 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            prof.insert("copilot_auth_mode".to_string(), cm.to_string());
+            prof.insert("ms_copilot_auth_mode".to_string(), cm.to_string());
         }
         if let Some(tid) = ai
             .copilot_tenant_id
@@ -510,7 +511,7 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            prof.insert("copilot_tenant_id".to_string(), tid.to_string());
+            prof.insert("ms_copilot_tenant_id".to_string(), tid.to_string());
         }
         if let Some(cid) = ai
             .copilot_client_id
@@ -518,7 +519,7 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            prof.insert("copilot_client_id".to_string(), cid.to_string());
+            prof.insert("ms_copilot_client_id".to_string(), cid.to_string());
         }
         if let Some(cs) = ai
             .copilot_client_secret
@@ -541,7 +542,7 @@ fn populate_onboarding_settings_and_secrets(
                 "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
                     "ms_copilot_bearer_token"
                 }
-                _ => "llm_api_key",
+                _ => "rf_llm_api_key",
             };
             vault_secrets.insert(sec_key.to_string(), k.to_string());
         }
@@ -916,7 +917,7 @@ pub async fn complete_onboarding_inner(
                     .iter()
                     .find(|s| s.key == k)
                     .map(|s| s.category);
-                let _ = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+                admin_settings_repo::upsert_admin_controlled_setting_with_key(
                     &state.pool(),
                     Some(&store.active_profile),
                     k,
@@ -927,7 +928,8 @@ pub async fn complete_onboarding_inner(
                     &actor,
                     admin_key.as_ref(),
                 )
-                .await;
+                .await
+                .map_err(|e| redact_secrets(&e.to_string()))?;
             }
         }
         admin_settings_repo::upsert_admin_controlled_setting_with_key(
@@ -954,7 +956,7 @@ pub async fn complete_onboarding_inner(
                 .iter()
                 .find(|s| s.key == k)
                 .map(|s| s.category);
-            let _ = admin_settings_repo::upsert_admin_controlled_setting_with_key(
+            admin_settings_repo::upsert_admin_controlled_setting_with_key(
                 &state.pool(),
                 Some(&store.active_profile),
                 k,
@@ -965,8 +967,15 @@ pub async fn complete_onboarding_inner(
                 &actor,
                 admin_key.as_ref(),
             )
-            .await;
+            .await
+            .map_err(|e| redact_secrets(&e.to_string()))?;
         }
+        state.storage().emit_sync(
+            "settings_updated",
+            "settings",
+            &store.active_profile,
+            "default",
+        );
     }
     for v in vault_secrets.values_mut() {
         v.zeroize();

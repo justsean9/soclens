@@ -14,10 +14,9 @@ use crate::commands::settings_store_guard::{
     validate_profile_security_constraints, webhook_mutates_db_locked_targets,
 };
 use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
-use crate::hydration::{rehydrate_state_from_storage, rehydrate_state_from_storage_with_cleared};
 use crate::hydration_commit::{
-    commit_profile_runtime_state, load_runtime_kv_overrides, resolve_vault_baseline,
-    RuntimeCommitInputs,
+    commit_profile_runtime_state, load_runtime_kv_overrides,
+    rehydrate_state_from_storage_with_epoch_impl, resolve_vault_baseline, RuntimeCommitInputs,
 };
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::settings_specs::{
@@ -71,6 +70,7 @@ pub async fn upsert_admin_controlled_setting_inner(
     locked_for_analysts: Option<bool>,
 ) -> Result<Vec<AdminControlledSettingItem>, String> {
     let actor = require_admin(state, "upsert_admin_controlled_setting").await?;
+    let auth_epoch = state.current_auth_epoch();
     validate_allow_insecure_certs_value(&key, &value)?;
     validate_verify_ssl_setting_value(&key, &value)?;
     let (active_profile, target_profile) = {
@@ -110,7 +110,15 @@ pub async fn upsert_admin_controlled_setting_inner(
     .map_err(|e| e.to_string())?;
 
     if target_profile == active_profile || target_profile == "default" {
-        rehydrate_state_from_storage(state, &state.storage(), Some(&active_profile), false).await?;
+        rehydrate_state_from_storage_with_epoch_impl(
+            state,
+            &state.storage(),
+            Some(&active_profile),
+            false,
+            &[],
+            Some(auth_epoch),
+        )
+        .await?;
         let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
         let _ = persist_runtime_settings_kv(state).await;
     } else {
@@ -199,6 +207,7 @@ pub async fn delete_admin_controlled_setting_inner(
     key: String,
 ) -> Result<Vec<AdminControlledSettingItem>, String> {
     let actor = require_admin(state, "delete_admin_controlled_setting").await?;
+    let auth_epoch = state.current_auth_epoch();
     let (active_profile, target_profile) = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let active = if store.active_profile.trim().is_empty() {
@@ -235,12 +244,13 @@ pub async fn delete_admin_controlled_setting_inner(
                 cleared_keys.push(alias_lc);
             }
         }
-        rehydrate_state_from_storage_with_cleared(
+        rehydrate_state_from_storage_with_epoch_impl(
             state,
             &state.storage(),
             Some(&active_profile),
             false,
             &cleared_keys,
+            Some(auth_epoch),
         )
         .await?;
         let still_has_pam_ref = {
@@ -325,6 +335,7 @@ pub async fn rehydrate_settings_inner(
     profile: Option<String>,
 ) -> Result<BootstrapState, String> {
     require_unlocked(state)?;
+    let auth_epoch = state.current_auth_epoch();
     let actor = resolve_verified_identity(state)?.analyst_id;
     let current_db_rows = refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
@@ -533,6 +544,7 @@ pub async fn rehydrate_settings_inner(
             persist_kv: true,
             persist_settings_file: false,
             sync_db_backend: db_changed.then_some((&state.workspace_dir, &new_active_map)),
+            expected_auth_epoch: Some(auth_epoch),
         },
     )
     .await?;

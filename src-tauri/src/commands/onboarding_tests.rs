@@ -346,8 +346,15 @@ async fn test_complete_onboarding_round_trip_multi_instance_and_ai_profile() {
         prof.get("vault_url").map(String::as_str),
         Some("https://vault.example.com:8200")
     );
-    assert_eq!(prof.get("llm_provider").map(String::as_str), Some("openai"));
-    assert_eq!(prof.get("llm_model").map(String::as_str), Some("gpt-4o"));
+    assert_eq!(
+        prof.get("display_name").map(String::as_str),
+        Some("alice.soc")
+    );
+    assert_eq!(
+        prof.get("rf_llm_provider").map(String::as_str),
+        Some("openai")
+    );
+    assert_eq!(prof.get("rf_llm_model").map(String::as_str), Some("gpt-4o"));
     assert!(prof
         .get("sentinelone_instances_json")
         .is_some_and(|j| j.contains("mssp-eu")));

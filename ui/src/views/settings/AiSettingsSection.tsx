@@ -129,9 +129,24 @@ export function AiSettingsSection({
     }
   }, [effProvider, onStatus]);
 
+  const aiHydrationSignature = useMemo(
+    () =>
+      items
+        .filter(
+          (it) =>
+            it.key === "rf_llm_provider" ||
+            it.key === "rf_llm_base_url" ||
+            it.secret,
+        )
+        .map((it) => `${it.key}:${it.secret ? String(it.configured) : it.value}`)
+        .sort()
+        .join("|"),
+    [items],
+  );
+
   useEffect(() => {
     void refreshModels(true, false);
-  }, []);
+  }, [aiHydrationSignature]);
 
   const providerEntry = catalog?.providers?.find((p) => p.provider === effProvider);
   const availableModels = useMemo(() => {
