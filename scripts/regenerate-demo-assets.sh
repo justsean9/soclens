@@ -59,24 +59,29 @@ fi
 echo "[*] Typechecking E2E suite..."
 npm --prefix "${REPO_ROOT}/e2e" run typecheck
 
+echo "[*] Removing superseded screenshots in docs/screenshots/..."
+rm -f "${REPO_ROOT}/docs/screenshots/"*.png
+
 echo "[*] Capturing deterministic screenshots..."
 E2E_BASE_URL="${E2E_BASE_URL:-http://127.0.0.1:${E2E_UI_PORT}/?preview=1}" \
   npm --prefix "${REPO_ROOT}/e2e" run capture
 
 EXPECTED_PNGS=(
   "01_queue_closeout_dark.png"
+  "01_queue_closeout_light.png"
   "02_ai_threat_hunt_dark.png"
-  "03_knowledge_base_dark.png"
-  "04_sigma_studio_dark.png"
-  "05_admin_workbench_dark.png"
-  "06_settings_connectors_pam_dark.png"
-  "07_forensic_logs_dark.png"
-  "08_theme_light_modern.png"
-  "09_theme_high_contrast.png"
-  "10_theme_tokyo_night.png"
+  "03_swarm_board_dark.png"
+  "04_knowledge_base_dark.png"
+  "05_sigma_studio_dark.png"
+  "06_osint_workbench_dark.png"
+  "07_onboarding_wizard_dark.png"
+  "08_settings_integrations_dark.png"
+  "09_settings_ai_policy_dark.png"
+  "10_settings_appearance_themes_dark.png"
+  "11_settings_forensic_logs_dark.png"
 )
 
-echo "[*] Verifying all 10 PNG screenshots exist and are > 20480 bytes..."
+echo "[*] Verifying all 12 PNG screenshots exist and are > 20480 bytes..."
 for png in "${EXPECTED_PNGS[@]}"; do
   target="${REPO_ROOT}/docs/screenshots/${png}"
   if [[ ! -f "${target}" ]]; then
@@ -91,4 +96,4 @@ for png in "${EXPECTED_PNGS[@]}"; do
   echo "    [OK] ${png} (${size} bytes)"
 done
 
-echo "[+] All 10 demo screenshots regenerated and verified."
+echo "[+] All 12 demo screenshots regenerated and verified."

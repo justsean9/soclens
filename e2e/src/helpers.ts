@@ -37,12 +37,13 @@ export function resolveCaptureEnv(): CaptureEnvConfig {
 
 export function buildCaptureUrl(
   baseUrl: string,
-  opts?: { view?: string; theme?: string },
+  opts?: { view?: string; theme?: string; authPhase?: string },
 ): string {
   const url = new URL(baseUrl);
   url.searchParams.set("e2e", "1");
   if (opts?.view) url.searchParams.set("view", opts.view);
   if (opts?.theme) url.searchParams.set("theme", opts.theme);
+  if (opts?.authPhase) url.searchParams.set("auth_phase", opts.authPhase);
   return url.toString();
 }
 
@@ -50,10 +51,13 @@ export async function ensureDir(dirPath: string): Promise<void> {
   await fs.mkdir(dirPath, { recursive: true });
 }
 
-export async function waitForDeterministicRender(page: Page): Promise<void> {
+export async function waitForDeterministicRender(
+  page: Page,
+  rootTestId = "app-shell",
+): Promise<void> {
   await page.waitForLoadState("domcontentloaded");
   await page.waitForLoadState("networkidle").catch(() => undefined);
-  await page.getByTestId("app-shell").waitFor({ state: "visible" });
+  await page.getByTestId(rootTestId).waitFor({ state: "visible" });
   await page.evaluate(async () => {
     document.documentElement.dataset.e2eCapture = "true";
     if (document.fonts?.ready) {

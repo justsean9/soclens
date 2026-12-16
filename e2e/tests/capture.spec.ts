@@ -42,19 +42,21 @@ test.describe("SOCLens Deterministic Screenshot Suite @screenshots", () => {
       });
       const page = await context.newPage();
       const assertNoErrors = attachErrorCollectors(page);
-      await page.clock.install({ time: new Date("2026-01-15T14:30:00Z") });
+      await page.clock.install({ time: new Date("2026-12-06T14:15:00Z") });
 
       try {
         const targetUrl = buildCaptureUrl(envCfg.baseUrl, {
           view: shot.view,
           theme: shot.theme,
+          authPhase: shot.authPhase,
         });
+        const rootTestId = shot.rootTestId ?? "app-shell";
         await page.goto(targetUrl, { waitUntil: "domcontentloaded" });
-        await waitForDeterministicRender(page);
+        await waitForDeterministicRender(page, rootTestId);
 
         if (shot.prepare) {
           await shot.prepare(page);
-          await waitForDeterministicRender(page);
+          await waitForDeterministicRender(page, rootTestId);
         }
 
         const outPath = path.join(envCfg.screenshotDir, shot.filename);
@@ -63,7 +65,7 @@ test.describe("SOCLens Deterministic Screenshot Suite @screenshots", () => {
           fullPage: false,
           animations: "disabled",
         });
-        await expect(page.getByTestId("app-shell")).toBeVisible();
+        await expect(page.getByTestId(rootTestId)).toBeVisible();
         assertNoErrors();
       } finally {
         await context.close();
@@ -90,7 +92,7 @@ test.describe("SOCLens Interactive Walkthrough @walkthrough", () => {
     });
     const page = await context.newPage();
     const assertNoErrors = attachErrorCollectors(page);
-    await page.clock.install({ time: new Date("2026-01-15T14:30:00Z") });
+    await page.clock.install({ time: new Date("2026-12-06T14:15:00Z") });
 
     try {
       await page.goto(buildCaptureUrl(envCfg.baseUrl, { view: "free-chat" }), {
