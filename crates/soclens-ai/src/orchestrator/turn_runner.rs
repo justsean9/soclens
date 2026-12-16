@@ -391,9 +391,16 @@ pub(super) async fn run_inner_turn(
         let routing = resolve_routing_config(&effective_params.settings, admin_routing.as_ref());
 
         let mut req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
-        if routing.llm_bypass_proxy {
-            req.https_proxy = None;
-        }
+        req.https_proxy = if routing.llm_bypass_proxy {
+            None
+        } else {
+            effective_params
+                .settings
+                .custom_fields
+                .get("https_proxy")
+                .cloned()
+                .filter(|s| !s.trim().is_empty())
+        };
         let has_external = !req.provider.is_empty()
             && (!req.api_key.is_empty() || req.provider.eq_ignore_ascii_case("ollama"));
 

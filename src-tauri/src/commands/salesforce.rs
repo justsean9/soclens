@@ -718,10 +718,15 @@ pub async fn assign_salesforce_case_with_transport(
                 return Err(msg);
             }
         };
+        let verified_display = if matches!(identity.source.as_str(), "pg_session" | "os_verified") {
+            ""
+        } else {
+            &identity.display_name
+        };
         let user = match resolve_active_analyst_sf_user(
             &bundle.users,
             &identity.analyst_id,
-            &identity.display_name,
+            verified_display,
         ) {
             Ok(u) => u,
             Err(msg) => {

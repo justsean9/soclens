@@ -406,8 +406,7 @@ pub async fn test_onboarding_ai_connection_inner(
         if !is_ollama_loopback {
             validate_outbound_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
         }
-        s.custom_fields
-            .insert("llm_base_url".to_string(), base.clone());
+        s.llm_base_url = base.clone();
     }
     if let Some(mode) = payload
         .copilot_auth_mode
@@ -415,8 +414,7 @@ pub async fn test_onboarding_ai_connection_inner(
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        s.custom_fields
-            .insert("copilot_auth_mode".to_string(), mode.to_string());
+        s.copilot_transport = mode.to_string();
     }
     if let Some(tid) = payload
         .copilot_tenant_id
@@ -424,8 +422,7 @@ pub async fn test_onboarding_ai_connection_inner(
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        s.custom_fields
-            .insert("copilot_tenant_id".to_string(), tid.to_string());
+        s.copilot_tenant_id = tid.to_string();
     }
     if let Some(cid) = payload
         .copilot_client_id
@@ -433,8 +430,7 @@ pub async fn test_onboarding_ai_connection_inner(
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        s.custom_fields
-            .insert("copilot_client_id".to_string(), cid.to_string());
+        s.copilot_client_id = cid.to_string();
     }
 
     let mut sec = HashMap::new();
@@ -451,7 +447,7 @@ pub async fn test_onboarding_ai_connection_inner(
             "m365_copilot" | "copilot_studio" | "copilot_directline" | "security_copilot" => {
                 "ms_copilot_bearer_token"
             }
-            _ => "llm_api_key",
+            _ => "rf_llm_api_key",
         };
         sec.insert(secret_key.to_string(), key.to_string());
     }

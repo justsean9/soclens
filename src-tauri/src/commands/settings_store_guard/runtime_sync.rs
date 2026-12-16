@@ -218,6 +218,14 @@ pub(crate) fn sync_runtime_settings_into_profile_map(
         &prior,
         &overlay,
         is_admin,
+        "llm_bypass_proxy",
+        &settings.llm_bypass_proxy.to_string(),
+    );
+    set_or_remove_guarded(
+        profile_map,
+        &prior,
+        &overlay,
+        is_admin,
         "ms_copilot_auth_mode",
         &settings.copilot_transport,
     );

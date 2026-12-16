@@ -39,6 +39,7 @@ type ExtendedSettingsViewProps = SettingsViewProps & {
   onSelectedSectionChange?: (section: SettingsSectionId) => void;
   onSidebarStatsChange?: (stats: { connectedOrgCount: number; dbManagedCount: number }) => void;
   registerSectionNavigate?: (fn: ((section: SettingsSectionId) => void) | null) => void;
+  settingsSyncRevision?: number;
   logsRunFilter?: string;
   onClearLogsRunFilter?: () => void;
 };
@@ -65,6 +66,7 @@ export function SettingsView({
   onSelectedSectionChange,
   onSidebarStatsChange,
   registerSectionNavigate,
+  settingsSyncRevision = 0,
   logsRunFilter,
   onClearLogsRunFilter,
   onSelectTheme,
@@ -244,6 +246,16 @@ export function SettingsView({
       ? dirtyCount + (sectionDirty ? 1 : 0)
       : dirtyCount;
   const totalUnsavedCount = dirtyCount + (sectionDirty ? 1 : 0);
+  const dirtyCountRef = useRef(totalUnsavedCount);
+  dirtyCountRef.current = totalUnsavedCount;
+  const targetProfileRef = useRef<string | undefined>(data?.target_profile);
+  targetProfileRef.current = data?.target_profile;
+
+  useEffect(() => {
+    if (settingsSyncRevision > 0 && dirtyCountRef.current === 0) {
+      void loadSettings(targetProfileRef.current).catch(() => {});
+    }
+  }, [settingsSyncRevision]);
 
   const sidebarStats = useMemo(() => {
     if (!data) return { connectedOrgCount: 0, dbManagedCount: 0 };

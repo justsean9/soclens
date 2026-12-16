@@ -29,13 +29,21 @@ pub async fn save_settings_inner(
     state: &AppState,
     mut payload: SaveSettingsPayload,
 ) -> Result<BootstrapState, String> {
+    crate::commands::auth::require_unlocked(state)?;
+    let auth_epoch = state.current_auth_epoch();
     let vault_passphrase = payload.vault_passphrase.take().map(Zeroizing::new);
     let db_rows = refresh_active_db_admin_rows(state).await?;
 
-    let prev_allow_insecure = state
+    let (prev_allow_insecure, prev_policy_json, prev_branding_json) = state
         .snapshot()
-        .map(|s| s.settings.allow_insecure_certs_enabled())
-        .unwrap_or(false);
+        .map(|s| {
+            (
+                s.settings.allow_insecure_certs_enabled(),
+                serde_json::to_string(&s.policy).ok(),
+                serde_json::to_string(&s.branding).ok(),
+            )
+        })
+        .unwrap_or((false, None, None));
     let (actor, is_admin) = enforce_save_settings_rbac(state, &payload, &db_rows).await?;
 
     for (k, v) in &payload.settings.custom_fields {
@@ -481,10 +489,10 @@ pub async fn save_settings_inner(
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
             state
-                .commit_vault_master_key_async(&pass, persist_passphrase)
-                .await;
+                .commit_vault_master_key_at_epoch_async(&pass, persist_passphrase, auth_epoch)
+                .await?;
 
-            state.update_snapshot(|snap| {
+            state.update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
                 let guard = &mut snap.secrets;
                 let src_guard = &mut snap.secret_sources;
                 for k in &updated_keys {
@@ -532,17 +540,29 @@ pub async fn save_settings_inner(
         }
     }
 
-    state.update_snapshot(|snap| {
-        snap.settings = clean_settings.clone();
-    })?;
-    let (stale_removed, next_store, out_map) = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let active = if store.active_profile.trim().is_empty() {
+    let _commit_guard = state.runtime_commit_gate.lock().await;
+    let (stale_removed, personal_pref_changed, next_store, out_map) = {
+        let mut next_store = {
+            let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+            if !state.is_unlocked_at_epoch(auth_epoch) {
+                return Err("Permission denied: workspace locked during settings save.".into());
+            }
+            store.clone()
+        };
+        let active = if next_store.active_profile.trim().is_empty() {
             "default".to_string()
         } else {
-            store.active_profile.clone()
+            next_store.active_profile.clone()
         };
-        let entry = store.profiles.entry(active).or_default();
+        let entry = next_store.profiles.entry(active).or_default();
+        let identity_snapshot = |m: &HashMap<String, String>| -> [Option<String>; 3] {
+            [
+                m.get("soclens_analyst_id").cloned(),
+                m.get("display_name").cloned(),
+                m.get("soclens_timezone").cloned(),
+            ]
+        };
+        let before_identity_keys = identity_snapshot(entry);
         sync_runtime_settings_into_profile_map(
             entry,
             &clean_settings,
@@ -573,61 +593,91 @@ pub async fn save_settings_inner(
                 clean_settings.allow_insecure_certs_enabled().to_string(),
             );
         }
+        let personal_pref_changed = identity_snapshot(entry) != before_identity_keys;
         let out_map = entry.clone();
-        (stale_removed || tls_changed, store.clone(), out_map)
+        (
+            stale_removed || tls_changed,
+            personal_pref_changed,
+            next_store,
+            out_map,
+        )
     };
     let active_profile_map = out_map;
-    if stale_removed && !state.settings_path.trim().is_empty() {
+    let can_persist_settings_file = state
+        .settings_load_error
+        .lock()
+        .map(|g| g.is_none())
+        .unwrap_or(false);
+    if (stale_removed || (personal_pref_changed && can_persist_settings_file))
+        && !state.settings_path.trim().is_empty()
+    {
         let sp = std::path::PathBuf::from(&state.settings_path);
         if sp.is_file() {
-            let summary = crate::commands::auth::save_settings_store_for_state(state, next_store)
-                .await
-                .map_err(|e| {
-                    redact_secrets(&format!("Failed to persist settings store updates: {e}"))
-                })?;
+            if !state.is_unlocked_at_epoch(auth_epoch) {
+                return Err("Permission denied: workspace locked during settings save.".into());
+            }
+            let summary =
+                crate::commands::auth::save_settings_store_for_state(state, next_store.clone())
+                    .await
+                    .map_err(|e| {
+                        redact_secrets(&format!("Failed to persist settings store updates: {e}"))
+                    })?;
             if let Ok(mut es) = state.encryption_summary.lock() {
                 *es = summary;
             }
         }
     }
-    state.invalidate_es_schema_cache();
-    if is_admin {
-        state
-            .kill_switch
-            .set_engaged(payload.policy.kill_switch_engaged);
+    {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        if !state.is_unlocked_at_epoch(auth_epoch) {
+            return Err("Permission denied: workspace locked during settings save.".into());
+        }
+        *store = next_store;
     }
+    state.invalidate_es_schema_cache();
 
     // Re-apply authoritative DB policy rows over runtime state so newly locked DB values
     // cannot be shadowed by stale in-memory state in shared DB mode.
-    let (eff, effective_prefs) = state.update_snapshot(|snap| {
-        if is_admin {
-            snap.policy = payload.policy.clone();
-            snap.branding = payload.branding.clone();
-        }
-        snap.preferences = clean_prefs.clone();
-        let mut sec_plain: HashMap<String, String> = snap
-            .secrets
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
-            .collect();
-        let eff = apply_effective_to_runtime(
-            &active_profile_map,
-            &db_rows,
-            &[],
-            &mut snap.settings,
-            &mut sec_plain,
-            &mut snap.secret_sources,
-            &mut snap.preferences,
-            &mut snap.policy,
-        );
-        snap.secrets = sec_plain
-            .into_iter()
-            .map(|(k, v)| (k, Zeroizing::new(v)))
-            .collect();
-        scrub_pam_maps_for_locked_rows(&db_rows, &mut snap.pam_secrets, &mut snap.secret_sources);
-        clean_settings = snap.settings.clone();
-        (eff, snap.preferences.clone())
-    })?;
+    let (eff, effective_prefs) =
+        state.update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
+            if is_admin {
+                state
+                    .kill_switch
+                    .set_engaged(payload.policy.kill_switch_engaged);
+            }
+            snap.settings = clean_settings.clone();
+            if is_admin {
+                snap.policy = payload.policy.clone();
+                snap.branding = payload.branding.clone();
+            }
+            snap.preferences = clean_prefs.clone();
+            let mut sec_plain: HashMap<String, String> = snap
+                .secrets
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().to_string()))
+                .collect();
+            let eff = apply_effective_to_runtime(
+                &active_profile_map,
+                &db_rows,
+                &[],
+                &mut snap.settings,
+                &mut sec_plain,
+                &mut snap.secret_sources,
+                &mut snap.preferences,
+                &mut snap.policy,
+            );
+            snap.secrets = sec_plain
+                .into_iter()
+                .map(|(k, v)| (k, Zeroizing::new(v)))
+                .collect();
+            scrub_pam_maps_for_locked_rows(
+                &db_rows,
+                &mut snap.pam_secrets,
+                &mut snap.secret_sources,
+            );
+            clean_settings = snap.settings.clone();
+            (eff, snap.preferences.clone())
+        })?;
     scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
 
     // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
@@ -664,20 +714,23 @@ pub async fn save_settings_inner(
     }
     if is_admin {
         payload.policy.normalize_manual_only();
-        audit_repo::set_kv_setting(
-            &state.pool(),
-            "ai_policy",
-            &serde_json::to_string(&payload.policy).map_err(|e| e.to_string())?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        audit_repo::set_kv_setting(
-            &state.pool(),
-            "ui_branding",
-            &serde_json::to_string(&payload.branding).map_err(|e| e.to_string())?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let next_policy_json = serde_json::to_string(&payload.policy).map_err(|e| e.to_string())?;
+        let next_branding_json =
+            serde_json::to_string(&payload.branding).map_err(|e| e.to_string())?;
+        audit_repo::set_kv_setting(&state.pool(), "ai_policy", &next_policy_json)
+            .await
+            .map_err(|e| e.to_string())?;
+        audit_repo::set_kv_setting(&state.pool(), "ui_branding", &next_branding_json)
+            .await
+            .map_err(|e| e.to_string())?;
+        if is_shared
+            && (prev_policy_json.as_deref() != Some(next_policy_json.as_str())
+                || prev_branding_json.as_deref() != Some(next_branding_json.as_str()))
+        {
+            state
+                .storage()
+                .emit_sync("policy_updated", "policy", "ai_policy", "default");
+        }
     }
 
     if let Err(err) = audit_repo::append_audit_log(

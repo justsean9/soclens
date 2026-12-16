@@ -1,5 +1,15 @@
+import { formatIpcError, soclensApi } from "../../ipc/client";
 import type { NavigationTarget } from "../../lib/navigation";
-import type { ActiveRunInfo, AnalystIdentity, AppPreferences, ViewId } from "../../types";
+import type {
+  ActiveRunInfo,
+  AIPolicyConfig,
+  AnalystIdentity,
+  AppPreferences,
+  BootstrapState,
+  ConnectorSettings,
+  UiBranding,
+  ViewId,
+} from "../../types";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { KillSwitchConfirmDialog } from "./KillSwitchConfirmDialog";
 import { ShellDialogs } from "./ShellDialogs";
@@ -34,10 +44,33 @@ export interface AppModalsProps {
   onZoomOut: () => void;
   onZoomReset: () => void;
   onStopRun: (runId: string) => void;
+  settings: ConnectorSettings;
+  policy: AIPolicyConfig;
+  branding: UiBranding;
+  onBootstrapUpdated: (next: BootstrapState) => void;
+  onStatus: (msg: string) => void;
   onSaveDesktopPrefs: (prefs: AppPreferences) => void | Promise<boolean>;
 }
 
 export function AppModals(props: AppModalsProps) {
+  async function handleSaveAnalystIdentity(analystId: string, displayName: string): Promise<boolean> {
+    try {
+      const nextCustomFields = { ...props.settings.custom_fields };
+      if (displayName.trim()) nextCustomFields.display_name = displayName.trim();
+      else delete nextCustomFields.display_name;
+      const next = await soclensApi.saveSettings({
+        settings: { ...props.settings, custom_fields: nextCustomFields },
+        policy: props.policy,
+        preferences: { ...props.preferences, manual_analyst_id: analystId.trim() || null },
+        branding: props.branding,
+      });
+      props.onBootstrapUpdated(next);
+      return true;
+    } catch (err) {
+      props.onStatus(`Failed to save identity: ${formatIpcError(err)}`);
+      return false;
+    }
+  }
   return (
     <>
       <CommandPaletteModal
@@ -72,7 +105,9 @@ export function AppModals(props: AppModalsProps) {
         analystOpen={props.analystDialogOpen}
         onAnalystOpenChange={props.onAnalystDialogOpenChange}
         identity={props.identity}
-        onSaveAnalystId={(id) => props.onSaveDesktopPrefs({ ...props.preferences, manual_analyst_id: id })}
+        manualAnalystId={props.preferences.manual_analyst_id}
+        displayName={props.settings.custom_fields?.display_name ?? ""}
+        onSaveAnalystIdentity={handleSaveAnalystIdentity}
         timezoneOpen={props.timezoneDialogOpen}
         onTimezoneOpenChange={props.onTimezoneDialogOpenChange}
         timezone={props.preferences.timezone}

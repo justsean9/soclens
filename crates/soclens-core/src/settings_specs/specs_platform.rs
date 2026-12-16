@@ -54,6 +54,12 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "LLM API Key",
         "API key for OpenAI / Anthropic / Gemini / compatible LLM endpoints.",
     ),
+    secret(
+        "openai_api_key",
+        "ai",
+        "OpenAI API Key",
+        "Dedicated OpenAI API key for OpenAI models & Swarm discovery.",
+    ),
     choice(
         "rf_llm_verify_ssl",
         "ai",

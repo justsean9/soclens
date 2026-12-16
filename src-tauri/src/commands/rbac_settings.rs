@@ -65,6 +65,7 @@ fn dedicated_struct_setting_value(settings: &ConnectorSettings, lower: &str) -> 
         "rf_llm_provider" => Some(settings.llm_provider.trim().to_string()),
         "rf_llm_model" => Some(settings.llm_model.trim().to_string()),
         "rf_llm_base_url" => Some(settings.llm_base_url.trim().to_string()),
+        "llm_bypass_proxy" => Some(settings.llm_bypass_proxy.to_string()),
         "ms_copilot_auth_mode" => Some(settings.copilot_transport.trim().to_string()),
         "ms_copilot_tenant_id" => Some(settings.copilot_tenant_id.trim().to_string()),
         "ms_copilot_client_id" => Some(settings.copilot_client_id.trim().to_string()),
@@ -80,7 +81,15 @@ pub(crate) fn is_dedicated_struct_or_pref_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "soclens_timezone" | "soclens_analyst_id" | "verify_ssl"
+        "soclens_timezone"
+            | "soclens_analyst_id"
+            | "verify_ssl"
+            | "llm_provider"
+            | "llm_model"
+            | "llm_base_url"
+            | "copilot_auth_mode"
+            | "copilot_tenant_id"
+            | "copilot_client_id"
     ) || dedicated_struct_setting_value(&ConnectorSettings::default(), &lower).is_some()
 }
 
@@ -206,6 +215,56 @@ pub async fn enforce_save_settings_rbac(
             priv_err("allow_insecure_certs"),
         )
         .await;
+    }
+    let llm_base_is_sensitive = db_rows.iter().any(|r| {
+        r.is_sensitive
+            && (r.key.trim().eq_ignore_ascii_case("rf_llm_base_url")
+                || r.key.trim().eq_ignore_ascii_case("llm_base_url"))
+    });
+    let next_llm_base = payload.settings.llm_base_url.trim();
+    if next_llm_base != current_settings.llm_base_url.trim()
+        && !(llm_base_is_sensitive && next_llm_base == "********")
+    {
+        return deny_save_settings(
+            state,
+            actor,
+            "rf_llm_base_url",
+            "Non-admin attempted to modify `llm_base_url` via save_settings",
+            priv_err("rf_llm_base_url"),
+        )
+        .await;
+    }
+    for (field_name, changed) in [
+        (
+            "splunk_verify_ssl",
+            payload.settings.splunk_verify_ssl != current_settings.splunk_verify_ssl,
+        ),
+        (
+            "s1_verify_ssl",
+            payload.settings.s1_verify_ssl != current_settings.s1_verify_ssl,
+        ),
+        (
+            "llm_bypass_proxy",
+            payload.settings.llm_bypass_proxy != current_settings.llm_bypass_proxy,
+        ),
+        (
+            "ai_task_routing",
+            json_differs(
+                &current_settings.ai_task_routing,
+                &payload.settings.ai_task_routing,
+            )?,
+        ),
+    ] {
+        if changed {
+            return deny_save_settings(
+                state,
+                actor,
+                field_name,
+                &format!("Non-admin attempted to modify `{field_name}` via save_settings"),
+                priv_err(field_name),
+            )
+            .await;
+        }
     }
     let current_prefs = snap.preferences.clone();
     let active_profile_map = {

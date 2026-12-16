@@ -719,6 +719,14 @@ pub async fn test_connector_health_mode_inner(
     let ai_src = match llm_prov.as_str() {
         "gemini" => src_of("gemini_api_key"),
         "anthropic" => src_of("anthropic_api_key"),
+        "openai" => {
+            let dedicated = src_of("openai_api_key");
+            if dedicated == "unset" {
+                src_of("rf_llm_api_key")
+            } else {
+                dedicated
+            }
+        }
         "ollama" => "local".into(),
         _ => src_of("rf_llm_api_key"),
     };

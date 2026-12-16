@@ -240,17 +240,24 @@ function makeAppMocks(opts?: {
         activeRuns = activeRuns.filter((r) => r.run_id !== String(args?.runId ?? ""));
         return true;
       case "save_settings": {
-        const payload = (args?.payload ?? args ?? {}) as { preferences?: Partial<typeof prefs> };
+        const payload = (args?.payload ?? args ?? {}) as {
+          preferences?: Partial<typeof prefs>;
+          settings?: { custom_fields?: Record<string, string> };
+        };
         const nextPrefs = payload.preferences ?? {};
         prefs = { ...prefs, ...nextPrefs };
+        const customDisplayName = payload.settings?.custom_fields?.display_name?.trim();
         if (nextPrefs.manual_analyst_id) {
           identity = {
             analyst_id: nextPrefs.manual_analyst_id,
-            display_name: nextPrefs.manual_analyst_id,
+            display_name: customDisplayName || nextPrefs.manual_analyst_id,
             source: "manual",
           };
         } else {
-          identity = { ...SAMPLE_IDENTITY };
+          identity = {
+            ...SAMPLE_IDENTITY,
+            display_name: customDisplayName || SAMPLE_IDENTITY.display_name,
+          };
         }
         return makeBootstrap();
       }
@@ -419,6 +426,9 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     fireEvent.change(within(analystDialog).getByPlaceholderText("Analyst ID..."), {
       target: { value: "dana.soc" },
     });
+    fireEvent.change(within(analystDialog).getByLabelText("Display Name"), {
+      target: { value: "Dana Scully" },
+    });
     await user.click(within(analystDialog).getByRole("button", { name: "Save ID" }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -426,9 +436,13 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
         expect.objectContaining({
           payload: expect.objectContaining({
             preferences: expect.objectContaining({ manual_analyst_id: "dana.soc" }),
+            settings: expect.objectContaining({
+              custom_fields: expect.objectContaining({ display_name: "Dana Scully" }),
+            }),
           }),
         }),
       );
+      expect(within(header).getByRole("button", { name: /Dana Scully/i })).toBeInTheDocument();
     });
   });
 

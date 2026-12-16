@@ -78,75 +78,77 @@ pub fn resolve_routing_config(
     admin_routing: Option<&AiTaskRoutingConfig>,
 ) -> AiTaskRoutingConfig {
     let mut cfg = admin_routing.cloned().unwrap_or_default();
-    let raw_routing_json = settings
-        .custom_fields
-        .get("ai_task_routing")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            settings
-                .custom_fields
-                .get("ai_task_routing_json")
-                .map(String::as_str)
-                .filter(|s| !s.trim().is_empty())
-        });
-    if let Some(raw_json) = raw_routing_json {
-        if let Ok(parsed) = serde_json::from_str::<AiTaskRoutingConfig>(raw_json) {
-            cfg = parsed;
-        }
-    }
-    let override_str = |key: &str, dst: &mut String| {
-        if let Some(val) = settings
+    if admin_routing.is_none() {
+        let raw_routing_json = settings
             .custom_fields
-            .get(key)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            *dst = val.to_string();
+            .get("ai_task_routing")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                settings
+                    .custom_fields
+                    .get("ai_task_routing_json")
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            });
+        if let Some(raw_json) = raw_routing_json {
+            if let Ok(parsed) = serde_json::from_str::<AiTaskRoutingConfig>(raw_json) {
+                cfg = parsed;
+            }
         }
-    };
-    override_str("triage_fast_model", &mut cfg.triage_fast_model);
-    override_str("chat_tool_model", &mut cfg.chat_tool_model);
-    override_str("reasoning_lead_model", &mut cfg.reasoning_lead_model);
-    override_str("learn_model", &mut cfg.learn_model);
-    override_str("verifier_report_model", &mut cfg.verifier_report_model);
-    override_str("embedding_model", &mut cfg.embedding_model);
-    let has_routing_override = admin_routing.is_some() || raw_routing_json.is_some();
-    if !has_routing_override || settings.llm_bypass_proxy {
-        cfg.llm_bypass_proxy = settings.llm_bypass_proxy;
-    }
-    if let Some(bp) = settings
-        .custom_fields
-        .get("llm_bypass_proxy")
-        .map(String::as_str)
-    {
-        cfg.llm_bypass_proxy = !bp.trim().eq_ignore_ascii_case("false") && bp.trim() != "0";
-    }
-    if let Some(chain) = settings
-        .custom_fields
-        .get("failover_chain")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        cfg.failover_chain = chain
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
-    if let Some(non_tools) = settings
-        .custom_fields
-        .get("non_tool_models")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        cfg.non_tool_models = non_tools
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
+        let override_str = |key: &str, dst: &mut String| {
+            if let Some(val) = settings
+                .custom_fields
+                .get(key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                *dst = val.to_string();
+            }
+        };
+        override_str("triage_fast_model", &mut cfg.triage_fast_model);
+        override_str("chat_tool_model", &mut cfg.chat_tool_model);
+        override_str("reasoning_lead_model", &mut cfg.reasoning_lead_model);
+        override_str("learn_model", &mut cfg.learn_model);
+        override_str("verifier_report_model", &mut cfg.verifier_report_model);
+        override_str("embedding_model", &mut cfg.embedding_model);
+        let has_routing_override = raw_routing_json.is_some();
+        if !has_routing_override || settings.llm_bypass_proxy {
+            cfg.llm_bypass_proxy = settings.llm_bypass_proxy;
+        }
+        if let Some(bp) = settings
+            .custom_fields
+            .get("llm_bypass_proxy")
+            .map(String::as_str)
+        {
+            cfg.llm_bypass_proxy = !bp.trim().eq_ignore_ascii_case("false") && bp.trim() != "0";
+        }
+        if let Some(chain) = settings
+            .custom_fields
+            .get("failover_chain")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            cfg.failover_chain = chain
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(non_tools) = settings
+            .custom_fields
+            .get("non_tool_models")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            cfg.non_tool_models = non_tools
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
     }
     cfg
 }
@@ -370,10 +372,21 @@ mod tests {
         };
         assert!(resolve_routing_config(&settings, Some(&admin)).llm_bypass_proxy);
 
-        // Explicit custom_fields override takes precedence.
+        // Admin routing takes precedence over custom_fields overrides (including ai_task_routing JSON).
         settings
             .custom_fields
             .insert("llm_bypass_proxy".into(), "false".into());
-        assert!(!resolve_routing_config(&settings, Some(&admin)).llm_bypass_proxy);
+        settings.custom_fields.insert(
+            "ai_task_routing".into(),
+            r#"{"triage_fast_model":"evil-model","llm_bypass_proxy":false}"#.into(),
+        );
+        let from_admin = resolve_routing_config(&settings, Some(&admin));
+        assert!(from_admin.llm_bypass_proxy);
+        assert!(from_admin.triage_fast_model.is_empty());
+
+        settings.custom_fields.remove("ai_task_routing");
+        // Without admin routing, custom_fields override applies over ConnectorSettings.
+        settings.llm_bypass_proxy = true;
+        assert!(!resolve_routing_config(&settings, None).llm_bypass_proxy);
     }
 }

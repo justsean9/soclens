@@ -15,7 +15,12 @@ export interface ShellDialogsProps {
   analystOpen: boolean;
   onAnalystOpenChange: (open: boolean) => void;
   identity: AnalystIdentity;
-  onSaveAnalystId: (analystId: string) => void | Promise<boolean | void>;
+  manualAnalystId?: string | null;
+  displayName?: string;
+  onSaveAnalystIdentity: (
+    analystId: string,
+    displayName: string,
+  ) => void | boolean | Promise<boolean | void>;
   timezoneOpen: boolean;
   onTimezoneOpenChange: (open: boolean) => void;
   timezone: string;
@@ -48,31 +53,35 @@ export function ShellDialogs({
   analystOpen,
   onAnalystOpenChange,
   identity,
-  onSaveAnalystId,
+  manualAnalystId,
+  displayName = "",
+  onSaveAnalystIdentity,
   timezoneOpen,
   onTimezoneOpenChange,
   timezone,
   onSaveTimezone,
 }: ShellDialogsProps) {
-  const [analystInput, setAnalystInput] = useState(identity.analyst_id);
+  const [analystInput, setAnalystInput] = useState(manualAnalystId || identity.analyst_id);
+  const [displayNameInput, setDisplayNameInput] = useState(displayName);
   const [tzInput, setTzInput] = useState(timezone);
   const [tzError, setTzError] = useState("");
   const [savingAnalyst, setSavingAnalyst] = useState(false);
   const [savingTz, setSavingTz] = useState(false);
 
   useEffect(() => {
-    setAnalystInput(identity.analyst_id);
-  }, [identity.analyst_id, analystOpen]);
+    setAnalystInput(manualAnalystId || identity.analyst_id);
+    setDisplayNameInput(displayName);
+  }, [displayName, identity.analyst_id, manualAnalystId, analystOpen]);
 
   useEffect(() => {
     setTzInput(timezone);
     setTzError("");
   }, [timezone, timezoneOpen]);
 
-  async function commitAnalyst(nextId: string) {
+  async function commitAnalyst(nextId: string, nextDisplayName: string) {
     setSavingAnalyst(true);
     try {
-      const res = await onSaveAnalystId(nextId);
+      const res = await onSaveAnalystIdentity(nextId, nextDisplayName);
       if (res !== false) onAnalystOpenChange(false);
     } finally {
       setSavingAnalyst(false);
@@ -107,7 +116,7 @@ export function ShellDialogs({
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              void commitAnalyst(analystInput.trim());
+              void commitAnalyst(analystInput.trim(), displayNameInput.trim());
             }}
           >
             <div className="space-y-1">
@@ -122,13 +131,25 @@ export function ShellDialogs({
                 disabled={savingAnalyst}
               />
             </div>
+            <div className="space-y-1">
+              <label htmlFor="shell-display-name" className="text-[0.6875rem] font-semibold text-bright">
+                Display Name
+              </label>
+              <Input
+                id="shell-display-name"
+                value={displayNameInput}
+                onChange={(e) => setDisplayNameInput(e.target.value)}
+                placeholder="Display name in topbar & chats..."
+                disabled={savingAnalyst}
+              />
+            </div>
             <DialogFooter>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 disabled={savingAnalyst}
-                onClick={() => void commitAnalyst("")}
+                onClick={() => void commitAnalyst("", "")}
               >
                 Reset Auto
               </Button>

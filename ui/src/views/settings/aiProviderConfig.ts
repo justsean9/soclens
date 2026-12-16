@@ -28,7 +28,7 @@ export const PROVIDER_ACCORDIONS: AiProviderAccordionConfig[] = [
     id: "openai",
     label: "OpenAI / OpenAI-Compatible",
     desc: "OpenAI or compatible gateway base URL and API key.",
-    keys: ["rf_llm_base_url", "rf_llm_api_key"],
+    keys: ["rf_llm_base_url", "openai_api_key", "rf_llm_api_key"],
   },
   {
     id: "anthropic",

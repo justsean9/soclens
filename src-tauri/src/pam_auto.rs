@@ -128,6 +128,10 @@ fn parse_pam_provider(raw: &str) -> Option<PamProviderKind> {
 /// Enforces `db_admin` lock & `secret_sources` origin-binding; returns `0` with zero network
 /// I/O when no refs, PAM credentials, or authorized base URL exist.
 pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
+    let entry_epoch = state.current_auth_epoch();
+    if !state.is_unlocked_at_epoch(entry_epoch) {
+        return 0;
+    }
     let Ok(snap) = state.snapshot() else {
         return 0;
     };
@@ -175,6 +179,9 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
         return 0;
     }
 
+    if !state.is_unlocked_at_epoch(entry_epoch) {
+        return 0;
+    }
     let mut resolved = HashMap::new();
     let entries: Vec<_> = grouped.into_iter().collect();
     for chunk in entries.chunks(4) {
@@ -226,8 +233,9 @@ pub async fn resolve_pam_references_in_memory(state: &AppState) -> usize {
     if resolved.is_empty() {
         0
     } else {
+        let _commit_guard = state.runtime_commit_gate.lock().await;
         let applied = state
-            .apply_pam_secrets_in_memory_scoped(resolved, true)
+            .apply_pam_secrets_in_memory_guarded(resolved, true, Some(entry_epoch))
             .unwrap_or(0);
         if applied > 0 {
             state
