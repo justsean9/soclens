@@ -241,7 +241,7 @@ pub fn build_redacted_case_export(
                     "product": {
                         "name": "SOCLens",
                         "vendor_name": "SOCLens",
-                        "version": "4.0.0"
+                        "version": env!("CARGO_PKG_VERSION")
                     }
                 },
                 "finding_info": {
