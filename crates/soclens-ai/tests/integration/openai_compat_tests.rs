@@ -670,3 +670,153 @@ async fn provider_override_isolates_generic_keys_and_stream_rejects_unsupported_
         );
     }
 }
+
+#[tokio::test]
+async fn ollama_supports_saved_http_and_https_while_blocking_unsaved_ssrf_and_other_providers_http()
+{
+    // 1. Saved non-loopback HTTP Ollama origin is allowed via llm_base_url or custom_fields.
+    let saved_ollama_http = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        llm_base_url: "http://192.0.2.50:11434".into(),
+        ..ConnectorSettings::default()
+    };
+    assert!(can_attach_provider_key(
+        "ollama",
+        "http://192.0.2.50:11434",
+        &saved_ollama_http
+    ));
+    // Unsaved remote HTTP Ollama origin is rejected.
+    assert!(!can_attach_provider_key(
+        "ollama",
+        "http://192.0.2.99:11434",
+        &saved_ollama_http
+    ));
+
+    let mut cf_settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        ..ConnectorSettings::default()
+    };
+    cf_settings
+        .custom_fields
+        .insert("ollama_base_url".into(), "http://192.0.2.60:11434".into());
+    assert!(can_attach_provider_key(
+        "ollama",
+        "http://192.0.2.60:11434",
+        &cf_settings
+    ));
+
+    // Saved HTTPS Ollama origin continues to work.
+    let saved_ollama_https = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        llm_base_url: "https://ollama.example.test:11434".into(),
+        ..ConnectorSettings::default()
+    };
+    assert!(can_attach_provider_key(
+        "ollama",
+        "https://ollama.example.test:11434",
+        &saved_ollama_https
+    ));
+
+    // 2. Cloud metadata HTTP is rejected even if saved in settings.
+    let metadata_settings = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        llm_base_url: "http://169.254.169.254".into(),
+        ..ConnectorSettings::default()
+    };
+    assert!(!can_attach_provider_key(
+        "ollama",
+        "http://169.254.169.254",
+        &metadata_settings
+    ));
+    let meta_probe = discover_ai_models(
+        &metadata_settings,
+        &HashMap::new(),
+        Some("ollama"),
+        Some("http://169.254.169.254"),
+        true,
+    )
+    .await;
+    assert_eq!(meta_probe["providers"][0]["ok"], json!(false));
+
+    // 3. Unsaved remote HTTP Ollama probe fails closed offline.
+    let unsaved_http_probe = discover_ai_models(
+        &ConnectorSettings::default(),
+        &HashMap::new(),
+        Some("ollama"),
+        Some("http://192.0.2.99:11434"),
+        true,
+    )
+    .await;
+    assert_eq!(unsaved_http_probe["providers"][0]["ok"], json!(false));
+    assert!(unsaved_http_probe["providers"][0]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Refused to probe untrusted Ollama base_url origin"));
+
+    // 4. Non-Ollama providers MUST STILL reject remote plaintext HTTP even if saved.
+    for prov in ["openai", "anthropic", "gemini"] {
+        let s = ConnectorSettings {
+            llm_provider: prov.into(),
+            llm_base_url: "http://192.0.2.50:8080/v1".into(),
+            ..ConnectorSettings::default()
+        };
+        assert!(
+            !can_attach_provider_key(prov, "http://192.0.2.50:8080/v1", &s),
+            "provider `{prov}` must reject remote plaintext http://"
+        );
+    }
+
+    // 5. stream_llm_completion for Ollama rejects metadata IP and non-HTTP schemes before egress.
+    let cred_url = format!("http://{}:{}@192.0.2.50:11434", "usr", "pwd");
+    for bad_url in [
+        "http://169.254.169.254",
+        "ftp://ollama.example.test:11434",
+        cred_url.as_str(),
+    ] {
+        let req = LlmStreamRequest {
+            provider: "ollama".into(),
+            base_url: bad_url.into(),
+            api_key: String::new(),
+            model: "llama3.1".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            reasoning_effort: None,
+            response_format: None,
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            tools: vec![],
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(
+            stream_llm_completion(&req, tx).await.is_err(),
+            "stream_ollama must reject '{bad_url}'"
+        );
+    }
+
+    // 6. Non-Ollama streaming providers still reject remote plaintext HTTP before egress.
+    for prov in ["anthropic", "gemini", "openai"] {
+        let req = LlmStreamRequest {
+            provider: prov.into(),
+            base_url: "http://192.0.2.50:8080/v1".into(),
+            api_key: "sk-test-canary".into(),
+            model: "test-model".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            reasoning_effort: None,
+            response_format: None,
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            tools: vec![],
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = stream_llm_completion(&req, tx)
+            .await
+            .expect_err("non-ollama remote http must fail closed");
+        assert!(
+            err.to_string().contains("http://") || err.to_string().contains("https://"),
+            "unexpected error for `{prov}`: {err}"
+        );
+    }
+}

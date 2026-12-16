@@ -3,7 +3,9 @@ use super::{LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx};
 use crate::provider_helpers::{extract_provider_error, parse_gemini_response};
 use crate::AiError;
 use futures::StreamExt;
-use soclens_connectors::http_client::{validate_and_encode_path_segment, validate_outbound_url};
+use soclens_connectors::http_client::{
+    validate_and_encode_path_segment, validate_ollama_base_url, validate_outbound_url,
+};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ToolTrace;
 use std::collections::{HashMap, HashSet};
@@ -588,7 +590,8 @@ pub(super) async fn stream_ollama(
     } else {
         req.base_url.trim_end_matches('/')
     };
-    validate_outbound_url(base).map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+    validate_ollama_base_url(base)
+        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
     let model = if req.model.trim().is_empty() {
         "llama3.1"
     } else {

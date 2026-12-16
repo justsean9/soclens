@@ -410,3 +410,144 @@ async fn test_complete_onboarding_round_trip_multi_instance_and_ai_profile() {
         Some(format!("hvs.{}", "test-vault-token-12345").as_str())
     );
 }
+
+#[tokio::test]
+async fn test_ollama_http_and_https_discovery_and_onboarding_guards() {
+    use crate::commands::studios::list_ai_models_inner;
+
+    let ws = TestWorkspace::new("ollama_http_guards");
+    let state = ws.state().await;
+    set_auth_phase(&state, AuthPhase::OnboardingRequired);
+
+    // 1. Saved non-loopback HTTP and HTTPS Ollama origins are permitted by list_ai_models_inner.
+    state
+        .update_snapshot(|snap| {
+            snap.settings.llm_provider = "ollama".into();
+            snap.settings.llm_base_url = "http://192.0.2.50:11434".into();
+        })
+        .unwrap();
+    assert!(list_ai_models_inner(
+        &state,
+        Some("ollama".into()),
+        Some("http://192.0.2.50:11434".into()),
+        Some(false),
+    )
+    .await
+    .is_ok());
+
+    // Unsaved non-loopback HTTP Ollama origin is rejected.
+    assert!(list_ai_models_inner(
+        &state,
+        Some("ollama".into()),
+        Some("http://192.0.2.99:11434".into()),
+        Some(false),
+    )
+    .await
+    .is_err());
+
+    // Metadata IP is rejected even if saved.
+    state
+        .update_snapshot(|snap| {
+            snap.settings.llm_base_url = "http://169.254.169.254".into();
+        })
+        .unwrap();
+    assert!(list_ai_models_inner(
+        &state,
+        Some("ollama".into()),
+        Some("http://169.254.169.254".into()),
+        Some(false),
+    )
+    .await
+    .is_err());
+
+    // HTTPS Ollama origin continues to work.
+    state
+        .update_snapshot(|snap| {
+            snap.settings.llm_base_url = "https://ollama.example.test:11434".into();
+        })
+        .unwrap();
+    assert!(list_ai_models_inner(
+        &state,
+        Some("ollama".into()),
+        Some("https://ollama.example.test:11434".into()),
+        Some(false),
+    )
+    .await
+    .is_ok());
+
+    // Non-Ollama providers still reject remote HTTP in onboarding probe.
+    let err_openai_http = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "openai".into(),
+            model: Some("gpt-4o".into()),
+            base_url: Some("http://192.0.2.50:8080/v1".into()),
+            api_key: Some("sk-test-123".into()),
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .expect_err("openai remote http must fail validation");
+    assert!(err_openai_http.contains("Invalid AI base URL"));
+
+    // Ollama metadata IP fails onboarding probe validation before any network call.
+    let err_ollama_meta = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "ollama".into(),
+            model: Some("llama3.1".into()),
+            base_url: Some("http://169.254.169.254".into()),
+            api_key: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .expect_err("ollama metadata IP must fail validation");
+    assert!(err_ollama_meta.contains("Invalid AI base URL"));
+
+    // Complete onboarding accepts non-loopback HTTP Ollama base_url.
+    let pass = "CorrectHorseBatteryStaple-2026!";
+    let payload = CompleteOnboardingPayload {
+        setup_mode: "local_sqlite".into(),
+        unlock_mode: UnlockMode::MasterPassphrase,
+        master_passphrase: Some(pass.into()),
+        postgres_url: None,
+        seed_demo_alerts: false,
+        allow_insecure_certs: false,
+        admin_settings_key_b64: None,
+        initial_admin_password: None,
+        initial_tier2_password: None,
+        role_session_ttl_minutes: None,
+        display_name: Some("ollama.analyst".into()),
+        timezone: Some("UTC".into()),
+        network: None,
+        pam: None,
+        integrations: vec![],
+        personal_overrides: HashMap::new(),
+        ai_config: Some(OnboardingAiConfig {
+            provider: "ollama".into(),
+            model: Some("llama3.1:8b".into()),
+            base_url: Some("http://192.0.2.50:11434".into()),
+            api_key: None,
+            reasoning_effort: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+        }),
+    };
+    complete_onboarding_inner(&state, payload)
+        .await
+        .expect("complete_onboarding should accept http:// Ollama base_url");
+    let snap = state.snapshot().unwrap();
+    assert_eq!(snap.settings.llm_provider, "ollama");
+    assert_eq!(snap.settings.llm_base_url, "http://192.0.2.50:11434");
+}

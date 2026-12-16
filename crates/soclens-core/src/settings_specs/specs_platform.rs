@@ -46,7 +46,7 @@ pub(super) const PLATFORM_SETTING_SPECS: &[SettingSpec] = &[
         "ai",
         "Custom LLM Base URL",
         "",
-        "Optional custom base URL for Ollama or OpenAI-compatible endpoints.",
+        "Optional custom base URL for Ollama (HTTP or HTTPS) or OpenAI-compatible endpoints (HTTPS).",
     ),
     secret(
         "rf_llm_api_key",

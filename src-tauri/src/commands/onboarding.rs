@@ -27,7 +27,7 @@ use crate::state_persistence::{
     VAULT_KEYRING_SERVICE,
 };
 use serde::Deserialize;
-use soclens_connectors::http_client::{is_loopback_host, validate_outbound_url};
+use soclens_connectors::http_client::{validate_ollama_base_url, validate_outbound_url};
 use soclens_core::integrations::integration_meta;
 use soclens_core::multi_instance::{
     canonicalize_integration_instances_json, integration_instance_secret_key,
@@ -478,12 +478,9 @@ fn populate_onboarding_settings_and_secrets(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let is_ollama_loopback = provider == "ollama"
-                && url::Url::parse(u)
-                    .ok()
-                    .and_then(|parsed| parsed.host_str().map(is_loopback_host))
-                    .unwrap_or(false);
-            if !is_ollama_loopback {
+            if provider == "ollama" {
+                validate_ollama_base_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+            } else {
                 validate_outbound_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
             }
             prof.insert("rf_llm_base_url".to_string(), u.to_string());

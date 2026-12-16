@@ -21,7 +21,7 @@ export const PROVIDER_ACCORDIONS: AiProviderAccordionConfig[] = [
   {
     id: "ollama",
     label: "Ollama (Local LLM)",
-    desc: "Local Ollama endpoint (e.g. 127.0.0.1:11434) and TLS settings.",
+    desc: "Local or LAN Ollama endpoint (supports HTTP and HTTPS, e.g. 127.0.0.1:11434) and TLS settings.",
     keys: ["rf_llm_base_url"],
   },
   {

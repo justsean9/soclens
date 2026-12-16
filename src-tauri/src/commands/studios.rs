@@ -19,7 +19,8 @@ use crate::state::AppState;
 use soclens_ai::copilot::{start_device_code_flow_with_tls_options, DeviceCodePrompt};
 use soclens_ai::providers::{can_attach_provider_key, discover_ai_models};
 use soclens_connectors::http_client::{
-    is_loopback_host, is_public_ip, validate_external_ioc_target, validate_scheme_tokens_in_text,
+    is_loopback_host, is_public_ip, validate_external_ioc_target, validate_ollama_base_url,
+    validate_scheme_tokens_in_text,
 };
 use soclens_connectors::osint::{
     build_osint_feed_catalog, build_recorded_future_hit, filter_osint_16_feed_secrets,
@@ -955,13 +956,6 @@ fn validate_model_discovery_base_url(
         .host_str()
         .ok_or_else(|| "Validation error: base_url is missing a valid host.".to_string())?;
     let scheme = parsed.scheme().to_ascii_lowercase();
-    if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
-        return Err(
-            "Validation error: AI model discovery base_url must use https:// for remote hosts."
-                .into(),
-        );
-    }
-
     let eff_provider = provider
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -975,11 +969,19 @@ fn validate_model_discovery_base_url(
         .to_ascii_lowercase();
 
     if eff_provider == "ollama" {
+        validate_ollama_base_url(trimmed).map_err(|e| format!("Validation error: {e}"))?;
         if is_loopback_host(host) || can_attach_provider_key("ollama", trimmed, settings) {
             return Ok(());
         }
         return Err(
-            "Validation error: Ollama base_url must be loopback or match the saved HTTPS LLM origin."
+            "Validation error: Ollama base_url must be loopback or match the saved HTTP/HTTPS LLM origin."
+                .into(),
+        );
+    }
+
+    if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
+        return Err(
+            "Validation error: AI model discovery base_url must use https:// for remote hosts."
                 .into(),
         );
     }

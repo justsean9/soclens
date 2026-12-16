@@ -228,3 +228,59 @@ fn pinned_no_proxy_client_and_metadata_ip_domain_guards() {
     assert!(contains_forbidden_invisible_char("abc\u{202E}def"));
     assert!(!contains_forbidden_invisible_char("abc def"));
 }
+
+#[test]
+fn validate_ollama_base_url_allows_http_and_https_while_blocking_ssrf_and_smuggling() {
+    // Positive: loopback and non-loopback HTTP & HTTPS Ollama endpoints are accepted.
+    for valid in [
+        "http://127.0.0.1:11434",
+        "http://localhost:11434",
+        "http://[::1]:11434",
+        "http://192.168.1.50:11434",
+        "http://10.0.0.25:11434",
+        "http://ollama.example.test:11434",
+        "https://ollama.example.test:11434",
+        "https://192.168.1.50:11434",
+    ] {
+        assert!(
+            validate_ollama_base_url(valid).is_ok(),
+            "Expected validate_ollama_base_url to accept '{valid}'"
+        );
+    }
+
+    // Standard outbound validator MUST STILL reject remote plaintext HTTP.
+    assert!(validate_outbound_url("http://192.168.1.50:11434").is_err());
+    assert!(validate_outbound_url("http://ollama.example.test:11434").is_err());
+
+    let cred_url = format!("http://{}:{}@192.168.1.50:11434", "usr", "pwd");
+    // Negative: metadata, link-local, reserved, obfuscated IPs, bad schemes, creds, query/fragment.
+    for blocked in [
+        "",
+        "http://169.254.169.254",
+        "https://169.254.169.254/latest/meta-data",
+        "http://168.63.129.16:11434",
+        "http://100.100.100.200:11434",
+        "http://0.0.0.0:11434",
+        "http://[fe80::1]:11434",
+        "http://[::ffff:169.254.169.254]:11434",
+        "http://metadata.google.internal",
+        "http://metadata.goog",
+        "http://0251.0376.0251.0376:11434",
+        "http://2852039166:11434",
+        "http://0x7f000001:11434",
+        "file:///etc/passwd",
+        "ftp://ollama.example.test:11434",
+        "ws://ollama.example.test:11434",
+        "gopher://127.0.0.1:11434",
+        cred_url.as_str(),
+        "http://192.168.1.50:11434?x=1",
+        "http://192.168.1.50:11434#frag",
+        "http://192.168.1.50:11434\\evil",
+        "http://192.168.1.50:11434\r\nX-Injected: 1",
+    ] {
+        assert!(
+            validate_ollama_base_url(blocked).is_err(),
+            "Expected validate_ollama_base_url to reject '{blocked}'"
+        );
+    }
+}
