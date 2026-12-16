@@ -19,7 +19,7 @@ pub(crate) use url_guards::{
     is_obfuscated_ipv4_url_host, validate_canonical_parsed_ipv4,
 };
 pub use url_guards::{
-    is_loopback_host, validate_https_proxy_url, validate_outbound_url,
+    is_loopback_host, validate_https_proxy_url, validate_ollama_base_url, validate_outbound_url,
     validate_outbound_url_with_loopback, validate_public_https_url, validate_resolved_addrs,
 };
 

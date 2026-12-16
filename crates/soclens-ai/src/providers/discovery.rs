@@ -4,7 +4,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use soclens_connectors::http_client::{
     build_http_client_with_bypass_proxy, is_loopback_host, read_bounded_json,
-    validate_outbound_url, HttpClientOptions,
+    validate_ollama_base_url, HttpClientOptions,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ConnectorSettings;
@@ -191,7 +191,12 @@ pub fn can_attach_provider_key(
         return false;
     };
     let (ref scheme, ref host, _) = target_origin;
-    if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
+    let is_ollama = provider.trim().eq_ignore_ascii_case("ollama");
+    if is_ollama {
+        if validate_ollama_base_url(target_base_url).is_err() {
+            return false;
+        }
+    } else if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
         return false;
     }
 
@@ -279,9 +284,9 @@ async fn probe_single_provider(
                     error = serde_json::json!("Ollama is not configured");
                 } else if !(is_loopback_origin || allowed_origin) {
                     error = serde_json::json!(
-                        "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTPS endpoint in Settings first."
+                        "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTP/HTTPS endpoint in Settings first."
                     );
-                } else if let Err(e) = validate_outbound_url(&eff_base) {
+                } else if let Err(e) = validate_ollama_base_url(&eff_base) {
                     error = serde_json::json!(redact_secrets(&e.to_string()));
                 } else {
                     match http.get(format!("{eff_base}/api/tags")).send().await {

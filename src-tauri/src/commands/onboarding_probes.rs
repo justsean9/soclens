@@ -19,7 +19,7 @@ use crate::commands::rbac::is_secret_store_key;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use soclens_ai::providers::discover_ai_models;
-use soclens_connectors::http_client::{is_loopback_host, validate_outbound_url};
+use soclens_connectors::http_client::{validate_ollama_base_url, validate_outbound_url};
 use soclens_core::integrations::{integration_meta, parse_bool_flag};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::{validate_verify_ssl_setting_value, SETTING_SPECS};
@@ -398,12 +398,9 @@ pub async fn test_onboarding_ai_connection_inner(
         .filter(|u| !u.is_empty())
         .map(str::to_string);
     if let Some(ref base) = custom_base {
-        let is_ollama_loopback = provider == "ollama"
-            && url::Url::parse(base)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(is_loopback_host))
-                .unwrap_or(false);
-        if !is_ollama_loopback {
+        if provider == "ollama" {
+            validate_ollama_base_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+        } else {
             validate_outbound_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
         }
         s.llm_base_url = base.clone();
