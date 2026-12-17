@@ -147,10 +147,10 @@ pub fn encrypt_admin_value(
     let cipher = Aes256GcmSiv::new_from_slice(&*dek)
         .map_err(|_| StorageError::Crypto("Failed to initialize AES-256-GCM-SIV cipher.".into()))?;
     let aad = build_context_aad(profile_name, setting_key);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext.as_bytes(),
                 aad: &aad,
@@ -209,15 +209,20 @@ pub fn decrypt_admin_value(
         ));
     }
 
+    let nonce_arr: [u8; NONCE_LEN] = nonce_bytes.as_slice().try_into().map_err(|_| {
+        StorageError::Crypto(
+            "Invalid cryptographic component lengths in admin setting envelope.".into(),
+        )
+    })?;
     let dek = derive_record_key(master_key, &salt)?;
     let cipher = Aes256GcmSiv::new_from_slice(&*dek)
         .map_err(|_| StorageError::Crypto("Failed to initialize AES-256-GCM-SIV cipher.".into()))?;
     let aad = build_context_aad(profile_name, setting_key);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_arr);
     let plaintext = Zeroizing::new(
         cipher
             .decrypt(
-                nonce,
+                &nonce,
                 Payload {
                     msg: ciphertext.as_slice(),
                     aad: &aad,
@@ -390,5 +395,15 @@ mod tests {
                 "tampered envelope component must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn decrypts_v401_admin_kat_vector() {
+        let key = AdminSettingsKey::from_bytes([0x42u8; 32]);
+        let kat = "enc:v1:JilAGNpFv-67ETC2YUV6LQ.8J1POEIIG2eEaQCU.jaEEz7hxlekoLZEmq38gcT94I9GLt4hBvGtcvVIsBTBR";
+        let plain = decrypt_admin_value(&key, "default", "splunk_token", kat)
+            .expect("v4.0.1 admin KAT vector must decrypt cleanly");
+        assert_eq!(plain.as_str(), "kat-admin-val-001");
+        assert!(decrypt_admin_value(&key, "staging", "splunk_token", kat).is_err());
     }
 }

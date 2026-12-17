@@ -78,6 +78,9 @@ pub(crate) fn aead_decrypt(
             "Invalid AEAD key or nonce length".into(),
         ));
     }
+    let nonce_arr: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| SecretError::Crypto("Invalid AEAD key or nonce length".into()))?;
     if ciphertext.len() < 16 {
         return Err(SecretError::LockedOrInvalidKey);
     }
@@ -90,14 +93,14 @@ pub(crate) fn aead_decrypt(
             let cipher = Aes256GcmSiv::new_from_slice(key)
                 .map_err(|e| SecretError::Crypto(e.to_string()))?;
             cipher
-                .decrypt(Nonce::from_slice(nonce), payload)
+                .decrypt(&Nonce::from(nonce_arr), payload)
                 .map_err(|_| SecretError::LockedOrInvalidKey)?
         }
         CIPHER_GCM => {
             let cipher =
                 Aes256Gcm::new_from_slice(key).map_err(|e| SecretError::Crypto(e.to_string()))?;
             cipher
-                .decrypt(aes_gcm::Nonce::from_slice(nonce), payload)
+                .decrypt(&aes_gcm::Nonce::from(nonce_arr), payload)
                 .map_err(|_| SecretError::LockedOrInvalidKey)?
         }
         other => return Err(SecretError::Crypto(format!("Unsupported cipher: {other}"))),
@@ -116,11 +119,14 @@ pub(crate) fn aead_encrypt_siv(
             "Invalid AEAD key or nonce length".into(),
         ));
     }
+    let nonce_arr: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| SecretError::Crypto("Invalid AEAD key or nonce length".into()))?;
     let cipher =
         Aes256GcmSiv::new_from_slice(key).map_err(|e| SecretError::Crypto(e.to_string()))?;
     cipher
         .encrypt(
-            Nonce::from_slice(nonce),
+            &Nonce::from(nonce_arr),
             Payload {
                 msg: plaintext,
                 aad,

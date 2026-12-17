@@ -33,14 +33,15 @@ croner = { version = "=5.0.1", default-features = false, features = ["std", "chr
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "chrono", "uuid"] }
 futures = "0.3"
 tokio-util = "0.7"
-aes-gcm = "0.10"
-aes-gcm-siv = "0.11"
-argon2 = "0.5"
-hkdf = "0.12"
-sha2 = "0.10"
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+aes-gcm-siv = { version = "0.12", features = ["zeroize"] }
+argon2 = { version = "0.6", features = ["zeroize"] }
+hkdf = "0.13"
+sha2 = { version = "0.11", features = ["zeroize"] }
 hex = "0.4"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 zeroize = { version = "1.8", features = ["alloc", "derive"] }
 url = "2.5"
 percent-encoding = "2.3"

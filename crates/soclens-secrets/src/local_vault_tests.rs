@@ -218,3 +218,29 @@ async fn async_vault_roundtrip_and_zeroizing_load() {
     .await
     .is_err());
 }
+
+#[test]
+fn decrypts_v401_vault_kat_vector() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path().join("v401_kat.json");
+    let kat_json = r#"{
+  "version": 4,
+  "salt_b64": "HQTL969Wkd+AbylWN27gbg==",
+  "nonce_b64": "vCwLTJN01jiLm0nC",
+  "ciphertext_b64": "KfeqNtvzy8IprNwQmtdJ/T0mK9nohkIQwfq4cOXEPEy4Wg40/2vSXTjhlXzHMLrgLQtYAeU=",
+  "kdf": {
+    "memory_kib": 8192,
+    "time_cost": 2,
+    "parallelism": 1
+  }
+}"#;
+    fs::write(&p, kat_json).unwrap();
+    let loaded = load_encrypted_secrets(&p, "kat-passphrase-001", "ws_kat")
+        .expect("v4.0.1 vault KAT vector must decrypt cleanly");
+    assert_eq!(
+        loaded.get("KAT_KEY").map(String::as_str),
+        Some("kat-synthetic-value-001")
+    );
+    assert!(load_encrypted_secrets(&p, "wrong-passphrase", "ws_kat").is_err());
+    assert!(load_encrypted_secrets(&p, "kat-passphrase-001", "ws_other").is_err());
+}

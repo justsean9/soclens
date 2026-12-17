@@ -233,7 +233,7 @@ fn save_encrypted_secrets_with_params(
     );
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &Nonce::from(nonce_bytes),
             Payload {
                 msg: plaintext.as_slice(),
                 aad: aad.as_bytes(),
@@ -307,6 +307,10 @@ pub fn load_encrypted_secrets(
         return Err(SecretError::LockedOrInvalidKey);
     }
 
+    let nonce_arr: [u8; VAULT_NONCE_LEN] = nonce_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| SecretError::Crypto("Invalid vault nonce length".into()))?;
     let aad = format!("soclens-vault-v4:{workspace_id}");
     let key = derive_key_with_params(passphrase, &salt, &aad, kdf)?;
     let cipher =
@@ -314,7 +318,7 @@ pub fn load_encrypted_secrets(
     let plaintext = Zeroizing::new(
         cipher
             .decrypt(
-                Nonce::from_slice(&nonce_bytes),
+                &Nonce::from(nonce_arr),
                 Payload {
                     msg: &ciphertext,
                     aad: aad.as_bytes(),
