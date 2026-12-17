@@ -164,6 +164,7 @@ pub(super) async fn run_inner_turn(
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
     redacted_prompt: &str,
+    user_msg_id: Option<&str>,
     live: &mut LiveChatState,
     cancel_token: &CancellationToken,
     kill_switch: &KillSwitchController,
@@ -404,8 +405,42 @@ pub(super) async fn run_inner_turn(
         let has_external = req.has_credentials();
 
         if has_external {
+            match crate::compaction::prepare_turn_history_and_compact(
+                storage,
+                &effective_params.scope_type,
+                &effective_params.scope_id,
+                &effective_params.sub_id,
+                &bound_params.tenant_id,
+                &effective_params.analyst,
+                user_msg_id,
+                &req,
+                &routing,
+                &effective_params.settings,
+            )
+            .await
+            {
+                Ok((history, maybe_stats)) => {
+                    req.history = history;
+                    if let Some(stats) = maybe_stats {
+                        let note = format!(
+                            "[Auto-compacted {} older messages into Anchored Case-Ledger ({} pinned IOCs, ~{} -> ~{} tokens)]\n",
+                            stats.compacted_message_count,
+                            stats.pinned_iocs_count,
+                            stats.estimated_tokens_before,
+                            stats.estimated_tokens_after
+                        );
+                        thinking_buf.push_str(&note);
+                        if let Some(cb) = on_delta {
+                            cb(StreamDelta::Thinking(note));
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[soclens-ai] History/compaction prep warning: {err}");
+                }
+            }
             let loop_policy = ToolLoopPolicy {
-                max_tool_steps: (effective_params.policy.max_tool_steps as usize).clamp(1, 8),
+                max_tool_steps: (effective_params.policy.max_tool_steps as usize).clamp(1, 16),
                 max_identical_tool_calls: (effective_params.policy.max_identical_tool_calls
                     as usize)
                     .max(1),
@@ -426,7 +461,21 @@ pub(super) async fn run_inner_turn(
                     let p = p_clone.clone();
                     let cfg = cfg_clone.clone();
                     Box::pin(async move {
-                        execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args).await
+                        let mut out =
+                            execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args).await;
+                        let raw_json = out.result_json.to_string();
+                        if raw_json.len() > 12 * 1024 {
+                            let compacted = crate::providers::routing::compact_tool_result_for_llm(
+                                &tool_name,
+                                &raw_json,
+                                12 * 1024,
+                            );
+                            out.result_json = serde_json::json!({
+                                "compacted": true,
+                                "summary": compacted,
+                            });
+                        }
+                        out
                     })
                 }))
             };
@@ -826,7 +875,11 @@ mod tests {
         let req = resolve_effective_llm_request(&params);
         assert_eq!(req.provider, "gemini");
         assert!(req.model.is_empty());
-        assert!(req.base_url.is_empty());
+        assert_ne!(req.base_url, params.settings.llm_base_url);
+        assert_eq!(
+            req.base_url,
+            crate::providers::resolve_provider_base_url("gemini", &params.settings)
+        );
         assert_eq!(req.api_key, "demo-gemini");
 
         let mut live = LiveChatState {
@@ -851,6 +904,7 @@ mod tests {
             &params,
             &default_cfg,
             &params.prompt,
+            None,
             &mut live,
             &cancel,
             &ks,

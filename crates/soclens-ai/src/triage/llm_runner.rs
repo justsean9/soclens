@@ -258,7 +258,7 @@ pub fn build_llm_request_for_task(
     sys: String,
     usr: String,
 ) -> Option<LlmStreamRequest> {
-    let prov = cfg.settings.llm_provider.trim().to_string();
+    let prov = crate::providers::resolve_effective_provider(&cfg.settings, None);
     if prov.is_empty() {
         return None;
     }
@@ -269,17 +269,20 @@ pub fn build_llm_request_for_task(
         None
     };
     let key = resolve_llm_api_key(&prov, &cfg.secrets);
+    let base_url = if is_directline {
+        crate::providers::resolve_provider_base_url("copilot_directline", &cfg.settings)
+    } else if !cfg.settings.llm_base_url.trim().is_empty() {
+        cfg.settings.llm_base_url.clone()
+    } else {
+        crate::providers::resolve_provider_base_url(&prov, &cfg.settings)
+    };
     if key.is_empty()
         && !prov.eq_ignore_ascii_case("ollama")
+        && !crate::providers::is_keyless_loopback_openai(&prov, &base_url)
         && !(is_directline && directline_token_endpoint.is_some())
     {
         return None;
     }
-    let base_url = if is_directline {
-        crate::providers::resolve_provider_base_url("copilot_directline", &cfg.settings)
-    } else {
-        cfg.settings.llm_base_url.clone()
-    };
     let routing = resolve_routing_config(&cfg.settings, admin_routing);
     let model = resolve_task_model_with_routing(&cfg.settings, &routing, task_kind);
 

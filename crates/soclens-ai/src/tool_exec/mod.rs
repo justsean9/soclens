@@ -14,7 +14,9 @@ mod helpers;
 mod instance_routing;
 mod tenant_filter;
 
-pub use declarations::{build_native_tool_declarations, convert_declarations_to_openai_tools};
+pub use declarations::{
+    build_native_tool_declarations, convert_declarations_to_openai_tools, scope_compact_model_tools,
+};
 pub use handlers_external::filter_threats_for_tenant;
 pub use tenant_filter::{
     check_grafana_alert_rule_tenant, check_iris_case_tenant, check_snow_contact_tenant,

@@ -614,7 +614,11 @@ async fn provider_override_isolates_generic_keys_and_stream_rejects_unsupported_
         p.provider_override = Some(override_prov.into());
         let req = resolve_effective_llm_request_with_tools(&p, &ChatToolConfig::default());
         assert_eq!(req.provider, override_prov);
-        assert_eq!(req.base_url, "");
+        assert_ne!(req.base_url, p.settings.llm_base_url);
+        assert_eq!(
+            req.base_url,
+            soclens_ai::providers::resolve_provider_base_url(override_prov, &p.settings)
+        );
         assert_eq!(
             req.api_key, "",
             "provider_override={override_prov} must not inherit generic rf_llm_api_key"

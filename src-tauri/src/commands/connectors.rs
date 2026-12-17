@@ -8,7 +8,9 @@ use crate::commands::queue_v2::{
     validate_custom_poll_url,
 };
 use crate::state::AppState;
-use soclens_ai::providers::{discover_ai_models, resolve_llm_api_key};
+use soclens_ai::providers::{
+    discover_ai_models, is_keyless_loopback_openai, resolve_effective_provider, resolve_llm_api_key,
+};
 use soclens_connectors::generic_ingest::poll_custom_http_provider;
 use soclens_connectors::recorded_future::RecordedFutureConnector;
 use soclens_connectors::sentinelone::SentinelOneConnector;
@@ -670,9 +672,11 @@ pub async fn test_connector_health_mode_inner(
         DbPool::Sqlite(_) => "sqlite",
         DbPool::Postgres(_) => "postgres",
     };
-    let llm_prov = settings.llm_provider.trim().to_lowercase();
+    let llm_prov = resolve_effective_provider(&settings, None);
     let ai_cfg = !llm_prov.is_empty()
-        && (!resolve_llm_api_key(&llm_prov, &secrets).is_empty() || llm_prov == "ollama");
+        && (!resolve_llm_api_key(&llm_prov, &secrets).is_empty()
+            || llm_prov == "ollama"
+            || is_keyless_loopback_openai(&llm_prov, &settings.llm_base_url));
     let src_of = |key: &str| {
         secret_sources
             .get(key)

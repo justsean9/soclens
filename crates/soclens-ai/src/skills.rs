@@ -210,6 +210,15 @@ pub fn list_chat_skills() -> Vec<ChatSkillDefinition> {
             "prompt_skill",
         ),
         skill(
+            "/compact",
+            &[],
+            "Compact Context",
+            "knowledge_actions",
+            "[optional focus]",
+            "Compact older turns into an Anchored Case-Ledger preserving IOCs & entities",
+            "fast_path",
+        ),
+        skill(
             "/watch",
             &[],
             "Bounded Watch",
@@ -348,6 +357,9 @@ pub async fn execute_fast_path_skill(
         .await
         .map(Some),
         "/decode" => Ok(Some(run_decode_skill(body))),
+        "/compact" => crate::skills_compact::run_compact_skill(body, storage, params, kill_switch)
+            .await
+            .map(Some),
         "/help" => Ok(Some(run_help_skill(storage).await)),
         "/swarm" => Ok(Some(
             run_swarm_skill(
@@ -385,6 +397,14 @@ async fn run_swarm_skill(
     if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
         return Err(AiError::KillSwitchEngaged);
     }
+    let prior_context = crate::compaction::build_swarm_prior_context(
+        storage,
+        &params.scope_type,
+        &params.scope_id,
+        &params.sub_id,
+        &params.tenant_id,
+    )
+    .await;
     let cfg = crate::swarm::SwarmRunConfig {
         workspace_id: "ws_default".into(),
         tenant_id: params.tenant_id.clone(),
@@ -393,6 +413,7 @@ async fn run_swarm_skill(
         sub_id: params.sub_id.clone(),
         title: crate::naming::generate_chat_title(&format!("/swarm {clean_obj}")),
         objective: clean_obj.clone(),
+        prior_context,
         created_by: params.analyst.clone(),
         settings: params.settings.clone(),
         secrets: params.secrets.clone(),

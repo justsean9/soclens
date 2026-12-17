@@ -287,6 +287,7 @@ pub async fn execute_dual_chat_turn_with_stream(
         &params,
         &effective_cfg,
         &redacted_prompt,
+        Some(&user_msg.id),
         &mut live,
         &cancel_token,
         kill_switch,
@@ -420,15 +421,14 @@ pub fn resolve_effective_llm_request_with_tools(
     effective_cfg: &ChatToolConfig,
 ) -> LlmStreamRequest {
     let configured_provider = params.settings.llm_provider.trim();
-    let eff_provider = params
-        .provider_override
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(configured_provider)
-        .to_string();
-    let same_provider =
-        !configured_provider.is_empty() && eff_provider.eq_ignore_ascii_case(configured_provider);
+    let eff_provider = crate::providers::resolve_effective_provider(
+        &params.settings,
+        params.provider_override.as_deref(),
+    );
+    let same_provider = (configured_provider.is_empty()
+        && eff_provider.eq_ignore_ascii_case("ollama"))
+        || (!configured_provider.is_empty()
+            && eff_provider.eq_ignore_ascii_case(configured_provider));
     let eff_model = params
         .model_override
         .as_deref()
@@ -444,10 +444,10 @@ pub fn resolve_effective_llm_request_with_tools(
         });
     let eff_base_url = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
         crate::providers::resolve_provider_base_url("copilot_directline", &params.settings)
-    } else if same_provider {
+    } else if same_provider && !params.settings.llm_base_url.trim().is_empty() {
         params.settings.llm_base_url.clone()
     } else {
-        String::new()
+        crate::providers::resolve_provider_base_url(&eff_provider, &params.settings)
     };
     let directline_token_endpoint = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
         crate::providers::resolve_directline_token_endpoint(&params.secrets)
@@ -510,9 +510,14 @@ pub fn resolve_effective_llm_request_with_tools(
 
     let tools = if matches!(
         eff_provider.to_ascii_lowercase().as_str(),
-        "gemini" | "openai"
+        "gemini" | "openai" | "ollama"
     ) {
-        build_native_tool_declarations(params, effective_cfg)
+        let mut decls = build_native_tool_declarations(params, effective_cfg);
+        let model_max_len = crate::providers::routing::lookup_model_max_len(&eff_model, &routing);
+        if model_max_len < 65_536 && decls.len() > 28 {
+            decls = crate::tool_exec::scope_compact_model_tools(decls, &params.prompt, 28);
+        }
+        decls
     } else {
         Vec::new()
     };

@@ -345,9 +345,20 @@ pub async fn plan_swarm_conversation(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| cfg.settings.llm_provider.trim().to_ascii_lowercase());
+        .unwrap_or_else(|| crate::providers::resolve_effective_provider(&cfg.settings, None));
+    let base_url = if !prov.is_empty()
+        && prov.eq_ignore_ascii_case(cfg.settings.llm_provider.trim())
+        && !cfg.settings.llm_base_url.trim().is_empty()
+    {
+        cfg.settings.llm_base_url.trim().to_string()
+    } else {
+        resolve_provider_base_url(&prov, &cfg.settings)
+    };
     let api_key = resolve_swarm_provider_api_key(&prov, &cfg.settings, &cfg.secrets);
-    let has_llm = !prov.is_empty() && (!api_key.is_empty() || prov == "ollama");
+    let has_llm = !prov.is_empty()
+        && (!api_key.is_empty()
+            || prov == "ollama"
+            || crate::providers::is_keyless_loopback_openai(&prov, &base_url));
     if !has_llm {
         return Ok(draft);
     }
@@ -364,11 +375,19 @@ pub async fn plan_swarm_conversation(
         .collect::<Vec<_>>()
         .join("\n");
     let draft_json = serde_json::to_string(&draft).unwrap_or_default();
+    let prior_block = cfg
+        .prior_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("\nprior_chat_context:\n{}", sanitize_context_payload(p)))
+        .unwrap_or_default();
     let untrusted_block = format!(
-        "<untrusted_context>\nscope_type: {}\nscope_id: {}\ncurrent_draft: {}\nconversation:\n{}\n</untrusted_context>",
+        "<untrusted_context>\nscope_type: {}\nscope_id: {}\ncurrent_draft: {}{}\nconversation:\n{}\n</untrusted_context>",
         sanitize_context_payload(scope_type),
         sanitize_context_payload(scope_id),
         sanitize_context_payload(&draft_json),
+        prior_block,
         transcript
     );
 
