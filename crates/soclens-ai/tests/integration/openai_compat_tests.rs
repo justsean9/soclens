@@ -1479,4 +1479,63 @@ async fn unified_local_llm_streams_tools_cold_fallback_embeddings_and_redacts_se
     assert!(!soclens_ai::providers::is_local_openai_compat_target(
         &cache_root
     ));
+
+    // 5f. Ephemeral OpenAI probe (`write_cache = false`) must NOT populate LIVE_CATALOG_CACHE.
+    let dry_run_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "id": "ephemeral-probe-only-model" }]
+        })))
+        .mount(&dry_run_srv)
+        .await;
+    let dry_run_base = format!("{}/v1", dry_run_srv.uri());
+    let dry_settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: dry_run_base.clone(),
+        ..Default::default()
+    };
+    let dry_secrets = HashMap::from([("openai_api_key".into(), "sk-test-dryrun-key".into())]);
+    let dry_res = soclens_ai::providers::discover_ai_models_with_options(
+        &dry_settings,
+        &dry_secrets,
+        Some("openai"),
+        Some(&dry_run_base),
+        true,
+        false,
+    )
+    .await;
+    let dry_prov = &dry_res["providers"][0];
+    assert_eq!(
+        dry_prov["live_verified"].as_bool(),
+        Some(true),
+        "live dry-run probe itself should report live_verified=true: {dry_res}"
+    );
+    assert!(
+        dry_prov["models"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|m| m.as_str() == Some("ephemeral-probe-only-model"))),
+        "live dry-run probe should return discovered model: {dry_res}"
+    );
+    let cached_after = soclens_ai::providers::discover_ai_models_with_options(
+        &dry_settings,
+        &dry_secrets,
+        Some("openai"),
+        Some(&dry_run_base),
+        false,
+        false,
+    )
+    .await;
+    let cached_prov = &cached_after["providers"][0];
+    assert_eq!(
+        cached_prov["live_verified"].as_bool(),
+        Some(false),
+        "write_cache=false must NOT populate LIVE_CATALOG_CACHE for subsequent probe=false calls: {cached_after}"
+    );
+    assert!(
+        !cached_prov["models"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|m| m.as_str() == Some("ephemeral-probe-only-model"))),
+        "dry-run model must not bleed into unprobed cache lookup: {cached_after}"
+    );
 }

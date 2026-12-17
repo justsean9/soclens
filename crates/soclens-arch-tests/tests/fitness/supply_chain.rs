@@ -135,13 +135,19 @@ fn validate_npm_lockfile(lock_src: &str) -> Result<(), String> {
             continue;
         }
 
+        let pkg_name = meta
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| key.rsplit("node_modules/").next().unwrap_or(key));
+        let expected_prefix = format!("https://registry.npmjs.org/{pkg_name}/-/");
         let resolved = meta
             .get("resolved")
             .and_then(Value::as_str)
             .ok_or_else(|| format!("{key} missing resolved URL"))?;
-        if !resolved.starts_with("https://registry.npmjs.org/") {
+        if !resolved.starts_with(&expected_prefix) {
             return Err(format!(
-                "{key} resolves from non-canonical registry URL '{resolved}'"
+                "{key} ({pkg_name}) resolves from non-canonical registry URL '{resolved}' (expected prefix '{expected_prefix}')"
             ));
         }
         let integrity = meta
@@ -288,4 +294,37 @@ updates:
     assert!(validate_npm_lockfile(link_lock)
         .unwrap_err()
         .contains("must not use local link: true"));
+
+    let mismatched_tarball_lock = r#"{
+      "packages": {
+        "node_modules/lodash": {
+          "name": "evil-new-pkg",
+          "version": "4.17.21",
+          "resolved": "https://registry.npmjs.org/other-pkg/-/other-pkg-4.17.21.tgz",
+          "integrity": "sha512-abc=="
+        }
+      }
+    }"#;
+    assert!(
+        validate_npm_lockfile(mismatched_tarball_lock)
+            .unwrap_err()
+            .contains("expected prefix 'https://registry.npmjs.org/evil-new-pkg/-/'"),
+        "must bind resolved tarball URL to canonical package name"
+    );
+
+    let mismatched_key_tarball_lock = r#"{
+      "packages": {
+        "node_modules/lodash": {
+          "version": "4.17.21",
+          "resolved": "https://registry.npmjs.org/evil-pkg/-/evil-pkg-4.17.21.tgz",
+          "integrity": "sha512-abc=="
+        }
+      }
+    }"#;
+    assert!(
+        validate_npm_lockfile(mismatched_key_tarball_lock)
+            .unwrap_err()
+            .contains("expected prefix 'https://registry.npmjs.org/lodash/-/'"),
+        "must reject tarball path belonging to a different package"
+    );
 }

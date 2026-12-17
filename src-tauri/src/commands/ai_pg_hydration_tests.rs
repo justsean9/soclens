@@ -1367,6 +1367,23 @@ async fn save_settings_validates_per_provider_ai_base_urls_and_enforces_rbac() {
         "expected Validation error for IMDS rf_llm_base_url, got: {err_rf_imds}"
     );
 
+    let mut bad_payload = crate::commands::settings_db::SaveSettingsPayload {
+        settings: ConnectorSettings::default(),
+        preferences: soclens_core::AppPreferences::default(),
+        policy: soclens_core::AIPolicyConfig::default(),
+        branding: soclens_core::UiBranding::default(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+    bad_payload.settings.llm_base_url = "http://169.254.169.254/".into();
+    let err_struct_imds = crate::commands::settings_db::save_settings_inner(&state, bad_payload)
+        .await
+        .unwrap_err();
+    assert!(
+        err_struct_imds.contains("Validation error"),
+        "expected Validation error for IMDS struct settings.llm_base_url, got: {err_struct_imds}"
+    );
+
     // 3. DB-controlled admin sync collects and deletes all 5 new AI settings under category "ai".
     let updates = crate::commands::settings_store_guard::collect_admin_db_updates(
         true,

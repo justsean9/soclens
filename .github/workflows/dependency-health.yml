@@ -117,20 +117,32 @@ jobs:
           old_pkgs = {k: v.get("version") for k, v in old_lock.get("packages", {}).items() if k}
 
           changed = []
-          for k, v in new_lock.get("packages", {}).items():
-              if not k or v.get("inBundle"):
+          new_pkgs = new_lock.get("packages", {})
+          for k, v in new_pkgs.items():
+              if not k:
+                  continue
+              if v.get("inBundle"):
+                  if "/node_modules/" not in k:
+                      print(f"FAIL: top-level package cannot declare inBundle: {k}", file=sys.stderr)
+                      sys.exit(1)
+                  parent_prefix = k.rsplit("/node_modules/", 1)[0]
+                  if parent_prefix not in new_pkgs:
+                      print(f"FAIL: bundled package missing verified parent '{parent_prefix}': {k}", file=sys.stderr)
+                      sys.exit(1)
                   continue
               if v.get("link"):
                   print(f"FAIL: local link dependency forbidden in ui/package-lock.json: {k}", file=sys.stderr)
                   sys.exit(1)
+              pkg_name = str(v.get("name") or k.split("node_modules/")[-1])
               resolved = str(v.get("resolved", ""))
               integrity = str(v.get("integrity", ""))
-              if not resolved.startswith("https://registry.npmjs.org/") or not integrity.startswith("sha512-"):
-                  print(f"FAIL: non-canonical URL or digest for {k}: {resolved}", file=sys.stderr)
+              expected_prefix = f"https://registry.npmjs.org/{pkg_name}/-/"
+              if not resolved.startswith(expected_prefix) or not integrity.startswith("sha512-"):
+                  print(f"FAIL: non-canonical URL or digest for {k} ({pkg_name}): {resolved}", file=sys.stderr)
                   sys.exit(1)
               ver = v.get("version")
               if ver and old_pkgs.get(k) != ver:
-                  changed.append((k.split("node_modules/")[-1], ver, old_pkgs.get(k)))
+                  changed.append((pkg_name, ver, old_pkgs.get(k)))
 
           changed = sorted(set(changed))
           violations = []

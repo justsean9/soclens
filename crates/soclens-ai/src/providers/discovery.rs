@@ -483,16 +483,18 @@ async fn probe_single_provider(
                                     models = catalog.chat_models;
                                     embedding_models = catalog.embedding_models;
                                 }
-                                put_cached_live_catalog(
-                                    prov,
-                                    &eff_base,
-                                    &api_key,
-                                    CachedCatalogEntry {
-                                        chat_models: models.clone(),
-                                        embedding_models: embedding_models.clone(),
-                                        detected_dialect: None,
-                                    },
-                                );
+                                if write_cache {
+                                    put_cached_live_catalog(
+                                        prov,
+                                        &eff_base,
+                                        &api_key,
+                                        CachedCatalogEntry {
+                                            chat_models: models.clone(),
+                                            embedding_models: embedding_models.clone(),
+                                            detected_dialect: None,
+                                        },
+                                    );
+                                }
                             }
                         }
                         Ok(resp) => {
