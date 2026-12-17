@@ -4401,7 +4401,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-ai"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-app"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -4459,7 +4459,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-arch-tests"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "cargo_metadata",
  "proptest",
@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-connectors"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-core"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4522,7 +4522,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-guards"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "chrono",
  "regex",
@@ -4533,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-secrets"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "aes-gcm",
  "aes-gcm-siv",
@@ -4562,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-sigma"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "base64 0.23.1",
  "regex",
@@ -4576,7 +4576,7 @@ dependencies = [
 
 [[package]]
 name = "soclens-storage"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm-siv",

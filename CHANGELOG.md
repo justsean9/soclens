@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-17
+
+### Added
+- **Copilot Studio Direct Line v3.1 Tool-Calling Parity (`crates/soclens-ai/src/providers/directline/`, `docs/COPILOT_STUDIO_AGENT_INSTRUCTIONS.md`):**
+  - Modularized the Direct Line provider into `session`, `poller`, `activity_parser`, `stream_filters`, `tool_parser`, and `tool_protocol` with full SOCLens read-only tool-calling parity across Hunt Channels and Queue Triage.
+  - Added bounded tool-loop execution, structured tool-call envelope parsing, stream filtering, and adversarial + integration test suites (`directline_tools_tests.rs`, `directline_adversarial_tests.rs`).
+- **Unified Local LLM (OpenAI-Compatible & Ollama) Hydration & Discovery (`crates/soclens-ai/src/providers/local_llm.rs`, `crates/soclens-connectors/`, `src-tauri/`, `ui/`):**
+  - Unified local/LAN OpenAI-compatible and Ollama provider discovery, dialect probing, native tool capability detection, and Settings/Onboarding/Chat model hydration across workstations.
+  - Added gateway base URL validation and unified local LLM streaming dispatch (`stream_local_llm`).
+- **Supply-Chain Fitness & Dependency Automation (`crates/soclens-arch-tests/tests/fitness/supply_chain.rs`, `.github/dependabot.yml`, `.github/workflows/dependency-health.yml`):**
+  - Consolidated Dependabot into a single weekly multi-ecosystem PR and resolved major dependency upgrades (`dirs` 7.0.0, `lucide-react` 1.87.0, `typescript` 7.0.2, `jsdom` 31.0.1, `@testing-library/jest-dom` 8.0.0, and npm minor/patch updates; supersedes PRs #77–#82 and #84).
+  - Added automated supply-chain architecture fitness checks in `soclens-arch-tests`.
+
 ## [4.0.2] - 2026-12-16
 
 ### Changed
