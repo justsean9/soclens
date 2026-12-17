@@ -114,7 +114,7 @@ export function LogsFilterBar({
                 className="sl-win98-btn h-6 gap-1 rounded-md px-2 text-[0.65625rem]"
                 onClick={() => onStreamChange(st.id)}
               >
-                <span>{st.label}</span>
+                <span>{st.label}</span>{" "}
                 <span
                   className={cn(
                     "font-mono text-[0.625rem] tabular-nums",

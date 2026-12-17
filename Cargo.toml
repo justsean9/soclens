@@ -46,7 +46,7 @@ zeroize = { version = "1.8", features = ["alloc", "derive"] }
 url = "2.5"
 percent-encoding = "2.3"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
-dirs = "6.0"
+dirs = "7.0"
 tempfile = "3.15"
 robius-authentication = "0.3.1"
 subtle = "2.6"

@@ -343,8 +343,8 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(6);
     });
-    expect(screen.getByTestId("tile-grid").style.gridTemplateColumns).toBe(
-      "repeat(3, minmax(0, 1fr))",
+    expect(screen.getByTestId("tile-grid").style.gridTemplateColumns).toMatch(
+      /^repeat\(3, minmax\(0(?:px)?, 1fr\)\)$/,
     );
     for (const pane of screen.getAllByTestId("chat-tile-pane")) {
       expect(within(pane).getByTestId("tile-header")).toBeTruthy();
@@ -355,14 +355,14 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     // Reflow 6 panes at 1280px -> 2 columns; at 760px -> 1 column
     setViewportWidth(1280);
     await waitFor(() => {
-      expect(screen.getByTestId("tile-grid").style.gridTemplateColumns).toBe(
-        "repeat(2, minmax(0, 1fr))",
+      expect(screen.getByTestId("tile-grid").style.gridTemplateColumns).toMatch(
+        /^repeat\(2, minmax\(0(?:px)?, 1fr\)\)$/,
       );
     });
     setViewportWidth(760);
     await waitFor(() => {
-      expect(screen.getByTestId("tile-grid").style.gridTemplateColumns).toBe(
-        "repeat(1, minmax(0, 1fr))",
+      expect(screen.getByTestId("tile-grid").style.gridTemplateColumns).toMatch(
+        /^repeat\(1, minmax\(0(?:px)?, 1fr\)\)$/,
       );
     });
   });

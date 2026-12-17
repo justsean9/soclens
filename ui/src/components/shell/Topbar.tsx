@@ -273,7 +273,7 @@ export function Topbar({
                       <Icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                       <span>{label}</span>
                     </span>
-                    {kbd && <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">{kbd}</kbd>}
+                    {kbd && <>{" "}<kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">{kbd}</kbd></>}
                   </button>
                 ))}
               </div>
@@ -306,7 +306,7 @@ export function Topbar({
                       <span className="inline-flex items-center gap-2">
                         <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                         <span>Lock Workspace</span>
-                      </span>
+                      </span>{" "}
                       <kbd className="rounded border border-border bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">{isMac ? "⌘⇧L" : "Ctrl+Shift+L"}</kbd>
                     </button>
                   )}

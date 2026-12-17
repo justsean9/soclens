@@ -85,12 +85,77 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
+
+      - name: Enforce 7-day npm release-age cooldown on lockfile updates
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, subprocess, sys, urllib.request
+
+          def osv_has_vulns(pkg_name: str, pkg_ver: str) -> bool:
+              req = urllib.request.Request(
+                  "https://api.osv.dev/v1/query",
+                  data=json.dumps({"package": {"name": pkg_name, "ecosystem": "npm"}, "version": pkg_ver}).encode(),
+                  headers={"Content-Type": "application/json"},
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  return bool(json.loads(resp.read()).get("vulns"))
+
+          base_sha = os.environ["BASE_SHA"]
+          cutoff_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
+          old_lock = json.loads(subprocess.check_output(["git", "show", f"{base_sha}:ui/package-lock.json"]))
+          new_lock = json.load(open("ui/package-lock.json"))
+          old_pkgs = {k: v.get("version") for k, v in old_lock.get("packages", {}).items() if k}
+
+          changed = []
+          for k, v in new_lock.get("packages", {}).items():
+              if not k or v.get("inBundle"):
+                  continue
+              if v.get("link"):
+                  print(f"FAIL: local link dependency forbidden in ui/package-lock.json: {k}", file=sys.stderr)
+                  sys.exit(1)
+              resolved = str(v.get("resolved", ""))
+              integrity = str(v.get("integrity", ""))
+              if not resolved.startswith("https://registry.npmjs.org/") or not integrity.startswith("sha512-"):
+                  print(f"FAIL: non-canonical URL or digest for {k}: {resolved}", file=sys.stderr)
+                  sys.exit(1)
+              ver = v.get("version")
+              if ver and old_pkgs.get(k) != ver:
+                  changed.append((k.split("node_modules/")[-1], ver, old_pkgs.get(k)))
+
+          changed = sorted(set(changed))
+          violations = []
+          for name, ver, prev_ver in changed:
+              pub_raw = subprocess.check_output(["npm", "view", "--", name, f"time[{ver}]"]).decode().strip()
+              if not pub_raw:
+                  violations.append((name, ver, "MISSING_REGISTRY_TIMESTAMP"))
+                  continue
+              try:
+                  pub_dt = datetime.datetime.fromisoformat(pub_raw.replace("Z", "+00:00"))
+              except ValueError:
+                  violations.append((name, ver, f"INVALID_TIMESTAMP:{pub_raw}"))
+                  continue
+              if pub_dt > cutoff_dt:
+                  # Permit < 7-day patch only when base version has an active OSV advisory AND target version has 0 OSV advisories
+                  patched_cve = bool(prev_ver) and osv_has_vulns(name, prev_ver) and not osv_has_vulns(name, ver)
+                  if not patched_cve:
+                      violations.append((name, ver, pub_raw))
+          if violations:
+              print(f"FAIL: npm packages violate 7-day release-age cooldown ({cutoff_dt.isoformat()}):", file=sys.stderr)
+              for name, ver, pub in violations:
+                  print(f"  - {name}@{ver} ({pub})", file=sys.stderr)
+              sys.exit(1)
+          print(f"PASS: {len(changed)} changed npm packages satisfy >= 7-day release-age cooldown ({cutoff_dt.isoformat()})")
+          PY
 
       - name: Run npm audit on UI lockfile
         run: npm --prefix ui audit --audit-level=moderate
