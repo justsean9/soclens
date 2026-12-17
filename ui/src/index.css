@@ -1,6 +1,135 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme-mode="dark"], [data-theme-mode="dark"] *));
+
+@theme {
+  --breakpoint-wide: 1720px;
+  --breakpoint-3xl: 2048px;
+  --breakpoint-4xl: 3000px;
+  --container-prose-soc: 74ch;
+  --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --radius-sm: 4px;
+}
+
+@theme inline {
+  --font-sans: var(--font-ui);
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 1px);
+  --color-background: var(--bg-canvas);
+  --color-deep: var(--bg-deep);
+  --color-header: var(--bg-header);
+  --color-bar: var(--bg-bar);
+  --color-surface: var(--bg-surface-subtle);
+  --color-panel: var(--bg-panel);
+  --color-hover: var(--bg-hover);
+  --color-table: var(--bg-table);
+  --color-table-head: var(--bg-table-head);
+  --color-table-head-hover: var(--bg-table-head-hover);
+  --color-foreground: var(--text);
+  --color-bright: var(--text-bright);
+  --color-dim: var(--text-dim);
+  --color-card: var(--bg-surface);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--bg-panel);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--btn-primary-bg);
+  --color-primary-hover: var(--btn-primary-hover);
+  --color-primary-border: var(--btn-primary-border);
+  --color-primary-foreground: var(--btn-primary-fg);
+  --color-secondary: var(--bg-btn);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--bg-bar);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--bg-hover);
+  --color-accent-active: var(--bg-active);
+  --color-accent-brand: var(--accent);
+  --color-accent-bright: var(--accent-bright);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-foreground: var(--text-bright);
+  --color-destructive: var(--danger);
+  --color-destructive-bright: var(--danger-bright);
+  --color-destructive-bg: var(--danger-bg);
+  --color-destructive-foreground: var(--text-bright);
+  --color-ok: var(--ok);
+  --color-ok-bright: var(--ok-bright);
+  --color-ok-bg: var(--ok-bg);
+  --color-warn: var(--warn);
+  --color-warn-bright: var(--warn-bright);
+  --color-warn-bg: var(--warn-bg);
+  --color-benign: var(--benign);
+  --color-benign-bright: var(--benign-bright);
+  --color-benign-bg: var(--benign-bg);
+  --color-benign-border: var(--benign-border);
+  --color-sev-high: var(--sev-high);
+  --color-sev-high-bright: var(--sev-high-bright);
+  --color-sev-high-bg: var(--sev-high-bg);
+  --color-sev-high-border: var(--sev-high-border);
+  --color-cyan: var(--cyan);
+  --color-cyan-bright: var(--cyan-bright);
+  --color-cyan-bg: var(--cyan-bg);
+  --color-purple: var(--purple);
+  --color-purple-bg: var(--purple-bg);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+}
+
+@keyframes sl-enter {
+  from {
+    opacity: var(--sl-enter-opacity, 1);
+    transform: translate3d(var(--sl-enter-x, 0), var(--sl-enter-y, 0), 0);
+  }
+}
+
+@keyframes sl-exit {
+  to {
+    opacity: var(--sl-exit-opacity, 1);
+    transform: translate3d(var(--sl-exit-x, 0), var(--sl-exit-y, 0), 0);
+  }
+}
+
+@utility animate-in {
+  animation-name: sl-enter;
+  animation-duration: 150ms;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  --sl-enter-opacity: initial;
+  --sl-enter-x: initial;
+  --sl-enter-y: initial;
+}
+
+@utility animate-out {
+  animation-name: sl-exit;
+  animation-duration: 150ms;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  --sl-exit-opacity: initial;
+  --sl-exit-x: initial;
+  --sl-exit-y: initial;
+}
+
+@utility fade-in-0 {
+  --sl-enter-opacity: 0;
+}
+
+@utility fade-out-0 {
+  --sl-exit-opacity: 0;
+}
+
+@utility slide-in-from-right {
+  --sl-enter-x: 100%;
+}
+
+@utility slide-out-to-right {
+  --sl-exit-x: 100%;
+}
+
+@utility slide-in-from-left {
+  --sl-enter-x: -100%;
+}
+
+@utility slide-out-to-left {
+  --sl-exit-x: -100%;
+}
 
 @layer base {
   :root {
@@ -63,9 +192,7 @@
     --json-null: #9fb2d6;
     --json-punct: #8296ba;
     --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-    --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
     --radius: 6px;
-    --radius-sm: 4px;
     --ui-zoom: 1;
     --text-scale: 1;
     scrollbar-color: var(--border) var(--bg-deep);
@@ -92,6 +219,11 @@
 
   * {
     @apply border-border;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
   }
 
   html,

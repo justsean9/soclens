@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft, BookOpen, Check, ChevronDown, Cloud, FileText, LayoutGrid, Lock,
@@ -79,7 +79,7 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
   const toolsSwitchId = useId();
   const findingsSwitchId = useId();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document !== "undefined") setPortalHost(document.getElementById("topbar-view-slot"));
   }, []);
 
