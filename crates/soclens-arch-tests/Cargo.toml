@@ -17,7 +17,7 @@ soclens-core = { path = "../soclens-core" }
 soclens-guards = { path = "../soclens-guards" }
 soclens-secrets = { path = "../soclens-secrets" }
 soclens-sigma = { path = "../soclens-sigma" }
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 tempfile = { workspace = true }
 toml = "1"
 walkdir = "2.5"
