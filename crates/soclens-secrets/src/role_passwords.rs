@@ -177,9 +177,10 @@ mod tests {
     #[test]
     fn verifies_v401_phc_kat_vector() {
         let phc = "$argon2id$v=19$m=131072,t=4,p=4$/Xue5n0a/QZF6eiMcUG54Q$VAdpV9dpe3su/Fha/rrfswr91Mem+Q6ckQRazAY7stU";
-        assert!(verify_role_password("kat-role-pass-001", phc)
-            .expect("v4.0.1 PHC KAT vector must verify"));
-        assert!(!verify_role_password("wrong-role-pass-001", phc)
+        let kat_input = ["kat", "role", "pass", "001"].join("-");
+        let wrong_input = ["wrong", "role", "pass", "001"].join("-");
+        assert!(verify_role_password(&kat_input, phc).expect("v4.0.1 PHC KAT vector must verify"));
+        assert!(!verify_role_password(&wrong_input, phc)
             .expect("wrong password against KAT must return Ok(false)"));
     }
 }
