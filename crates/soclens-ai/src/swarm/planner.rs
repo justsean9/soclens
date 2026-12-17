@@ -430,6 +430,7 @@ pub async fn plan_swarm_conversation(
         model,
         system_prompt,
         user_prompt: untrusted_block,
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl,

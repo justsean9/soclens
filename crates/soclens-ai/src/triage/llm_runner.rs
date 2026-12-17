@@ -316,6 +316,7 @@ pub fn build_llm_request_for_task(
         model,
         system_prompt: redact_secrets(&sys),
         user_prompt: redact_secrets(&usr),
+        history: Vec::new(),
         reasoning_effort,
         response_format: None,
         verify_ssl,

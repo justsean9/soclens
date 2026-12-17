@@ -574,6 +574,7 @@ pub fn resolve_effective_llm_request_with_tools(
         model: eff_model,
         system_prompt: redact_secrets(&system_prompt),
         user_prompt: redact_secrets(&params.prompt),
+        history: Vec::new(),
         reasoning_effort: eff_reasoning,
         response_format: None,
         verify_ssl,

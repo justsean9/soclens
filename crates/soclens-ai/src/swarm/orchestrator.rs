@@ -197,6 +197,7 @@ async fn execute_swarm_worker(
             model: model_id.clone(),
             system_prompt: spec.system_prompt.to_string(),
             user_prompt,
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl,

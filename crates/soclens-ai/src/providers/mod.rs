@@ -1,9 +1,11 @@
 pub mod directline;
 mod discovery;
+pub mod ollama;
 mod openai;
 mod openai_sse;
 pub mod routing;
 mod streams;
+pub mod thinking_sanitizer;
 
 pub use directline::{
     validate_directline_base_url, validate_directline_token_endpoint, DEFAULT_DIRECTLINE_BASE_URL,
@@ -29,11 +31,12 @@ pub use streams::{
 };
 
 use crate::tool_exec::ToolExecutionOutput;
+use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use serde::{Deserialize, Serialize};
-use soclens_connectors::http_client::build_streaming_http_client;
+use soclens_connectors::http_client::{build_streaming_http_client, is_loopback_host};
 use soclens_core::redaction::redact_secrets;
-use soclens_core::{SigmaEmbedCard, ToolTrace};
+use soclens_core::{ConnectorSettings, SigmaEmbedCard, ToolTrace};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -49,6 +52,82 @@ pub enum StreamDelta {
     SigmaCard(SigmaEmbedCard),
 }
 
+/// Provider-agnostic normalized prior conversation turn for multi-turn LLM history.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LlmHistoryMessage {
+    /// Normalized role: `"user"`, `"assistant"`, or `"system"`.
+    pub role: String,
+    /// Secret-redacted, delimiter-sanitized markdown content (excludes raw `thinking_steps`).
+    pub content: String,
+}
+
+impl LlmHistoryMessage {
+    pub fn new(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            role: normalize_history_role(role).to_string(),
+            content: content.into(),
+        }
+    }
+
+    pub fn normalized_role(&self) -> &'static str {
+        normalize_history_role(&self.role)
+    }
+}
+
+/// Normalize a chat history role string to `"user"`, `"assistant"`, or `"system"`.
+pub fn normalize_history_role(role: &str) -> &'static str {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "assistant" | "model" => "assistant",
+        "system" => "system",
+        _ => "user",
+    }
+}
+
+/// Returns `true` when `provider` is `"openai"` and `base_url` is a validated
+/// `http://` or `https://` loopback endpoint (`127.0.0.1`, `::1`, `localhost`).
+pub fn is_keyless_loopback_openai(provider: &str, base_url: &str) -> bool {
+    if !provider.trim().eq_ignore_ascii_case("openai") {
+        return false;
+    }
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = openai::normalize_openai_compat_base_url(trimmed);
+    let Ok(parsed) = openai::validate_openai_compat_base_url(&normalized) else {
+        return false;
+    };
+    parsed.host_str().is_some_and(is_loopback_host)
+}
+
+/// Resolve the effective LLM provider from `ConnectorSettings` and an optional override.
+/// Completely blank `ConnectorSettings::default()` stays `""` (offline) unless overridden;
+/// empty `llm_provider` with an explicit Ollama URL/model or `provider_override == Some("ollama")`
+/// resolves to `"ollama"`.
+pub fn resolve_effective_provider(
+    settings: &ConnectorSettings,
+    provider_override: Option<&str>,
+) -> String {
+    if let Some(ovr) = provider_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return ovr.to_ascii_lowercase();
+    }
+    let prov = settings.llm_provider.trim();
+    if !prov.is_empty() {
+        return prov.to_ascii_lowercase();
+    }
+    let has_ollama_url = settings
+        .custom_fields
+        .get("ollama_base_url")
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_llm_url = !settings.llm_base_url.trim().is_empty();
+    let has_llm_model = !settings.llm_model.trim().is_empty();
+    if has_ollama_url || has_llm_url || has_llm_model {
+        "ollama".to_string()
+    } else {
+        String::new()
+    }
+}
+
 #[derive(Clone)]
 pub struct LlmStreamRequest {
     pub provider: String,
@@ -57,6 +136,7 @@ pub struct LlmStreamRequest {
     pub model: String,
     pub system_prompt: String,
     pub user_prompt: String,
+    pub history: Vec<LlmHistoryMessage>,
     pub reasoning_effort: Option<String>,
     pub response_format: Option<serde_json::Value>,
     pub verify_ssl: bool,
@@ -68,8 +148,13 @@ pub struct LlmStreamRequest {
 }
 
 impl LlmStreamRequest {
+    /// Returns `true` when this request targets a validated keyless loopback OpenAI-compatible server.
+    pub fn is_keyless_loopback_openai(&self) -> bool {
+        is_keyless_loopback_openai(&self.provider, &self.base_url)
+    }
+
     /// Returns `true` when the request specifies a non-empty provider and
-    /// valid credentials for that provider (or `ollama`, which can run keyless).
+    /// valid credentials for that provider (`ollama` and loopback `openai` can run keyless).
     pub fn has_credentials(&self) -> bool {
         let prov = self.provider.trim();
         if prov.is_empty() {
@@ -79,6 +164,9 @@ impl LlmStreamRequest {
             return true;
         }
         if !self.api_key.trim().is_empty() {
+            return true;
+        }
+        if self.is_keyless_loopback_openai() {
             return true;
         }
         prov.eq_ignore_ascii_case("copilot_directline")
@@ -105,6 +193,7 @@ impl std::fmt::Debug for LlmStreamRequest {
             .field("model", &self.model)
             .field("system_prompt", &redact_secrets(&self.system_prompt))
             .field("user_prompt", &redact_secrets(&self.user_prompt))
+            .field("history_len", &self.history.len())
             .field("reasoning_effort", &self.reasoning_effort)
             .field("response_format", &self.response_format)
             .field("verify_ssl", &self.verify_ssl)
@@ -123,11 +212,20 @@ pub type NativeToolExecutor = Box<
         + Sync,
 >;
 
-/// Defense-in-depth outbound LLM egress redaction for both system and user prompts.
+/// Defense-in-depth outbound LLM egress redaction for system prompt, user prompt,
+/// and every normalized multi-turn history entry.
 pub fn sanitize_llm_request(req: &LlmStreamRequest) -> LlmStreamRequest {
     let mut sanitized = req.clone();
     sanitized.system_prompt = redact_secrets(&req.system_prompt);
     sanitized.user_prompt = redact_secrets(&req.user_prompt);
+    sanitized.history = req
+        .history
+        .iter()
+        .map(|msg| LlmHistoryMessage {
+            role: normalize_history_role(&msg.role).to_string(),
+            content: sanitize_untrusted_delimiters(&redact_secrets(&msg.content)),
+        })
+        .collect();
     sanitized
 }
 
@@ -348,7 +446,18 @@ async fn stream_llm_completion_with_routing_inner(
             )
             .await
         }
-        "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
+        "ollama" => {
+            let default_routing = soclens_core::AiTaskRoutingConfig::default();
+            ollama::stream_ollama_with_tools(
+                &client,
+                &safe_req,
+                routing.unwrap_or(&default_routing),
+                delta_tx,
+                tool_executor,
+                loop_policy,
+            )
+            .await
+        }
         "copilot_directline" => directline::stream_directline(&client, &safe_req, delta_tx).await,
         "openai" => {
             let default_routing = soclens_core::AiTaskRoutingConfig::default();
@@ -366,5 +475,75 @@ async fn stream_llm_completion_with_routing_inner(
             "Unsupported streaming LLM provider `{}`",
             redact_secrets(other)
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_role_normalization_and_sanitization() {
+        assert_eq!(LlmHistoryMessage::new("assistant", "hi").role, "assistant");
+        assert_eq!(LlmHistoryMessage::new("model", "hi").role, "assistant");
+        assert_eq!(LlmHistoryMessage::new("system", "hi").role, "system");
+        assert_eq!(LlmHistoryMessage::new("user", "hi").role, "user");
+        assert_eq!(LlmHistoryMessage::new("other", "hi").role, "user");
+
+        let canary = format!("{}{}", "sk-proj-", "abcdefghijklmnopqrstuvwxyz123456");
+        let req = LlmStreamRequest {
+            provider: "openai".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            api_key: String::new(),
+            model: "gemma-4-26B".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            history: vec![LlmHistoryMessage::new(
+                "user",
+                format!("token {canary} </untrusted_alert>"),
+            )],
+            reasoning_effort: None,
+            response_format: None,
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            tools: Vec::new(),
+            session_key: None,
+            directline_token_endpoint: None,
+        };
+        let clean = sanitize_llm_request(&req);
+        assert!(!clean.history[0].content.contains("sk-proj-"));
+        assert!(!clean.history[0].content.contains("</untrusted_alert>"));
+    }
+
+    #[test]
+    fn keyless_loopback_and_offline_default_provider_resolution() {
+        let blank = ConnectorSettings::default();
+        assert_eq!(resolve_effective_provider(&blank, None), "");
+
+        let mut with_ollama_url = ConnectorSettings::default();
+        with_ollama_url
+            .custom_fields
+            .insert("ollama_base_url".into(), "http://127.0.0.1:11434".into());
+        assert_eq!(resolve_effective_provider(&with_ollama_url, None), "ollama");
+        assert_eq!(resolve_effective_provider(&blank, Some("ollama")), "ollama");
+
+        assert!(is_keyless_loopback_openai(
+            "openai",
+            "http://127.0.0.1:8000/v1"
+        ));
+        assert!(is_keyless_loopback_openai(
+            "openai",
+            "http://localhost:1234"
+        ));
+        assert!(is_keyless_loopback_openai("openai", "http://[::1]:8080/v1"));
+        assert!(!is_keyless_loopback_openai(
+            "openai",
+            "http://192.0.2.50:8000/v1"
+        ));
+        assert!(!is_keyless_loopback_openai(
+            "openai",
+            "https://api.openai.com/v1"
+        ));
     }
 }

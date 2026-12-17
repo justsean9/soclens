@@ -74,6 +74,7 @@ async fn redacts_prompts_at_orchestrator_and_provider_boundaries_across_both_sco
         model: "gpt-4o-mini".into(),
         system_prompt: format!("Bearer {sys_canary} {secret_canary}"),
         user_prompt: format!("Prompt token {secret_canary}"),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,

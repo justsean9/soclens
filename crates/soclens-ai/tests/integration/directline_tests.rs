@@ -42,6 +42,7 @@ fn dl_req(base_url: String, api_key: &str, session_key: Option<&str>) -> LlmStre
         model: "copilot-directline-agent".into(),
         system_prompt: "[Per-Chat Tool Mode: Ask-Only]\nYou are a SOC assistant.".into(),
         user_prompt: "Summarize alert 198.51.100.42".into(),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,

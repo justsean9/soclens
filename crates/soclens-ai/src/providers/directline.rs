@@ -1,4 +1,5 @@
-use super::{LlmStreamRequest, StreamDelta, StreamDeltaTx};
+use super::{LlmHistoryMessage, LlmStreamRequest, StreamDelta, StreamDeltaTx};
+use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use reqwest::Client;
 use serde_json::Value;
@@ -166,12 +167,81 @@ pub fn format_directline_activity_text(
     user_prompt: &str,
     context_changed: bool,
 ) -> String {
+    format_directline_activity_text_with_history(
+        system_prompt,
+        &[],
+        user_prompt,
+        context_changed,
+        false,
+    )
+}
+
+fn format_directline_history_digest(history: &[LlmHistoryMessage], max_chars: usize) -> String {
+    if history.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    for msg in history.iter().rev() {
+        let clean = sanitize_untrusted_delimiters(&redact_secrets(&msg.content));
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let role = msg.normalized_role();
+        let entry = format!("- {role}: {trimmed}");
+        let entry_chars = entry.chars().count().saturating_add(1);
+        if used_chars.saturating_add(entry_chars) > max_chars {
+            if lines.is_empty() {
+                let budget = max_chars.saturating_sub(role.len() + 6);
+                let snippet: String = trimmed.chars().take(budget).collect();
+                lines.push(format!("- {role}: {snippet}"));
+            }
+            break;
+        }
+        used_chars = used_chars.saturating_add(entry_chars);
+        lines.push(entry);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!(
+        "[Prior Conversation Context]\n{}\n[/Prior Conversation Context]",
+        lines.join("\n")
+    )
+}
+
+pub fn format_directline_activity_text_with_history(
+    system_prompt: &str,
+    history: &[LlmHistoryMessage],
+    user_prompt: &str,
+    include_system: bool,
+    include_history: bool,
+) -> String {
     let clean_user = redact_secrets(user_prompt.trim());
-    let clean_ctx = redact_secrets(&clean_directline_system_context(system_prompt));
-    if context_changed && !clean_ctx.is_empty() {
-        format!("{clean_ctx}\n\nUser request:\n{clean_user}")
+    let clean_ctx = if include_system {
+        redact_secrets(&clean_directline_system_context(system_prompt))
     } else {
+        String::new()
+    };
+    let history_digest = if include_history {
+        format_directline_history_digest(history, 6_000)
+    } else {
+        String::new()
+    };
+
+    let mut sections = Vec::new();
+    if !clean_ctx.is_empty() {
+        sections.push(clean_ctx);
+    }
+    if !history_digest.is_empty() {
+        sections.push(history_digest);
+    }
+    if sections.is_empty() {
         clean_user
+    } else {
+        format!("{}\n\nUser request:\n{clean_user}", sections.join("\n\n"))
     }
 }
 
@@ -512,7 +582,7 @@ pub async fn stream_directline_with_config(
         .filter(|s| !s.is_empty())
         .map(|sk| compute_session_cache_key(sk, &base_url, auth_material));
 
-    let mut session = if let Some(ref ck) = cache_key {
+    let (mut session, is_fresh_session) = if let Some(ref ck) = cache_key {
         match cache_get(ck) {
             Some(mut cached) if Instant::now() < cached.expires_at => {
                 if Instant::now() + Duration::from_secs(120) >= cached.expires_at
@@ -521,26 +591,43 @@ pub async fn stream_directline_with_config(
                         .is_err()
                 {
                     cache_remove(ck);
-                    start_conversation(client, &base_url, secret, token_ep).await?
+                    (
+                        start_conversation(client, &base_url, secret, token_ep).await?,
+                        true,
+                    )
                 } else {
-                    cached
+                    (cached, false)
                 }
             }
             Some(_) => {
                 cache_remove(ck);
-                start_conversation(client, &base_url, secret, token_ep).await?
+                (
+                    start_conversation(client, &base_url, secret, token_ep).await?,
+                    true,
+                )
             }
-            None => start_conversation(client, &base_url, secret, token_ep).await?,
+            None => (
+                start_conversation(client, &base_url, secret, token_ep).await?,
+                true,
+            ),
         }
     } else {
-        start_conversation(client, &base_url, secret, token_ep).await?
+        (
+            start_conversation(client, &base_url, secret, token_ep).await?,
+            true,
+        )
     };
 
     let clean_ctx = clean_directline_system_context(&req.system_prompt);
     let ctx_hash = (!clean_ctx.is_empty()).then(|| sha256_hex(&clean_ctx));
     let context_changed = ctx_hash.is_some() && session.last_context_hash != ctx_hash;
-    let outbound_text =
-        format_directline_activity_text(&req.system_prompt, &req.user_prompt, context_changed);
+    let outbound_text = format_directline_activity_text_with_history(
+        &req.system_prompt,
+        &req.history,
+        &req.user_prompt,
+        context_changed,
+        is_fresh_session,
+    );
 
     let sent_id = match post_user_activity(client, &base_url, &session, &outbound_text).await {
         Ok((id, _)) => id,
@@ -554,10 +641,12 @@ pub async fn stream_directline_with_config(
                     cache_remove(ck);
                 }
                 session = start_conversation(client, &base_url, secret, token_ep).await?;
-                let retry_text = format_directline_activity_text(
+                let retry_text = format_directline_activity_text_with_history(
                     &req.system_prompt,
+                    &req.history,
                     &req.user_prompt,
                     ctx_hash.is_some(),
+                    true,
                 );
                 post_user_activity(client, &base_url, &session, &retry_text)
                     .await?
