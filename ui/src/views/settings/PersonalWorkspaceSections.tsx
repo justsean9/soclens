@@ -20,6 +20,7 @@ import type {
   StructuredSettingsPayload,
 } from "../../types";
 import { DangerZoneCard } from "./DangerZoneCard";
+import { getAiProviderLabel } from "./aiProviderConfig";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 import { SettingsGroup, SettingsRow } from "./SettingsLayoutPrimitives";
 import {
@@ -245,22 +246,50 @@ export function ConnectedServicesSummary({
           title="Unlocked Overrides"
           description="Workspace settings unlocked by your administrator for personal customization."
         >
-          {unlockedWorkspaceOverrides.map((item) => (
-            <SettingsRow
-              key={item.key}
-              label={item.label}
-              htmlFor={`override-${item.key}`}
-              description={item.description}
-            >
-              <Input
-                id={`override-${item.key}`}
-                className="font-mono text-xs"
-                value={draft[item.key] ?? ""}
-                onChange={(e) => onChangeDraft(item.key, e.target.value)}
-                placeholder={item.description}
-              />
-            </SettingsRow>
-          ))}
+          {unlockedWorkspaceOverrides.map((item) => {
+            const choices = item.choices ?? [];
+            const val = draft[item.key] ?? "";
+            return (
+              <SettingsRow
+                key={item.key}
+                label={item.label}
+                htmlFor={`override-${item.key}`}
+                description={item.description}
+              >
+                {choices.length > 0 ? (
+                  <Select
+                    value={val || "__unset__"}
+                    onValueChange={(next) =>
+                      onChangeDraft(item.key, next === "__unset__" ? "" : next)
+                    }
+                  >
+                    <SelectTrigger id={`override-${item.key}`} aria-label={item.label}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {choices.map((ch) => (
+                        <SelectItem key={ch || "__unset__"} value={ch || "__unset__"}>
+                          {ch
+                            ? item.key === "rf_llm_provider"
+                              ? getAiProviderLabel(ch)
+                              : ch
+                            : "(auto / unset)"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id={`override-${item.key}`}
+                    className="font-mono text-xs"
+                    value={val}
+                    onChange={(e) => onChangeDraft(item.key, e.target.value)}
+                    placeholder={item.description}
+                  />
+                )}
+              </SettingsRow>
+            );
+          })}
         </SettingsGroup>
       )}
     </div>

@@ -77,6 +77,14 @@ pub(crate) fn validate_notification_setting_value(key: &str, raw: &str) -> Resul
         "https_proxy" => {
             soclens_connectors::http_client::validate_https_proxy_url(trimmed).map(|_| ())
         }
+        "ollama_base_url" | "rf_llm_base_url" | "llm_base_url" => {
+            soclens_connectors::http_client::validate_ollama_base_url(trimmed).map(|_| ())
+        }
+        "openai_base_url" | "anthropic_base_url" | "gemini_base_url" => {
+            return soclens_ai::providers::validate_provider_gateway_base_url(trimmed)
+                .map(|_| ())
+                .map_err(|e| format!("Validation error: {e}"));
+        }
         "salesforce_api_url" => {
             soclens_connectors::salesforce::validate_salesforce_url(trimmed, "API URL", false)
                 .map(|_| ())

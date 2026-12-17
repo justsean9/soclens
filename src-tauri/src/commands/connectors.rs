@@ -670,7 +670,7 @@ pub async fn test_connector_health_mode_inner(
         DbPool::Sqlite(_) => "sqlite",
         DbPool::Postgres(_) => "postgres",
     };
-    let llm_prov = settings.llm_provider.trim().to_lowercase();
+    let llm_prov = soclens_ai::providers::normalize_ai_provider_id(&settings.llm_provider);
     let ai_cfg = !llm_prov.is_empty()
         && (!resolve_llm_api_key(&llm_prov, &secrets).is_empty() || llm_prov == "ollama");
     let src_of = |key: &str| {
@@ -727,7 +727,14 @@ pub async fn test_connector_health_mode_inner(
                 dedicated
             }
         }
-        "ollama" => "local".into(),
+        "ollama" => {
+            let dedicated = src_of("ollama_api_key");
+            if dedicated == "unset" {
+                "local".into()
+            } else {
+                dedicated
+            }
+        }
         _ => src_of("rf_llm_api_key"),
     };
     let (db_ok, db_err) = if is_admin {
@@ -773,11 +780,21 @@ pub async fn test_connector_health_mode_inner(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let dialect = e
+                .get("detected_dialect")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             if ok {
-                let lbl = if settings.llm_model.trim().is_empty() {
+                let model_part = if settings.llm_model.trim().is_empty() {
                     format!("{llm_prov} ({cnt} models)")
                 } else {
                     format!("{llm_prov}/{} ({cnt} models)", settings.llm_model)
+                };
+                let lbl = if let Some(d) = dialect {
+                    format!("{model_part} [{d}]")
+                } else {
+                    model_part
                 };
                 (true, "healthy", lbl, String::new())
             } else {

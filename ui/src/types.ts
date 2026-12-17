@@ -553,6 +553,7 @@ export interface AiProviderModelsInfo {
   configured?: boolean;
   ok: boolean;
   live_verified?: boolean;
+  detected_dialect?: string | null;
   swarm_supported?: boolean;
   models: string[];
   embedding_models?: string[];

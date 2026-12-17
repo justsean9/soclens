@@ -148,7 +148,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
     if (!open) return;
     let cancelled = false;
     setModelProbeError("");
-    void soclensApi.listAiModels(undefined, props.llmBaseUrl || undefined, false).then((cat) => {
+    void soclensApi.listAiModels(undefined, undefined, false).then((cat) => {
       if (cancelled || !cat) return;
       setModelsCatalog(cat);
       if (!props.defaultProvider && cat.default_provider) setSelectedProvider(cat.default_provider);
@@ -179,7 +179,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   async function handleRefreshModels() {
     setProbingModels(true); setModelProbeError(""); props.onRefreshModels?.(selectedProvider);
     try {
-      const cat = await soclensApi.listAiModels(selectedProvider || undefined, props.llmBaseUrl || undefined, true);
+      const cat = await soclensApi.listAiModels(selectedProvider || undefined, undefined, true);
       if (cat && typeof cat === "object") {
         setModelsCatalog(cat);
         const info = cat.providers?.find((p) => p.provider.toLowerCase() === selectedProvider.toLowerCase());

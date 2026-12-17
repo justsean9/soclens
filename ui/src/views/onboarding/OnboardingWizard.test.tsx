@@ -747,4 +747,62 @@ describe("OnboardingWizard", () => {
       );
     });
   });
+
+  it("supports unified Local / Self-Hosted LLM (ollama) with optional bearer key and dialect discovery", async () => {
+    const user = userEvent.setup();
+    const onComplete = vi.fn();
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "test_onboarding_ai_connection") {
+        return {
+          ok: true,
+          latency_ms: 19,
+          detail: "Connected via openai_compat (2 model(s) discovered)",
+          error: null,
+          models: ["qwen2.5-coder-32b", "llama3.1:8b"],
+        };
+      }
+      if (cmd === "complete_onboarding") {
+        return MOCK_BOOTSTRAP;
+      }
+      return null;
+    });
+
+    render(
+      <OnboardingWizard authStatus={makeAuthStatus()} onComplete={onComplete} />,
+    );
+
+    while (
+      !screen.queryByLabelText(/AI Provider/i) &&
+      screen.queryByRole("button", { name: /Continue/i })
+    ) {
+      await user.click(screen.getByRole("button", { name: /Continue/i }));
+    }
+
+    await user.selectOptions(screen.getByLabelText(/AI Provider/i), "ollama");
+    const baseUrlInput = screen.getByLabelText(/Local LLM Base URL/i);
+    expect(baseUrlInput).toHaveAttribute(
+      "placeholder",
+      "127.0.0.1:11434 or 127.0.0.1:1234/v1",
+    );
+    const apiKeyInput = screen.getByLabelText(/Local LLM API Key \(Optional\)/i);
+    expect(apiKeyInput).toBeInTheDocument();
+
+    await user.type(baseUrlInput, "http://127.0.0.1:1234/v1");
+    await user.type(apiKeyInput, "local-gateway-token");
+    await user.click(screen.getByTestId("test-onboarding-ai-btn"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "test_onboarding_ai_connection",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            provider: "ollama",
+            baseUrl: "http://127.0.0.1:1234/v1",
+            apiKey: "local-gateway-token",
+          }),
+        }),
+      );
+      expect(screen.getByRole("button", { name: "qwen2.5-coder-32b" })).toBeInTheDocument();
+    });
+  });
 });

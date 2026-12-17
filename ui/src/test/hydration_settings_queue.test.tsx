@@ -550,7 +550,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         "list_ai_models",
-        expect.objectContaining({ provider: "gemini", probe: true }),
+        expect.objectContaining({ provider: "gemini", baseUrl: undefined, probe: true }),
       );
       expect(within(dialog).getByText(/Quota check simulated warning/i)).toBeTruthy();
     });

@@ -43,9 +43,16 @@ impl reqwest::dns::Resolve for SsrfValidatingDnsResolver {
                 )))
                     as Box<dyn std::error::Error + Send + Sync>);
             }
+            let host_is_loopback = super::url_guards::is_loopback_host(&host);
             for addr in &resolved {
                 let ip = addr.ip();
                 let is_loopback = ip.to_canonical().is_loopback();
+                if host_is_loopback && !is_loopback {
+                    return Err(Box::new(ConnectorError::GuardBlocked(format!(
+                        "Loopback host '{host}' resolved to a non-loopback IP address."
+                    )))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
                 if is_disallowed_metadata_ip(ip) {
                     return Err(Box::new(ConnectorError::GuardBlocked(format!(
                         "Host '{host}' resolved to a disallowed metadata/link-local IP address."

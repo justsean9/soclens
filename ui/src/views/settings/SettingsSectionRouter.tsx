@@ -454,6 +454,7 @@ export function SettingsSectionRouter({
             allSettings={data.settings}
             allowInsecureCerts={resolveGlobalAllowInsecureCerts(draft, data.settings, settings)}
             draft={draft}
+            clearKeys={clearKeys}
             showSecrets={showSecrets}
             showTechnicalKeys={showTechnicalKeys}
             allowLocked={isAdmin}

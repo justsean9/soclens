@@ -7,6 +7,7 @@ import { soclensApi } from "../../ipc/client";
 import { formatSyncReportSummary } from "../../lib/settingsUtils";
 import { cn } from "../../lib/utils";
 import { SettingsFeedbackBanner } from "../settings/SettingsFeedbackBanner";
+import { getAiProviderLabel } from "../settings/aiProviderConfig";
 import { INTEGRATION_CATALOG } from "../settings/integrationCatalog";
 import type {
   BootstrapState,
@@ -138,7 +139,10 @@ export function AdminDiagnosticsPanel({
           </span>
           <span className="text-muted-foreground">LLM Provider</span>
           <span className="font-mono text-foreground">
-            {bootstrap.settings.llm_provider || "unset"} · {bootstrap.settings.llm_model || "auto"}
+            {bootstrap.settings.llm_provider
+              ? getAiProviderLabel(bootstrap.settings.llm_provider)
+              : "unset"}{" "}
+            · {bootstrap.settings.llm_model || "auto"}
           </span>
           <span className="text-muted-foreground">Learning Mode</span>
           <span className="font-mono text-foreground">{bootstrap.policy.learning_mode}</span>

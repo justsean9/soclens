@@ -640,3 +640,179 @@ async fn test_copilot_directline_onboarding_saves_secret_and_url_and_blocks_bad_
         "Direct Line secret must not be stored under ms_copilot_bearer_token"
     );
 }
+
+#[tokio::test]
+async fn test_unified_local_llm_onboarding_dialect_probe_key_isolation_and_unlocked_rbac() {
+    use crate::commands::rbac::CallerRole;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let ws = TestWorkspace::new("unified_local_llm_onboarding");
+    let state = ws.state().await;
+    set_auth_phase(&state, AuthPhase::OnboardingRequired);
+
+    // 1. Ephemeral onboarding probe auto-detects OpenAI-compat dialect when /api/tags returns 404.
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer demo-local-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "qwen2.5-coder"}]
+        })))
+        .mount(&srv)
+        .await;
+
+    let probe_res = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "ollama".into(),
+            model: None,
+            base_url: Some(srv.uri()),
+            api_key: Some("demo-local-key".into()),
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .expect("probe should succeed");
+    assert!(probe_res.ok, "expected ok probe: {probe_res:?}");
+    assert_eq!(probe_res.models, Some(vec!["qwen2.5-coder".to_string()]));
+    assert!(
+        probe_res.detail.contains("openai_compat"),
+        "expected detected dialect in detail: {}",
+        probe_res.detail
+    );
+
+    // 2. Completing onboarding stores ollama_base_url + ollama_api_key (not rf_llm_api_key/openai_api_key).
+    let pass = "CorrectHorseBatteryStaple-2026!";
+    let payload = CompleteOnboardingPayload {
+        setup_mode: "local_sqlite".into(),
+        unlock_mode: UnlockMode::MasterPassphrase,
+        master_passphrase: Some(pass.into()),
+        postgres_url: None,
+        seed_demo_alerts: false,
+        allow_insecure_certs: false,
+        admin_settings_key_b64: None,
+        initial_admin_password: None,
+        initial_tier2_password: None,
+        role_session_ttl_minutes: None,
+        display_name: Some("local.analyst".into()),
+        timezone: Some("UTC".into()),
+        network: None,
+        pam: None,
+        integrations: vec![],
+        personal_overrides: HashMap::new(),
+        ai_config: Some(OnboardingAiConfig {
+            provider: "local_llm".into(),
+            model: Some("qwen2.5-coder".into()),
+            base_url: Some("http://192.0.2.50:1234/v1".into()),
+            api_key: Some("demo-local-key".into()),
+            reasoning_effort: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+        }),
+    };
+    complete_onboarding_inner(&state, payload)
+        .await
+        .expect("complete_onboarding should succeed");
+
+    let snap = state.snapshot().unwrap();
+    assert_eq!(snap.settings.llm_provider, "ollama");
+    assert_eq!(
+        snap.settings
+            .custom_fields
+            .get("ollama_base_url")
+            .map(String::as_str),
+        Some("http://192.0.2.50:1234/v1")
+    );
+    assert!(!snap.settings.custom_fields.contains_key("openai_base_url"));
+
+    let secrets = load_encrypted_secrets_async(
+        ws.path().join("vault.enc.json"),
+        Zeroizing::new(pass.to_string()),
+        "ws_default".to_string(),
+    )
+    .await
+    .expect("load vault");
+    assert_eq!(
+        secrets.get("ollama_api_key").map(String::as_str),
+        Some("demo-local-key")
+    );
+    assert!(!secrets.contains_key("rf_llm_api_key"));
+    assert!(!secrets.contains_key("openai_api_key"));
+
+    // 3. In AuthPhase::Unlocked, non-admin cannot probe unsaved non-loopback custom AI URLs.
+    set_auth_phase(&state, AuthPhase::Unlocked);
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+    let err_analyst = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "ollama".into(),
+            model: None,
+            base_url: Some("http://192.0.2.99:11434".into()),
+            api_key: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_analyst.contains("Permission denied"),
+        "expected Permission denied for analyst custom probe, got: {err_analyst}"
+    );
+
+    // 4. In AuthPhase::Unlocked, non-admin cannot pass network overrides (proxy/TLS/CA) even on loopback.
+    let err_net = test_onboarding_ai_connection_inner(
+        &state,
+        TestOnboardingAiPayload {
+            provider: "ollama".into(),
+            model: None,
+            base_url: Some("http://127.0.0.1:11434".into()),
+            api_key: None,
+            copilot_auth_mode: None,
+            copilot_tenant_id: None,
+            copilot_client_id: None,
+            copilot_client_secret: None,
+            network: Some(OnboardingNetworkConfig {
+                ca_bundle: None,
+                https_proxy: Some("https://proxy.example.test:8443".into()),
+                verify_ssl: None,
+                allow_insecure_certs: Some(true),
+            }),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_net.contains("Permission denied"),
+        "expected Permission denied for analyst network override, got: {err_net}"
+    );
+
+    // 5. In AuthPhase::Unlocked, non-admin cannot pass an unsaved base_url to list_ai_models_inner.
+    let err_list = crate::commands::studios::list_ai_models_inner(
+        &state,
+        Some("ollama".into()),
+        Some("http://127.0.0.1:19999".into()),
+        Some(true),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_list.contains("Permission denied"),
+        "expected Permission denied for analyst list_ai_models custom base_url, got: {err_list}"
+    );
+}

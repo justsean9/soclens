@@ -43,13 +43,12 @@ fn resolve_worker_target(
     role: SwarmRole,
 ) -> (String, String, String, Option<String>) {
     let assignment = cfg.worker_overrides.iter().find(|w| w.role == role);
-    let provider = assignment
+    let raw_provider = assignment
         .and_then(|w| w.provider.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&cfg.settings.llm_provider)
-        .trim()
-        .to_ascii_lowercase();
+        .unwrap_or(&cfg.settings.llm_provider);
+    let provider = crate::providers::normalize_ai_provider_id(raw_provider);
     let model_id = assignment
         .and_then(|w| w.model_id.as_deref())
         .map(str::trim)
@@ -63,14 +62,7 @@ fn resolve_worker_target(
                 cfg.settings.llm_model.trim().to_string()
             }
         });
-    let base_url = if !provider.is_empty()
-        && provider.eq_ignore_ascii_case(cfg.settings.llm_provider.trim())
-        && !cfg.settings.llm_base_url.trim().is_empty()
-    {
-        cfg.settings.llm_base_url.trim().to_string()
-    } else {
-        resolve_provider_base_url(&provider, &cfg.settings)
-    };
+    let base_url = resolve_provider_base_url(&provider, &cfg.settings);
     let instruction = assignment
         .and_then(|w| w.instruction.as_deref())
         .map(str::trim)

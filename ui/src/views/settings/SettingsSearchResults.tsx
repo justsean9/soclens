@@ -240,6 +240,11 @@ export function SettingsSearchResults({
           data={visibleSearchSettings}
           selectedCat="workspace"
           searchQuery={query.trim()}
+          hiddenKeys={
+            data.settings.some((s) => s.key === "rf_llm_base_url" && s.configured)
+              ? []
+              : ["rf_llm_base_url"]
+          }
           draft={draft}
           clearKeys={clearKeys}
           showSecrets={showSecrets}

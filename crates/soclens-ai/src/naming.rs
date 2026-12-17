@@ -2,8 +2,10 @@ use crate::providers::routing::{
     resolve_routing_config, resolve_task_model_with_routing, AiTaskKind,
 };
 use crate::providers::{
-    build_openai_chat_request_body_with_max_tokens, normalize_openai_compat_base_url,
-    parse_openai_sse_line, resolve_llm_api_key, validate_openai_compat_base_url, OpenAiSseEvent,
+    build_openai_chat_request_body_with_max_tokens, is_local_openai_compat_target,
+    normalize_ai_provider_id, normalize_openai_compat_base_url, parse_openai_sse_line,
+    resolve_llm_api_key, resolve_local_probe_plan, resolve_provider_base_url,
+    validate_openai_compat_base_url, OpenAiSseEvent,
 };
 use soclens_connectors::http_client::{build_http_client_with_bypass_proxy, HttpClientOptions};
 use soclens_core::ioc::{extract_iocs, IocKind};
@@ -365,23 +367,23 @@ pub async fn generate_chat_title_with_llm(
     admin_routing: Option<&AiTaskRoutingConfig>,
 ) -> String {
     let fallback = generate_chat_title(prompt);
-    let prov = settings.llm_provider.trim().to_ascii_lowercase();
-    if prov != "openai" {
+    let prov = normalize_ai_provider_id(&settings.llm_provider);
+    if prov != "openai" && prov != "ollama" {
         return fallback;
     }
     let key = resolve_llm_api_key(&prov, secrets);
-    if key.is_empty() {
+    if prov == "openai" && key.is_empty() {
         return fallback;
     }
     let routing = resolve_routing_config(settings, admin_routing);
-    let model = resolve_task_model_with_routing(settings, &routing, AiTaskKind::TriageFast);
+    let mut model = resolve_task_model_with_routing(settings, &routing, AiTaskKind::TriageFast);
+    if model.is_empty() && prov == "ollama" {
+        model = "llama3.1".to_string();
+    }
     if model.is_empty() {
         return fallback;
     }
-    let base = normalize_openai_compat_base_url(&settings.llm_base_url);
-    let Ok(validated) = validate_openai_compat_base_url(&base) else {
-        return fallback;
-    };
+    let raw_base = resolve_provider_base_url(&prov, settings);
     let verify_ssl = settings.effective_verify_ssl();
     let ca_bundle = settings
         .custom_fields
@@ -420,27 +422,76 @@ pub async fn generate_chat_title_with_llm(
             "content": clean_prompt
         }),
     ];
-    let body = build_openai_chat_request_body_with_max_tokens(
-        &model,
-        &messages,
-        None,
-        &[],
-        None,
-        Some(32),
-    );
-    let endpoint = format!(
-        "{}/chat/completions",
-        validated.as_str().trim_end_matches('/')
-    );
-    let Ok(resp) = client
-        .post(&endpoint)
-        .bearer_auth(key.trim())
-        .json(&body)
-        .send()
-        .await
-    else {
+    let (endpoint, body, fallback_openai_endpoint) = if prov == "ollama" {
+        let Ok(plan) = resolve_local_probe_plan(&raw_base) else {
+            return fallback;
+        };
+        let oai_body = build_openai_chat_request_body_with_max_tokens(
+            &model,
+            &messages,
+            None,
+            &[],
+            None,
+            Some(32),
+        );
+        if is_local_openai_compat_target(&raw_base) {
+            (
+                format!("{}/chat/completions", plan.openai_base),
+                oai_body,
+                None,
+            )
+        } else {
+            (
+                format!("{}/api/chat", plan.ollama_root),
+                serde_json::json!({
+                    "model": model,
+                    "stream": false,
+                    "messages": messages,
+                }),
+                Some((format!("{}/chat/completions", plan.openai_base), oai_body)),
+            )
+        }
+    } else {
+        let base = normalize_openai_compat_base_url(&raw_base);
+        let Ok(validated) = validate_openai_compat_base_url(&base) else {
+            return fallback;
+        };
+        let body = build_openai_chat_request_body_with_max_tokens(
+            &model,
+            &messages,
+            None,
+            &[],
+            None,
+            Some(32),
+        );
+        (
+            format!(
+                "{}/chat/completions",
+                validated.as_str().trim_end_matches('/')
+            ),
+            body,
+            None,
+        )
+    };
+    let mut req = client.post(&endpoint).json(&body);
+    if !key.trim().is_empty() {
+        req = req.bearer_auth(key.trim());
+    }
+    let Ok(mut resp) = req.send().await else {
         return fallback;
     };
+    if matches!(resp.status().as_u16(), 404 | 405) {
+        if let Some((fb_ep, fb_body)) = fallback_openai_endpoint {
+            let mut fb_req = client.post(&fb_ep).json(&fb_body);
+            if !key.trim().is_empty() {
+                fb_req = fb_req.bearer_auth(key.trim());
+            }
+            let Ok(fb_resp) = fb_req.send().await else {
+                return fallback;
+            };
+            resp = fb_resp;
+        }
+    }
     if !resp.status().is_success() {
         return fallback;
     }
@@ -448,10 +499,22 @@ pub async fn generate_chat_title_with_llm(
         return fallback;
     };
     let mut assembled = String::new();
-    for line in text.lines() {
-        if let OpenAiSseEvent::Delta(d) = parse_openai_sse_line(line) {
-            if let Some(tok) = d.content {
-                assembled.push_str(&tok);
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+        if let Some(content) = json.pointer("/message/content").and_then(|v| v.as_str()) {
+            assembled.push_str(content);
+        } else if let Some(content) = json
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+        {
+            assembled.push_str(content);
+        }
+    }
+    if assembled.is_empty() {
+        for line in text.lines() {
+            if let OpenAiSseEvent::Delta(d) = parse_openai_sse_line(line) {
+                if let Some(tok) = d.content {
+                    assembled.push_str(&tok);
+                }
             }
         }
     }

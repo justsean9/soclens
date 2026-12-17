@@ -29,6 +29,7 @@ import type {
   UiBranding,
 } from "../../types";
 import { AiSettingsSection } from "./AiSettingsSection";
+import { getAiProviderLabel } from "./aiProviderConfig";
 import { AppearanceSection } from "./AppearanceSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
 import { GrafanaSettingsSection } from "./GrafanaSettingsSection";
@@ -277,7 +278,9 @@ export function SettingsCategoryPanel({
           allSettings={data.settings}
           allowInsecureCerts={resolveGlobalAllowInsecureCerts(draft, data.settings, settings)}
           draft={draft}
+          clearKeys={clearKeys}
           showSecrets={showSecrets}
+          showTechnicalKeys={showTechnicalKeys}
           allowLocked={allowLocked}
           onChange={onChangeDraft}
           onClearKey={onClearKey}
@@ -608,7 +611,11 @@ export function SettingsCategoryPanel({
                     <SelectContent>
                       {choices.map((ch) => (
                         <SelectItem key={ch || UNSET_CHOICE} value={ch || UNSET_CHOICE}>
-                          {ch || "(auto / unset)"}
+                          {ch
+                            ? item.key === "rf_llm_provider"
+                              ? getAiProviderLabel(ch)
+                              : ch
+                            : "(auto / unset)"}
                         </SelectItem>
                       ))}
                     </SelectContent>
