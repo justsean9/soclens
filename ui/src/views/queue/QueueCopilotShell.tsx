@@ -101,7 +101,7 @@ export interface QueueCopilotShellProps {
   llmBaseUrl?: string;
   toolConfigRevision?: number;
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
-  onEscalateToSwarm?: (alert: AlertQueueItem) => void;
+  onEscalateToSwarm?: (alert: AlertQueueItem, subId?: string) => void;
   savedCommands?: SavedCommandItem[];
   onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
   onOpenSavedCommandsModal?: () => void;
@@ -275,7 +275,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
               size="xs"
               variant="outline"
               className="h-6 px-1.5 text-[0.625rem]"
-              onClick={() => props.onEscalateToSwarm?.(alert)}
+              onClick={() => props.onEscalateToSwarm?.(alert, resolvedThreadId)}
               title="Escalate alert to Investigation Swarm"
               data-testid="queue-escalate-swarm"
             >

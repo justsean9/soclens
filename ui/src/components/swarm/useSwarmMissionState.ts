@@ -55,6 +55,7 @@ export function useSwarmMissionState({
   const effectiveTenant = kickoffContext?.tenantId || tenantId || "acme-corp";
   const effectiveScopeType = kickoffContext?.scopeType ?? "channel";
   const effectiveScopeId = kickoffContext?.scopeId ?? "ch_general_hunt";
+  const effectiveSubId = kickoffContext?.subId;
 
   const [accessibleModels, setAccessibleModels] = useState<AccessibleSwarmModelsReport | null>(null);
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
@@ -369,6 +370,7 @@ export function useSwarmMissionState({
           workspaceId,
           scopeType: effectiveScopeType,
           scopeId: effectiveScopeId,
+          ...(effectiveSubId ? { subId: effectiveSubId } : {}),
           tenantId: effectiveTenant,
           objective: planToLaunch.objective.trim(),
           maxWorkers: workersList.filter((w) => w.enabled).length || 4,
@@ -434,6 +436,7 @@ export function useSwarmMissionState({
         effectiveScopeId,
         nextHistory,
         overrideDraft !== undefined ? overrideDraft : draft,
+        effectiveSubId,
       );
       let nextDraft: SwarmDraftPlan | null = null;
       let replyText = "";

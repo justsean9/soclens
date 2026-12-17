@@ -89,6 +89,7 @@ export function createSwarmApi(
       scopeId: string,
       messages: SwarmPlanMessage[],
       currentDraft?: SwarmDraftPlan | null,
+      subId?: string,
     ) => {
       let sanitizedDraft: SwarmDraftPlan | undefined;
       if (currentDraft) {
@@ -109,6 +110,7 @@ export function createSwarmApi(
         tenantId,
         scopeType,
         scopeId,
+        ...(subId ? { subId } : {}),
         messages,
         ...(sanitizedDraft ? { currentDraft: sanitizedDraft } : {}),
       });
@@ -118,6 +120,7 @@ export function createSwarmApi(
         workspaceId: string;
         scopeType: string;
         scopeId: string;
+        subId?: string;
         tenantId: string;
         objective: string;
         maxWorkers?: number;
@@ -133,6 +136,7 @@ export function createSwarmApi(
             workspaceId: params.workspaceId,
             scopeType: params.scopeType,
             scopeId: params.scopeId,
+            ...(params.subId ? { subId: params.subId } : {}),
             tenantId: params.tenantId,
             objective: params.objective,
             ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
@@ -145,6 +149,7 @@ export function createSwarmApi(
         workspaceId: params.workspaceId,
         scopeType: params.scopeType,
         scopeId: params.scopeId,
+        ...(params.subId ? { subId: params.subId } : {}),
         tenantId: params.tenantId,
         objective: params.objective,
         ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),

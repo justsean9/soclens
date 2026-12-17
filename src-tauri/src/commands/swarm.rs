@@ -279,9 +279,11 @@ pub async fn plan_swarm_mission(
     tenant_id: String,
     scope_type: String,
     scope_id: String,
+    sub_id: Option<String>,
     messages: Vec<SwarmPlanMessage>,
     current_draft: Option<SwarmDraftPlan>,
 ) -> Result<SwarmDraftPlan, String> {
+    let _ = sub_id;
     plan_swarm_mission_inner(
         &state,
         workspace_id,
@@ -453,12 +455,14 @@ pub async fn start_swarm_mission(
     workspace_id: String,
     scope_type: String,
     scope_id: String,
+    sub_id: Option<String>,
     tenant_id: String,
     objective: String,
     max_workers: Option<usize>,
     worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
     on_event: Channel<SwarmStreamEvent>,
 ) -> Result<SwarmMission, String> {
+    let _ = sub_id;
     let (tx, mut rx) = mpsc::unbounded_channel::<SwarmStreamEvent>();
     let fwd = tokio::spawn(async move {
         while let Some(evt) = rx.recv().await {
