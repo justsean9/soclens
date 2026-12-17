@@ -1,9 +1,6 @@
 name: Build Portable Executables
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 concurrency:
