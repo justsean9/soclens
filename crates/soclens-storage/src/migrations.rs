@@ -2,7 +2,7 @@ use crate::{DbPool, StorageEngine, StorageError};
 use chrono::Utc;
 use soclens_core::{AlertQueueItem, AlertSource};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 5;
+pub const CURRENT_SCHEMA_VERSION: i32 = 6;
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS workspaces (
@@ -809,6 +809,54 @@ async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
             }
         }
         record_migration(pool, 5, "queue_items_instance_provenance").await?;
+    }
+
+    if !has_migration(pool, 6).await? {
+        crate::exec_sql(pool, SCHEMA_STATEMENTS[2]).await?;
+        match pool {
+            DbPool::Sqlite(sq) => {
+                if let Err(err) = sqlx::query(
+                    "ALTER TABLE chat_messages ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'global'",
+                )
+                .execute(sq)
+                .await
+                {
+                    if !err.to_string().to_lowercase().contains("duplicate column") {
+                        return Err(StorageError::Sqlx(err));
+                    }
+                }
+            }
+            DbPool::Postgres(pg) => {
+                sqlx::query(
+                    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'global'",
+                )
+                .execute(pg)
+                .await?;
+            }
+        }
+        crate::exec_sql(
+            pool,
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_scope_tenant_created ON chat_messages (scope_type, scope_id, sub_id, tenant_id, created_at)",
+        )
+        .await?;
+        crate::exec_sql(
+            pool,
+            "CREATE TABLE IF NOT EXISTS chat_context_checkpoints (
+                scope_type TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                sub_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL DEFAULT 'global',
+                ledger_json TEXT NOT NULL,
+                last_compacted_message_id TEXT NOT NULL,
+                compacted_through_at TEXT NOT NULL,
+                compacted_message_count BIGINT NOT NULL DEFAULT 0,
+                estimated_tokens BIGINT NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (scope_type, scope_id, sub_id, tenant_id)
+            )",
+        )
+        .await?;
+        record_migration(pool, 6, "chat_tenant_isolation_and_context_checkpoints").await?;
     }
 
     Ok(())

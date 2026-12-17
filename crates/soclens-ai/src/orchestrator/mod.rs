@@ -214,6 +214,7 @@ pub async fn execute_dual_chat_turn_with_stream(
         scope_type: params.scope_type.clone(),
         scope_id: params.scope_id.clone(),
         sub_id: params.sub_id.clone(),
+        tenant_id: soclens_core::normalize_chat_tenant_id(&params.tenant_id),
         role: "user".into(),
         author: params.analyst.clone(),
         content: redacted_prompt.clone(),

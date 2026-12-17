@@ -40,6 +40,10 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 pub use admin_crypto::AdminSettingsKey;
+pub use channels_repo::{
+    delete_context_checkpoint, get_context_checkpoint, list_chat_messages_for_tenant,
+    upsert_context_checkpoint,
+};
 pub use onboarding_probe::{
     probe_can_write_admin_settings, probe_postgres_onboarding,
     probe_postgres_onboarding_with_options, PostgresOnboardingProbe,

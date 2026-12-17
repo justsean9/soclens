@@ -753,6 +753,7 @@ pub(super) async fn run_inner_turn(
         scope_type: params.scope_type.clone(),
         scope_id: params.scope_id.clone(),
         sub_id: params.sub_id.clone(),
+        tenant_id: soclens_core::normalize_chat_tenant_id(&params.tenant_id),
         role: "assistant".into(),
         author: assistant_author,
         content: redact_secrets(&content_buf),

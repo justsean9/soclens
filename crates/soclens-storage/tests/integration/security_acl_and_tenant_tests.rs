@@ -138,6 +138,7 @@ async fn system_and_other_owner_chat_groups_and_channels_enforce_admin_rbac_pari
             scope_type: "channel".into(),
             scope_id: scope_id.into(),
             sub_id: "default".into(),
+            tenant_id: "global".into(),
             role: "user".into(),
             author: "alice".into(),
             content: "important investigation note".into(),

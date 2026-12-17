@@ -1,5 +1,6 @@
 //! Channel, message, workspace, and persona repositories.
 
+pub mod compaction_repo;
 mod messages;
 mod mutations;
 mod personas;
@@ -15,7 +16,10 @@ use sqlx::Row;
 use std::collections::HashSet;
 
 pub use crate::groups_repo::{get_chat_tool_config, list_known_analysts, upsert_chat_tool_config};
-pub use messages::{append_chat_message, list_chat_messages};
+pub use compaction_repo::{
+    delete_context_checkpoint, get_context_checkpoint, upsert_context_checkpoint,
+};
+pub use messages::{append_chat_message, list_chat_messages, list_chat_messages_for_tenant};
 pub use mutations::{
     auto_update_channel_name, clear_channel_messages, clear_channel_messages_as, delete_channel,
     delete_channel_as, duplicate_channel, increment_channel_unread, mark_channel_read,

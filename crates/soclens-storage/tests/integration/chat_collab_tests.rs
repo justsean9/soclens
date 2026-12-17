@@ -727,6 +727,7 @@ async fn channel_crud_delete_clear_duplicate_pin_and_delete_triage_thread() {
         scope_type: "channel".into(),
         scope_id: "ch_crud_1".into(),
         sub_id: "default".into(),
+        tenant_id: "global".into(),
         role: "user".into(),
         author: "alice".into(),
         content: "hello hunt".into(),
