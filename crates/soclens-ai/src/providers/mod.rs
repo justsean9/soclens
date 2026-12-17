@@ -349,7 +349,16 @@ async fn stream_llm_completion_with_routing_inner(
             .await
         }
         "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
-        "copilot_directline" => directline::stream_directline(&client, &safe_req, delta_tx).await,
+        "copilot_directline" => {
+            directline::stream_directline_with_tools(
+                &client,
+                &safe_req,
+                delta_tx,
+                tool_executor,
+                loop_policy,
+            )
+            .await
+        }
         "openai" => {
             let default_routing = soclens_core::AiTaskRoutingConfig::default();
             openai::stream_openai_compat_with_routing(

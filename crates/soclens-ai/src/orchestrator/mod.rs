@@ -137,6 +137,8 @@ pub async fn bind_queue_tenant_scope(
     params: &ChatTurnParams,
 ) -> Result<ChatTurnParams, AiError> {
     let mut bound = params.clone();
+    bound.scope_type = bound.scope_type.trim().to_string();
+    bound.scope_id = bound.scope_id.trim().to_string();
     if bound.scope_type.eq_ignore_ascii_case("queue") {
         let alert = queue_repo::get_queue_item(&storage.pool, &bound.scope_id)
             .await?
@@ -455,7 +457,7 @@ pub fn resolve_effective_llm_request_with_tools(
     };
     let session_key = if !params.scope_id.trim().is_empty() {
         Some(format!(
-            "{}:{}:{}:{}",
+            "{}\0{}\0{}\0{}",
             params.tenant_id.trim(),
             params.scope_type.trim(),
             params.scope_id.trim(),
@@ -509,7 +511,7 @@ pub fn resolve_effective_llm_request_with_tools(
 
     let tools = if matches!(
         eff_provider.to_ascii_lowercase().as_str(),
-        "gemini" | "openai"
+        "gemini" | "openai" | "copilot_directline"
     ) {
         build_native_tool_declarations(params, effective_cfg)
     } else {
