@@ -4,13 +4,14 @@ use super::{LlmStreamRequest, NativeToolExecutor, StreamDeltaTx, ToolLoopPolicy}
 use crate::provider_helpers::extract_provider_error;
 use crate::AiError;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use soclens_connectors::http_client::{
     read_bounded_json, validate_ollama_base_url, validate_outbound_url,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::AiTaskRoutingConfig;
+use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
+use std::hash::BuildHasher;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -150,12 +151,21 @@ pub(crate) fn lookup_cached_local_dialect(
     })
 }
 
+static CACHE_KEY_HASHERS: LazyLock<(RandomState, RandomState)> =
+    LazyLock::new(|| (RandomState::new(), RandomState::new()));
+
+/// Ephemeral per-process CSPRNG-keyed 128-bit in-memory cache discriminator (never persisted).
 fn key_fingerprint(api_key: &str) -> String {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    hex::encode(Sha256::digest(trimmed.as_bytes()))
+    let (h1, h2) = &*CACHE_KEY_HASHERS;
+    format!(
+        "{:016x}{:016x}",
+        h1.hash_one(trimmed.as_bytes()),
+        h2.hash_one(trimmed.as_bytes())
+    )
 }
 
 pub(crate) fn put_cached_live_catalog(
