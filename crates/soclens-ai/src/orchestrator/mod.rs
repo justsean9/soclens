@@ -418,16 +418,16 @@ pub fn resolve_effective_llm_request_with_tools(
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
 ) -> LlmStreamRequest {
-    let configured_provider = params.settings.llm_provider.trim();
+    let configured_provider =
+        crate::providers::normalize_ai_provider_id(&params.settings.llm_provider);
     let eff_provider = params
         .provider_override
         .as_deref()
-        .map(str::trim)
+        .map(crate::providers::normalize_ai_provider_id)
         .filter(|s| !s.is_empty())
-        .unwrap_or(configured_provider)
-        .to_string();
+        .unwrap_or_else(|| configured_provider.clone());
     let same_provider =
-        !configured_provider.is_empty() && eff_provider.eq_ignore_ascii_case(configured_provider);
+        !configured_provider.is_empty() && eff_provider.eq_ignore_ascii_case(&configured_provider);
     let eff_model = params
         .model_override
         .as_deref()
@@ -441,10 +441,18 @@ pub fn resolve_effective_llm_request_with_tools(
                 String::new()
             }
         });
-    let eff_base_url = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
-        crate::providers::resolve_provider_base_url("copilot_directline", &params.settings)
-    } else if same_provider {
-        params.settings.llm_base_url.clone()
+    let eff_base_url = if eff_provider.is_empty() {
+        String::new()
+    } else if eff_provider == "ollama"
+        || eff_provider == "copilot_directline"
+        || same_provider
+        || params
+            .settings
+            .custom_fields
+            .get(&format!("{eff_provider}_base_url"))
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        crate::providers::resolve_provider_base_url(&eff_provider, &params.settings)
     } else {
         String::new()
     };
@@ -507,10 +515,9 @@ pub fn resolve_effective_llm_request_with_tools(
             .filter(|s| !s.trim().is_empty())
     };
 
-    let tools = if matches!(
-        eff_provider.to_ascii_lowercase().as_str(),
-        "gemini" | "openai"
-    ) {
+    let local_openai_compat =
+        eff_provider == "ollama" && crate::providers::is_local_openai_compat_target(&eff_base_url);
+    let tools = if matches!(eff_provider.as_str(), "gemini" | "openai") || local_openai_compat {
         build_native_tool_declarations(params, effective_cfg)
     } else {
         Vec::new()

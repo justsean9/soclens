@@ -470,4 +470,244 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     expect(errBar).toHaveTextContent(/Simulated vault write error/i);
     expect(within(errBar).getByRole("button", { name: /Retry Save/i })).toBeInTheDocument();
   });
+
+  it("isolates local vs cloud AI URLs, probes unsaved drafts into Default Model & Task Routing, shows WILL CLEAR & error alerts, and updates Search/Connected Services/Diagnostics", async () => {
+    const user = userEvent.setup();
+    const baseStruct = makeStructured(true);
+    const aiExtras: SanitizedSettingItem[] = [
+      {
+        key: "rf_llm_base_url",
+        category: "ai",
+        label: "Shared LLM Base URL (Fallback)",
+        secret: false,
+        value_type: "url",
+        value: "",
+        configured: false,
+        source: "unset",
+        description: "Fallback URL",
+        choices: [],
+        scope: "admin",
+      },
+      {
+        key: "ollama_base_url",
+        category: "ai",
+        label: "Local LLM Base URL",
+        secret: false,
+        value_type: "url",
+        value: "http://127.0.0.1:11434",
+        configured: true,
+        source: "local",
+        description: "Local or LAN endpoint",
+        choices: [],
+        scope: "admin",
+      },
+      {
+        key: "ollama_api_key",
+        category: "ai",
+        label: "Local LLM API Key (Optional)",
+        secret: true,
+        value_type: "secret",
+        value: "",
+        configured: false,
+        source: "unset",
+        description: "Optional local token",
+        choices: [],
+        scope: "admin",
+      },
+      {
+        key: "openai_base_url",
+        category: "ai",
+        label: "OpenAI Gateway Base URL (Optional)",
+        secret: false,
+        value_type: "url",
+        value: "",
+        configured: false,
+        source: "unset",
+        description: "Optional HTTPS gateway",
+        choices: [],
+        scope: "admin",
+      },
+      {
+        key: "openai_api_key",
+        category: "ai",
+        label: "OpenAI API Key",
+        secret: true,
+        value_type: "secret",
+        value: "********",
+        configured: true,
+        source: "local_vault",
+        description: "OpenAI API key",
+        choices: [],
+        scope: "admin",
+      },
+      {
+        key: "secret_provider",
+        category: "secret_manager",
+        label: "Active Secret Provider",
+        secret: false,
+        value_type: "choice",
+        value: "hashicorp_vault",
+        configured: true,
+        source: "local",
+        description: "Enterprise PAM backend",
+        choices: ["none", "hashicorp_vault"],
+        scope: "admin",
+      },
+      {
+        key: "vault_secret_map",
+        category: "secret_manager",
+        label: "Vault Secret Map",
+        secret: false,
+        value_type: "str",
+        value: "",
+        configured: false,
+        source: "unset",
+        description: "Key-to-PAM path mappings",
+        choices: [],
+        scope: "admin",
+      },
+    ];
+    const richStructured: StructuredSettingsPayload = {
+      ...baseStruct,
+      settings: [
+        ...baseStruct.settings.map((s) =>
+          s.key === "rf_llm_provider"
+            ? { ...s, value: "ollama", choices: ["", "ollama", "openai", "anthropic"], scope: "workspace" as const }
+            : s,
+        ),
+        ...aiExtras,
+      ],
+    };
+
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_structured_settings") return richStructured;
+      if (cmd === "test_connector_health") return [];
+      if (cmd === "list_known_analysts") return ["alice"];
+      if (cmd === "list_admin_controlled_settings") return [];
+      if (cmd === "list_alert_providers") return [];
+      if (cmd === "list_provider_field_mappings") return [];
+      if (cmd === "list_ai_models") {
+        return {
+          default_provider: "ollama",
+          default_model: "",
+          provider_defaults: { ollama: "" },
+          providers: [
+            { provider: "ollama", configured: true, ok: true, models: ["llama3.1:8b"], detected_dialect: "ollama", base_url: "http://127.0.0.1:11434", error: null },
+            { provider: "openai", configured: true, ok: false, models: [], base_url: "https://api.openai.com/v1", error: "HTTP 401 Unauthorized" },
+            { provider: "anthropic", configured: false, ok: false, models: [], base_url: "https://api.anthropic.com/v1", error: null },
+          ],
+        };
+      }
+      if (cmd === "test_onboarding_ai_connection") {
+        const p = (args?.payload ?? {}) as Record<string, unknown>;
+        if (p.provider === "ollama" && String(p.baseUrl ?? "").includes("1234")) {
+          return {
+            ok: true,
+            latency_ms: 12,
+            detail: "Connected via openai_compat (2 model(s) discovered)",
+            error: null,
+            models: ["qwen2.5-coder-32b", "nomic-embed-text"],
+          };
+        }
+        return { ok: false, latency_ms: 5, detail: "Connection refused", error: "Connection refused", models: null };
+      }
+      return makeBootstrap(true);
+    });
+
+    const boot = makeBootstrap(true);
+    boot.active_workspace.backend = "postgres";
+    boot.settings.llm_provider = "ollama";
+    render(
+      <SettingsView
+        bootstrap={boot}
+        activeThemeId="default"
+        preferences={boot.preferences}
+        policy={boot.policy}
+        branding={boot.branding}
+        settings={boot.settings}
+        isAdmin={true}
+        onSelectTheme={vi.fn()}
+        onSaveDesktopPrefs={vi.fn(async () => true)}
+        onSettingsUpdated={vi.fn()}
+        onBootstrapUpdated={vi.fn()}
+        onStatus={vi.fn()}
+      />,
+    );
+
+    // 1. AI Models & Policy: Local LLM accordion shows isolated ollama_base_url + ollama_api_key and WILL CLEAR on Clear
+    await user.click(await screen.findByTestId("settings-nav-ai_policy"));
+    const localUrlInput = await screen.findByLabelText(/Local LLM Base URL/i);
+    expect(localUrlInput).toHaveValue("http://127.0.0.1:11434");
+    await user.click(screen.getAllByRole("button", { name: /^Clear$/i })[0]);
+    expect(await screen.findByText("WILL CLEAR")).toBeInTheDocument();
+
+    // 2. Typing an unsaved LM Studio URL and clicking inline Test & Hydrate probes draft & hydrates dialect badge
+    await user.clear(localUrlInput);
+    await user.type(localUrlInput, "http://127.0.0.1:1234/v1");
+    await user.click(screen.getByRole("button", { name: /Test & Hydrate/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "test_onboarding_ai_connection",
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            provider: "ollama",
+            baseUrl: "http://127.0.0.1:1234/v1",
+          }),
+        }),
+      );
+    });
+    expect(await screen.findByText(/DETECTED: OPENAI-COMPAT/i)).toBeInTheDocument();
+
+    // Discard unsaved edits before navigating
+    await user.click(screen.getByRole("button", { name: /Discard/i }));
+
+    // 3. Selecting unconfigured Anthropic and clicking Refresh Models shows explicit role="alert" probe error
+    await user.click(screen.getByRole("combobox", { name: "Default AI Provider" }));
+    await user.click(await screen.findByRole("option", { name: /Anthropic Claude/i }));
+    await user.click(screen.getByRole("button", { name: /Refresh Models/i }));
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((el) => /Model probe failed \(anthropic\)/i.test(el.textContent ?? ""))).toBe(true);
+    await user.click(screen.getByRole("button", { name: /Discard/i }));
+
+    // 4. Settings Search: searching "lm studio" matches AI Models & Policy; searching "base url" hides unconfigured rf_llm_base_url
+    const searchInput = screen.getByLabelText("Search settings");
+    await user.type(searchInput, "lm studio");
+    expect(await screen.findByText(/Matching Sections/i)).toBeInTheDocument();
+    expect(screen.getAllByText("AI Models & Policy").length).toBeGreaterThanOrEqual(2);
+    await user.clear(searchInput);
+    await user.type(searchInput, "base url");
+    expect(await screen.findByText(/Local LLM Base URL/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Shared LLM Base URL/i)).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("Clear settings search"));
+
+    // 5. Connected Services: unlocked workspace rf_llm_provider renders a friendly Select rather than raw "ollama" Input
+    await user.click(screen.getByTestId("settings-nav-connected_services"));
+    expect(
+      await screen.findByRole("combobox", { name: /Default AI Provider/i }),
+    ).toBeInTheDocument();
+
+    // 6. Diagnostics & Doctor: displays friendly Local LLM label
+    await user.click(screen.getByTestId("settings-nav-diagnostics"));
+    expect(
+      await screen.findByText(/Local \/ Self-Hosted LLM/i),
+    ).toBeInTheDocument();
+
+    // 7. Secret Manager (PAM): VaultSecretMapTable includes ollama_api_key
+    await user.click(screen.getByTestId("settings-nav-secret_manager"));
+    await user.click(await screen.findByRole("button", { name: /Add Mapping/i }));
+    await user.click(await screen.findByRole("combobox", { name: /Mapping 1 setting key/i }));
+    expect(
+      await screen.findByText(/Local LLM API Key \(Optional\)/i),
+    ).toBeInTheDocument();
+
+    // 8. Admin Locks: AdminDbControlledSection includes ollama_base_url & ollama_api_key
+    await user.click(screen.getByTestId("settings-nav-admin_locks"));
+    await user.click(await screen.findByRole("combobox", { name: /Admin DB Setting Key/i }));
+    expect(
+      await screen.findByText(/Local LLM Base URL/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Local LLM API Key \(Optional\)/i),
+    ).toBeInTheDocument();
+  });
 });

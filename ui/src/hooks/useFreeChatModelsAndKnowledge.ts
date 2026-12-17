@@ -58,7 +58,7 @@ export function useFreeChatModelsAndKnowledge({
     let cancelled = false;
     setModelProbeError("");
     void soclensApi
-      .listAiModels(undefined, llmBaseUrl || undefined, false)
+      .listAiModels(undefined, undefined, false)
       .then((cat) => {
         if (cancelled || !cat) return;
         setModelsCatalog(cat);
@@ -114,7 +114,7 @@ export function useFreeChatModelsAndKnowledge({
     try {
       const cat = await soclensApi.listAiModels(
         provider || undefined,
-        llmBaseUrl || undefined,
+        undefined,
         true,
       );
       if (cat && typeof cat === "object") {

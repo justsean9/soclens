@@ -1,5 +1,6 @@
 pub mod directline;
 mod discovery;
+mod local_llm;
 mod openai;
 mod openai_sse;
 pub mod routing;
@@ -10,8 +11,14 @@ pub use directline::{
 };
 pub use discovery::{
     can_attach_provider_key, curated_models_for_provider, discover_ai_models,
-    is_embedding_model_id, is_non_chat_modality_model_id, partition_chat_and_embedding_models,
-    resolve_provider_base_url, AiModelsCatalog,
+    discover_ai_models_with_options, is_embedding_model_id, is_non_chat_modality_model_id,
+    partition_chat_and_embedding_models, resolve_provider_base_url, AiModelsCatalog,
+};
+pub(crate) use local_llm::invalidate_cached_local_dialect;
+pub use local_llm::{
+    invalidate_local_dialect_cache_url, is_local_openai_compat_target, normalize_ai_provider_id,
+    probe_local_llm_models, resolve_local_probe_plan, validate_provider_gateway_base_url,
+    LocalLlmDialect, LocalProbePlan,
 };
 pub use openai::{
     build_openai_assistant_tool_call_message, build_openai_chat_request_body,
@@ -71,17 +78,17 @@ impl LlmStreamRequest {
     /// Returns `true` when the request specifies a non-empty provider and
     /// valid credentials for that provider (or `ollama`, which can run keyless).
     pub fn has_credentials(&self) -> bool {
-        let prov = self.provider.trim();
+        let prov = normalize_ai_provider_id(&self.provider);
         if prov.is_empty() {
             return false;
         }
-        if prov.eq_ignore_ascii_case("ollama") {
+        if prov == "ollama" {
             return true;
         }
         if !self.api_key.trim().is_empty() {
             return true;
         }
-        prov.eq_ignore_ascii_case("copilot_directline")
+        prov == "copilot_directline"
             && self
                 .directline_token_endpoint
                 .as_deref()
@@ -143,7 +150,8 @@ pub fn resolve_dedicated_llm_api_key(provider: &str, secrets: &HashMap<String, S
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    match provider.trim().to_lowercase().as_str() {
+    match normalize_ai_provider_id(provider).as_str() {
+        "ollama" => pick("ollama_api_key").unwrap_or_default(),
         "openai" => pick("openai_api_key").unwrap_or_default(),
         "gemini" => pick("gemini_api_key").unwrap_or_default(),
         "anthropic" => pick("anthropic_api_key").unwrap_or_default(),
@@ -171,8 +179,8 @@ pub fn resolve_llm_api_key(provider: &str, secrets: &HashMap<String, String>) ->
         return dedicated;
     }
     if matches!(
-        provider.trim().to_ascii_lowercase().as_str(),
-        "copilot_directline" | "m365_copilot" | "copilot_studio" | "security_copilot"
+        normalize_ai_provider_id(provider).as_str(),
+        "ollama" | "copilot_directline" | "m365_copilot" | "copilot_studio" | "security_copilot"
     ) {
         return String::new();
     }
@@ -302,7 +310,7 @@ async fn stream_llm_completion_with_routing_inner(
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
     let safe_req = sanitize_llm_request(req);
-    let provider = safe_req.provider.trim().to_lowercase();
+    let provider = normalize_ai_provider_id(&safe_req.provider);
     if !matches!(
         provider.as_str(),
         "openai" | "anthropic" | "gemini" | "ollama" | "copilot_directline"
@@ -348,7 +356,18 @@ async fn stream_llm_completion_with_routing_inner(
             )
             .await
         }
-        "ollama" => streams::stream_ollama(&client, &safe_req, delta_tx).await,
+        "ollama" => {
+            let default_routing = soclens_core::AiTaskRoutingConfig::default();
+            local_llm::stream_local_llm(
+                &client,
+                &safe_req,
+                routing.unwrap_or(&default_routing),
+                delta_tx,
+                tool_executor,
+                loop_policy,
+            )
+            .await
+        }
         "copilot_directline" => directline::stream_directline(&client, &safe_req, delta_tx).await,
         "openai" => {
             let default_routing = soclens_core::AiTaskRoutingConfig::default();

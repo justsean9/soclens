@@ -16,7 +16,7 @@ import type {
   AiModelsCatalog,
   AiTaskRoutingConfig,
 } from "../../types";
-import { AI_PROVIDERS } from "./aiProviderConfig";
+import { AI_PROVIDERS, getAiProviderShortLabel } from "./aiProviderConfig";
 
 export interface AiTaskRoutingPanelProps {
   catalog: AiModelsCatalog | null;
@@ -152,6 +152,7 @@ export function AiTaskRoutingPanel({
 
     for (const p of configuredProviders) {
       const providerLabel = getProviderLabel(p.provider);
+      const providerBadge = getAiProviderShortLabel(p.provider);
       const pEmbedSet = new Set<string>(p.embedding_models ?? []);
 
       for (const em of pEmbedSet) {
@@ -160,8 +161,8 @@ export function AiTaskRoutingPanel({
           value: em,
           label: em,
           group: providerLabel,
-          badge: p.provider,
-          keywords: [em, p.provider, providerLabel, "embedding"],
+          badge: providerBadge,
+          keywords: [em, p.provider, providerLabel, providerBadge, "embedding"],
         });
       }
 
@@ -173,8 +174,8 @@ export function AiTaskRoutingPanel({
               value: m,
               label: m,
               group: providerLabel,
-              badge: p.provider,
-              keywords: [m, p.provider, providerLabel, "embedding"],
+              badge: providerBadge,
+              keywords: [m, p.provider, providerLabel, providerBadge, "embedding"],
             });
           }
         } else if (!chatMap.has(m)) {
@@ -182,8 +183,8 @@ export function AiTaskRoutingPanel({
             value: m,
             label: m,
             group: providerLabel,
-            badge: p.provider,
-            keywords: [m, p.provider, providerLabel],
+            badge: providerBadge,
+            keywords: [m, p.provider, providerLabel, providerBadge],
           });
         }
       }
@@ -193,14 +194,15 @@ export function AiTaskRoutingPanel({
       const modelId = (am.model_id ?? "").trim();
       if (!modelId) continue;
       const providerLabel = getProviderLabel(am.provider);
+      const providerBadge = getAiProviderShortLabel(am.provider);
       if (isEmbeddingModel(modelId, new Set())) {
         if (!embedMap.has(modelId)) {
           embedMap.set(modelId, {
             value: modelId,
             label: am.label || modelId,
             group: providerLabel,
-            badge: am.provider,
-            keywords: [modelId, am.provider, providerLabel],
+            badge: providerBadge,
+            keywords: [modelId, am.provider, providerLabel, providerBadge],
           });
         }
       } else if (!chatMap.has(modelId)) {
@@ -208,8 +210,8 @@ export function AiTaskRoutingPanel({
           value: modelId,
           label: am.label || modelId,
           group: providerLabel,
-          badge: am.provider,
-          keywords: [modelId, am.provider, providerLabel],
+          badge: providerBadge,
+          keywords: [modelId, am.provider, providerLabel, providerBadge],
         });
       }
     }

@@ -2,7 +2,9 @@ use crate::providers::routing::{
     resolve_routing_config, resolve_task_model_with_routing, AiTaskKind,
 };
 use crate::providers::{
-    normalize_openai_compat_base_url, resolve_llm_api_key, validate_openai_compat_base_url,
+    is_local_openai_compat_target, normalize_ai_provider_id, normalize_openai_compat_base_url,
+    resolve_llm_api_key, resolve_local_probe_plan, resolve_provider_base_url,
+    validate_openai_compat_base_url,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -74,18 +76,17 @@ pub async fn embed_texts_with_config(
     if texts.is_empty() {
         return Some(Vec::new());
     }
-    let prov = settings.llm_provider.trim().to_ascii_lowercase();
-    if prov != "openai" {
+    let prov = normalize_ai_provider_id(&settings.llm_provider);
+    if prov != "openai" && prov != "ollama" {
         return None;
     }
     let key = resolve_llm_api_key(&prov, secrets);
-    if key.is_empty() {
+    if prov == "openai" && key.is_empty() {
         return None;
     }
     let routing = resolve_routing_config(settings, admin_routing);
     let model = resolve_task_model_with_routing(settings, &routing, AiTaskKind::Embedding);
-    let base = normalize_openai_compat_base_url(&settings.llm_base_url);
-    let validated = validate_openai_compat_base_url(&base).ok()?;
+    let raw_base = resolve_provider_base_url(&prov, settings);
     let verify_ssl = settings.effective_verify_ssl();
     let ca_bundle = settings
         .custom_fields
@@ -117,6 +118,69 @@ pub async fn embed_texts_with_config(
         .iter()
         .map(|t| redact_secrets(t).chars().take(8000).collect())
         .collect();
+
+    if prov == "ollama" {
+        let plan = resolve_local_probe_plan(&raw_base).ok()?;
+        let mut try_openai = is_local_openai_compat_target(&raw_base);
+        if !try_openai {
+            let mut req = client
+                .post(format!("{}/api/embed", plan.ollama_root))
+                .json(&serde_json::json!({ "model": model, "input": clean_inputs }));
+            if !key.trim().is_empty() {
+                req = req.bearer_auth(key.trim());
+            }
+            let resp = req.send().await.ok()?;
+            if resp.status().is_success() {
+                let json = read_bounded_json(resp, MAX_EMBEDDING_RESPONSE_BYTES)
+                    .await
+                    .ok()?;
+                let arr = json.get("embeddings")?.as_array()?;
+                let vecs: Option<Vec<Vec<f32>>> = arr
+                    .iter()
+                    .map(|row| {
+                        row.as_array().map(|nums| {
+                            nums.iter()
+                                .filter_map(|v| v.as_f64().map(|f| f as f32))
+                                .collect::<Vec<f32>>()
+                        })
+                    })
+                    .collect();
+                let out = vecs?;
+                return (out.len() == texts.len()).then_some(out);
+            }
+            if matches!(resp.status().as_u16(), 404 | 405) {
+                crate::providers::invalidate_cached_local_dialect(&plan);
+                try_openai = true;
+            } else {
+                return None;
+            }
+        }
+        if !try_openai {
+            return None;
+        }
+        let mut req = client
+            .post(format!("{}/embeddings", plan.openai_base))
+            .json(&serde_json::json!({ "model": model, "input": clean_inputs }));
+        if !key.trim().is_empty() {
+            req = req.bearer_auth(key.trim());
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json = read_bounded_json(resp, MAX_EMBEDDING_RESPONSE_BYTES)
+            .await
+            .ok()?;
+        let mut parsed: OpenAiEmbeddingsResponse = serde_json::from_value(json).ok()?;
+        parsed.data.sort_by_key(|d| d.index);
+        if parsed.data.len() != texts.len() {
+            return None;
+        }
+        return Some(parsed.data.into_iter().map(|d| d.embedding).collect());
+    }
+
+    let base = normalize_openai_compat_base_url(&raw_base);
+    let validated = validate_openai_compat_base_url(&base).ok()?;
     let endpoint = format!("{}/embeddings", validated.as_str().trim_end_matches('/'));
     let body = serde_json::json!({
         "model": model,

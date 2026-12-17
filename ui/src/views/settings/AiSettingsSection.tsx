@@ -23,7 +23,20 @@ import type {
   AiModelsCatalog,
   SanitizedSettingItem,
 } from "../../types";
-import { AI_PROVIDERS, PROVIDER_ACCORDIONS } from "./aiProviderConfig";
+import {
+  AI_PROVIDERS,
+  getAiProviderLabel,
+  normalizeUiAiProviderId,
+  PROVIDER_ACCORDIONS,
+} from "./aiProviderConfig";
+import {
+  extractDetectedDialect,
+  hasUnsavedProviderDraft,
+  mergeProbedEntryIntoCatalog,
+  partitionDraftModels,
+  PROVIDER_PRIMARY_SECRET_KEY,
+  PROVIDER_URL_KEY,
+} from "./aiSettingsHelpers";
 import { AiTaskRoutingPanel } from "./AiTaskRoutingPanel";
 import { SettingsFeedbackBanner } from "./SettingsFeedbackBanner";
 import {
@@ -37,6 +50,7 @@ interface AiSettingsSectionProps {
   allSettings?: SanitizedSettingItem[];
   allowInsecureCerts?: boolean;
   draft: Record<string, string>;
+  clearKeys?: string[];
   showSecrets: boolean;
   showTechnicalKeys?: boolean;
   allowLocked?: boolean;
@@ -60,6 +74,7 @@ export function AiSettingsSection({
   allSettings,
   allowInsecureCerts,
   draft,
+  clearKeys = [],
   showSecrets,
   showTechnicalKeys = false,
   allowLocked = false,
@@ -72,7 +87,7 @@ export function AiSettingsSection({
     allowInsecureCerts ??
     resolveGlobalAllowInsecureCerts(draft, allSettings ?? items);
   const byKey = useMemo(() => new Map(items.map((it) => [it.key, it])), [items]);
-  const effProvider = (draft.rf_llm_provider || "").trim().toLowerCase() || "ollama";
+  const effProvider = normalizeUiAiProviderId(draft.rf_llm_provider || "") || "ollama";
   const providerSpec = byKey.get("rf_llm_provider");
   const modelSpec = byKey.get("rf_llm_model");
   const effortSpec = byKey.get("rf_llm_reasoning_effort");
@@ -85,11 +100,15 @@ export function AiSettingsSection({
   const [catalog, setCatalog] = useState<AiModelsCatalog | null>(null);
   const [accessibleModels, setAccessibleModels] = useState<AccessibleSwarmModelsReport | null>(null);
   const [probing, setProbing] = useState(false);
+  const [probingProviderId, setProbingProviderId] = useState<string | null>(null);
   const [probeError, setProbeError] = useState("");
   const [manualModelMode, setManualModelMode] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
     [effProvider]: true,
   }));
+  useEffect(() => {
+    setOpenGroups((prev) => (prev[effProvider] ? prev : { ...prev, [effProvider]: true }));
+  }, [effProvider]);
   const [oauthInfo, setOauthInfo] = useState<{
     user_code: string;
     verification_uri: string;
@@ -98,55 +117,133 @@ export function AiSettingsSection({
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
 
-  const refreshModels = useCallback(async (probe: boolean, forceRefresh: boolean) => {
-    setProbing(true);
-    setProbeError("");
-    try {
-      const [catRes, accRes] = await Promise.all([
-        soclensApi.listAiModels(undefined, undefined, probe),
-        soclensApi.listSwarmAccessibleModels(forceRefresh).catch(() => null),
-      ]);
-      if (catRes && typeof catRes === "object") {
-        setCatalog(catRes);
-        if (probe) {
-          const entry = catRes.providers?.find((p) => p.provider === effProvider);
-          if (entry && !entry.ok && entry.error) {
-            setProbeError(entry.error);
-            onStatus(`Model probe (${effProvider}): ${entry.error}`);
+  const probeSingleProviderDraft = useCallback(
+    async (targetProv: string): Promise<AiModelsCatalog | null> => {
+      const urlKey = PROVIDER_URL_KEY[targetProv];
+      const secKey = PROVIDER_PRIMARY_SECRET_KEY[targetProv];
+      const rawUrl = urlKey ? (draft[urlKey] ?? "").trim() : "";
+      const rawSec = secKey ? (draft[secKey] ?? "").trim() : "";
+      const fallbackSec =
+        targetProv === "openai" ? (draft.rf_llm_api_key ?? "").trim() : "";
+      const effectiveSec =
+        rawSec && rawSec !== "********"
+          ? rawSec
+          : fallbackSec && fallbackSec !== "********"
+            ? fallbackSec
+            : "";
+
+      const res = await soclensApi.testOnboardingAiConnection({
+        provider: targetProv,
+        model: (draft.rf_llm_model ?? "").trim() || null,
+        baseUrl: rawUrl || null,
+        apiKey: effectiveSec || null,
+        reasoningEffort: (draft.rf_llm_reasoning_effort ?? "").trim() || null,
+        copilotAuthMode: targetProv.includes("copilot")
+          ? (draft.ms_copilot_auth_mode ?? "").trim() || null
+          : null,
+        copilotTenantId: targetProv.includes("copilot")
+          ? (draft.ms_copilot_tenant_id ?? "").trim() || null
+          : null,
+        copilotClientId: targetProv.includes("copilot")
+          ? (draft.ms_copilot_client_id ?? "").trim() || null
+          : null,
+        copilotClientSecret: targetProv.includes("copilot")
+          ? ((draft.ms_copilot_client_secret ?? "").trim() !== "********"
+              ? (draft.ms_copilot_client_secret ?? "").trim() || null
+              : null)
+          : null,
+      });
+
+      const { chatModels, embeddingModels } = partitionDraftModels(
+        Array.isArray(res.models) ? res.models : [],
+      );
+      const detectedDialect =
+        targetProv === "ollama" ? extractDetectedDialect(res, rawUrl) : null;
+      const syntheticEntry = {
+        provider: targetProv,
+        configured: true,
+        ok: res.ok,
+        live_verified: res.ok,
+        detected_dialect: detectedDialect,
+        models: chatModels,
+        embedding_models: embeddingModels,
+        base_url: rawUrl,
+        error: res.ok ? null : res.error || res.detail || "Connection probe failed.",
+      };
+      setCatalog((prev) => mergeProbedEntryIntoCatalog(prev, syntheticEntry));
+      if (!res.ok) {
+        const msg = syntheticEntry.error ?? "Connection probe failed.";
+        if (targetProv === effProvider) setProbeError(msg);
+        onStatus(`Model probe (${targetProv}): ${msg}`);
+      } else {
+        if (targetProv === effProvider) setProbeError("");
+        onStatus(
+          res.detail || `Discovered ${chatModels.length} model(s) for ${getAiProviderLabel(targetProv)}.`,
+        );
+      }
+      return null;
+    },
+    [draft, effProvider, onStatus],
+  );
+
+  const refreshModels = useCallback(
+    async (probe: boolean, forceRefresh: boolean, targetOverride?: string) => {
+      const targetProv = targetOverride || effProvider;
+      setProbing(true);
+      if (targetOverride) setProbingProviderId(targetOverride);
+      setProbeError("");
+      try {
+        const [catRes, accRes] = await Promise.all([
+          soclensApi.listAiModels(undefined, undefined, probe),
+          soclensApi.listSwarmAccessibleModels(forceRefresh).catch(() => null),
+        ]);
+        let resolvedCat = catRes && typeof catRes === "object" ? catRes : null;
+        if (resolvedCat) {
+          setCatalog(resolvedCat);
+        }
+        if (probe && hasUnsavedProviderDraft(targetProv, byKey, draft, clearKeys)) {
+          await probeSingleProviderDraft(targetProv);
+        } else if (probe && resolvedCat) {
+          let entry = resolvedCat.providers?.find((p) => p.provider === targetProv);
+          if ((!entry || (!entry.ok && !entry.error)) && targetProv) {
+            const targeted = await soclensApi
+              .listAiModels(targetProv, undefined, true)
+              .catch(() => null);
+            const targetedEntry = targeted?.providers?.find((p) => p.provider === targetProv);
+            if (targetedEntry) {
+              entry = targetedEntry;
+              resolvedCat = mergeProbedEntryIntoCatalog(resolvedCat, targetedEntry);
+              setCatalog(resolvedCat);
+            }
+          }
+          if (entry && !entry.ok) {
+            const errMsg =
+              entry.error || `${getAiProviderLabel(targetProv)} is not configured.`;
+            setProbeError(errMsg);
+            onStatus(`Model probe (${targetProv}): ${errMsg}`);
           } else {
             const cnt = entry?.models?.length ?? 0;
-            onStatus(`Discovered ${cnt} model(s) for ${effProvider}.`);
+            onStatus(`Discovered ${cnt} model(s) for ${getAiProviderLabel(targetProv)}.`);
           }
         }
+        if (accRes && typeof accRes === "object") {
+          setAccessibleModels(accRes);
+        }
+      } catch (err) {
+        setProbeError(String(err));
+      } finally {
+        setProbing(false);
+        setProbingProviderId(null);
       }
-      if (accRes && typeof accRes === "object") {
-        setAccessibleModels(accRes);
-      }
-    } catch (err) {
-      setProbeError(String(err));
-    } finally {
-      setProbing(false);
-    }
-  }, [effProvider, onStatus]);
-
-  const aiHydrationSignature = useMemo(
-    () =>
-      items
-        .filter(
-          (it) =>
-            it.key === "rf_llm_provider" ||
-            it.key === "rf_llm_base_url" ||
-            it.secret,
-        )
-        .map((it) => `${it.key}:${it.secret ? String(it.configured) : it.value}`)
-        .sort()
-        .join("|"),
-    [items],
+    },
+    [byKey, clearKeys, draft, effProvider, onStatus, probeSingleProviderDraft],
   );
 
   useEffect(() => {
     void refreshModels(true, false);
-  }, [aiHydrationSignature]);
+    // Re-probe whenever saved structured settings `items` refresh (including secret rotation).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items]);
 
   const providerEntry = catalog?.providers?.find((p) => p.provider === effProvider);
   const availableModels = useMemo(() => {
@@ -230,12 +327,40 @@ export function AiSettingsSection({
     return label === "LOCAL" ? "LOCAL CONFIG" : label;
   }
 
+  function clearStaleFallbackBaseUrlIfNeeded(changedKey: string) {
+    if (
+      changedKey !== "rf_llm_base_url" &&
+      (changedKey.endsWith("_base_url") || changedKey === "rf_llm_provider")
+    ) {
+      const fallbackShared = byKey.get("rf_llm_base_url");
+      if (
+        fallbackShared &&
+        (fallbackShared.configured || (draft.rf_llm_base_url ?? "").trim() !== "") &&
+        !clearKeys.includes("rf_llm_base_url")
+      ) {
+        onClearKey("rf_llm_base_url");
+      }
+    }
+  }
+
+  function handleFieldChange(key: string, value: string) {
+    clearStaleFallbackBaseUrlIfNeeded(key);
+    onChange(key, value);
+  }
+
+  function handleFieldClear(key: string) {
+    clearStaleFallbackBaseUrlIfNeeded(key);
+    onClearKey(key);
+  }
+
   function renderField(spec: SanitizedSettingItem) {
     const val = draft[spec.key] ?? "";
     const choices = spec.choices ?? [];
     const meta = describeSettingSource(spec);
+    const isCleared = clearKeys.includes(spec.key);
     const isReadOnly = meta.isLocked && !allowLocked;
     const inputId = `ai-setting-${spec.key}`;
+    const descId = `${inputId}-desc`;
 
     return (
       <div key={spec.key} className="space-y-1">
@@ -251,15 +376,19 @@ export function AiSettingsSection({
             )}
           </label>
           <div className="flex items-center gap-1">
-            {spec.configured && (
-              <Badge variant={meta.variant}>{formatSourceBadgeLabel(meta.label)}</Badge>
+            {isCleared ? (
+              <Badge variant="destructive">WILL CLEAR</Badge>
+            ) : (
+              spec.configured && (
+                <Badge variant={meta.variant}>{formatSourceBadgeLabel(meta.label)}</Badge>
+              )
             )}
-            {!isReadOnly && (spec.configured || val !== "") && (
+            {!isReadOnly && !isCleared && (spec.configured || val !== "") && (
               <Button
                 type="button"
                 variant="ghost"
                 size="xs"
-                onClick={() => onClearKey(spec.key)}
+                onClick={() => handleFieldClear(spec.key)}
               >
                 Clear
               </Button>
@@ -271,9 +400,9 @@ export function AiSettingsSection({
           <Select
             value={val === "" ? AUTO_SENTINEL : val}
             disabled={isReadOnly}
-            onValueChange={(next) => onChange(spec.key, next === AUTO_SENTINEL ? "" : next)}
+            onValueChange={(next) => handleFieldChange(spec.key, next === AUTO_SENTINEL ? "" : next)}
           >
-            <SelectTrigger>
+            <SelectTrigger id={inputId} aria-describedby={descId}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -288,18 +417,24 @@ export function AiSettingsSection({
           <Input
             id={inputId}
             type={spec.secret && !showSecrets ? "password" : "text"}
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-describedby={descId}
             className="font-mono"
             value={val}
             disabled={isReadOnly}
-            onChange={(e) => onChange(spec.key, e.target.value)}
+            onChange={(e) => handleFieldChange(spec.key, e.target.value)}
             placeholder={
-              spec.configured && spec.secret
-                ? `Configured (${meta.label}) — leave blank to keep existing key`
-                : spec.description
+              isCleared
+                ? "Will clear on save — enter a new value to replace"
+                : spec.configured && spec.secret
+                  ? `Configured (${meta.label}) — leave blank to keep existing key`
+                  : spec.description
             }
           />
         )}
-        <div className="text-[0.65625rem] text-dim">{spec.description}</div>
+        <div id={descId} className="text-[0.65625rem] text-dim">{spec.description}</div>
       </div>
     );
   }
@@ -309,10 +444,15 @@ export function AiSettingsSection({
       PROVIDER_ACCORDIONS.map((grp) => ({
         grp,
         grpSpecs: grp.keys
+          .filter((k) => {
+            if (k !== "rf_llm_base_url") return true;
+            const s = byKey.get(k);
+            return Boolean(s && (s.configured || (draft[k] ?? "").trim() !== ""));
+          })
           .map((k) => byKey.get(k))
           .filter((s): s is SanitizedSettingItem => Boolean(s)),
       })).filter(({ grpSpecs }) => grpSpecs.length > 0),
-    [byKey],
+    [byKey, draft],
   );
 
   return (
@@ -368,7 +508,7 @@ export function AiSettingsSection({
             disabled={providerLocked}
             onValueChange={(next) => {
               const resolved = next === AUTO_SENTINEL ? "" : next;
-              onChange("rf_llm_provider", resolved);
+              handleFieldChange("rf_llm_provider", resolved);
               setManualModelMode(false);
               if (resolved) setOpenGroups((prev) => ({ ...prev, [resolved]: true }));
             }}
@@ -532,7 +672,13 @@ export function AiSettingsSection({
           visibleAccordions.map(({ grp, grpSpecs }) => {
             const isActive = grp.id === effProvider;
             const isOpen = Boolean(openGroups[grp.id]);
-            const hasConfiguredKey = grpSpecs.some((s) => s.secret && s.configured);
+            const hasConfiguredKey = grpSpecs.some((s) => s.secret && s.configured && !clearKeys.includes(s.key));
+            const grpCatalog = catalog?.providers?.find((p) => p.provider === grp.id);
+            const urlKey = PROVIDER_URL_KEY[grp.id];
+            const hasConfiguredEndpoint = Boolean(
+              urlKey && ((draft[urlKey] ?? "").trim() !== "" || (byKey.get(urlKey)?.configured && !clearKeys.includes(urlKey))),
+            );
+            const isProbingThis = probing && probingProviderId === grp.id;
 
             return (
               <div key={grp.id} className={cn(isActive && "bg-accent-active/10")}>
@@ -549,21 +695,48 @@ export function AiSettingsSection({
                   badge={
                     <span className="flex flex-wrap items-center gap-1.5">
                       {isActive && <Badge variant="cyan">ACTIVE PROVIDER</Badge>}
+                      {grp.id === "ollama" && grpCatalog?.detected_dialect && (
+                        <Badge variant="ok">
+                          DETECTED:{" "}
+                          {grpCatalog.detected_dialect === "openai_compat"
+                            ? "OPENAI-COMPAT"
+                            : "OLLAMA"}
+                        </Badge>
+                      )}
+                      {hasConfiguredEndpoint ? (
+                        <Badge variant="secondary">ENDPOINT CONFIGURED</Badge>
+                      ) : (
+                        grp.id === "ollama" && <Badge variant="secondary">DEFAULT LOCALHOST</Badge>
+                      )}
                       {hasConfiguredKey && <Badge variant="ok">KEY HYDRATED</Badge>}
                     </span>
                   }
                   actions={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      aria-expanded={isOpen}
-                      onClick={() =>
-                        setOpenGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
-                      }
-                    >
-                      {isOpen ? "Collapse" : `Configure (${grpSpecs.length})`}
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      {isOpen && !grp.isCopilot && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={probing}
+                          onClick={() => void refreshModels(true, true, grp.id)}
+                        >
+                          <RefreshCw className={cn("h-3 w-3", isProbingThis && "animate-spin")} />
+                          {isProbingThis ? "Testing..." : "Test & Hydrate"}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setOpenGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
+                        }
+                      >
+                        {isOpen ? "Collapse" : `Configure (${grpSpecs.length})`}
+                      </Button>
+                    </div>
                   }
                 />
 
