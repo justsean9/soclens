@@ -13,6 +13,18 @@ updates:
       semver-major-days: 14
       semver-minor-days: 7
       semver-patch-days: 7
+    groups:
+      rustcrypto:
+        patterns:
+          - "aes-gcm*"
+          - "argon2"
+          - "hkdf"
+          - "sha2"
+          - "hmac"
+      cargo-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "npm"
     directory: "/ui"
@@ -27,6 +39,26 @@ updates:
       semver-major-days: 14
       semver-minor-days: 7
       semver-patch-days: 7
+    groups:
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+      vite:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+      tailwindcss:
+        patterns:
+          - "tailwindcss"
+          - "@tailwindcss/*"
+      radix-ui:
+        patterns:
+          - "@radix-ui/*"
+      npm-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -38,3 +70,11 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
+      github-actions-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"

@@ -417,7 +417,11 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
       <Checkbox aria-label="Force type guard" {...({ type: "text" } as Record<string, unknown>)} />,
     );
     expect((cbHost.querySelector("input") as HTMLInputElement).type).toBe("checkbox");
-    expect(readUiSrcFile("../tailwind.config.js")).toContain("color-mix(in srgb,");
+    const indexCss = readUiSrcFile("index.css");
+    expect(indexCss).toContain('@import "tailwindcss";');
+    expect(indexCss).toContain("@theme inline");
+    expect(indexCss).toContain("@custom-variant dark");
+    expect(indexCss).toContain("color-mix(in srgb,");
 
     const forbidden = ["dangerouslySetInnerHTML", "innerHTML", "outerHTML", "eval(", "new Function(", "http://", "https://"];
     const sourceModules = [

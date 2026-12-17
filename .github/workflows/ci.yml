@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - main
-      - dev
   pull_request:
     branches:
       - main
       - dev
   workflow_dispatch:
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,6 +22,8 @@ permissions: {}
 jobs:
   lint-type-test:
     runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     permissions:
       contents: read
     steps:
@@ -36,12 +40,14 @@ jobs:
       - name: Install Tauri Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config libdbus-1-dev libgtk-3-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config libdbus-1-dev libgtk-3-dev mold
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
 
       - name: Install, Typecheck, Test & Build UI
         run: |
@@ -58,11 +64,15 @@ jobs:
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          cache-bin: false
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f  # v2.90.18
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
+          checksum: true
+          fallback: none
 
       - name: Rust Format, Clippy, Workspace Tests & Leak Check
         run: |
@@ -121,6 +131,7 @@ jobs:
           cargo test --locked -p soclens-storage --test postgres_integration -- --ignored --nocapture
 
   cross-platform-rust:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
     strategy:
       fail-fast: false
       matrix:
@@ -140,6 +151,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
 
       - name: Build UI dist for Tauri asset embedding
         run: |
@@ -153,11 +166,15 @@ jobs:
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          cache-bin: false
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f  # v2.90.18
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
+          checksum: true
+          fallback: none
 
       - name: Run workspace tests on ${{ matrix.os }}
         run: cargo nextest run --workspace --locked
@@ -213,7 +230,7 @@ jobs:
         run: npm --prefix ui audit --audit-level=moderate
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f  # v2.90.18
         with:
           tool: cargo-audit@0.23.0
           checksum: true

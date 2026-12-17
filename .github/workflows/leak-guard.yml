@@ -18,6 +18,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: audit
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -31,6 +36,7 @@ jobs:
 
       - name: Run Native Rust Anti-Leak Scan
         env:
+          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
           SOCLENS_LEAK_DENYLIST: ${{ secrets.SOCLENS_LEAK_DENYLIST }}
         run: cargo run --locked -p soclens-core --example leak_check
 

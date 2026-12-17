@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-12-16
+
+### Changed
+- **Windows Portable Release Packaging (`.github/workflows/build-portable.yml`, `.github/workflows/release.yml`):**
+  - Bundled the Windows portable executable (`SOCLens.exe`) inside `SOCLens_4.0.2_windows-x86_64-portable.zip` (matching macOS `.app.zip` packaging) with SHA-256 checksums, Cosign signatures, and SLSA provenance.
+- **Coordinated Dependency & Toolchain Upgrades (Combining & Fixing PRs #61–#74):**
+  - **Rust Cryptography & Encoding (`Cargo.toml`, `crates/soclens-secrets`, `crates/soclens-storage`, `crates/soclens-connectors`):** Upgraded `aes-gcm` `0.11`, `aes-gcm-siv` `0.12`, `argon2` `0.6`, `hkdf` `0.13`, `sha2` `0.11`, and `base64` `0.23` together with v4.0.1 wire-format Known-Answer Tests (`local_vault`, `role_passwords`, `admin_crypto`).
+  - **UI Build, Test & Styling (`ui/package.json`, `ui/vite.config.ts`, `ui/src/index.css`):** Migrated to Tailwind CSS `4.3.5` (`@tailwindcss/vite`, CSS-first `@theme` / `@custom-variant dark`), Vite `8.4.2`, `@vitejs/plugin-react` `6.3.1`, Vitest `5.1.2` + `@vitest/coverage-v8` `5.1.2`, and Radix UI `@radix-ui/react-dialog` `1.3.4` / `@radix-ui/react-tabs` `1.2.4`.
+  - **GitHub Actions & Dependabot Grouping (`.github/workflows/`, `.github/dependabot.yml`):** Updated `github/codeql-action/*` (`init`, `analyze`, `upload-sarif`) together to `v4.39.6` (`819595899d1cfe1cc8699600736abce75d59edb3`), updated `taiki-e/install-action` to `v2.90.18` (`ddbdb3c12fbe943b2930a6348dda5ca57d70454f`), and added Dependabot `groups:` for `codeql-action`, RustCrypto, Vitest, Vite, Tailwind CSS, and Radix UI.
+
+### Fixed
+- **Sigma Property Fuzz Stability (`crates/soclens-arch-tests/tests/fuzz/sigma.rs`):** Constrained valid-YAML title generation in `proptest_sigma_and_studio_compile_valid_yaml_safely` to contain at least one non-whitespace character and added a negative test for whitespace-only titles.
+- **Topbar Portal Mount Ordering (`ui/src/views/chat/HuntHeaderBar.tsx`):** Switched `#topbar-view-slot` portal attachment to `useLayoutEffect` so synchronous lazy-cached renders attach before user clicks.
+
 ## [4.0.1] - 2026-12-16
 
 ### Added

@@ -6,9 +6,9 @@ use crate::settings_store::crypto::{
     DEFAULT_ARGON2_PARALLELISM, DEFAULT_ARGON2_TIME_COST, REQUIRED_ARGON2_DKLEN,
 };
 use crate::SecretError;
-use argon2::password_hash::{PasswordHash, PasswordHasher, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
-use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use subtle::ConstantTimeEq;
@@ -32,8 +32,6 @@ pub fn hash_role_password(password: &str) -> Result<String, SecretError> {
 
     let mut salt_bytes = [0u8; 16];
     OsRng.fill_bytes(&mut salt_bytes);
-    let salt =
-        SaltString::encode_b64(&salt_bytes).map_err(|e| SecretError::Crypto(e.to_string()))?;
 
     let params = Params::new(
         DEFAULT_ARGON2_MEMORY_KIB,
@@ -44,12 +42,12 @@ pub fn hash_role_password(password: &str) -> Result<String, SecretError> {
     .map_err(|e| SecretError::Crypto(e.to_string()))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let phc = argon
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password_with_salt(password.as_bytes(), &salt_bytes)
         .map_err(|e| SecretError::Crypto(e.to_string()))?;
     Ok(phc.to_string())
 }
 
-fn parse_phc_u64_param(phc: &PasswordHash<'_>, name: &str) -> Result<u64, SecretError> {
+fn parse_phc_u64_param(phc: &PasswordHash, name: &str) -> Result<u64, SecretError> {
     let val = phc
         .params
         .get(name)
@@ -73,12 +71,15 @@ pub fn verify_role_password(password: &str, phc_hash: &str) -> Result<bool, Secr
             parsed.algorithm
         )));
     }
-    if let Some(version) = parsed.version {
-        if version != Version::V0x13 as u32 {
-            return Err(SecretError::Crypto(format!(
-                "Unsupported Argon2id version: {version}"
-            )));
-        }
+    let Some(version) = parsed.version else {
+        return Err(SecretError::Crypto(
+            "Missing Argon2id version in PHC hash".into(),
+        ));
+    };
+    if version != Version::V0x13 as u32 {
+        return Err(SecretError::Crypto(format!(
+            "Unsupported Argon2id version: {version}"
+        )));
     }
 
     let memory_cost = parse_phc_u64_param(&parsed, "m")?;
@@ -88,9 +89,7 @@ pub fn verify_role_password(password: &str, phc_hash: &str) -> Result<bool, Secr
     let salt = parsed
         .salt
         .ok_or_else(|| SecretError::Crypto("Missing salt in Argon2id PHC hash".into()))?;
-    let salt_bytes = STANDARD_NO_PAD
-        .decode(salt.as_str())
-        .map_err(|e| SecretError::Crypto(format!("Invalid Argon2id PHC salt: {e}")))?;
+    let salt_bytes = salt.as_ref();
 
     let expected = parsed
         .hash
@@ -106,7 +105,7 @@ pub fn verify_role_password(password: &str, phc_hash: &str) -> Result<bool, Secr
         return Ok(false);
     }
 
-    let derived: Zeroizing<Vec<u8>> = derive_argon2id_kek(password, &salt_bytes, validated)?;
+    let derived: Zeroizing<Vec<u8>> = derive_argon2id_kek(password, salt_bytes, validated)?;
     Ok(bool::from(derived.as_slice().ct_eq(expected_bytes)))
 }
 
@@ -169,5 +168,19 @@ mod tests {
         // Wrong algorithm
         let wrong_alg = "$argon2i$v=19$m=131072,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         assert!(verify_role_password(&pw, wrong_alg).is_err());
+
+        // Missing version
+        let missing_ver = "$argon2id$m=131072,t=4,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert!(verify_role_password(&pw, missing_ver).is_err());
+    }
+
+    #[test]
+    fn verifies_v401_phc_kat_vector() {
+        let phc = "$argon2id$v=19$m=131072,t=4,p=4$/Xue5n0a/QZF6eiMcUG54Q$VAdpV9dpe3su/Fha/rrfswr91Mem+Q6ckQRazAY7stU";
+        let kat_input = ["kat", "role", "pass", "001"].join("-");
+        let wrong_input = ["wrong", "role", "pass", "001"].join("-");
+        assert!(verify_role_password(&kat_input, phc).expect("v4.0.1 PHC KAT vector must verify"));
+        assert!(!verify_role_password(&wrong_input, phc)
+            .expect("wrong password against KAT must return Ok(false)"));
     }
 }

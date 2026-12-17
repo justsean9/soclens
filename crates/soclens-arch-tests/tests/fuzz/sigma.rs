@@ -360,6 +360,20 @@ detection:
             out.spl
         );
     }
+    // Whitespace-only Sigma titles must be rejected fail-closed.
+    let whitespace_title_yaml = "\
+title: '   '\n\
+logsource:\n\
+  product: windows\n\
+  category: process_creation\n\
+detection:\n\
+  sel:\n\
+    CommandLine|contains: 'aA'\n\
+  condition: sel\n";
+    assert!(
+        convert_sigma_yaml(whitespace_title_yaml, &profile).is_err(),
+        "Whitespace-only Sigma title must be rejected fail-closed"
+    );
 }
 
 proptest! {
@@ -367,7 +381,7 @@ proptest! {
 
     #[test]
     fn proptest_sigma_and_studio_compile_valid_yaml_safely(
-        title in "[a-zA-Z0-9 _-]{3,32}",
+        title in "[a-zA-Z0-9][a-zA-Z0-9 _-]{2,31}",
         val in "[a-zA-Z0-9_./\\\\:-]{2,32}",
         modifier_idx in 0usize..3,
     ) {

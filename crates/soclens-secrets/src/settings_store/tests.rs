@@ -109,7 +109,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     let wrapped_dek = Aes256Gcm::new_from_slice(kek.as_slice())
         .unwrap()
         .encrypt(
-            aes_gcm::Nonce::from_slice(&wrap_nonce),
+            &aes_gcm::Nonce::from(wrap_nonce),
             aes_gcm::aead::Payload {
                 msg: dek.as_slice(),
                 aad: &wrap_aad,
@@ -146,7 +146,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     let ciphertext = Aes256Gcm::new_from_slice(dek.as_slice())
         .unwrap()
         .encrypt(
-            aes_gcm::Nonce::from_slice(&nonce),
+            &aes_gcm::Nonce::from(nonce),
             aes_gcm::aead::Payload {
                 msg: plaintext.as_bytes(),
                 aad: &payload_aad,

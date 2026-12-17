@@ -402,3 +402,56 @@ fn zero_banned_old_code_terminology_in_workspace() {
         }
     }
 }
+
+#[test]
+fn rustcrypto_crates_enable_zeroize_feature_in_resolved_graph() {
+    let root = repo_root();
+    let meta = cargo_metadata::MetadataCommand::new()
+        .manifest_path(root.join("Cargo.toml"))
+        .exec()
+        .expect("cargo metadata");
+    let resolve = meta.resolve.expect("cargo metadata resolve");
+
+    let required_zeroize_crates: std::collections::HashMap<&str, &str> = [
+        ("aes", "0.9."),
+        ("aes-gcm", "0.11."),
+        ("aes-gcm-siv", "0.12."),
+        ("argon2", "0.6."),
+        ("sha2", "0.11."),
+        ("digest", "0.11."),
+        ("ghash", "0.6."),
+    ]
+    .into_iter()
+    .collect();
+
+    let pkg_by_id: std::collections::HashMap<_, _> =
+        meta.packages.iter().map(|p| (&p.id, p)).collect();
+
+    let mut seen = std::collections::HashSet::new();
+    for node in &resolve.nodes {
+        let Some(pkg) = pkg_by_id.get(&node.id) else {
+            continue;
+        };
+        let name = pkg.name.as_str();
+        let Some(ver_prefix) = required_zeroize_crates.get(name) else {
+            continue;
+        };
+        let ver_str = pkg.version.to_string();
+        if !ver_str.starts_with(ver_prefix) {
+            continue;
+        }
+        seen.insert(name);
+        assert!(
+            node.features.iter().any(|f| f.as_str() == "zeroize"),
+            "Resolved crate {name} {ver_str} must enable the 'zeroize' feature to wipe key material on Drop (features: {:?})",
+            node.features
+        );
+    }
+
+    for expected in required_zeroize_crates.keys() {
+        assert!(
+            seen.contains(expected),
+            "Expected resolved RustCrypto crate '{expected}' was not found in Cargo metadata"
+        );
+    }
+}

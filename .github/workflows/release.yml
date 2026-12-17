@@ -78,7 +78,7 @@ jobs:
       - name: Install Tauri Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config libdbus-1-dev libgtk-3-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config libdbus-1-dev libgtk-3-dev mold
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
@@ -101,18 +101,27 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.152
+          checksum: true
+          fallback: none
+
       - name: Verify Rust formatting, clippy, workspace tests, arch tests & leak-check
         env:
+          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
           SOCLENS_LEAK_DENYLIST: ${{ secrets.SOCLENS_LEAK_DENYLIST }}
         run: |
           cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --locked
-          cargo test -p soclens-arch-tests --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo nextest run --workspace --locked
+          cargo test --workspace --doc --locked
           cargo run --locked -p soclens-core --example leak_check
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f  # v2.90.18
         with:
           tool: cargo-audit@0.23.0
           checksum: true
@@ -231,7 +240,17 @@ jobs:
               if [ "${#msis[@]}" -gt 0 ]; then
                 cp "${msis[@]}" "$STAGE_DIR/"
               fi
-              cp "target/release/soclens.exe" "$STAGE_DIR/SOCLens_${VERSION}_windows-x86_64-portable.exe"
+              portable_stage="$(mktemp -d)"
+              cp "target/release/soclens.exe" "$portable_stage/SOCLens.exe"
+              portable_zip="$STAGE_DIR/SOCLens_${VERSION}_windows-x86_64-portable.zip"
+              WIN_SRC="$(cygpath -w "$portable_stage/SOCLens.exe")" \
+              WIN_ZIP="$(cygpath -w "$portable_zip")" \
+                pwsh -NoProfile -NonInteractive -Command 'Compress-Archive -LiteralPath (Get-Item Env:WIN_SRC).Value -DestinationPath (Get-Item Env:WIN_ZIP).Value -Force'
+              rm -rf "$portable_stage"
+              if [ ! -s "$portable_zip" ]; then
+                echo "Failed to create non-empty Windows portable archive $portable_zip." >&2
+                exit 1
+              fi
               ;;
             macos-arm64)
               dmgs=("target/release/bundle/dmg/"*.dmg)
@@ -351,7 +370,7 @@ jobs:
           cp "$ASSETS_DIR"/* "$DIST_DIR/"
           cp "$SBOM_DIR/soclens-v${VERSION}-sbom.cdx.json" "$DIST_DIR/"
           for req in \
-            "$DIST_DIR/SOCLens_${VERSION}_windows-x86_64-portable.exe" \
+            "$DIST_DIR/SOCLens_${VERSION}_windows-x86_64-portable.zip" \
             "$DIST_DIR/SOCLens_${VERSION}_macos-arm64-portable.app.zip" \
             "$DIST_DIR/soclens-v${VERSION}-sbom.cdx.json"; do
             if [ ! -s "$req" ]; then
