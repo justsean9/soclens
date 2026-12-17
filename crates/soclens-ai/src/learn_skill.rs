@@ -125,8 +125,7 @@ pub async fn run_ai_learn_skill(
     if routing.llm_bypass_proxy {
         req.https_proxy = None;
     }
-    let has_external = !req.provider.is_empty()
-        && (!req.api_key.is_empty() || req.provider.eq_ignore_ascii_case("ollama"));
+    let has_external = req.has_credentials();
 
     let mut used_llm = false;
     let mut parsed_opt: Option<(String, Vec<ProposedLearningItem>)> = None;

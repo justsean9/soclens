@@ -956,17 +956,18 @@ fn validate_model_discovery_base_url(
         .host_str()
         .ok_or_else(|| "Validation error: base_url is missing a valid host.".to_string())?;
     let scheme = parsed.scheme().to_ascii_lowercase();
-    let eff_provider = provider
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if settings.llm_provider.trim().is_empty() {
-                "ollama"
-            } else {
-                settings.llm_provider.trim()
-            }
-        })
-        .to_ascii_lowercase();
+    let eff_provider = soclens_ai::providers::normalize_ai_provider_id(
+        provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if settings.llm_provider.trim().is_empty() {
+                    "ollama"
+                } else {
+                    settings.llm_provider.trim()
+                }
+            }),
+    );
 
     if eff_provider == "ollama" {
         validate_ollama_base_url(trimmed).map_err(|e| format!("Validation error: {e}"))?;
@@ -1004,6 +1005,34 @@ pub async fn list_ai_models_inner(
     let settings = state.snapshot()?.settings.clone();
     if let Some(ref custom_url) = base_url {
         validate_model_discovery_base_url(provider.as_deref(), custom_url, &settings)?;
+        let phase = state
+            .auth
+            .lock()
+            .map_err(|_| "Auth state unavailable.".to_string())?
+            .phase;
+        if phase == crate::auth_state::AuthPhase::Unlocked {
+            let eff_prov = soclens_ai::providers::normalize_ai_provider_id(
+                provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| {
+                        if settings.llm_provider.trim().is_empty() {
+                            "ollama"
+                        } else {
+                            settings.llm_provider.trim()
+                        }
+                    }),
+            );
+            if !soclens_ai::providers::can_attach_provider_key(&eff_prov, custom_url, &settings)
+                && !crate::commands::rbac::is_caller_admin(state)?
+            {
+                return Err(
+                    "Permission denied: administrator role is required to probe custom AI base URLs."
+                        .to_string(),
+                );
+            }
+        }
     }
     let secrets = state.effective_secrets_snapshot()?;
     Ok(discover_ai_models(

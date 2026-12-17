@@ -358,6 +358,7 @@ pub async fn save_settings_inner(
             ));
         }
     }
+    validate_notification_setting_value("rf_llm_base_url", &clean_settings.llm_base_url)?;
     let mut cf_keys: Vec<(&String, &String)> = clean_settings.custom_fields.iter().collect();
     cf_keys.sort_by_key(|(k, _)| *k);
     for (k, v) in cf_keys {

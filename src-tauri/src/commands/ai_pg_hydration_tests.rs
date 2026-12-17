@@ -1252,3 +1252,198 @@ async fn concurrent_lock_vs_admin_settings_key_commit_never_retains_key_or_secre
         );
     }
 }
+
+#[tokio::test]
+async fn save_settings_validates_per_provider_ai_base_urls_and_enforces_rbac() {
+    let dir = TestWorkspace::new("per_provider_ai_urls_rbac");
+    let state = AppState::new_for_test(dir.path_buf().clone()).await;
+    state.auth.lock().unwrap().phase = AuthPhase::Unlocked;
+
+    // 1. Non-admin cannot mutate any per-provider *_base_url via save_structured_settings_inner or save_settings_inner.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
+    for key in [
+        "ollama_base_url",
+        "openai_base_url",
+        "anthropic_base_url",
+        "gemini_base_url",
+    ] {
+        let err_struct = save_structured_settings_inner(
+            &state,
+            "default".into(),
+            HashMap::from([(key.into(), "https://gw.example.test/v1".into())]),
+            vec![],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_struct.contains("Permission denied"),
+            "expected Permission denied for structured {key}, got: {err_struct}"
+        );
+
+        let mut settings = ConnectorSettings::default();
+        settings
+            .custom_fields
+            .insert(key.into(), "https://gw.example.test/v1".into());
+        let err_save = save_settings_inner(
+            &state,
+            SaveSettingsPayload {
+                settings,
+                policy: AIPolicyConfig::default(),
+                preferences: AppPreferences::default(),
+                branding: UiBranding::default(),
+                secrets: None,
+                vault_passphrase: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err_save.contains("Permission denied"),
+            "expected Permission denied for save_settings {key}, got: {err_save}"
+        );
+    }
+
+    // 2. Admin can save valid LAN HTTP ollama_base_url, but IMDS and remote cloud HTTP fail closed.
+    state.rbac.lock().unwrap().role_override = Some(CallerRole::Admin);
+    let ok_res = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([
+            ("ollama_base_url".into(), "http://192.0.2.50:11434".into()),
+            (
+                "openai_base_url".into(),
+                "https://gw.example.test/v1".into(),
+            ),
+        ]),
+        vec![],
+        false,
+    )
+    .await;
+    assert!(ok_res.is_ok(), "admin save should succeed: {ok_res:?}");
+
+    let err_imds = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([(
+            "ollama_base_url".into(),
+            "http://169.254.169.254:11434".into(),
+        )]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_imds.contains("Validation error"),
+        "expected Validation error for IMDS ollama_base_url, got: {err_imds}"
+    );
+
+    let err_remote_cloud_http = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("openai_base_url".into(), "http://192.0.2.50:8080/v1".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_remote_cloud_http.contains("Validation error"),
+        "expected Validation error for remote HTTP openai_base_url, got: {err_remote_cloud_http}"
+    );
+
+    let err_rf_imds = save_structured_settings_inner(
+        &state,
+        "default".into(),
+        HashMap::from([("rf_llm_base_url".into(), "http://169.254.169.254/".into())]),
+        vec![],
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err_rf_imds.contains("Validation error"),
+        "expected Validation error for IMDS rf_llm_base_url, got: {err_rf_imds}"
+    );
+
+    let mut bad_payload = crate::commands::settings_db::SaveSettingsPayload {
+        settings: ConnectorSettings::default(),
+        preferences: soclens_core::AppPreferences::default(),
+        policy: soclens_core::AIPolicyConfig::default(),
+        branding: soclens_core::UiBranding::default(),
+        secrets: None,
+        vault_passphrase: None,
+    };
+    bad_payload.settings.llm_base_url = "http://169.254.169.254/".into();
+    let err_struct_imds = crate::commands::settings_db::save_settings_inner(&state, bad_payload)
+        .await
+        .unwrap_err();
+    assert!(
+        err_struct_imds.contains("Validation error"),
+        "expected Validation error for IMDS struct settings.llm_base_url, got: {err_struct_imds}"
+    );
+
+    // 3. DB-controlled admin sync collects and deletes all 5 new AI settings under category "ai".
+    let updates = crate::commands::settings_store_guard::collect_admin_db_updates(
+        true,
+        true,
+        &HashMap::from([
+            ("ollama_base_url".into(), "http://192.0.2.50:11434".into()),
+            ("ollama_api_key".into(), "demo-local-key".into()),
+            (
+                "openai_base_url".into(),
+                "https://gw.example.test/v1".into(),
+            ),
+            (
+                "anthropic_base_url".into(),
+                "https://anth.example.test/v1".into(),
+            ),
+            (
+                "gemini_base_url".into(),
+                "https://gem.example.test/v1beta".into(),
+            ),
+        ]),
+        &HashMap::new(),
+        None,
+        None,
+        &[],
+        &HashSet::new(),
+    )
+    .unwrap();
+    for expected_key in [
+        "ollama_base_url",
+        "ollama_api_key",
+        "openai_base_url",
+        "anthropic_base_url",
+        "gemini_base_url",
+    ] {
+        let row = updates
+            .iter()
+            .find(|u| u.db_key == expected_key)
+            .unwrap_or_else(|| panic!("missing DB sync update for {expected_key}"));
+        assert_eq!(row.category.as_deref(), Some("ai"));
+    }
+
+    let db_rows: Vec<_> = updates
+        .iter()
+        .map(|u| {
+            make_row(
+                &u.db_key,
+                &u.value,
+                "ai",
+                u.db_key == "ollama_api_key",
+                true,
+            )
+        })
+        .collect();
+    let dels = crate::commands::settings_store_guard::collect_admin_db_deletes(
+        true,
+        true,
+        &HashMap::new(),
+        &["ollama_base_url".into(), "ollama_api_key".into()],
+        &db_rows,
+    );
+    assert!(dels.contains(&"ollama_base_url".to_string()));
+    assert!(dels.contains(&"ollama_api_key".to_string()));
+}

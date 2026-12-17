@@ -6,6 +6,7 @@ import { Switch } from "../../components/ui/switch";
 import type {
   AlertQueueItem, Persona, ProviderDescriptor, QueueFloatingRect, SocLearningEntry,
 } from "../../types";
+import { getAiProviderShortLabel } from "../settings/aiProviderConfig";
 
 export const AUTO_SENTINEL = "__auto__";
 export const MANUAL_MODEL_SENTINEL = "__manual__";
@@ -187,7 +188,7 @@ export function QueueCopilotControls(p: QueueCopilotControlsProps) {
               <option value="ask">Mode: Ask Only (No Tools)</option>
             </select>
             <select aria-label="Queue AI Provider" value={p.selectedProvider} onChange={(e) => p.onChangeProvider(e.target.value)} className={SELECT_CLS}>
-              {p.providerList.map((prov) => <option key={prov} value={prov}>{prov}{p.providerStatus[prov] === true ? " ✓" : ""}</option>)}
+              {p.providerList.map((prov) => <option key={prov} value={prov}>{getAiProviderShortLabel(prov)}{p.providerStatus[prov] === true ? " ✓" : ""}</option>)}
             </select>
             <select aria-label="Queue AI Model" value={p.selectedModel} onChange={(e) => p.onChangeModel(e.target.value)} title={p.defaultModel ? `Default: ${p.defaultModel}` : "Model selection"} className={`${SELECT_CLS} max-w-[160px]`}>
               <option value={AUTO_SENTINEL}>Auto Model</option>

@@ -107,6 +107,7 @@ pub fn swarm_models_cache_fingerprint(
     }
 
     for secret_key in [
+        "ollama_api_key",
         "openai_api_key",
         "anthropic_api_key",
         "gemini_api_key",
@@ -142,15 +143,16 @@ pub fn is_swarm_provider_configured(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> bool {
-    let prov = provider.trim().to_ascii_lowercase();
+    let prov = crate::providers::normalize_ai_provider_id(provider);
     if !SWARM_STREAMING_PROVIDERS.contains(&prov.as_str()) {
         return false;
     }
-    let default_prov = settings.llm_provider.trim().to_ascii_lowercase();
+    let default_prov = crate::providers::normalize_ai_provider_id(&settings.llm_provider);
     let api_key = resolve_swarm_provider_api_key(&prov, settings, secrets);
     match prov.as_str() {
         "ollama" => {
             default_prov == "ollama"
+                || !api_key.is_empty()
                 || settings
                     .custom_fields
                     .get("ollama_base_url")
@@ -160,10 +162,8 @@ pub fn is_swarm_provider_configured(
             if !api_key.is_empty() {
                 return true;
             }
-            if default_prov == "openai" && !settings.llm_base_url.trim().is_empty() {
-                return is_loopback_base_url(&settings.llm_base_url);
-            }
-            false
+            let resolved = crate::providers::resolve_provider_base_url("openai", settings);
+            !resolved.is_empty() && is_loopback_base_url(&resolved)
         }
         _ => !api_key.is_empty(),
     }
@@ -173,7 +173,7 @@ fn ordered_configured_swarm_providers(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> Vec<String> {
-    let default_prov = settings.llm_provider.trim().to_ascii_lowercase();
+    let default_prov = crate::providers::normalize_ai_provider_id(&settings.llm_provider);
     let mut out = Vec::new();
     if SWARM_STREAMING_PROVIDERS.contains(&default_prov.as_str())
         && is_swarm_provider_configured(&default_prov, settings, secrets)
@@ -219,15 +219,16 @@ fn is_preview_or_experimental_model(model_id: &str) -> bool {
     low.contains("preview") || low.contains("-exp") || low.contains("experimental")
 }
 
-fn append_model_unique(
+fn append_model_unique_with_tools(
     out: &mut Vec<AccessibleSwarmModel>,
     seen: &mut HashSet<(String, String)>,
     provider: &str,
     model_id: &str,
     source: &str,
     routing: &AiTaskRoutingConfig,
+    local_openai_compat: bool,
 ) {
-    let prov = provider.trim().to_ascii_lowercase();
+    let prov = crate::providers::normalize_ai_provider_id(provider);
     let mid = model_id.trim().to_string();
     if prov.is_empty() || mid.is_empty() || is_non_chat_modality_model_id(&mid) {
         return;
@@ -235,8 +236,9 @@ fn append_model_unique(
     if !seen.insert((prov.clone(), mid.clone())) {
         return;
     }
-    let supports_tools =
-        matches!(prov.as_str(), "openai" | "gemini") && supports_native_tools(&mid, routing);
+    let provider_tool_capable =
+        matches!(prov.as_str(), "openai" | "gemini") || (prov == "ollama" && local_openai_compat);
+    let supports_tools = provider_tool_capable && supports_native_tools(&mid, routing);
     out.push(AccessibleSwarmModel {
         label: format!("{prov} / {mid}"),
         provider: prov,
@@ -323,18 +325,27 @@ pub async fn discover_accessible_swarm_models(
                 .and_then(|b| b.as_bool())
                 .unwrap_or(false);
             if ok {
+                let local_compat = prov == "ollama"
+                    && (entry
+                        .and_then(|e| e.get("detected_dialect"))
+                        .and_then(|d| d.as_str())
+                        == Some("openai_compat")
+                        || crate::providers::is_local_openai_compat_target(
+                            &crate::providers::resolve_provider_base_url(&prov, settings),
+                        ));
                 if let Some(arr) = entry
                     .and_then(|e| e.get("models"))
                     .and_then(|m| m.as_array())
                 {
                     for m in arr.iter().filter_map(|x| x.as_str()) {
-                        append_model_unique(
+                        append_model_unique_with_tools(
                             &mut models,
                             &mut seen,
                             &prov,
                             m,
                             "live_probe",
                             routing,
+                            local_compat,
                         );
                     }
                 }
@@ -347,14 +358,19 @@ pub async fn discover_accessible_swarm_models(
             }
         }
     } else {
+        let local_compat = default_provider == "ollama"
+            && crate::providers::is_local_openai_compat_target(
+                &crate::providers::resolve_provider_base_url(&default_provider, settings),
+            );
         if !default_provider.is_empty() && !settings.llm_model.trim().is_empty() {
-            append_model_unique(
+            append_model_unique_with_tools(
                 &mut models,
                 &mut seen,
                 &default_provider,
                 settings.llm_model.trim(),
                 "configured_default",
                 routing,
+                local_compat,
             );
         }
         if !default_provider.is_empty() {
@@ -365,13 +381,14 @@ pub async fn discover_accessible_swarm_models(
                 routing.triage_fast_model.trim(),
             ] {
                 if !slot_model.is_empty() {
-                    append_model_unique(
+                    append_model_unique_with_tools(
                         &mut models,
                         &mut seen,
                         &default_provider,
                         slot_model,
                         "configured_default",
                         routing,
+                        local_compat,
                     );
                 }
             }
@@ -431,7 +448,7 @@ pub fn validate_swarm_assignments(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let default_prov = settings.llm_provider.trim().to_ascii_lowercase();
+    let default_prov = crate::providers::normalize_ai_provider_id(&settings.llm_provider);
     let allowlist = parse_allowed_models_filter(settings);
     for assignment in assignments.iter().filter(|a| a.enabled) {
         if let Some(mid) = assignment
@@ -457,7 +474,7 @@ pub fn validate_swarm_assignments(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let prov = prov_raw.to_ascii_lowercase();
+            let prov = crate::providers::normalize_ai_provider_id(prov_raw);
             if !SWARM_STREAMING_PROVIDERS.contains(&prov.as_str()) {
                 return Err(format!(
                     "Provider '{prov}' is not supported for autonomous Swarm workers."
@@ -475,7 +492,7 @@ pub fn validate_swarm_assignments(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase)
+            .map(crate::providers::normalize_ai_provider_id)
             .unwrap_or_else(|| default_prov.clone());
 
         if !eff_prov.is_empty() {

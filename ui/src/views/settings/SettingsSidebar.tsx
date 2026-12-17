@@ -114,7 +114,7 @@ export const WORKSPACE_NAV_ITEMS: readonly SettingsNavItem[] = [
     id: "ai_policy",
     label: "AI Models & Policy",
     description: "LLM provider, model selection, tool allowlist, and emergency kill switch.",
-    keywords: "llm model openai anthropic gemini ollama copilot tools kill switch policy",
+    keywords: "llm model openai anthropic gemini ollama local self-hosted lm studio vllm llama.cpp localai litellm ollama_base_url openai_base_url copilot tools kill switch policy",
     icon: Bot,
     adminOnly: true,
   },

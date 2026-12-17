@@ -204,6 +204,7 @@ pub const SECRET_KEY_PAIRS: &[(&str, &str)] = &[
     ("rf_api_token", "rf_token"),
     ("rf_sandbox_token", "rf_sandbox_token"),
     ("rf_llm_api_key", "rf_llm_api_key"),
+    ("ollama_api_key", "ollama_api_key"),
     ("openai_api_key", "openai_api_key"),
     ("gemini_api_key", "gemini_api_key"),
     ("anthropic_api_key", "anthropic_api_key"),

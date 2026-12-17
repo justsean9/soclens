@@ -7,8 +7,8 @@ export interface AiProviderAccordionConfig {
 }
 
 export const AI_PROVIDERS = [
-  { value: "ollama", label: "Ollama (Local LLM)" },
-  { value: "openai", label: "OpenAI / OpenAI-Compatible" },
+  { value: "ollama", label: "Local / Self-Hosted LLM (Ollama, LM Studio, vLLM)" },
+  { value: "openai", label: "OpenAI (Cloud / Enterprise Gateway)" },
   { value: "anthropic", label: "Anthropic Claude" },
   { value: "gemini", label: "Google Gemini" },
   { value: "m365_copilot", label: "Microsoft 365 Copilot (Graph Chat)" },
@@ -17,30 +17,65 @@ export const AI_PROVIDERS = [
   { value: "security_copilot", label: "Microsoft Security Copilot" },
 ];
 
+export function normalizeUiAiProviderId(providerId: string): string {
+  const low = (providerId || "").trim().toLowerCase();
+  if (low === "local" || low === "local_llm") return "ollama";
+  return low;
+}
+
+export function getAiProviderLabel(providerId: string): string {
+  const norm = normalizeUiAiProviderId(providerId);
+  return AI_PROVIDERS.find((p) => p.value === norm)?.label ?? providerId;
+}
+
+export function getAiProviderShortLabel(providerId: string): string {
+  const norm = normalizeUiAiProviderId(providerId);
+  switch (norm) {
+    case "ollama":
+      return "Local LLM";
+    case "openai":
+      return "OpenAI";
+    case "anthropic":
+      return "Anthropic";
+    case "gemini":
+      return "Gemini";
+    case "m365_copilot":
+      return "M365 Copilot";
+    case "copilot_studio":
+      return "Copilot Studio";
+    case "copilot_directline":
+      return "Direct Line";
+    case "security_copilot":
+      return "Security Copilot";
+    default:
+      return providerId || "Auto";
+  }
+}
+
 export const PROVIDER_ACCORDIONS: AiProviderAccordionConfig[] = [
   {
     id: "ollama",
-    label: "Ollama (Local LLM)",
-    desc: "Local or LAN Ollama endpoint (supports HTTP and HTTPS, e.g. 127.0.0.1:11434) and TLS settings.",
-    keys: ["rf_llm_base_url"],
+    label: "Local / Self-Hosted LLM (Ollama, LM Studio, vLLM)",
+    desc: "Auto-detects Ollama (/api/tags) and OpenAI-compatible (/v1/models) local or LAN servers (LM Studio, vLLM, llama.cpp, LocalAI).",
+    keys: ["ollama_base_url", "ollama_api_key", "rf_llm_base_url"],
   },
   {
     id: "openai",
-    label: "OpenAI / OpenAI-Compatible",
-    desc: "OpenAI or compatible gateway base URL and API key.",
-    keys: ["rf_llm_base_url", "openai_api_key", "rf_llm_api_key"],
+    label: "OpenAI (Cloud / Enterprise Gateway)",
+    desc: "Cloud OpenAI or enterprise HTTPS gateway API key and optional base URL.",
+    keys: ["openai_api_key", "openai_base_url", "rf_llm_api_key"],
   },
   {
     id: "anthropic",
     label: "Anthropic Claude",
-    desc: "Native Anthropic Messages API key and optional custom gateway URL.",
-    keys: ["anthropic_api_key", "rf_llm_base_url"],
+    desc: "Native Anthropic Messages API key and optional HTTPS gateway URL.",
+    keys: ["anthropic_api_key", "anthropic_base_url"],
   },
   {
     id: "gemini",
     label: "Google Gemini",
-    desc: "Google AI Studio / Gemini Developer API key and optional endpoint.",
-    keys: ["gemini_api_key", "rf_llm_base_url"],
+    desc: "Google AI Studio / Gemini Developer API key and optional HTTPS endpoint.",
+    keys: ["gemini_api_key", "gemini_base_url"],
   },
   {
     id: "m365_copilot",

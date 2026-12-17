@@ -15,7 +15,6 @@ pub fn is_loopback_host(host: &str) -> bool {
         .trim_end_matches(']')
         .trim_end_matches('.');
     bare == "localhost"
-        || bare.ends_with(".localhost")
         || bare
             .parse::<IpAddr>()
             .is_ok_and(|ip| ip.to_canonical().is_loopback())

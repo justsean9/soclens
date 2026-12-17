@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { cn } from "../../lib/utils";
 import type { AiModelsCatalog } from "../../types";
+import { getAiProviderShortLabel } from "../../views/settings/aiProviderConfig";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -150,7 +151,7 @@ export function ChatModelPopover({
               >
                 {providersList.map((p) => (
                   <option key={p} value={p}>
-                    {p}
+                    {p === "ollama" ? `${getAiProviderShortLabel(p)} (ollama)` : getAiProviderShortLabel(p)}
                   </option>
                 ))}
               </select>

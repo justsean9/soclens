@@ -38,7 +38,7 @@ const DEFAULT_BASE_URL_PLACEHOLDERS: Record<string, string> = {
   openai: "api.openai.com/v1 (optional)",
   anthropic: "api.anthropic.com (optional)",
   gemini: "generativelanguage.googleapis.com (optional)",
-  ollama: "127.0.0.1:11434",
+  ollama: "127.0.0.1:11434 or 127.0.0.1:1234/v1",
   copilot_directline: "directline.botframework.com/v3/directline (optional)",
 };
 
@@ -202,7 +202,7 @@ export function OnboardingAiStep({
               <div className="space-y-1">
                 <label htmlFor="onboarding-ai-base-url" className="block text-xs font-semibold text-bright">
                   {isOllama
-                    ? "Ollama Base URL"
+                    ? "Local LLM Base URL"
                     : isDirectLine
                       ? "Direct Line Base URL (Optional)"
                       : "Custom Base URL (Optional)"}
@@ -259,46 +259,50 @@ export function OnboardingAiStep({
               )}
             </div>
 
-            {!isOllama && (
-              <div className="space-y-1">
-                <label htmlFor="onboarding-ai-api-key" className="block text-xs font-semibold text-bright">
-                  {isDirectLine ? "Direct Line Secret" : "API Key"}
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    id="onboarding-ai-api-key"
-                    name="aiApiKey"
-                    type={showApiKey ? "text" : "password"}
-                    autoComplete="new-password"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={aiDraft.apiKey}
-                    onChange={(e) => onChangeAiDraft({ enabled: true, apiKey: e.target.value })}
-                    placeholder={
-                      isDirectLine
+            <div className="space-y-1">
+              <label htmlFor="onboarding-ai-api-key" className="block text-xs font-semibold text-bright">
+                {isOllama
+                  ? "Local LLM API Key (Optional)"
+                  : isDirectLine
+                    ? "Direct Line Secret"
+                    : "API Key"}
+              </label>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  id="onboarding-ai-api-key"
+                  name="aiApiKey"
+                  type={showApiKey ? "text" : "password"}
+                  autoComplete="new-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={aiDraft.apiKey}
+                  onChange={(e) => onChangeAiDraft({ enabled: true, apiKey: e.target.value })}
+                  placeholder={
+                    isOllama
+                      ? "Optional bearer token (leave blank for keyless Ollama / LM Studio)"
+                      : isDirectLine
                         ? "Paste Direct Line secret from Copilot Studio -> Settings -> Security -> Web channel security"
                         : "Paste provider API key (encrypted in local vault)"
-                    }
-                    className="font-mono text-xs"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-pressed={showApiKey}
-                    aria-label={showApiKey ? "Hide AI API key" : "Show AI API key"}
-                    onClick={() => setShowApiKey((v) => !v)}
-                  >
-                    {showApiKey ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </Button>
-                </div>
+                  }
+                  className="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-pressed={showApiKey}
+                  aria-label={showApiKey ? "Hide AI API key" : "Show AI API key"}
+                  onClick={() => setShowApiKey((v) => !v)}
+                >
+                  {showApiKey ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </Button>
               </div>
-            )}
+            </div>
           </div>
         ) : (
           <div className="space-y-3">

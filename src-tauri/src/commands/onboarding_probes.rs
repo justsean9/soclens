@@ -18,8 +18,12 @@ use crate::commands::connectors_top25::{
 use crate::commands::rbac::is_secret_store_key;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use soclens_ai::providers::discover_ai_models;
-use soclens_connectors::http_client::{validate_ollama_base_url, validate_outbound_url};
+use soclens_ai::providers::{
+    can_attach_provider_key, normalize_ai_provider_id, validate_provider_gateway_base_url,
+};
+use soclens_connectors::http_client::{
+    is_loopback_host, validate_ollama_base_url, validate_outbound_url,
+};
 use soclens_core::integrations::{integration_meta, parse_bool_flag};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::{validate_verify_ssl_setting_value, SETTING_SPECS};
@@ -137,7 +141,8 @@ pub(crate) fn apply_network_to_settings(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        validate_outbound_url(proxy).map_err(|e| format!("Invalid HTTPS proxy URL: {e}"))?;
+        soclens_connectors::http_client::validate_https_proxy_url(proxy)
+            .map_err(|e| format!("Invalid HTTPS proxy URL: {e}"))?;
         settings
             .custom_fields
             .insert("https_proxy".to_string(), proxy.to_string());
@@ -214,6 +219,20 @@ pub async fn test_onboarding_integration_connection_inner(
     payload: TestOnboardingIntegrationPayload,
 ) -> Result<OnboardingConnectionTestResult, String> {
     ensure_onboarding_or_unlocked_phase(state)?;
+    let phase = state
+        .auth
+        .lock()
+        .map_err(|_| "Auth state unavailable.".to_string())?
+        .phase;
+    if phase == AuthPhase::Unlocked
+        && payload.network.is_some()
+        && !crate::commands::rbac::is_caller_admin(state)?
+    {
+        return Err(
+            "Permission denied: administrator role is required to override network, CA bundle, proxy, or TLS settings."
+                .to_string(),
+        );
+    }
     let integ_id = payload.integration_id.trim().to_ascii_lowercase();
     let Some(meta) = integration_meta(&integ_id) else {
         return Err(format!("Unknown integration `{}`.", payload.integration_id));
@@ -375,7 +394,21 @@ pub async fn test_onboarding_ai_connection_inner(
     payload: TestOnboardingAiPayload,
 ) -> Result<OnboardingConnectionTestResult, String> {
     ensure_onboarding_or_unlocked_phase(state)?;
-    let provider = payload.provider.trim().to_ascii_lowercase();
+    let phase = state
+        .auth
+        .lock()
+        .map_err(|_| "Auth state unavailable.".to_string())?
+        .phase;
+    if phase == AuthPhase::Unlocked
+        && payload.network.is_some()
+        && !crate::commands::rbac::is_caller_admin(state)?
+    {
+        return Err(
+            "Permission denied: administrator role is required to override network, CA bundle, proxy, or TLS settings."
+                .to_string(),
+        );
+    }
+    let provider = normalize_ai_provider_id(&payload.provider);
     if provider.is_empty() {
         return Err("AI provider is required.".to_string());
     }
@@ -398,14 +431,46 @@ pub async fn test_onboarding_ai_connection_inner(
         .filter(|u| !u.is_empty())
         .map(str::to_string);
     if let Some(ref base) = custom_base {
+        let phase = state
+            .auth
+            .lock()
+            .map_err(|_| "Auth state unavailable.".to_string())?
+            .phase;
+        if phase == AuthPhase::Unlocked {
+            let host_is_loopback = url::Url::parse(base)
+                .ok()
+                .and_then(|u| u.host_str().map(is_loopback_host))
+                .unwrap_or(false);
+            let matches_saved = state
+                .snapshot()
+                .ok()
+                .is_some_and(|snap| can_attach_provider_key(&provider, base, &snap.settings));
+            if !host_is_loopback
+                && !matches_saved
+                && !crate::commands::rbac::is_caller_admin(state)?
+            {
+                return Err(
+                    "Permission denied: administrator role is required to probe custom AI endpoints."
+                        .to_string(),
+                );
+            }
+        }
         if provider == "ollama" {
             validate_ollama_base_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+            s.custom_fields
+                .insert("ollama_base_url".to_string(), base.clone());
             s.llm_base_url = base.clone();
         } else if provider == "copilot_directline" {
             let normalized = soclens_ai::providers::validate_directline_base_url(base)
                 .map_err(|e| format!("Invalid Direct Line URL: {e}"))?;
             s.custom_fields
                 .insert("ms_copilot_directline_url".to_string(), normalized);
+        } else if matches!(provider.as_str(), "openai" | "anthropic" | "gemini") {
+            validate_provider_gateway_base_url(base)
+                .map_err(|e| format!("Invalid AI base URL: {e}"))?;
+            s.custom_fields
+                .insert(format!("{provider}_base_url"), base.clone());
+            s.llm_base_url = base.clone();
         } else {
             validate_outbound_url(base).map_err(|e| format!("Invalid AI base URL: {e}"))?;
             s.llm_base_url = base.clone();
@@ -444,6 +509,7 @@ pub async fn test_onboarding_ai_connection_inner(
         .filter(|k| !k.is_empty())
     {
         let secret_key = match provider.as_str() {
+            "ollama" => "ollama_api_key",
             "openai" => "openai_api_key",
             "gemini" => "gemini_api_key",
             "anthropic" => "anthropic_api_key",
@@ -463,8 +529,15 @@ pub async fn test_onboarding_ai_connection_inner(
     }
 
     let started = Instant::now();
-    let discovered =
-        discover_ai_models(&s, &sec, Some(&provider), custom_base.as_deref(), true).await;
+    let discovered = soclens_ai::providers::discover_ai_models_with_options(
+        &s,
+        &sec,
+        Some(&provider),
+        custom_base.as_deref(),
+        true,
+        false,
+    )
+    .await;
     for v in sec.values_mut() {
         v.zeroize();
     }
@@ -494,15 +567,34 @@ pub async fn test_onboarding_ai_connection_inner(
                 .collect()
         })
         .unwrap_or_default();
-    let detail_raw = entry
+    let detected_dialect = entry
+        .get("detected_dialect")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let detail_owned = entry
         .get("detail")
         .or_else(|| entry.get("message"))
         .and_then(|v| v.as_str())
-        .unwrap_or(if ok {
-            "AI provider connection succeeded"
-        } else {
-            "AI provider connection failed"
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if ok {
+                if let Some(dialect) = detected_dialect {
+                    format!(
+                        "Connected via {dialect} ({} model(s) discovered)",
+                        models.len()
+                    )
+                } else {
+                    format!(
+                        "AI provider connection succeeded ({} model(s))",
+                        models.len()
+                    )
+                }
+            } else {
+                "AI provider connection failed".to_string()
+            }
         });
+    let detail_raw = detail_owned.as_str();
     let err_raw = entry
         .get("error")
         .and_then(|v| v.as_str())

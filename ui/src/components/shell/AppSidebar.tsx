@@ -176,7 +176,7 @@ export function AppSidebar(props: AppSidebarProps) {
         <span className="flex min-w-0 items-center gap-2">
           <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
           <span className="truncate">{item.label}</span>
-        </span>
+        </span>{" "}
         <span className="flex shrink-0 items-center gap-1">
           {item.locked && <Lock className="h-3 w-3 text-warn-bright" aria-hidden="true" />}
           {item.badge && <Badge variant={item.badgeVariant ?? "secondary"} className="sl-tab-badge px-1.5 py-0 text-[0.59375rem]">{item.badge}</Badge>}

@@ -465,7 +465,7 @@ fn populate_onboarding_settings_and_secrets(
     }
 
     if let Some(ref ai) = payload.ai_config {
-        let provider = ai.provider.trim().to_ascii_lowercase();
+        let provider = soclens_ai::providers::normalize_ai_provider_id(&ai.provider);
         if !provider.is_empty() {
             prof.insert("rf_llm_provider".to_string(), provider.clone());
         }
@@ -480,11 +480,17 @@ fn populate_onboarding_settings_and_secrets(
         {
             if provider == "ollama" {
                 validate_ollama_base_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
+                prof.insert("ollama_base_url".to_string(), u.to_string());
                 prof.insert("rf_llm_base_url".to_string(), u.to_string());
             } else if provider == "copilot_directline" {
                 let normalized = soclens_ai::providers::validate_directline_base_url(u)
                     .map_err(|e| format!("Invalid Direct Line URL: {e}"))?;
                 prof.insert("ms_copilot_directline_url".to_string(), normalized);
+            } else if matches!(provider.as_str(), "openai" | "anthropic" | "gemini") {
+                soclens_ai::providers::validate_provider_gateway_base_url(u)
+                    .map_err(|e| format!("Invalid AI base URL: {e}"))?;
+                prof.insert(format!("{provider}_base_url"), u.to_string());
+                prof.insert("rf_llm_base_url".to_string(), u.to_string());
             } else {
                 validate_outbound_url(u).map_err(|e| format!("Invalid AI base URL: {e}"))?;
                 prof.insert("rf_llm_base_url".to_string(), u.to_string());
@@ -537,6 +543,7 @@ fn populate_onboarding_settings_and_secrets(
             .filter(|s| !s.is_empty())
         {
             let sec_key = match provider.as_str() {
+                "ollama" => "ollama_api_key",
                 "openai" => "openai_api_key",
                 "gemini" => "gemini_api_key",
                 "anthropic" => "anthropic_api_key",

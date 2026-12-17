@@ -263,7 +263,10 @@ pub(super) async fn run_inner_turn(
         )
         .await
         .unwrap_or_default();
-        let is_queue_scope = effective_params.scope_type.eq_ignore_ascii_case("queue");
+        let is_queue_scope = effective_params
+            .scope_type
+            .trim()
+            .eq_ignore_ascii_case("queue");
         let approved_lessons = if is_queue_scope {
             // `build_queue_alert_context_block` already queries and embeds approved manual lessons for queue alerts.
             Vec::new()
@@ -346,7 +349,11 @@ pub(super) async fn run_inner_turn(
                 };
         }
 
-        if effective_params.scope_type.eq_ignore_ascii_case("queue") {
+        if effective_params
+            .scope_type
+            .trim()
+            .eq_ignore_ascii_case("queue")
+        {
             if let Some(alert_ctx_block) = crate::triage::build_queue_alert_context_block(
                 storage,
                 &effective_params.scope_id,
@@ -449,7 +456,7 @@ pub(super) async fn run_inner_turn(
                         let (s1_tx, mut s1_rx) = mpsc::channel(128);
                         let s1_routing = routing.clone();
                         let s1_policy = loop_policy;
-                        let s1_handle = tokio::spawn(async move {
+                        let mut s1_guard = AbortOnDrop(Some(tokio::spawn(async move {
                             stream_llm_completion_with_routing(
                                 &stage1_req,
                                 &s1_routing,
@@ -458,38 +465,51 @@ pub(super) async fn run_inner_turn(
                                 s1_policy,
                             )
                             .await
-                        });
+                        })));
                         let mut s1_buf = String::new();
                         let mut s1_redactor = StreamingSecretRedactor::default();
-                        while let Some(delta) = s1_rx.recv().await {
-                            match delta {
-                                StreamDelta::Token(tok) => {
-                                    let clean = s1_redactor.push(&tok);
-                                    if s1_buf.len().saturating_add(clean.len()) <= 32 * 1024 {
-                                        s1_buf.push_str(&clean);
+                        loop {
+                            tokio::select! {
+                                _ = cancel_token.cancelled() => {
+                                    if let Some(h) = s1_guard.0.take() {
+                                        h.abort();
                                     }
+                                    return Err(AiError::Cancelled);
                                 }
-                                StreamDelta::Thinking(t) => {
-                                    thinking_buf.push_str(&redact_secrets(&t));
-                                }
-                                other => {
-                                    let _ = apply_stream_delta_audit(
-                                        storage,
-                                        params,
-                                        &bound_params.tenant_id,
-                                        other,
-                                        live,
-                                        &mut tool_calls,
-                                        &mut matched_findings,
-                                        &mut sigma_card,
-                                        on_delta,
-                                    )
-                                    .await;
+                                maybe_delta = s1_rx.recv() => {
+                                    let Some(delta) = maybe_delta else { break; };
+                                    match delta {
+                                        StreamDelta::Token(tok) => {
+                                            let clean = s1_redactor.push(&tok);
+                                            if s1_buf.len().saturating_add(clean.len()) <= 32 * 1024 {
+                                                s1_buf.push_str(&clean);
+                                            }
+                                        }
+                                        StreamDelta::Thinking(t) => {
+                                            thinking_buf.push_str(&redact_secrets(&t));
+                                        }
+                                        other => {
+                                            let _ = apply_stream_delta_audit(
+                                                storage,
+                                                params,
+                                                &bound_params.tenant_id,
+                                                other,
+                                                live,
+                                                &mut tool_calls,
+                                                &mut matched_findings,
+                                                &mut sigma_card,
+                                                on_delta,
+                                            )
+                                            .await;
+                                        }
+                                    }
                                 }
                             }
                         }
                         s1_buf.push_str(&s1_redactor.finish());
-                        let _ = s1_handle.await;
+                        if let Some(h) = s1_guard.0.take() {
+                            let _ = h.await;
+                        }
                         if !s1_buf.trim().is_empty() {
                             let clean_ev =
                                 sanitize_untrusted_delimiters(&redact_secrets(s1_buf.trim()));

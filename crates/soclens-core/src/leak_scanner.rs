@@ -48,6 +48,7 @@ const ALLOWED_TEST_DOMAINS: &[&str] = &[
     "crates.io",
     "docs.rs",
     "rust-lang.org",
+    "registry.npmjs.org",
     "login.microsoftonline.com",
     "graph.microsoft.com",
     "graph.microsoft.us",

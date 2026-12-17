@@ -540,8 +540,34 @@ pub async fn stream_openai_compat_with_routing(
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
+    stream_openai_compat_with_local_policy(
+        client,
+        req,
+        routing,
+        delta_tx,
+        tool_executor,
+        loop_policy,
+        false,
+    )
+    .await
+}
+
+pub async fn stream_openai_compat_with_local_policy(
+    client: &reqwest::Client,
+    req: &LlmStreamRequest,
+    routing: &AiTaskRoutingConfig,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+    allow_local_http: bool,
+) -> Result<(), AiError> {
     let base = normalize_openai_compat_base_url(&req.base_url);
-    let validated = validate_openai_compat_base_url(&base)?;
+    let validated = if allow_local_http {
+        soclens_connectors::http_client::validate_ollama_base_url(&base)
+            .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?
+    } else {
+        validate_openai_compat_base_url(&base)?
+    };
     let endpoint = format!(
         "{}/chat/completions",
         validated.as_str().trim_end_matches('/')
@@ -636,18 +662,16 @@ async fn stream_openai_compat_single_model(
             effective_response_format,
             Some(max_tokens),
         );
-        let resp = client
-            .post(endpoint)
-            .bearer_auth(req.api_key.trim())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                (
-                    AiError::Provider(redact_secrets(&e.to_string())),
-                    emitted_text,
-                )
-            })?;
+        let mut req_builder = client.post(endpoint).json(&body);
+        if !req.api_key.trim().is_empty() {
+            req_builder = req_builder.bearer_auth(req.api_key.trim());
+        }
+        let resp = req_builder.send().await.map_err(|e| {
+            (
+                AiError::Provider(redact_secrets(&e.to_string())),
+                emitted_text,
+            )
+        })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();

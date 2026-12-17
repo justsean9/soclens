@@ -1,3 +1,7 @@
+use super::local_llm::{
+    get_cached_live_catalog, normalize_ai_provider_id, put_cached_live_catalog,
+    validate_provider_gateway_base_url, CachedCatalogEntry, LocalLlmDialect,
+};
 use super::routing::resolve_routing_config;
 use super::{normalize_openai_compat_base_url, resolve_dedicated_llm_api_key, resolve_llm_api_key};
 use reqwest::Url;
@@ -132,11 +136,55 @@ fn default_base_url_for_provider(provider: &str) -> &'static str {
     }
 }
 
-/// Resolve the effective base URL for `provider`, preferring `settings.llm_base_url`
-/// when `provider` matches `settings.llm_provider`, then any `{provider}_base_url`
-/// entry in `settings.custom_fields`, and finally the built-in default endpoint.
+fn fallback_shared_llm_base_url_for_provider(
+    prov: &str,
+    settings: &ConnectorSettings,
+) -> Option<String> {
+    let shared = settings.llm_base_url.trim();
+    if shared.is_empty() || prov.is_empty() {
+        return None;
+    }
+    let saved_provider = if settings.llm_provider.trim().is_empty() {
+        "ollama".to_string()
+    } else {
+        normalize_ai_provider_id(&settings.llm_provider)
+    };
+    if prov != saved_provider {
+        return None;
+    }
+    let shared_norm = shared.trim_end_matches('/');
+    for other in ["ollama", "openai", "anthropic", "gemini"] {
+        if other == prov {
+            continue;
+        }
+        let other_key = format!("{other}_base_url");
+        if settings
+            .custom_fields
+            .get(&other_key)
+            .map(String::as_str)
+            .map(str::trim)
+            .map(|s| s.trim_end_matches('/'))
+            .is_some_and(|s| !s.is_empty() && s.eq_ignore_ascii_case(shared_norm))
+        {
+            return None;
+        }
+    }
+    if prov != "ollama" {
+        let allowed_cloud_scheme = normalized_origin(shared).is_some_and(|(scheme, host, _)| {
+            scheme == "https" || (scheme == "http" && is_loopback_host(&host))
+        });
+        if !allowed_cloud_scheme {
+            return None;
+        }
+    }
+    Some(shared.to_string())
+}
+
+/// Resolve the effective base URL for `provider`, preferring dedicated `{provider}_base_url`
+/// entries in `settings.custom_fields`, then unowned `settings.llm_base_url` matching
+/// `settings.llm_provider`, and finally the built-in default endpoint.
 pub fn resolve_provider_base_url(provider: &str, settings: &ConnectorSettings) -> String {
-    let prov = provider.trim().to_ascii_lowercase();
+    let prov = normalize_ai_provider_id(provider);
     if prov == "copilot_directline" {
         if let Some(dl_url) = settings
             .custom_fields
@@ -147,12 +195,6 @@ pub fn resolve_provider_base_url(provider: &str, settings: &ConnectorSettings) -
         {
             return dl_url.to_string();
         }
-    }
-    if !prov.is_empty()
-        && prov.eq_ignore_ascii_case(settings.llm_provider.trim())
-        && !settings.llm_base_url.trim().is_empty()
-    {
-        return settings.llm_base_url.trim().to_string();
     }
     if !prov.is_empty() {
         let cf_key = format!("{prov}_base_url");
@@ -165,6 +207,9 @@ pub fn resolve_provider_base_url(provider: &str, settings: &ConnectorSettings) -
         {
             return custom.to_string();
         }
+    }
+    if let Some(shared) = fallback_shared_llm_base_url_for_provider(&prov, settings) {
+        return shared;
     }
     default_base_url_for_provider(&prov).to_string()
 }
@@ -202,16 +247,17 @@ pub fn can_attach_provider_key(
         return false;
     };
     let (ref scheme, ref host, _) = target_origin;
-    let is_ollama = provider.trim().eq_ignore_ascii_case("ollama");
+    let prov_lc = normalize_ai_provider_id(provider);
+    let is_ollama = prov_lc == "ollama";
     if is_ollama {
         if validate_ollama_base_url(target_base_url).is_err() {
             return false;
         }
-    } else if scheme != "https" && !(scheme == "http" && is_loopback_host(host)) {
+    } else if validate_provider_gateway_base_url(target_base_url).is_err() {
         return false;
     }
+    let _ = (scheme, host);
 
-    let prov_lc = provider.trim().to_ascii_lowercase();
     if prov_lc == "copilot_directline" {
         if let Some(dl_url) = settings
             .custom_fields
@@ -222,16 +268,6 @@ pub fn can_attach_provider_key(
         {
             return normalized_origin(dl_url).is_some_and(|s| target_origin == s);
         }
-    }
-
-    let saved_provider = if settings.llm_provider.trim().is_empty() {
-        "ollama"
-    } else {
-        settings.llm_provider.trim()
-    };
-    let saved_base = settings.llm_base_url.trim();
-    if !saved_base.is_empty() && saved_provider.eq_ignore_ascii_case(provider) {
-        return normalized_origin(saved_base).is_some_and(|s| target_origin == s);
     }
 
     let prov_cf_key = format!("{prov_lc}_base_url");
@@ -245,7 +281,11 @@ pub fn can_attach_provider_key(
         return normalized_origin(custom_base).is_some_and(|s| target_origin == s);
     }
 
-    let official = default_base_url_for_provider(provider);
+    if let Some(saved_base) = fallback_shared_llm_base_url_for_provider(&prov_lc, settings) {
+        return normalized_origin(&saved_base).is_some_and(|s| target_origin == s);
+    }
+
+    let official = default_base_url_for_provider(&prov_lc);
     if !official.is_empty() {
         if let Some(official_origin) = normalized_origin(official) {
             if official_origin.0 == "https" && target_origin == official_origin {
@@ -265,6 +305,8 @@ struct ProviderProbeInput {
     configured: bool,
     is_loopback_origin: bool,
     allowed_origin: bool,
+    can_attach_key: bool,
+    write_cache: bool,
     curated: Vec<String>,
     token_endpoint: Option<String>,
 }
@@ -275,6 +317,7 @@ struct ProviderProbeOutput {
     configured: bool,
     ok: bool,
     live_verified: bool,
+    detected_dialect: Option<&'static str>,
     models: Vec<String>,
     embedding_models: Vec<String>,
     eff_base: String,
@@ -293,12 +336,16 @@ async fn probe_single_provider(
         configured,
         is_loopback_origin,
         allowed_origin,
+        can_attach_key,
+        write_cache,
         curated,
         token_endpoint,
     } = input;
 
     let mut ok = false;
     let mut live_verified = false;
+    let mut detected_dialect: Option<LocalLlmDialect> = None;
+    let mut final_eff_base = eff_base.clone();
     let mut error = serde_json::Value::Null;
     let mut models = Vec::new();
     let mut embedding_models = Vec::new();
@@ -307,7 +354,7 @@ async fn probe_single_provider(
         match prov {
             "ollama" => {
                 if !configured {
-                    error = serde_json::json!("Ollama is not configured");
+                    error = serde_json::json!("Local LLM is not configured");
                 } else if !(is_loopback_origin || allowed_origin) {
                     error = serde_json::json!(
                         "Refused to probe untrusted Ollama base_url origin; use loopback or save the HTTP/HTTPS endpoint in Settings first."
@@ -315,35 +362,40 @@ async fn probe_single_provider(
                 } else if let Err(e) = validate_ollama_base_url(&eff_base) {
                     error = serde_json::json!(redact_secrets(&e.to_string()));
                 } else {
-                    match http.get(format!("{eff_base}/api/tags")).send().await {
-                        Ok(resp) if resp.status().is_success() => {
-                            if let Ok(json) =
-                                read_bounded_json(resp, MAX_DISCOVERY_RESPONSE_BYTES).await
-                            {
-                                let discovered: Vec<String> = json
-                                    .get("models")
-                                    .and_then(|v| v.as_array())
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
-                                            .map(str::to_string)
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                ok = true;
-                                live_verified = true;
-                                if !discovered.is_empty() {
-                                    let catalog = partition_chat_and_embedding_models(discovered);
-                                    models = catalog.chat_models;
-                                    embedding_models = catalog.embedding_models;
-                                }
+                    let probe_key = if can_attach_key { api_key.as_str() } else { "" };
+                    match super::local_llm::probe_local_llm_models_with_cache(
+                        &http,
+                        &eff_base,
+                        probe_key,
+                        write_cache,
+                    )
+                    .await
+                    {
+                        Ok((dialect, resolved_base, discovered)) => {
+                            ok = true;
+                            live_verified = true;
+                            detected_dialect = Some(dialect);
+                            final_eff_base = resolved_base;
+                            if !discovered.is_empty() {
+                                let catalog = partition_chat_and_embedding_models(discovered);
+                                models = catalog.chat_models;
+                                embedding_models = catalog.embedding_models;
+                            }
+                            if write_cache {
+                                put_cached_live_catalog(
+                                    prov,
+                                    &eff_base,
+                                    probe_key,
+                                    CachedCatalogEntry {
+                                        chat_models: models.clone(),
+                                        embedding_models: embedding_models.clone(),
+                                        detected_dialect: Some(dialect),
+                                    },
+                                );
                             }
                         }
-                        Ok(resp) => {
-                            error = serde_json::json!(format!("HTTP {}", resp.status()));
-                        }
                         Err(e) => {
-                            error = serde_json::json!(redact_secrets(&e.to_string()));
+                            error = serde_json::json!(redact_secrets(&e));
                         }
                     }
                 }
@@ -353,6 +405,8 @@ async fn probe_single_provider(
                     error = serde_json::json!(
                         "Refused to attach stored API key to untrusted base_url origin; save the provider endpoint in Settings first."
                     );
+                } else if let Err(e) = validate_provider_gateway_base_url(&eff_base) {
+                    error = serde_json::json!(redact_secrets(&e.to_string()));
                 } else {
                     let req_builder = match prov {
                         "openai" => {
@@ -429,6 +483,18 @@ async fn probe_single_provider(
                                     models = catalog.chat_models;
                                     embedding_models = catalog.embedding_models;
                                 }
+                                if write_cache {
+                                    put_cached_live_catalog(
+                                        prov,
+                                        &eff_base,
+                                        &api_key,
+                                        CachedCatalogEntry {
+                                            chat_models: models.clone(),
+                                            embedding_models: embedding_models.clone(),
+                                            detected_dialect: None,
+                                        },
+                                    );
+                                }
                             }
                         }
                         Ok(resp) => {
@@ -498,9 +564,10 @@ async fn probe_single_provider(
         configured,
         ok,
         live_verified,
+        detected_dialect: detected_dialect.map(LocalLlmDialect::as_str),
         models,
         embedding_models,
-        eff_base,
+        eff_base: final_eff_base,
         error,
     }
 }
@@ -511,6 +578,17 @@ pub async fn discover_ai_models(
     provider: Option<&str>,
     base_url: Option<&str>,
     probe: bool,
+) -> serde_json::Value {
+    discover_ai_models_with_options(settings, secrets, provider, base_url, probe, true).await
+}
+
+pub async fn discover_ai_models_with_options(
+    settings: &ConnectorSettings,
+    secrets: &HashMap<String, String>,
+    provider: Option<&str>,
+    base_url: Option<&str>,
+    probe: bool,
+    write_cache: bool,
 ) -> serde_json::Value {
     const ALL_PROVIDERS: &[&str] = &[
         "ollama",
@@ -524,15 +602,14 @@ pub async fn discover_ai_models(
     ];
 
     let selected = provider
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase);
+        .map(normalize_ai_provider_id)
+        .filter(|s| !s.is_empty());
     let custom_base = base_url.map(str::trim).filter(|s| !s.is_empty());
 
     let default_provider = if settings.llm_provider.trim().is_empty() {
         "ollama".to_string()
     } else {
-        settings.llm_provider.trim().to_lowercase()
+        normalize_ai_provider_id(&settings.llm_provider)
     };
     let default_model = if settings.llm_model.trim().is_empty() {
         if default_provider == "gemini" {
@@ -667,6 +744,7 @@ pub async fn discover_ai_models(
         let configured = match prov {
             "ollama" => {
                 prov == default_provider
+                    || !api_key.is_empty()
                     || settings
                         .custom_fields
                         .get("ollama_base_url")
@@ -677,29 +755,49 @@ pub async fn discover_ai_models(
                     || (prov == default_provider
                         && !settings.llm_base_url.trim().is_empty()
                         && is_loopback_origin)
+                    || settings
+                        .custom_fields
+                        .get("openai_base_url")
+                        .is_some_and(|s| !s.trim().is_empty() && is_loopback_origin)
             }
             "copilot_directline" => !api_key.is_empty() || token_endpoint.is_some(),
             _ => !api_key.is_empty(),
         };
 
         if !probe {
-            let (models, embedding_models) = if configured || selected.is_some() {
-                (
-                    curated,
-                    curated_embedding_models_for_provider(prov)
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect(),
-                )
+            let cached = if configured || selected.is_some() {
+                get_cached_live_catalog(prov, &eff_base, &api_key)
             } else {
-                (Vec::new(), Vec::new())
+                None
             };
+            let (models, embedding_models, live_verified, detected_dialect) =
+                if let Some(entry) = cached {
+                    (
+                        entry.chat_models,
+                        entry.embedding_models,
+                        true,
+                        entry.detected_dialect.map(LocalLlmDialect::as_str),
+                    )
+                } else if configured || selected.is_some() {
+                    (
+                        curated,
+                        curated_embedding_models_for_provider(prov)
+                            .into_iter()
+                            .map(str::to_string)
+                            .collect(),
+                        false,
+                        None,
+                    )
+                } else {
+                    (Vec::new(), Vec::new(), false, None)
+                };
             probe_results.push(ProviderProbeOutput {
                 idx,
                 prov,
                 configured,
                 ok: configured,
-                live_verified: false,
+                live_verified,
+                detected_dialect,
                 models,
                 embedding_models,
                 eff_base,
@@ -708,13 +806,14 @@ pub async fn discover_ai_models(
             continue;
         }
 
-        if selected.is_none() && !configured {
+        if selected.is_none() && !configured && prov != default_provider {
             probe_results.push(ProviderProbeOutput {
                 idx,
                 prov,
                 configured: false,
                 ok: false,
                 live_verified: false,
+                detected_dialect: None,
                 models: Vec::new(),
                 embedding_models: Vec::new(),
                 eff_base,
@@ -723,8 +822,9 @@ pub async fn discover_ai_models(
             continue;
         }
 
-        let allowed_origin = can_attach_provider_key(prov, &eff_base, settings)
-            || (prov == "openai" && api_key.is_empty() && is_loopback_origin);
+        let can_attach_key = can_attach_provider_key(prov, &eff_base, settings);
+        let allowed_origin =
+            can_attach_key || (prov == "openai" && api_key.is_empty() && is_loopback_origin);
         let http = client.clone();
         join_set.spawn(probe_single_provider(
             http,
@@ -736,6 +836,8 @@ pub async fn discover_ai_models(
                 configured,
                 is_loopback_origin,
                 allowed_origin,
+                can_attach_key,
+                write_cache,
                 curated,
                 token_endpoint,
             },
@@ -760,6 +862,7 @@ pub async fn discover_ai_models(
             "configured": out.configured,
             "ok": out.ok,
             "live_verified": out.live_verified,
+            "detected_dialect": out.detected_dialect,
             "swarm_supported": matches!(out.prov, "openai" | "anthropic" | "gemini" | "ollama"),
             "models": out.models,
             "embedding_models": out.embedding_models,

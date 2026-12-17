@@ -827,3 +827,715 @@ async fn ollama_supports_saved_http_and_https_while_blocking_unsaved_ssrf_and_ot
         );
     }
 }
+
+#[test]
+fn per_provider_base_urls_and_local_api_key_stay_isolated_across_provider_switches() {
+    use soclens_ai::providers::{
+        normalize_ai_provider_id, resolve_dedicated_llm_api_key, resolve_llm_api_key,
+        resolve_provider_base_url, validate_provider_gateway_base_url,
+    };
+
+    // 1. Provider aliases normalize to canonical "ollama" and satisfy has_credentials keyless.
+    assert_eq!(normalize_ai_provider_id("ollama"), "ollama");
+    assert_eq!(normalize_ai_provider_id("Local"), "ollama");
+    assert_eq!(normalize_ai_provider_id("local_llm"), "ollama");
+    assert_eq!(normalize_ai_provider_id(" OpenAI "), "openai");
+    for alias in ["ollama", "local", "local_llm"] {
+        let req = LlmStreamRequest {
+            provider: alias.into(),
+            base_url: "http://127.0.0.1:1234/v1".into(),
+            api_key: String::new(),
+            model: "qwen2.5-coder".into(),
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            reasoning_effort: None,
+            response_format: None,
+            verify_ssl: true,
+            ca_bundle: None,
+            https_proxy: None,
+            tools: vec![],
+            session_key: None,
+            directline_token_endpoint: None,
+        };
+        assert!(req.has_credentials(), "alias `{alias}` must run keyless");
+    }
+
+    // 2. Prior shared llm_base_url owned by ollama_base_url must NOT bleed into OpenAI after switching default provider.
+    let mut settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: "http://192.0.2.50:11434".into(),
+        ..ConnectorSettings::default()
+    };
+    settings
+        .custom_fields
+        .insert("ollama_base_url".into(), "http://192.0.2.50:11434".into());
+    assert_eq!(
+        resolve_provider_base_url("openai", &settings),
+        "https://api.openai.com/v1"
+    );
+    assert_eq!(
+        resolve_provider_base_url("ollama", &settings),
+        "http://192.0.2.50:11434"
+    );
+    assert!(can_attach_provider_key(
+        "openai",
+        "https://api.openai.com/v1",
+        &settings
+    ));
+    assert!(!can_attach_provider_key(
+        "openai",
+        "http://192.0.2.50:11434",
+        &settings
+    ));
+
+    // 3. Dedicated per-provider gateway URLs isolate can_attach_provider_key per provider.
+    settings
+        .custom_fields
+        .insert("openai_base_url".into(), "https://gw.example.com/v1".into());
+    settings.custom_fields.insert(
+        "anthropic_base_url".into(),
+        "https://anth.example.com/v1".into(),
+    );
+    settings.custom_fields.insert(
+        "gemini_base_url".into(),
+        "https://gem.example.com/v1beta".into(),
+    );
+    assert_eq!(
+        resolve_provider_base_url("openai", &settings),
+        "https://gw.example.com/v1"
+    );
+    assert!(can_attach_provider_key(
+        "openai",
+        "https://gw.example.com/v1",
+        &settings
+    ));
+    assert!(!can_attach_provider_key(
+        "openai",
+        "https://api.openai.com/v1",
+        &settings
+    ));
+    assert!(can_attach_provider_key(
+        "anthropic",
+        "https://anth.example.com/v1",
+        &settings
+    ));
+    assert!(can_attach_provider_key(
+        "gemini",
+        "https://gem.example.com/v1beta",
+        &settings
+    ));
+
+    // 4. ollama_api_key stays isolated from rf_llm_api_key and openai_api_key.
+    let cloud_only_secrets = HashMap::from([
+        ("rf_llm_api_key".into(), "demo-generic-key".into()),
+        ("openai_api_key".into(), "demo-openai-key".into()),
+    ]);
+    assert_eq!(resolve_llm_api_key("ollama", &cloud_only_secrets), "");
+    assert_eq!(resolve_llm_api_key("local_llm", &cloud_only_secrets), "");
+    assert_eq!(
+        resolve_dedicated_llm_api_key("ollama", &cloud_only_secrets),
+        ""
+    );
+
+    let local_secrets = HashMap::from([
+        ("ollama_api_key".into(), "demo-local-key".into()),
+        ("rf_llm_api_key".into(), "demo-generic-key".into()),
+    ]);
+    assert_eq!(
+        resolve_llm_api_key("ollama", &local_secrets),
+        "demo-local-key"
+    );
+    assert_eq!(
+        resolve_dedicated_llm_api_key("local", &local_secrets),
+        "demo-local-key"
+    );
+    assert_eq!(resolve_dedicated_llm_api_key("openai", &local_secrets), "");
+
+    // 5. Gateway validator enforces https:// (or loopback http://) and blocks query/fragment/backslash.
+    assert!(validate_provider_gateway_base_url("https://gw.example.com/v1").is_ok());
+    assert!(validate_provider_gateway_base_url("http://127.0.0.1:8080/v1").is_ok());
+    assert!(validate_provider_gateway_base_url("http://192.0.2.50:8080/v1").is_err());
+    assert!(validate_provider_gateway_base_url("https://gw.example.com/v1?x=1").is_err());
+}
+
+#[tokio::test]
+async fn unified_local_llm_auto_probes_ollama_and_openai_compat_dialects_and_caches_catalog() {
+    use soclens_ai::providers::{
+        is_local_openai_compat_target, resolve_local_probe_plan, LocalLlmDialect,
+    };
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // 1. Pasted endpoint suffixes normalize cleanly without /v1/models/models or /api/tags/api/tags.
+    let p_v1_models = resolve_local_probe_plan("http://127.0.0.1:1234/v1/models").unwrap();
+    assert_eq!(p_v1_models.primary_dialect, LocalLlmDialect::OpenAiCompat);
+    assert_eq!(p_v1_models.openai_base, "http://127.0.0.1:1234/v1");
+    assert_eq!(p_v1_models.ollama_root, "http://127.0.0.1:1234");
+
+    let p_chat = resolve_local_probe_plan("http://127.0.0.1:1234/v1/chat/completions/").unwrap();
+    assert_eq!(p_chat.primary_dialect, LocalLlmDialect::OpenAiCompat);
+    assert_eq!(p_chat.openai_base, "http://127.0.0.1:1234/v1");
+
+    let p_tags = resolve_local_probe_plan("http://127.0.0.1:11434/api/tags").unwrap();
+    assert_eq!(p_tags.primary_dialect, LocalLlmDialect::OllamaNative);
+    assert_eq!(p_tags.ollama_root, "http://127.0.0.1:11434");
+    assert_eq!(p_tags.openai_base, "http://127.0.0.1:11434/v1");
+
+    // 2. Bare root OpenAI-compatible server (LM Studio / vLLM): /api/tags -> 404, /v1/models -> 200.
+    let compat_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&compat_srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer demo-local-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "data": [
+                {"id": "qwen2.5-coder-32b"},
+                {"id": "nomic-embed-text"}
+            ]
+        })))
+        .mount(&compat_srv)
+        .await;
+
+    let mut compat_settings = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        ..ConnectorSettings::default()
+    };
+    compat_settings
+        .custom_fields
+        .insert("ollama_base_url".into(), compat_srv.uri());
+    let local_secrets = HashMap::from([("ollama_api_key".into(), "demo-local-key".into())]);
+
+    let probed =
+        discover_ai_models(&compat_settings, &local_secrets, Some("ollama"), None, true).await;
+    let entry = &probed["providers"][0];
+    assert_eq!(entry["ok"], json!(true), "compat probe failed: {probed}");
+    assert_eq!(entry["detected_dialect"], json!("openai_compat"));
+    assert_eq!(entry["models"], json!(["qwen2.5-coder-32b"]));
+    assert_eq!(entry["embedding_models"], json!(["nomic-embed-text"]));
+    assert!(is_local_openai_compat_target(&compat_srv.uri()));
+
+    // Subsequent probe=false must return the cached live models instead of static curated placeholders.
+    let cached = discover_ai_models(&compat_settings, &local_secrets, None, None, false).await;
+    let cached_entry = cached["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "ollama")
+        .unwrap();
+    assert_eq!(cached_entry["ok"], json!(true));
+    assert_eq!(cached_entry["detected_dialect"], json!("openai_compat"));
+    assert_eq!(cached_entry["models"], json!(["qwen2.5-coder-32b"]));
+
+    // 3. Explicit /v1/models URL probes /v1/models directly without hitting /api/tags.
+    let direct_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": "vllm-llama3-70b"}]
+        })))
+        .mount(&direct_srv)
+        .await;
+    let mut direct_settings = ConnectorSettings {
+        llm_provider: "local_llm".into(),
+        ..ConnectorSettings::default()
+    };
+    direct_settings.custom_fields.insert(
+        "ollama_base_url".into(),
+        format!("{}/v1/models", direct_srv.uri()),
+    );
+    let direct_res =
+        discover_ai_models(&direct_settings, &HashMap::new(), Some("local"), None, true).await;
+    assert_eq!(direct_res["providers"][0]["ok"], json!(true));
+    assert_eq!(
+        direct_res["providers"][0]["detected_dialect"],
+        json!("openai_compat")
+    );
+    assert_eq!(
+        direct_res["providers"][0]["models"],
+        json!(["vllm-llama3-70b"])
+    );
+
+    // 4. Native Ollama server returns /api/tags -> detected_dialect = "ollama".
+    let ollama_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [{"name": "llama3.3:70b"}]
+        })))
+        .mount(&ollama_srv)
+        .await;
+    let mut ollama_settings = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        ..ConnectorSettings::default()
+    };
+    ollama_settings
+        .custom_fields
+        .insert("ollama_base_url".into(), ollama_srv.uri());
+    let ollama_res = discover_ai_models(
+        &ollama_settings,
+        &HashMap::new(),
+        Some("ollama"),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(ollama_res["providers"][0]["ok"], json!(true));
+    assert_eq!(
+        ollama_res["providers"][0]["detected_dialect"],
+        json!("ollama")
+    );
+    assert_eq!(
+        ollama_res["providers"][0]["models"],
+        json!(["llama3.3:70b"])
+    );
+    assert!(!is_local_openai_compat_target(&ollama_srv.uri()));
+
+    // 5. Offline local port fails fast with explicit redacted error, and unconfigured default openai surfaces error.
+    let mut offline_settings = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        ..ConnectorSettings::default()
+    };
+    offline_settings
+        .custom_fields
+        .insert("ollama_base_url".into(), "http://127.0.0.1:9".into());
+    let offline_res = discover_ai_models(
+        &offline_settings,
+        &HashMap::new(),
+        Some("ollama"),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(offline_res["providers"][0]["ok"], json!(false));
+    assert!(!offline_res["providers"][0]["error"].is_null());
+
+    let unconfigured_openai = ConnectorSettings {
+        llm_provider: "openai".into(),
+        ..ConnectorSettings::default()
+    };
+    let all_probed =
+        discover_ai_models(&unconfigured_openai, &HashMap::new(), None, None, true).await;
+    let openai_entry = all_probed["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "openai")
+        .unwrap();
+    assert_eq!(openai_entry["ok"], json!(false));
+    assert_eq!(openai_entry["error"], json!("API key not configured"));
+}
+
+#[tokio::test]
+async fn unified_local_llm_streams_tools_cold_fallback_embeddings_and_redacts_secrets() {
+    use soclens_ai::embeddings::embed_texts_with_config;
+    use soclens_ai::naming::{generate_chat_title, generate_chat_title_with_llm};
+    use soclens_ai::providers::{
+        stream_llm_completion_with_tools, NativeToolExecutor, StreamDelta,
+    };
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // 1. Cold-start bare root OpenAI-compatible server: POST /api/chat -> 404,
+    //    fallback to POST /v1/chat/completions with native tool call + secret redaction.
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&srv)
+        .await;
+
+    let tool_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_loc_1\",\"function\":{\"name\":\"get_ioc_summary\",\"arguments\":\"{\\\"ioc\\\":\\\"192.0.2.55\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"finish_reason\":\"tool_calls\",\"delta\":{}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let final_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Verified local tool output without demo-secret-token.\"}}]}\n\n",
+        "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(tool_sse))
+        .up_to_n_times(1)
+        .mount(&srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(final_sse))
+        .mount(&srv)
+        .await;
+
+    let executed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let exec_ref = Arc::clone(&executed);
+    let tool_exec: NativeToolExecutor = Box::new(move |name, _args| {
+        let ref_clone = Arc::clone(&exec_ref);
+        Box::pin(async move {
+            ref_clone.lock().unwrap().push(name);
+            soclens_ai::tool_exec::ToolExecutionOutput {
+                summary: "clean".into(),
+                result_json: json!({"status": "clean", "ioc": "192.0.2.55"}),
+                status: "ok".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+            }
+        })
+    });
+
+    let req = LlmStreamRequest {
+        provider: "ollama".into(),
+        base_url: srv.uri(),
+        api_key: String::new(),
+        model: "qwen2.5-coder".into(),
+        system_prompt: "Analyze IOC.".into(),
+        user_prompt: format!(
+            "Check 192.0.2.55 with token {}canary98765432109876543210",
+            "sk-ant-"
+        ),
+        reasoning_effort: None,
+        response_format: None,
+        verify_ssl: true,
+        ca_bundle: None,
+        https_proxy: None,
+        tools: vec![json!({
+            "name": "get_ioc_summary",
+            "description": "Lookup IOC",
+            "parameters": {"type": "object", "properties": {"ioc": {"type": "string"}}}
+        })],
+        session_key: None,
+        directline_token_endpoint: None,
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    stream_llm_completion_with_tools(&req, tx, Some(tool_exec), 4)
+        .await
+        .expect("cold-start fallback to /v1/chat/completions must succeed");
+    assert_eq!(
+        *executed.lock().unwrap(),
+        vec!["get_ioc_summary".to_string()]
+    );
+    let mut streamed_text = String::new();
+    while let Ok(d) = rx.try_recv() {
+        if let StreamDelta::Token(t) = d {
+            streamed_text.push_str(&t);
+        }
+    }
+    assert!(streamed_text.contains("Verified local tool output"));
+    let canary = format!("{}canary98765432109876543210", "sk-ant-");
+    let wire_reqs = srv.received_requests().await.expect("wire requests");
+    assert!(
+        wire_reqs
+            .iter()
+            .all(|r| !String::from_utf8_lossy(&r.body).contains(&canary)),
+        "canary secret must be redacted from outbound wire HTTP body"
+    );
+
+    // 2. Dialect-aware tool declarations: /v1 URL enables tools on "ollama", native root disables tools.
+    let mut compat_turn = sample_openai_turn_params("Investigate 192.0.2.55");
+    compat_turn.settings.llm_provider = "ollama".into();
+    compat_turn.settings.llm_base_url.clear();
+    compat_turn
+        .settings
+        .custom_fields
+        .insert("ollama_base_url".into(), format!("{}/v1", srv.uri()));
+    compat_turn.secrets.clear();
+    let compat_req =
+        resolve_effective_llm_request_with_tools(&compat_turn, &ChatToolConfig::default());
+    assert!(
+        !compat_req.tools.is_empty(),
+        "OpenAI-compat local endpoint must attach tool declarations"
+    );
+
+    let native_srv = MockServer::start().await;
+    soclens_ai::providers::invalidate_local_dialect_cache_url(&native_srv.uri());
+    let mut native_turn = compat_turn.clone();
+    native_turn
+        .settings
+        .custom_fields
+        .insert("ollama_base_url".into(), native_srv.uri());
+    let native_req =
+        resolve_effective_llm_request_with_tools(&native_turn, &ChatToolConfig::default());
+    assert!(
+        native_req.tools.is_empty(),
+        "uncached native /api/chat root must omit tool declarations"
+    );
+    assert!(
+        native_req
+            .system_prompt
+            .contains("without emitting function calls")
+            || native_req
+                .system_prompt
+                .contains("Do not emit function calls")
+    );
+
+    // 3. Keyless local embeddings work for both /v1/embeddings and /api/embed, and block IMDS.
+    Mock::given(method("POST"))
+        .and(path("/v1/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"index": 0, "embedding": [0.25, 0.75]}]
+        })))
+        .mount(&srv)
+        .await;
+    let emb_compat = embed_texts_with_config(
+        &compat_turn.settings,
+        &HashMap::new(),
+        None,
+        &["hello".into()],
+    )
+    .await
+    .expect("local OpenAI-compat embeddings");
+    assert_eq!(emb_compat, vec![vec![0.25, 0.75]]);
+
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "embeddings": [[0.5, 0.5]]
+        })))
+        .mount(&native_srv)
+        .await;
+    let emb_native = embed_texts_with_config(
+        &native_turn.settings,
+        &HashMap::new(),
+        None,
+        &["hello".into()],
+    )
+    .await
+    .expect("local Ollama /api/embed embeddings");
+    assert_eq!(emb_native, vec![vec![0.5, 0.5]]);
+
+    let mut imds_settings = native_turn.settings.clone();
+    imds_settings.custom_fields.insert(
+        "ollama_base_url".into(),
+        "http://169.254.169.254:11434".into(),
+    );
+    assert!(
+        embed_texts_with_config(&imds_settings, &HashMap::new(), None, &["hello".into()])
+            .await
+            .is_none()
+    );
+
+    // 4. Keyless local title generation succeeds and falls back offline cleanly.
+    let title = generate_chat_title_with_llm(
+        "Check 192.0.2.55",
+        &compat_turn.settings,
+        &HashMap::new(),
+        None,
+    )
+    .await;
+    assert!(!title.is_empty());
+    let mut offline_title_settings = compat_turn.settings.clone();
+    offline_title_settings
+        .custom_fields
+        .insert("ollama_base_url".into(), "http://127.0.0.1:9/v1".into());
+    assert_eq!(
+        generate_chat_title_with_llm(
+            "Investigate lateral movement",
+            &offline_title_settings,
+            &HashMap::new(),
+            None,
+        )
+        .await,
+        generate_chat_title("Investigate lateral movement")
+    );
+
+    // 5. Security regressions (HIGH-1, MEDIUM-2, MEDIUM-3, MEDIUM-4):
+    // 5a. Stored ollama_api_key must NEVER be sent to an unsaved loopback endpoint during discovery.
+    let rogue_local = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [{"name": "llama3.1:8b"}]
+        })))
+        .mount(&rogue_local)
+        .await;
+    let mut saved_remote_ollama = ConnectorSettings {
+        llm_provider: "ollama".into(),
+        ..Default::default()
+    };
+    saved_remote_ollama.custom_fields.insert(
+        "ollama_base_url".into(),
+        "https://ollama.example.test:11434".into(),
+    );
+    let mut remote_secrets = HashMap::new();
+    remote_secrets.insert("ollama_api_key".into(), "canary-local-gateway-token".into());
+    let _ = soclens_ai::providers::discover_ai_models(
+        &saved_remote_ollama,
+        &remote_secrets,
+        Some("ollama"),
+        Some(&rogue_local.uri()),
+        true,
+    )
+    .await;
+    let rogue_reqs = rogue_local.received_requests().await.expect("rogue reqs");
+    assert!(
+        rogue_reqs.iter().all(|r| {
+            r.headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .is_none_or(|v| !v.contains("canary-local-gateway-token"))
+        }),
+        "stored ollama_api_key must never be exfiltrated to an unsaved loopback probe URL"
+    );
+
+    // 5b. *.localhost subdomains are not treated as loopback hosts.
+    assert!(!soclens_connectors::http_client::is_loopback_host(
+        "evil.localhost"
+    ));
+    assert!(soclens_connectors::http_client::is_loopback_host(
+        "localhost"
+    ));
+
+    // 5c. Cloud discovery rejects metadata IP openai_base_url before network I/O.
+    let mut ssrf_cloud = ConnectorSettings {
+        llm_provider: "openai".into(),
+        ..Default::default()
+    };
+    ssrf_cloud.custom_fields.insert(
+        "openai_base_url".into(),
+        "https://169.254.169.254/v1".into(),
+    );
+    let mut ssrf_sec = HashMap::new();
+    ssrf_sec.insert("openai_api_key".into(), "fixture-key-value".into());
+    let ssrf_cat = soclens_ai::providers::discover_ai_models(
+        &ssrf_cloud,
+        &ssrf_sec,
+        Some("openai"),
+        None,
+        true,
+    )
+    .await;
+    let openai_entry = ssrf_cat["providers"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["provider"] == "openai"))
+        .expect("openai entry");
+    assert_eq!(openai_entry["ok"], false);
+    assert!(
+        openai_entry["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("untrusted base_url origin"),
+        "expected untrusted origin rejection, got: {}",
+        openai_entry["error"]
+    );
+
+    // 5d. Swarm assignment validation accepts "local" / "local_llm" aliases and rejects unsupported providers.
+    let accessible = soclens_core::AccessibleSwarmModelsReport {
+        models: vec![],
+        configured_providers: vec!["ollama".into()],
+        probed: false,
+        default_provider: "ollama".into(),
+        default_model: "llama3.1:8b".into(),
+        warnings: vec![],
+    };
+    let local_alias_settings = ConnectorSettings {
+        llm_provider: "local_llm".into(),
+        ..Default::default()
+    };
+    let ok_alias = soclens_ai::swarm::models::validate_swarm_assignments(
+        &[soclens_core::SwarmWorkerAssignment {
+            role: soclens_core::SwarmRole::SiemHunter,
+            name: None,
+            enabled: true,
+            provider: Some("local".into()),
+            model_id: Some("llama3.1:8b".into()),
+            task_summary: None,
+            instruction: None,
+        }],
+        &accessible,
+        &local_alias_settings,
+        &HashMap::new(),
+    );
+    assert!(
+        ok_alias.is_ok(),
+        "local alias should be accepted: {ok_alias:?}"
+    );
+    let bad_prov = soclens_ai::swarm::models::validate_swarm_assignments(
+        &[soclens_core::SwarmWorkerAssignment {
+            role: soclens_core::SwarmRole::SiemHunter,
+            name: None,
+            enabled: true,
+            provider: Some("m365_copilot".into()),
+            model_id: None,
+            task_summary: None,
+            instruction: None,
+        }],
+        &accessible,
+        &local_alias_settings,
+        &HashMap::new(),
+    );
+    assert!(bad_prov.is_err());
+
+    // 5e. Invalidation restores uncached native dialect detection on reused root URLs.
+    let cache_root = native_srv.uri();
+    assert!(!soclens_ai::providers::is_local_openai_compat_target(
+        &cache_root
+    ));
+    soclens_ai::providers::invalidate_local_dialect_cache_url(&cache_root);
+    assert!(!soclens_ai::providers::is_local_openai_compat_target(
+        &cache_root
+    ));
+
+    // 5f. Ephemeral OpenAI probe (`write_cache = false`) must NOT populate LIVE_CATALOG_CACHE.
+    let dry_run_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "id": "ephemeral-probe-only-model" }]
+        })))
+        .mount(&dry_run_srv)
+        .await;
+    let dry_run_base = format!("{}/v1", dry_run_srv.uri());
+    let dry_settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: dry_run_base.clone(),
+        ..Default::default()
+    };
+    let dry_secrets = HashMap::from([("openai_api_key".into(), "sk-test-dryrun-key".into())]);
+    let dry_res = soclens_ai::providers::discover_ai_models_with_options(
+        &dry_settings,
+        &dry_secrets,
+        Some("openai"),
+        Some(&dry_run_base),
+        true,
+        false,
+    )
+    .await;
+    let dry_prov = &dry_res["providers"][0];
+    assert_eq!(
+        dry_prov["live_verified"].as_bool(),
+        Some(true),
+        "live dry-run probe itself should report live_verified=true: {dry_res}"
+    );
+    assert!(
+        dry_prov["models"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|m| m.as_str() == Some("ephemeral-probe-only-model"))),
+        "live dry-run probe should return discovered model: {dry_res}"
+    );
+    let cached_after = soclens_ai::providers::discover_ai_models_with_options(
+        &dry_settings,
+        &dry_secrets,
+        Some("openai"),
+        Some(&dry_run_base),
+        false,
+        false,
+    )
+    .await;
+    let cached_prov = &cached_after["providers"][0];
+    assert_eq!(
+        cached_prov["live_verified"].as_bool(),
+        Some(false),
+        "write_cache=false must NOT populate LIVE_CATALOG_CACHE for subsequent probe=false calls: {cached_after}"
+    );
+    assert!(
+        !cached_prov["models"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|m| m.as_str() == Some("ephemeral-probe-only-model"))),
+        "dry-run model must not bleed into unprobed cache lookup: {cached_after}"
+    );
+}

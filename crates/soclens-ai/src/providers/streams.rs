@@ -570,6 +570,13 @@ async fn process_ollama_ndjson_line(
         {
             return Err(AiError::Provider(redact_secrets(err_msg)));
         }
+        if let Some(thinking) = json.pointer("/message/thinking").and_then(|v| v.as_str()) {
+            if !thinking.is_empty() {
+                delta_tx
+                    .send(StreamDelta::Thinking(thinking.to_string()))
+                    .await;
+            }
+        }
         if let Some(tok) = json.pointer("/message/content").and_then(|v| v.as_str()) {
             if !tok.is_empty() {
                 *emitted_text = true;
@@ -597,7 +604,7 @@ pub(super) async fn stream_ollama(
     } else {
         req.model.trim()
     };
-    let resp = client
+    let mut builder = client
         .post(format!("{base}/api/chat"))
         .json(&serde_json::json!({
             "model": model,
@@ -606,7 +613,11 @@ pub(super) async fn stream_ollama(
                 {"role": "system", "content": redact_secrets(&req.system_prompt)},
                 {"role": "user", "content": redact_secrets(&req.user_prompt)}
             ]
-        }))
+        }));
+    if !req.api_key.trim().is_empty() {
+        builder = builder.bearer_auth(req.api_key.trim());
+    }
+    let resp = builder
         .send()
         .await
         .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
@@ -615,7 +626,13 @@ pub(super) async fn stream_ollama(
         let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
         return Err(AiError::Provider(extract_provider_error(status, &text)));
     }
+    consume_ollama_ndjson_response(resp, delta_tx).await
+}
 
+pub(super) async fn consume_ollama_ndjson_response(
+    resp: reqwest::Response,
+    delta_tx: StreamDeltaTx,
+) -> Result<(), AiError> {
     let mut stream = resp.bytes_stream();
     let mut raw_buf: Vec<u8> = Vec::new();
     let mut total_stream_bytes: usize = 0;
