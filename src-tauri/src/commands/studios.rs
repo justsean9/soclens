@@ -1002,47 +1002,45 @@ pub async fn list_ai_models_inner(
     base_url: Option<String>,
     probe: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    let settings = state.snapshot()?.settings.clone();
+    let (settings, sensitive_keys) = {
+        let snap = state.snapshot()?;
+        (
+            snap.settings.clone(),
+            crate::hydration::sensitive_keys_from_db_rows(&snap.db_admin_rows),
+        )
+    };
+    let phase = state
+        .auth
+        .lock()
+        .map_err(|_| "Auth state unavailable.".to_string())?
+        .phase;
+    if phase == crate::auth_state::AuthPhase::Locked {
+        return Err("Permission denied: workspace is locked.".to_string());
+    }
     if let Some(ref custom_url) = base_url {
-        validate_model_discovery_base_url(provider.as_deref(), custom_url, &settings)?;
-        let phase = state
-            .auth
-            .lock()
-            .map_err(|_| "Auth state unavailable.".to_string())?
-            .phase;
         if phase == crate::auth_state::AuthPhase::Unlocked {
-            let eff_prov = soclens_ai::providers::normalize_ai_provider_id(
-                provider
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or_else(|| {
-                        if settings.llm_provider.trim().is_empty() {
-                            "ollama"
-                        } else {
-                            settings.llm_provider.trim()
-                        }
-                    }),
-            );
-            if !soclens_ai::providers::can_attach_provider_key(&eff_prov, custom_url, &settings)
-                && !crate::commands::rbac::is_caller_admin(state)?
-            {
-                return Err(
-                    "Permission denied: administrator role is required to probe custom AI base URLs."
-                        .to_string(),
-                );
-            }
+            let is_admin = crate::commands::rbac::is_caller_admin(state)?;
+            crate::commands::connectors_extra::authorize_model_discovery_custom_url(
+                provider.as_deref(),
+                custom_url,
+                &settings,
+                &sensitive_keys,
+                is_admin,
+            )?;
         }
+        validate_model_discovery_base_url(provider.as_deref(), custom_url, &settings)?;
     }
     let secrets = state.effective_secrets_snapshot()?;
-    Ok(discover_ai_models(
+    let mut cat = discover_ai_models(
         &settings,
         &secrets,
         provider.as_deref(),
         base_url.as_deref(),
         probe.unwrap_or(false),
     )
-    .await)
+    .await;
+    crate::commands::connectors_extra::redact_sensitive_ai_catalog(&mut cat, &sensitive_keys);
+    Ok(cat)
 }
 
 #[tauri::command]

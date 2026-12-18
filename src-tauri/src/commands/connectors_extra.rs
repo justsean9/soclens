@@ -8,7 +8,7 @@ use crate::commands::queue_v2_validate::{
 use soclens_connectors::checkpoint_email::{CheckPointEmailConfig, CheckPointEmailConnector};
 use soclens_connectors::generic_ingest::{poll_custom_http_provider, HttpClientConfig};
 use soclens_connectors::knowbe4::{KnowBe4Config, KnowBe4Connector};
-use soclens_core::redaction::redact_secrets;
+use soclens_core::redaction::{is_forbidden_invisible_char, redact_secrets};
 use soclens_core::ConnectorSettings;
 use soclens_storage::DbPool;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,276 @@ pub(crate) fn sec_str(secrets: &HashMap<String, String>, key: &str) -> String {
         .get(key)
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
+}
+
+const MAX_HEALTH_BASE_URL_LEN: usize = 2048;
+const SENSITIVE_MASK: &str = "********";
+const SENSITIVE_PROBE_ERROR: &str =
+    "LLM provider probe failed (sensitive endpoint details redacted)";
+const CUSTOM_AI_URL_DENIED: &str =
+    "Permission denied: administrator role is required to probe custom AI base URLs.";
+
+fn sanitize_health_base_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_HEALTH_BASE_URL_LEN
+        || trimmed.contains('\\')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_forbidden_invisible_char(c))
+    {
+        return None;
+    }
+    let mut parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.has_host()
+        || parsed.port() == Some(0)
+    {
+        return None;
+    }
+    parsed.set_username("").ok()?;
+    parsed.set_password(None).ok()?;
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let cleaned = parsed.as_str().trim_end_matches('/');
+    let redacted = redact_secrets(cleaned);
+    (!redacted.is_empty()).then_some(redacted)
+}
+
+fn is_llm_base_url_sensitive(llm_prov: &str, sensitive_keys: &HashSet<String>) -> bool {
+    if sensitive_keys.is_empty() {
+        return false;
+    }
+    let norm = soclens_ai::providers::normalize_ai_provider_id(llm_prov);
+    let dedicated = if norm == "copilot_directline" {
+        "ms_copilot_directline_url".to_string()
+    } else {
+        format!("{norm}_base_url")
+    };
+    sensitive_keys.contains(&dedicated)
+        || sensitive_keys.contains("rf_llm_base_url")
+        || sensitive_keys.contains("llm_base_url")
+}
+
+fn is_llm_model_sensitive(sensitive_keys: &HashSet<String>) -> bool {
+    sensitive_keys.contains("rf_llm_model") || sensitive_keys.contains("llm_model")
+}
+
+pub(crate) fn is_llm_provider_sensitive(sensitive_keys: &HashSet<String>) -> bool {
+    sensitive_keys.contains("rf_llm_provider") || sensitive_keys.contains("llm_provider")
+}
+
+fn display_llm_head(llm_prov: &str, llm_model: &str, sensitive_keys: &HashSet<String>) -> String {
+    let mask_provider = is_llm_provider_sensitive(sensitive_keys);
+    let prov = if mask_provider && !llm_prov.trim().is_empty() {
+        SENSITIVE_MASK
+    } else {
+        llm_prov
+    };
+    let model_raw = llm_model.trim();
+    let model =
+        if (mask_provider || is_llm_model_sensitive(sensitive_keys)) && !model_raw.is_empty() {
+            SENSITIVE_MASK
+        } else {
+            model_raw
+        };
+    if model.is_empty() {
+        prov.to_string()
+    } else {
+        format!("{prov}/{model}")
+    }
+}
+
+fn append_sanitized_llm_base_url(
+    head: String,
+    resolved_base_url: Option<&str>,
+    fallback_base_url: &str,
+    mask_base_url: bool,
+) -> String {
+    if mask_base_url {
+        return format!("{head} · {SENSITIVE_MASK}");
+    }
+    let base = resolved_base_url
+        .and_then(sanitize_health_base_url)
+        .or_else(|| sanitize_health_base_url(fallback_base_url));
+    match base {
+        Some(url) => format!("{head} · {url}"),
+        None => head,
+    }
+}
+
+pub(crate) fn format_llm_offline_health_detail(
+    llm_prov: &str,
+    llm_model: &str,
+    llm_base_url: &str,
+    sensitive_keys: &HashSet<String>,
+) -> String {
+    let head = display_llm_head(llm_prov, llm_model, sensitive_keys);
+    let mask_base_url = is_llm_provider_sensitive(sensitive_keys)
+        || is_llm_base_url_sensitive(llm_prov, sensitive_keys);
+    append_sanitized_llm_base_url(head, None, llm_base_url, mask_base_url)
+}
+
+pub(crate) fn summarize_llm_probe_health(
+    llm_prov: &str,
+    llm_model: &str,
+    llm_base_url: &str,
+    cat: &serde_json::Value,
+    sensitive_keys: &HashSet<String>,
+) -> (bool, &'static str, String, String) {
+    let mask_provider = is_llm_provider_sensitive(sensitive_keys);
+    let mask_base_url = mask_provider || is_llm_base_url_sensitive(llm_prov, sensitive_keys);
+    let mask_meta = mask_base_url || is_llm_model_sensitive(sensitive_keys);
+    let Some(e) = cat
+        .get("providers")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+    else {
+        let head = display_llm_head(llm_prov, "", sensitive_keys);
+        return (
+            true,
+            "configured",
+            append_sanitized_llm_base_url(head, None, llm_base_url, mask_base_url),
+            String::new(),
+        );
+    };
+    if !e.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let err = if mask_meta {
+            SENSITIVE_PROBE_ERROR.to_string()
+        } else {
+            e.get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        return (false, "error", err.clone(), err);
+    }
+    let cnt = e
+        .get("models")
+        .and_then(|v| v.as_array())
+        .map(Vec::len)
+        .unwrap_or(0);
+    let dialect = e
+        .get("detected_dialect")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !mask_provider);
+    let model_part = format!(
+        "{} ({cnt} models)",
+        display_llm_head(llm_prov, llm_model, sensitive_keys)
+    );
+    let head = match dialect {
+        Some(d) => format!("{model_part} [{d}]"),
+        None => model_part,
+    };
+    let probed_base = e.get("base_url").and_then(|v| v.as_str());
+    (
+        true,
+        "healthy",
+        append_sanitized_llm_base_url(head, probed_base, llm_base_url, mask_base_url),
+        String::new(),
+    )
+}
+
+pub(crate) fn authorize_model_discovery_custom_url(
+    provider: Option<&str>,
+    custom_url: &str,
+    settings: &ConnectorSettings,
+    sensitive_keys: &HashSet<String>,
+    is_admin: bool,
+) -> Result<(), String> {
+    if is_admin {
+        return Ok(());
+    }
+    if is_llm_provider_sensitive(sensitive_keys) {
+        return Err(CUSTOM_AI_URL_DENIED.to_string());
+    }
+    let eff_prov = soclens_ai::providers::normalize_ai_provider_id(
+        provider
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| {
+                let saved = settings.llm_provider.trim();
+                if saved.is_empty() {
+                    "ollama"
+                } else {
+                    saved
+                }
+            }),
+    );
+    if is_llm_base_url_sensitive(&eff_prov, sensitive_keys)
+        || !soclens_ai::providers::can_attach_provider_key(&eff_prov, custom_url, settings)
+    {
+        return Err(CUSTOM_AI_URL_DENIED.to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn redact_sensitive_ai_catalog(
+    cat: &mut serde_json::Value,
+    sensitive_keys: &HashSet<String>,
+) {
+    if sensitive_keys.is_empty() {
+        return;
+    }
+    let mask_provider = is_llm_provider_sensitive(sensitive_keys);
+    let mask_model = is_llm_model_sensitive(sensitive_keys);
+    if let Some(root) = cat.as_object_mut() {
+        if mask_provider {
+            root.insert("default_provider".into(), serde_json::json!(SENSITIVE_MASK));
+            root.insert("default_model".into(), serde_json::json!(SENSITIVE_MASK));
+        } else if mask_model
+            && root
+                .get("default_model")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            root.insert("default_model".into(), serde_json::json!(SENSITIVE_MASK));
+        }
+        if mask_provider || mask_model {
+            if let Some(defaults) = root
+                .get_mut("provider_defaults")
+                .and_then(|v| v.as_object_mut())
+            {
+                for val in defaults.values_mut() {
+                    *val = serde_json::Value::String(String::new());
+                }
+            }
+        }
+    }
+    let Some(providers) = cat.get_mut("providers").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for entry in providers {
+        let prov = entry
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mask_url = mask_provider || is_llm_base_url_sensitive(&prov, sensitive_keys);
+        let mask_err = mask_url || mask_model;
+        if !mask_err {
+            continue;
+        }
+        if let Some(obj) = entry.as_object_mut() {
+            if mask_url
+                && obj
+                    .get("base_url")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                obj.insert("base_url".into(), serde_json::json!(SENSITIVE_MASK));
+            }
+            if !obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+                && obj
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty())
+            {
+                obj.insert("error".into(), serde_json::json!(SENSITIVE_PROBE_ERROR));
+            }
+        }
+    }
 }
 
 pub fn verify_ssl_enabled(settings: &ConnectorSettings, _key: &str) -> bool {

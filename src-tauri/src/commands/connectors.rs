@@ -1,4 +1,7 @@
-use crate::commands::connectors_extra::{append_extended_health_cards, cf_str, sec_str};
+use crate::commands::connectors_extra::{
+    append_extended_health_cards, cf_str, format_llm_offline_health_detail,
+    is_llm_provider_sensitive, sec_str, summarize_llm_probe_health,
+};
 pub use crate::commands::connectors_extra::{
     build_checkpoint_email_connector, build_http_client_config, build_knowbe4_connector,
     connector_not_disabled, is_connector_enabled, resolve_connector_http_options,
@@ -9,7 +12,8 @@ use crate::commands::queue_v2::{
 };
 use crate::state::AppState;
 use soclens_ai::providers::{
-    discover_ai_models, is_keyless_loopback_openai, resolve_effective_provider, resolve_llm_api_key,
+    discover_ai_models, is_keyless_loopback_openai, resolve_effective_provider,
+    resolve_llm_api_key, resolve_provider_base_url,
 };
 use soclens_connectors::generic_ingest::poll_custom_http_provider;
 use soclens_connectors::recorded_future::RecordedFutureConnector;
@@ -659,27 +663,32 @@ pub async fn test_connector_health_mode_inner(
     live: bool,
 ) -> Result<Vec<serde_json::Value>, String> {
     let is_admin = crate::commands::rbac::is_caller_admin(state)?;
-    let settings = state.snapshot()?.settings.clone();
+    let (settings, sensitive_keys, db_ctrl_count) = {
+        let snap = state.snapshot()?;
+        let count = if is_admin {
+            snap.db_admin_rows.len()
+        } else {
+            0
+        };
+        (
+            snap.settings.clone(),
+            crate::hydration::sensitive_keys_from_db_rows(&snap.db_admin_rows),
+            count,
+        )
+    };
     let secrets = state.effective_secrets_snapshot()?;
     let secret_sources = state.effective_secret_sources_snapshot()?;
-    let db_ctrl_count = if is_admin {
-        state.snapshot().map(|s| s.db_admin_rows.len()).unwrap_or(0)
-    } else {
-        0
-    };
 
     let db_dialect = match &state.pool() {
         DbPool::Sqlite(_) => "sqlite",
         DbPool::Postgres(_) => "postgres",
     };
     let llm_prov = resolve_effective_provider(&settings, None);
+    let llm_base_url = resolve_provider_base_url(&llm_prov, &settings);
     let ai_cfg = !llm_prov.is_empty()
         && (!resolve_llm_api_key(&llm_prov, &secrets).is_empty()
             || llm_prov == "ollama"
-            || is_keyless_loopback_openai(
-                &llm_prov,
-                &soclens_ai::providers::resolve_provider_base_url(&llm_prov, &settings),
-            ));
+            || is_keyless_loopback_openai(&llm_prov, &llm_base_url));
     let src_of = |key: &str| {
         secret_sources
             .get(key)
@@ -723,26 +732,30 @@ pub async fn test_connector_health_mode_inner(
             "unconfigured"
         }
     };
-    let ai_src = match llm_prov.as_str() {
-        "gemini" => src_of("gemini_api_key"),
-        "anthropic" => src_of("anthropic_api_key"),
-        "openai" => {
-            let dedicated = src_of("openai_api_key");
-            if dedicated == "unset" {
-                src_of("rf_llm_api_key")
-            } else {
-                dedicated
+    let ai_src = if is_llm_provider_sensitive(&sensitive_keys) {
+        "********".into()
+    } else {
+        match llm_prov.as_str() {
+            "gemini" => src_of("gemini_api_key"),
+            "anthropic" => src_of("anthropic_api_key"),
+            "openai" => {
+                let dedicated = src_of("openai_api_key");
+                if dedicated == "unset" {
+                    src_of("rf_llm_api_key")
+                } else {
+                    dedicated
+                }
             }
-        }
-        "ollama" => {
-            let dedicated = src_of("ollama_api_key");
-            if dedicated == "unset" {
-                "local".into()
-            } else {
-                dedicated
+            "ollama" => {
+                let dedicated = src_of("ollama_api_key");
+                if dedicated == "unset" {
+                    "local".into()
+                } else {
+                    dedicated
+                }
             }
+            _ => src_of("rf_llm_api_key"),
         }
-        _ => src_of("rf_llm_api_key"),
     };
     let (db_ok, db_err) = if is_admin {
         match state.storage().list_workspaces().await {
@@ -753,63 +766,34 @@ pub async fn test_connector_health_mode_inner(
         (true, String::new())
     };
 
-    let ai_st = if !live {
-        let ai_dt = if !ai_cfg {
-            "No LLM provider configured".into()
-        } else if settings.llm_model.trim().is_empty() {
-            llm_prov.clone()
-        } else {
-            format!("{llm_prov}/{}", settings.llm_model)
-        };
-        (ai_cfg, cfg_st(ai_cfg, true), ai_dt, String::new())
-    } else if !ai_cfg {
+    let ai_st = if !ai_cfg {
         (
             false,
             "unconfigured",
             "No LLM provider configured".into(),
             String::new(),
         )
+    } else if !live {
+        (
+            true,
+            cfg_st(true, true),
+            format_llm_offline_health_detail(
+                &llm_prov,
+                &settings.llm_model,
+                &llm_base_url,
+                &sensitive_keys,
+            ),
+            String::new(),
+        )
     } else {
         let cat = discover_ai_models(&settings, &secrets, Some(&llm_prov), None, true).await;
-        if let Some(e) = cat
-            .get("providers")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-        {
-            let ok = e.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            let cnt = e
-                .get("models")
-                .and_then(|v| v.as_array())
-                .map(Vec::len)
-                .unwrap_or(0);
-            let err = e
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let dialect = e
-                .get("detected_dialect")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if ok {
-                let model_part = if settings.llm_model.trim().is_empty() {
-                    format!("{llm_prov} ({cnt} models)")
-                } else {
-                    format!("{llm_prov}/{} ({cnt} models)", settings.llm_model)
-                };
-                let lbl = if let Some(d) = dialect {
-                    format!("{model_part} [{d}]")
-                } else {
-                    model_part
-                };
-                (true, "healthy", lbl, String::new())
-            } else {
-                (false, "error", err.clone(), err)
-            }
-        } else {
-            (true, "configured", llm_prov.clone(), String::new())
-        }
+        summarize_llm_probe_health(
+            &llm_prov,
+            &settings.llm_model,
+            &llm_base_url,
+            &cat,
+            &sensitive_keys,
+        )
     };
 
     let mut cards = Vec::new();

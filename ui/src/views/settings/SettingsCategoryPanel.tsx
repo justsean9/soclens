@@ -171,6 +171,11 @@ export function SettingsCategoryPanel({
     [data.settings, hiddenSet, q, selectedCat],
   );
 
+  const aiItems = useMemo(
+    () => data.settings.filter((s) => s.category === "ai"),
+    [data.settings],
+  );
+
   const hasSnowFields = useMemo(
     () =>
       visibleItems.some(
@@ -270,7 +275,6 @@ export function SettingsCategoryPanel({
   }
 
   if (!q && selectedCat === "ai") {
-    const aiItems = data.settings.filter((s) => s.category === "ai");
     return (
       <div className="space-y-3">
         <AiSettingsSection

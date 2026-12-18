@@ -107,7 +107,7 @@ export function ChatModelPopover({
           )}
         />
         <span className="max-w-[180px] truncate">
-          {provider || "openai"} · {!isDefaultModel ? model : "default"}
+          {getAiProviderShortLabel(provider || "openai")} · {!isDefaultModel ? model : "default"}
         </span>
         {normalizedEffort !== "default" && (
           <span className="rounded bg-card px-1 text-[0.59375rem] uppercase text-dim">
