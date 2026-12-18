@@ -5,8 +5,6 @@ use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 use std::collections::HashMap;
@@ -101,6 +99,21 @@ pub fn store_in_os_keyring(service: &str, account: &str, secret: &str) -> Result
         .map_err(|e| SecretError::Crypto(format!("Keyring write failed: {e}")))
 }
 
+/// Delete a secret entry from the OS keyring (treating `NoEntry` as already absent).
+pub fn delete_from_os_keyring(service: &str, account: &str) -> Result<(), SecretError> {
+    if service.trim().is_empty() || account.trim().is_empty() {
+        return Err(SecretError::Crypto(
+            "OS keyring service and account must be non-empty".into(),
+        ));
+    }
+    let entry = keyring::Entry::new(service, account)
+        .map_err(|e| SecretError::Crypto(format!("Keyring init failed: {e}")))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(SecretError::Crypto(format!("Keyring delete failed: {e}"))),
+    }
+}
+
 pub fn load_from_os_keyring(service: &str, account: &str) -> Option<String> {
     if service.trim().is_empty() || account.trim().is_empty() {
         return None;
@@ -111,6 +124,26 @@ pub fn load_from_os_keyring(service: &str, account: &str) -> Option<String> {
 
 pub fn load_from_os_keyring_zeroizing(service: &str, account: &str) -> Option<Zeroizing<String>> {
     load_from_os_keyring(service, account).map(Zeroizing::new)
+}
+
+/// Read a secret from the OS keyring, distinguishing `keyring::Error::NoEntry` (`Ok(None)`)
+/// from transient/backend keyring failures (`Err`).
+pub fn load_from_os_keyring_zeroizing_result(
+    service: &str,
+    account: &str,
+) -> Result<Option<Zeroizing<String>>, SecretError> {
+    if service.trim().is_empty() || account.trim().is_empty() {
+        return Err(SecretError::Crypto(
+            "OS keyring service and account must be non-empty".into(),
+        ));
+    }
+    let entry = keyring::Entry::new(service, account)
+        .map_err(|e| SecretError::Crypto(format!("Keyring init failed: {e}")))?;
+    match entry.get_password() {
+        Ok(secret) => Ok(Some(Zeroizing::new(secret))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(SecretError::Crypto(format!("Keyring read failed: {e}"))),
+    }
 }
 
 /// Fail-closed helper that retrieves an existing 256-bit hex master key from the OS keyring
@@ -138,7 +171,7 @@ pub fn get_or_create_os_keyring_master_key(
             Ok(Zeroizing::new(trimmed))
         }
         Err(keyring::Error::NoEntry) => {
-            let key_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+            let key_bytes = crate::os_random_zeroizing::<32>()?;
             let encoded = Zeroizing::new(hex::encode(*key_bytes));
             entry
                 .set_password(&encoded)
@@ -219,8 +252,8 @@ fn save_encrypted_secrets_with_params(
     }
     kdf.validate()?;
 
-    let salt: [u8; 16] = OsRng.gen();
-    let nonce_bytes: [u8; VAULT_NONCE_LEN] = OsRng.gen();
+    let salt: [u8; 16] = crate::os_random_array()?;
+    let nonce_bytes: [u8; VAULT_NONCE_LEN] = crate::os_random_array()?;
 
     let aad = format!("soclens-vault-v4:{workspace_id}");
     let key = derive_key_with_params(passphrase, &salt, &aad, kdf)?;
@@ -350,6 +383,15 @@ pub async fn store_in_os_keyring_async(
         .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
 }
 
+pub async fn delete_from_os_keyring_async(
+    service: String,
+    account: String,
+) -> Result<(), SecretError> {
+    tokio::task::spawn_blocking(move || delete_from_os_keyring(&service, &account))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
+}
+
 pub async fn load_from_os_keyring_async(
     service: String,
     account: String,
@@ -357,6 +399,15 @@ pub async fn load_from_os_keyring_async(
     tokio::task::spawn_blocking(move || load_from_os_keyring(&service, &account))
         .await
         .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))
+}
+
+pub async fn load_from_os_keyring_zeroizing_result_async(
+    service: String,
+    account: String,
+) -> Result<Option<Zeroizing<String>>, SecretError> {
+    tokio::task::spawn_blocking(move || load_from_os_keyring_zeroizing_result(&service, &account))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
 }
 
 pub async fn load_from_os_keyring_zeroizing_async(

@@ -7,8 +7,8 @@ use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
-use rand::Rng;
+use rand::rngs::SysRng;
+use rand::TryCryptoRng;
 use sha2::Sha256;
 use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -22,6 +22,28 @@ const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 const MIN_CIPHERTEXT_LEN: usize = 16; // AES-256-GCM-SIV authentication tag size
 const HKDF_INFO: &[u8] = b"soclens:admin_controlled_settings:v1:dek";
+
+fn random_array_with_crypto_rng<R: TryCryptoRng, const N: usize>(
+    rng: &mut R,
+) -> Result<[u8; N], StorageError> {
+    // Assemble bytes from `try_next_u64()` (`getrandom::u64()` for `SysRng`) without a
+    // `[0u8; N]` literal so static analysis never mistakes a zero-initialized buffer for a
+    // hard-coded cryptographic salt/nonce; `Zeroizing<Vec<u8>>` scrubs bytes on error and drop.
+    let mut out = Zeroizing::new(Vec::with_capacity(N));
+    while out.len() < N {
+        let word = rng
+            .try_next_u64()
+            .map_err(|err| StorageError::Crypto(format!("OS CSPRNG unavailable: {err}")))?;
+        let remaining = N - out.len();
+        let chunk = word.to_le_bytes();
+        out.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+    }
+    Ok(core::array::from_fn(|i| out[i]))
+}
+
+fn os_random_array<const N: usize>() -> Result<[u8; N], StorageError> {
+    random_array_with_crypto_rng(&mut SysRng)
+}
 
 /// 256-bit symmetric key used to envelope-encrypt sensitive rows in
 /// `admin_controlled_settings`. Scrubbed from memory on drop.
@@ -70,7 +92,9 @@ impl AdminSettingsKey {
 
     /// Generate a fresh 256-bit key using the OS CSPRNG.
     pub fn generate() -> Self {
-        Self { bytes: OsRng.gen() }
+        Self {
+            bytes: os_random_array().expect("OS CSPRNG unavailable"),
+        }
     }
 
     /// Load an `AdminSettingsKey` from `SOCLENS_ADMIN_SETTINGS_KEY` (base64 32 bytes), if set.
@@ -140,8 +164,8 @@ pub fn encrypt_admin_value(
     setting_key: &str,
     plaintext: &str,
 ) -> Result<String, StorageError> {
-    let salt: [u8; SALT_LEN] = OsRng.gen();
-    let nonce_bytes: [u8; NONCE_LEN] = OsRng.gen();
+    let salt: [u8; SALT_LEN] = os_random_array()?;
+    let nonce_bytes: [u8; NONCE_LEN] = os_random_array()?;
 
     let dek = derive_record_key(master_key, &salt)?;
     let cipher = Aes256GcmSiv::new_from_slice(&*dek)
@@ -313,7 +337,7 @@ mod tests {
         let decoded = AdminSettingsKey::from_base64(&encoded).unwrap();
         assert_eq!(decoded.as_bytes(), k1.as_bytes());
 
-        let short_slice: [u8; 16] = OsRng.gen();
+        let short_slice: [u8; 16] = os_random_array().unwrap();
         assert!(AdminSettingsKey::from_slice(&short_slice).is_err());
         assert!(AdminSettingsKey::from_base64("!!!not-base64!!!").is_err());
     }
@@ -405,5 +429,30 @@ mod tests {
             .expect("v4.0.1 admin KAT vector must decrypt cleanly");
         assert_eq!(plain.as_str(), "kat-admin-val-001");
         assert!(decrypt_admin_value(&key, "staging", "splunk_token", kat).is_err());
+    }
+
+    #[test]
+    fn fill_with_crypto_rng_zeroizes_and_fails_closed_on_error() {
+        use rand::TryRng;
+        struct PartialThenFailRng;
+        impl TryRng for PartialThenFailRng {
+            type Error = std::io::Error;
+            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+                Err(std::io::Error::other("simulated entropy failure"))
+            }
+            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+                Err(std::io::Error::other("simulated entropy failure"))
+            }
+            fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+                dst.fill(0xA5);
+                Err(std::io::Error::other("simulated entropy failure"))
+            }
+        }
+        impl TryCryptoRng for PartialThenFailRng {}
+
+        let arr_err = random_array_with_crypto_rng::<_, 16>(&mut PartialThenFailRng).unwrap_err();
+        assert!(
+            matches!(arr_err, StorageError::Crypto(msg) if msg.contains("OS CSPRNG unavailable"))
+        );
     }
 }

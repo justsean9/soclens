@@ -43,6 +43,9 @@
           "/usr/share/polkit-1/actions/com.justsean9.soclens.policy": "packaging/com.justsean9.soclens.policy"
         }
       }
+    },
+    "windows": {
+      "minimumWebview2Version": "114.0.1823.37"
     }
   }
 }

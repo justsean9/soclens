@@ -156,4 +156,49 @@ describe("LockScreen", () => {
       expect(onUnlocked).toHaveBeenCalledWith(fakeBootstrap);
     });
   });
+
+  it("renders settings_load_error alert banner with guidance only when non-empty", () => {
+    const { rerender } = render(
+      <LockScreen
+        authStatus={makeAuthStatus()}
+        onUnlocked={vi.fn()}
+        onAuthStatusUpdated={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("lock-settings-load-error-banner")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    rerender(
+      <LockScreen
+        authStatus={makeAuthStatus({ settings_load_error: null })}
+        onUnlocked={vi.fn()}
+        onAuthStatusUpdated={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("lock-settings-load-error-banner")).not.toBeInTheDocument();
+
+    rerender(
+      <LockScreen
+        authStatus={makeAuthStatus({ settings_load_error: "   " })}
+        onUnlocked={vi.fn()}
+        onAuthStatusUpdated={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("lock-settings-load-error-banner")).not.toBeInTheDocument();
+
+    rerender(
+      <LockScreen
+        authStatus={makeAuthStatus({
+          settings_load_error: "Failed to migrate settings: access denied",
+        })}
+        onUnlocked={vi.fn()}
+        onAuthStatusUpdated={vi.fn()}
+      />,
+    );
+    const banner = screen.getByTestId("lock-settings-load-error-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner).toHaveTextContent("Failed to migrate settings: access denied");
+    expect(banner).toHaveTextContent(/settings\.json/i);
+    expect(banner).toHaveTextContent(/restart SOCLens/i);
+  });
 });

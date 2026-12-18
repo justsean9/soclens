@@ -1,7 +1,9 @@
 //! Administrator-controlled database settings commands with fail-closed RBAC,
 //! envelope encryption (`AdminSettingsKey`), and forensic audit logging.
 
-use crate::commands::auth::require_unlocked;
+use crate::commands::auth::{
+    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
+};
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, policy_key_aliases, redacted_audit_log, refresh_active_db_admin_rows,
@@ -16,7 +18,8 @@ use crate::commands::settings_store_guard::{
 use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
 use crate::hydration_commit::{
     commit_profile_runtime_state, load_runtime_kv_overrides,
-    rehydrate_state_from_storage_with_epoch_impl, resolve_vault_baseline, RuntimeCommitInputs,
+    rehydrate_state_from_storage_with_epoch_impl, resolve_vault_baseline_async,
+    RuntimeCommitInputs,
 };
 use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::settings_specs::{
@@ -334,8 +337,7 @@ pub async fn rehydrate_settings_inner(
     state: &AppState,
     profile: Option<String>,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
-    let auth_epoch = state.current_auth_epoch();
+    let auth_epoch = require_unlocked_epoch(state)?;
     let actor = resolve_verified_identity(state)?.analyst_id;
     let current_db_rows = refresh_active_db_admin_rows(state).await?;
     let is_admin = is_caller_admin(state)?;
@@ -495,7 +497,8 @@ pub async fn rehydrate_settings_inner(
         (None, target, db_rows)
     };
 
-    let vault_baseline = resolve_vault_baseline(state)?;
+    let vault_baseline = resolve_vault_baseline_async(state).await?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
     reject_privileged_vault_keys_for_non_admin(
         state,
         "rehydrate_settings",

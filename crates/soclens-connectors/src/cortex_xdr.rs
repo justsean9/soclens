@@ -6,7 +6,7 @@ use crate::provider::{compute_alert_fingerprint, CloseoutWritebackResult};
 use crate::transport::{HttpJsonTransport, ReqwestTransport, TransportBody, TransportRequest};
 use crate::ConnectorError;
 use chrono::{DateTime, Utc};
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -97,7 +97,9 @@ pub fn generate_cortex_nonce() -> String {
     const LIMIT: u8 = (256u16 - (256u16 % 62)) as u8;
     let (mut out, mut buf) = (String::with_capacity(64), [0u8; 96]);
     while out.len() < 64 {
-        OsRng.fill_bytes(&mut buf);
+        SysRng
+            .try_fill_bytes(&mut buf)
+            .expect("OS CSPRNG unavailable");
         for &b in &buf {
             if b < LIMIT {
                 out.push(ALPHABET[(b % 62) as usize] as char);

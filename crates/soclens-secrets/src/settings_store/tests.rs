@@ -51,7 +51,7 @@ impl KeystoreProvider for MockMemoryKeystore {
         if let Some(existing) = guard.as_ref() {
             return Ok(Zeroizing::new(existing.clone()));
         }
-        let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+        let kek_bytes = Zeroizing::new(crate::os_random_array::<32>().unwrap());
         let kek = kek_bytes.to_vec();
         *guard = Some(kek.clone());
         Ok(Zeroizing::new(kek))
@@ -84,8 +84,8 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     let keyfile = dir.path().join(".settings.key");
     let settings_path = dir.path().join("settings.json");
 
-    let kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
+    let dek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
     let key_id = "abcd1234abcd1234";
     fs::write(
         &keyfile,
@@ -98,7 +98,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     )
     .unwrap();
 
-    let wrap_nonce: [u8; 12] = OsRng.gen();
+    let wrap_nonce: [u8; 12] = crate::os_random_array().unwrap();
     let wrap_aad = canonical_json_bytes(&serde_json::json!({
         "purpose": "dek-wrap",
         "format": ENCRYPTED_SETTINGS_FORMAT,
@@ -131,7 +131,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
         "key_protection": kp
     }))
     .unwrap();
-    let nonce: [u8; 12] = OsRng.gen();
+    let nonce: [u8; 12] = crate::os_random_array().unwrap();
     let plaintext = serde_json::json!({
         "schema_version": 2,
         "active_profile": "default",
@@ -211,8 +211,8 @@ fn local_keyfile_key_id_never_matches_raw_kek_prefix_and_enforces_0600_perms() {
 fn rejects_json_pointer_traversal_key_ids_in_local_keyfile() {
     let dir = TempDir::new().unwrap();
     let keyfile = dir.path().join(".settings.key");
-    let secret_kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let valid_kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let secret_kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
+    let valid_kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
     fs::write(
         &keyfile,
         serde_json::json!({
@@ -252,7 +252,7 @@ fn rejects_untrusted_service_and_account_in_keystore_envelope() {
     let kek = provider
         .get_or_create_kek(KEYCHAIN_SERVICE_NAME, DEFAULT_KEYCHAIN_ACCOUNT)
         .unwrap();
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let dek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
 
     let mut evil_meta = Map::new();
     evil_meta.insert("type".into(), Value::String("macos_keychain".into()));
@@ -294,11 +294,11 @@ fn rejects_unbounded_argon2id_parameters_before_running_kdf() {
     let dir = TempDir::new().unwrap();
     let keyfile = dir.path().join(".settings.key");
     let provider = UnavailableKeystore;
-    let salt_b64 = STANDARD.encode(OsRng.gen::<[u8; 16]>());
-    let wrap_nonce_b64 = STANDARD.encode(OsRng.gen::<[u8; 12]>());
+    let salt_b64 = STANDARD.encode(crate::os_random_array::<16>().unwrap());
+    let wrap_nonce_b64 = STANDARD.encode(crate::os_random_array::<12>().unwrap());
     let wrapped_dek_bytes = [
-        OsRng.gen::<[u8; 32]>().as_slice(),
-        OsRng.gen::<[u8; 16]>().as_slice(),
+        crate::os_random_array::<32>().unwrap().as_slice(),
+        crate::os_random_array::<16>().unwrap().as_slice(),
     ]
     .concat();
     let wrapped_dek_b64 = STANDARD.encode(wrapped_dek_bytes);
@@ -545,7 +545,7 @@ fn passphrase_envelope_round_trips_and_rejects_short_payload_nonce() {
     // Corrupt payload nonce length and verify clean rejection without panicking
     let mut raw: Value =
         serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
-    raw["nonce"] = Value::String(STANDARD.encode(OsRng.gen::<[u8; 5]>()));
+    raw["nonce"] = Value::String(STANDARD.encode(crate::os_random_array::<5>().unwrap()));
     let bad_nonce_path = dir.path().join("bad_nonce_settings.json");
     fs::write(&bad_nonce_path, raw.to_string()).unwrap();
 
@@ -556,8 +556,8 @@ fn passphrase_envelope_round_trips_and_rejects_short_payload_nonce() {
 
 #[test]
 fn wrap_dek_and_passphrase_envelopes_use_distinct_non_zero_salts_and_nonces_and_reject_tamper() {
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let dek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
+    let kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
     let mut meta = Map::new();
     meta.insert("type".into(), Value::String("local_keyfile".into()));
     meta.insert("key_id".into(), Value::String("abcd1234abcd1234".into()));
@@ -843,4 +843,479 @@ async fn save_settings_with_passphrase_async_preserves_passphrase_mode() {
             .map(String::as_str),
         Some("https://splunk.example.com:8089")
     );
+}
+
+#[test]
+fn resolve_paths_ignore_path_env_overrides() {
+    let settings = resolve_default_settings_path().expect("settings path should resolve");
+    let keyfile = resolve_default_local_keyfile_path().expect("keyfile path should resolve");
+
+    assert_eq!(
+        settings.file_name().and_then(|n| n.to_str()),
+        Some("settings.json")
+    );
+    assert_eq!(
+        keyfile.file_name().and_then(|n| n.to_str()),
+        Some(".settings.key")
+    );
+    let settings_parent = settings.parent().expect("settings path must have parent");
+    let keyfile_parent = keyfile.parent().expect("keyfile path must have parent");
+    assert_ne!(settings_parent, Path::new("."));
+    assert_ne!(keyfile_parent, Path::new("."));
+    assert_eq!(
+        settings_parent.file_name().and_then(|n| n.to_str()),
+        Some("soclens")
+    );
+    assert_eq!(
+        keyfile_parent.file_name().and_then(|n| n.to_str()),
+        Some("soclens")
+    );
+    assert_eq!(default_settings_path(), settings);
+    assert_eq!(default_local_keyfile_path(), keyfile);
+
+    // Verify pure platform path resolution rules without mutating process env.
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let local = dir.path().join("local");
+    let xdg = dir.path().join("xdg");
+    let xdg_str = xdg.to_string_lossy().to_string();
+
+    assert_eq!(
+        resolve_path_from_dirs(
+            PathPlatform::Windows,
+            Some(home.clone()),
+            Some(local.clone()),
+            Some(xdg_str.clone()),
+            "settings.json",
+            ".config",
+            "user settings directory",
+        )
+        .unwrap(),
+        local.join("soclens").join("settings.json")
+    );
+    assert_eq!(
+        resolve_path_from_dirs(
+            PathPlatform::Windows,
+            Some(home.clone()),
+            Some(local.clone()),
+            Some(xdg_str.clone()),
+            ".settings.key",
+            ".local/share",
+            "user local keyfile directory",
+        )
+        .unwrap(),
+        local.join("soclens").join(".settings.key")
+    );
+    assert_eq!(
+        resolve_path_from_dirs(
+            PathPlatform::Macos,
+            Some(home.clone()),
+            Some(local.clone()),
+            Some(xdg_str.clone()),
+            "settings.json",
+            ".config",
+            "user settings directory",
+        )
+        .unwrap(),
+        home.join("Library/Application Support/soclens/settings.json")
+    );
+    assert_eq!(
+        resolve_path_from_dirs(
+            PathPlatform::Unix,
+            Some(home.clone()),
+            Some(local.clone()),
+            Some(xdg_str),
+            "settings.json",
+            ".config",
+            "user settings directory",
+        )
+        .unwrap(),
+        xdg.join("soclens").join("settings.json")
+    );
+    assert_eq!(
+        resolve_path_from_dirs(
+            PathPlatform::Unix,
+            Some(home.clone()),
+            Some(local),
+            Some("   ".into()),
+            ".settings.key",
+            ".local/share",
+            "user local keyfile directory",
+        )
+        .unwrap(),
+        home.join(".local/share/soclens/.settings.key")
+    );
+    assert_eq!(
+        resolve_path_from_dirs(
+            PathPlatform::Unix,
+            Some(home.clone()),
+            None,
+            Some("relative/xdg".into()),
+            "settings.json",
+            ".config",
+            "user settings directory",
+        )
+        .unwrap(),
+        home.join(".config/soclens/settings.json")
+    );
+}
+
+#[test]
+fn resolve_paths_fail_closed_when_dirs_unavailable() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let xdg_str = dir.path().join("xdg").to_string_lossy().to_string();
+
+    let cases = [
+        (PathPlatform::Macos, None, None, None),
+        (
+            PathPlatform::Macos,
+            Some(PathBuf::new()),
+            None,
+            Some(xdg_str.clone()),
+        ),
+        (
+            PathPlatform::Windows,
+            Some(home.clone()),
+            None,
+            Some(xdg_str),
+        ),
+        (
+            PathPlatform::Windows,
+            Some(home),
+            Some(PathBuf::new()),
+            None,
+        ),
+        (PathPlatform::Unix, None, None, None),
+        (PathPlatform::Unix, None, None, Some(String::new())),
+        (PathPlatform::Unix, None, None, Some("   ".into())),
+        (PathPlatform::Unix, None, None, Some(".".into())),
+        (PathPlatform::Unix, Some(PathBuf::new()), None, None),
+    ];
+
+    for (platform, home_dir, local_dir, xdg_dir) in cases {
+        let err = resolve_path_from_dirs(
+            platform,
+            home_dir,
+            local_dir,
+            xdg_dir,
+            "settings.json",
+            ".config",
+            "user settings directory",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, SecretError::Crypto(ref m) if m.contains("Cannot resolve user settings directory")),
+            "expected fail-closed Crypto error for {platform:?}, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn roaming_migration_copies_regular_file_and_preserves_backup() {
+    let dir = TempDir::new().unwrap();
+    let roaming = dir
+        .path()
+        .join("roaming")
+        .join("soclens")
+        .join("settings.json");
+    let target = dir
+        .path()
+        .join("local")
+        .join("soclens")
+        .join("settings.json");
+
+    // Missing roaming file -> NotNeeded without creating target.
+    assert_eq!(
+        migrate_roaming_windows_settings_if_needed(&target, &roaming).unwrap(),
+        RoamingMigrationOutcome::NotNeeded
+    );
+    assert!(fs::symlink_metadata(&target).is_err());
+
+    fs::create_dir_all(roaming.parent().unwrap()).unwrap();
+    let payload = br#"{"schema_version":2,"active_profile":"default","profiles":{}}"#;
+    fs::write(&roaming, payload).unwrap();
+
+    // Same path -> NotNeeded.
+    assert_eq!(
+        migrate_roaming_windows_settings_if_needed(&roaming, &roaming).unwrap(),
+        RoamingMigrationOutcome::NotNeeded
+    );
+
+    // Normal migration copies roaming and leaves roaming intact.
+    assert_eq!(
+        migrate_roaming_windows_settings_if_needed(&target, &roaming).unwrap(),
+        RoamingMigrationOutcome::Migrated
+    );
+    assert_eq!(fs::read(&target).unwrap(), payload);
+    assert_eq!(fs::read(&roaming).unwrap(), payload);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Second call returns NotNeeded and never overwrites existing target.
+    fs::write(&target, b"{\"updated\":true}").unwrap();
+    assert_eq!(
+        migrate_roaming_windows_settings_if_needed(&target, &roaming).unwrap(),
+        RoamingMigrationOutcome::NotNeeded
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"{\"updated\":true}");
+
+    // Exact MAX_ROAMING_MIGRATION_BYTES boundary succeeds.
+    let exact_roaming = dir.path().join("exact_roaming.json");
+    let exact_target = dir.path().join("exact_target").join("settings.json");
+    let exact_bytes = vec![b'a'; MAX_ROAMING_MIGRATION_BYTES as usize];
+    fs::write(&exact_roaming, &exact_bytes).unwrap();
+    assert_eq!(
+        migrate_roaming_windows_settings_if_needed(&exact_target, &exact_roaming).unwrap(),
+        RoamingMigrationOutcome::Migrated
+    );
+    assert_eq!(fs::read(&exact_target).unwrap().len(), exact_bytes.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn roaming_migration_rejects_symlink_and_oversized_file() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new().unwrap();
+
+    // 1. Symlink at roaming -> RejectedPolicy, target untouched.
+    let secret = dir.path().join("outside.txt");
+    fs::write(&secret, b"do-not-copy").unwrap();
+    let sym_roaming = dir.path().join("sym_roaming.json");
+    symlink(&secret, &sym_roaming).unwrap();
+    let sym_target = dir.path().join("sym_target").join("settings.json");
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(&sym_target, &sym_roaming).unwrap(),
+        RoamingMigrationOutcome::RejectedPolicy(_)
+    ));
+    assert!(fs::symlink_metadata(&sym_target).is_err());
+
+    // 2. Dangling symlink at roaming -> RejectedPolicy.
+    let dangling_roaming = dir.path().join("dangling_roaming.json");
+    symlink(dir.path().join("missing.txt"), &dangling_roaming).unwrap();
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(&sym_target, &dangling_roaming).unwrap(),
+        RoamingMigrationOutcome::RejectedPolicy(_)
+    ));
+
+    // 3. Symlinked parent directory for roaming -> RejectedPolicy.
+    let real_roaming_dir = dir.path().join("real_roaming_dir");
+    fs::create_dir_all(&real_roaming_dir).unwrap();
+    fs::write(real_roaming_dir.join("settings.json"), b"{}").unwrap();
+    let link_roaming_dir = dir.path().join("link_roaming_dir");
+    symlink(&real_roaming_dir, &link_roaming_dir).unwrap();
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(
+            &sym_target,
+            &link_roaming_dir.join("settings.json")
+        )
+        .unwrap(),
+        RoamingMigrationOutcome::RejectedPolicy(_)
+    ));
+    assert!(fs::symlink_metadata(&sym_target).is_err());
+
+    // 4. Symlinked parent directory for target -> RejectedBlocking (fails closed at boot).
+    let real_target_dir = dir.path().join("real_target_dir");
+    fs::create_dir_all(&real_target_dir).unwrap();
+    let link_target_dir = dir.path().join("link_target_dir");
+    symlink(&real_target_dir, &link_target_dir).unwrap();
+    let good_roaming = dir.path().join("good_roaming.json");
+    fs::write(&good_roaming, b"{}").unwrap();
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(
+            &link_target_dir.join("settings.json"),
+            &good_roaming
+        )
+        .unwrap(),
+        RoamingMigrationOutcome::RejectedBlocking(_)
+    ));
+    assert!(fs::symlink_metadata(real_target_dir.join("settings.json")).is_err());
+
+    // 5. Dangling symlink at target -> NotNeeded (not treated as absent or overwritten).
+    let dangling_dst = dir.path().join("never_created.json");
+    let dangling_target = dir.path().join("dangling_target.json");
+    symlink(&dangling_dst, &dangling_target).unwrap();
+    assert_eq!(
+        migrate_roaming_windows_settings_if_needed(&dangling_target, &good_roaming).unwrap(),
+        RoamingMigrationOutcome::NotNeeded
+    );
+    assert!(fs::symlink_metadata(&dangling_target)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(fs::symlink_metadata(&dangling_dst).is_err());
+
+    // 6. Oversized file (> 2 MiB) -> RejectedBlocking, target untouched.
+    let big_roaming = dir.path().join("big_roaming.json");
+    fs::write(
+        &big_roaming,
+        vec![b'x'; (MAX_ROAMING_MIGRATION_BYTES + 1) as usize],
+    )
+    .unwrap();
+    let big_target = dir.path().join("big_target").join("settings.json");
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(&big_target, &big_roaming).unwrap(),
+        RoamingMigrationOutcome::RejectedBlocking(_)
+    ));
+    assert!(fs::symlink_metadata(&big_target).is_err());
+
+    // 7. Directory at roaming -> RejectedPolicy.
+    let dir_roaming = dir.path().join("dir_roaming");
+    fs::create_dir_all(&dir_roaming).unwrap();
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(&big_target, &dir_roaming).unwrap(),
+        RoamingMigrationOutcome::RejectedPolicy(_)
+    ));
+    assert!(fs::symlink_metadata(&big_target).is_err());
+
+    // 8. Empty paths -> RejectedBlocking.
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(Path::new(""), &good_roaming).unwrap(),
+        RoamingMigrationOutcome::RejectedBlocking(_)
+    ));
+    assert!(matches!(
+        migrate_roaming_windows_settings_if_needed(&big_target, Path::new("")).unwrap(),
+        RoamingMigrationOutcome::RejectedBlocking(_)
+    ));
+
+    // 9. Unreadable roaming file returns Err when OS enforces 0o000 (non-root).
+    let unreadable = dir.path().join("unreadable.json");
+    fs::write(&unreadable, b"{}").unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let enforces_mode = fs::File::open(&unreadable).is_err();
+    if enforces_mode {
+        let unread_target = dir.path().join("unread_target").join("settings.json");
+        let err =
+            migrate_roaming_windows_settings_if_needed(&unread_target, &unreadable).unwrap_err();
+        assert!(
+            matches!(err, SecretError::Io(_)),
+            "expected Io error, got: {err}"
+        );
+        assert!(fs::symlink_metadata(&unread_target).is_err());
+    }
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn finish_roaming_windows_migration_redacts_errors_and_maps_outcomes() {
+    assert_eq!(
+        finish_roaming_windows_migration(Ok(RoamingMigrationOutcome::NotNeeded)),
+        None
+    );
+    assert_eq!(
+        finish_roaming_windows_migration(Ok(RoamingMigrationOutcome::Migrated)),
+        None
+    );
+    assert_eq!(
+        finish_roaming_windows_migration(Ok(RoamingMigrationOutcome::RejectedPolicy(
+            "symlink rejected".into()
+        ))),
+        None
+    );
+    let fake_token = ["sk-proj-", "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"].concat();
+    let blocking_msg = finish_roaming_windows_migration(Ok(
+        RoamingMigrationOutcome::RejectedBlocking(format!("oversized with {fake_token}")),
+    ))
+    .expect("RejectedBlocking must yield load error so boot stays Locked");
+    assert!(blocking_msg.starts_with("Failed to migrate roaming Windows settings:"));
+    assert!(
+        !blocking_msg.contains(&fake_token),
+        "blocking migration error must redact secrets, got: {blocking_msg}"
+    );
+    let err = SecretError::Crypto(format!("read failed with {fake_token}"));
+    let msg = finish_roaming_windows_migration(Err(err)).expect("Err must yield load error");
+    assert!(msg.starts_with("Failed to migrate roaming Windows settings:"));
+    assert!(
+        !msg.contains(&fake_token),
+        "migration error must redact secrets, got: {msg}"
+    );
+}
+
+#[test]
+fn get_or_create_local_kek_refuses_empty_path_without_touching_cwd() {
+    let cwd = std::env::current_dir().unwrap();
+    let before_entries: Vec<_> = fs::read_dir(&cwd)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    #[cfg(unix)]
+    let before_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777
+    };
+
+    let err = get_or_create_local_kek(Path::new("")).unwrap_err();
+    assert!(
+        matches!(err, SecretError::Crypto(ref m) if m.contains("empty")),
+        "expected Crypto error for empty keyfile path, got: {err}"
+    );
+
+    let after_entries: Vec<_> = fs::read_dir(&cwd)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert_eq!(after_entries, before_entries);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let after_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+        assert_eq!(after_mode, before_mode);
+    }
+}
+
+#[test]
+fn get_or_create_local_kek_refuses_bare_relative_filename_without_touching_cwd() {
+    let cwd = std::env::current_dir().unwrap();
+    let target = cwd.join("soclens-bare-relative-test.key");
+    assert!(
+        fs::symlink_metadata(&target).is_err(),
+        "precondition: test target keyfile must not already exist"
+    );
+    let mut before_entries: Vec<_> = fs::read_dir(&cwd)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    before_entries.sort();
+    #[cfg(unix)]
+    let before_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777
+    };
+
+    let err = get_or_create_local_kek(Path::new("soclens-bare-relative-test.key")).unwrap_err();
+    assert!(
+        matches!(err, SecretError::Crypto(ref m) if m.contains("explicit parent directory")),
+        "expected Crypto error for bare relative keyfile path, got: {err}"
+    );
+    assert!(
+        !target.exists() && fs::symlink_metadata(&target).is_err(),
+        "bare relative keyfile must not be created in cwd"
+    );
+
+    let mut after_entries: Vec<_> = fs::read_dir(&cwd)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    after_entries.sort();
+    assert_eq!(after_entries, before_entries);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let after_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+        assert_eq!(after_mode, before_mode);
+    }
 }

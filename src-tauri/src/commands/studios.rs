@@ -69,8 +69,13 @@ pub async fn scan_sigma_folder_inner(
     state: &AppState,
     folder_path: String,
 ) -> Result<Vec<SigmaLibraryEntry>, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let canonical_dir = validate_existing_dir_contained(state, &folder_path)?;
-    Ok(scan_sigma_directory(&canonical_dir, 250))
+    let entries = tokio::task::spawn_blocking(move || scan_sigma_directory(&canonical_dir, 250))
+        .await
+        .map_err(|e| redact_secrets(&format!("Sigma scan task failed: {e}")))?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -90,20 +95,27 @@ pub async fn export_sigma_bulk_inner(
     output_dir: String,
     profile: SigmaConversionProfile,
 ) -> Result<BulkExportReport, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let canonical_input = validate_existing_dir_contained(state, &input_dir)?;
     let canonical_output = validate_output_dir_contained(state, &output_dir)?;
-    let report = export_directory_to_splunk(&canonical_input, &canonical_output, &profile)
-        .map_err(|e| e.to_string())?;
-    for generated in &report.generated_files {
-        let gen_canon = std::fs::canonicalize(Path::new(generated)).map_err(|_| {
-            "Validation error: generated export file could not be verified.".to_string()
-        })?;
-        if !gen_canon.starts_with(&canonical_output) {
-            return Err(
-                "Permission denied: generated export file escaped output directory.".into(),
-            );
+    let report = tokio::task::spawn_blocking(move || {
+        let report = export_directory_to_splunk(&canonical_input, &canonical_output, &profile)
+            .map_err(|e| e.to_string())?;
+        for generated in &report.generated_files {
+            let gen_canon = dunce::canonicalize(Path::new(generated)).map_err(|_| {
+                "Validation error: generated export file could not be verified.".to_string()
+            })?;
+            if !super::fs_guard::is_path_contained_in(&gen_canon, &canonical_output) {
+                return Err(
+                    "Permission denied: generated export file escaped output directory.".into(),
+                );
+            }
         }
-    }
+        Ok::<_, String>(report)
+    })
+    .await
+    .map_err(|e| redact_secrets(&format!("Sigma export task failed: {e}")))??;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     Ok(report)
 }
 

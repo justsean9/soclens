@@ -665,9 +665,9 @@ dependencies = [
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "js-sys",
@@ -2115,7 +2115,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.56.0",
 ]
 
 [[package]]
@@ -2837,6 +2837,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "normpath"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b11ce00d2594068e8a27c9146fdc5cf9f3ac38eb42c7cd34d05fea618873ac9f"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "notify-rust"
 version = "4.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3182,6 +3191,17 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opener"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c826edd923022c3907477383fc77708fa68807170754fe7be1fd3496c57a1f1c"
+dependencies = [
+ "normpath",
+ "url",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "openssl-probe"
@@ -4432,7 +4452,9 @@ version = "4.2.0"
 dependencies = [
  "chrono",
  "dirs",
+ "dunce",
  "hex",
+ "opener",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4470,7 +4492,7 @@ dependencies = [
  "soclens-guards",
  "soclens-secrets",
  "soclens-sigma",
- "syn 2.0.119",
+ "syn 3.0.10",
  "tempfile",
  "toml",
  "walkdir",
@@ -4486,7 +4508,7 @@ dependencies = [
  "futures",
  "hex",
  "percent-encoding",
- "rand 0.8.8",
+ "rand 0.10.4",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -4518,6 +4540,7 @@ dependencies = [
  "soclens-guards",
  "tempfile",
  "url",
+ "whoami",
 ]
 
 [[package]]
@@ -4543,8 +4566,9 @@ dependencies = [
  "hex",
  "hkdf 0.13.0",
  "keyring",
+ "libc",
  "percent-encoding",
- "rand 0.8.8",
+ "rand 0.10.4",
  "reqwest 0.12.28",
  "robius-authentication",
  "serde",
@@ -4565,9 +4589,11 @@ name = "soclens-sigma"
 version = "4.2.0"
 dependencies = [
  "base64 0.23.1",
+ "dunce",
  "regex",
  "serde",
  "serde_json",
+ "soclens-core",
  "tempfile",
  "thiserror 2.0.21",
  "walkdir",
@@ -4583,7 +4609,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "hkdf 0.13.0",
- "rand 0.8.8",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2 0.11.3",

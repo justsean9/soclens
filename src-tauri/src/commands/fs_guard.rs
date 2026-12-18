@@ -42,9 +42,151 @@ fn validate_raw_path_syntax(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+const WINDOWS_FORBIDDEN_ROOT_DIRS: &[&str] = &[
+    "windows",
+    "winnt",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "system volume information",
+    "$recycle.bin",
+];
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsPathPrefix {
+    Drive(u8),
+    Unc,
+    RootRelative,
+    Relative,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_windows_drive_root(norm_lower: &str) -> Option<(u8, &str)> {
+    let bytes = norm_lower.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        Some((bytes[0].to_ascii_lowercase(), &norm_lower[3..]))
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_windows_segments(rest: &str) -> Option<Vec<&str>> {
+    if rest.contains(':') {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        segments.push(seg);
+    }
+    Some(segments)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_path(norm_lower: &str) -> Option<(WindowsPathPrefix, Vec<&str>)> {
+    if norm_lower.is_empty() || norm_lower.chars().any(|c| c == '\0' || c.is_control()) {
+        return None;
+    }
+    let (prefix, rest) = if let Some(after_verbatim) = norm_lower.strip_prefix("//?/") {
+        if let Some(after_unc) = after_verbatim.strip_prefix("unc/") {
+            if after_unc.is_empty() || after_unc.starts_with('/') {
+                return None;
+            }
+            (WindowsPathPrefix::Unc, after_unc)
+        } else if let Some((drive, tail)) = strip_windows_drive_root(after_verbatim) {
+            (WindowsPathPrefix::Drive(drive), tail)
+        } else {
+            return None;
+        }
+    } else if norm_lower.starts_with("//./") {
+        return None;
+    } else if let Some(after_unc) = norm_lower.strip_prefix("//") {
+        if after_unc.is_empty() || after_unc.starts_with('/') {
+            return None;
+        }
+        (WindowsPathPrefix::Unc, after_unc)
+    } else if let Some((drive, tail)) = strip_windows_drive_root(norm_lower) {
+        (WindowsPathPrefix::Drive(drive), tail)
+    } else if let Some(tail) = norm_lower.strip_prefix('/') {
+        (WindowsPathPrefix::RootRelative, tail)
+    } else {
+        let bytes = norm_lower.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return None;
+        }
+        (WindowsPathPrefix::Relative, norm_lower)
+    };
+    let segments = split_windows_segments(rest)?;
+    if (prefix == WindowsPathPrefix::Unc && segments.len() < 2)
+        || (prefix == WindowsPathPrefix::Relative && segments.is_empty())
+    {
+        return None;
+    }
+    Some((prefix, segments))
+}
+
+/// Fail-closed drive-root-anchored check for forbidden Windows system, UNC, and device paths.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_forbidden_windows_path(norm_lower: &str, system_root_lower: Option<&str>) -> bool {
+    let normalized = norm_lower.replace('\\', "/").to_ascii_lowercase();
+    let Some((WindowsPathPrefix::Drive(drive), segments)) = parse_windows_path(&normalized) else {
+        return true;
+    };
+    let Some(first) = segments.first() else {
+        return true;
+    };
+    let first_clean = first.trim_end_matches(['.', ' ']);
+    if first_clean.is_empty() || WINDOWS_FORBIDDEN_ROOT_DIRS.contains(&first_clean) {
+        return true;
+    }
+    if let Some(raw_sys_root) = system_root_lower.filter(|s| !s.trim().is_empty()) {
+        let sys_norm = raw_sys_root.replace('\\', "/").to_ascii_lowercase();
+        if let Some((WindowsPathPrefix::Drive(sys_drive), sys_segments)) =
+            parse_windows_path(&sys_norm)
+        {
+            if drive == sys_drive
+                && !sys_segments.is_empty()
+                && segments.len() >= sys_segments.len()
+                && segments
+                    .iter()
+                    .zip(sys_segments.iter())
+                    .all(|(a, b)| a.trim_end_matches(['.', ' ']) == b.trim_end_matches(['.', ' ']))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Case-insensitive Windows path containment check over normalized separators and matching prefixes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_path_starts_with_ci(candidate: &Path, root: &Path) -> bool {
+    let (Some(cand_raw), Some(root_raw)) = (candidate.to_str(), root.to_str()) else {
+        return false;
+    };
+    let cand_norm = cand_raw.replace('\\', "/").to_ascii_lowercase();
+    let root_norm = root_raw.replace('\\', "/").to_ascii_lowercase();
+    let (Some((cand_prefix, cand_segs)), Some((root_prefix, root_segs))) = (
+        parse_windows_path(&cand_norm),
+        parse_windows_path(&root_norm),
+    ) else {
+        return false;
+    };
+    cand_prefix == root_prefix && cand_segs.starts_with(&root_segs)
+}
+
 #[cfg(target_os = "macos")]
 fn is_macos_user_temp_dir(canonical: &Path) -> bool {
-    let Ok(canon_tmp) = fs::canonicalize(std::env::temp_dir()) else {
+    let Ok(canon_tmp) = dunce::canonicalize(std::env::temp_dir()) else {
         return false;
     };
     let tmp_norm = canon_tmp
@@ -55,7 +197,7 @@ fn is_macos_user_temp_dir(canonical: &Path) -> bool {
         && (canonical == canon_tmp || canonical.starts_with(&canon_tmp))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn is_macos_user_temp_dir(_canonical: &Path) -> bool {
     false
 }
@@ -98,15 +240,17 @@ fn is_forbidden_system_or_sensitive_path(canonical: &Path) -> bool {
 
     #[cfg(windows)]
     {
-        for pat in [
-            "/windows",
-            "/program files",
-            "/program files (x86)",
-            "/programdata",
-        ] {
-            if lower.contains(pat) {
-                return true;
-            }
+        let system_root = std::env::var_os("SystemRoot")
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                let resolved = dunce::canonicalize(&v).unwrap_or_else(|_| PathBuf::from(v));
+                resolved
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase()
+            });
+        if is_forbidden_windows_path(&lower, system_root.as_deref()) {
+            return true;
         }
     }
 
@@ -122,7 +266,7 @@ fn is_forbidden_system_or_sensitive_path(canonical: &Path) -> bool {
 }
 
 fn push_canonical_if_dir(out: &mut Vec<PathBuf>, candidate: &Path) {
-    if let Ok(canon) = fs::canonicalize(candidate) {
+    if let Ok(canon) = dunce::canonicalize(candidate) {
         if canon.is_dir() && !is_forbidden_system_or_sensitive_path(&canon) && !out.contains(&canon)
         {
             out.push(canon);
@@ -181,13 +325,27 @@ fn collect_allowed_roots(
     roots
 }
 
+/// Cross-platform containment check matching a canonical candidate against a canonical root.
+pub(crate) fn is_path_contained_in(candidate: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows_path_starts_with_ci(candidate, root)
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(root)
+    }
+}
+
 fn is_contained_in_roots(canonical: &Path, roots: &[PathBuf]) -> bool {
-    roots.iter().any(|root| canonical.starts_with(root))
+    roots
+        .iter()
+        .any(|root| is_path_contained_in(canonical, root))
 }
 
 fn reject_symlink_at_path(path: &Path) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
+        if soclens_core::is_symlink_or_reparse_point(&meta) {
             return Err(
                 "Validation error: symbolic links are not permitted at target path.".into(),
             );
@@ -204,7 +362,7 @@ pub fn validate_existing_dir_contained(
     let raw = validate_raw_path_syntax(raw_path)?;
     reject_symlink_at_path(&raw)?;
 
-    let canonical = fs::canonicalize(&raw).map_err(|_| {
+    let canonical = dunce::canonicalize(&raw).map_err(|_| {
         "Validation error: target directory does not exist or is inaccessible.".to_string()
     })?;
     if !canonical.is_dir() {
@@ -235,7 +393,7 @@ pub fn validate_output_dir_contained(state: &AppState, raw_path: &str) -> Result
     let roots = collect_allowed_roots(state, ALLOWED_SIGMA_DIRS_ENV, false);
 
     if raw.exists() {
-        let canonical = fs::canonicalize(&raw)
+        let canonical = dunce::canonicalize(&raw)
             .map_err(|_| "Validation error: output directory cannot be resolved.".to_string())?;
         if !canonical.is_dir() {
             return Err("Validation error: output path exists and is not a directory.".into());
@@ -269,7 +427,7 @@ pub fn validate_output_dir_contained(state: &AppState, raw_path: &str) -> Result
     }
     reject_symlink_at_path(existing)?;
 
-    let canonical_parent = fs::canonicalize(existing)
+    let canonical_parent = dunce::canonicalize(existing)
         .map_err(|_| "Validation error: output parent directory cannot be resolved.".to_string())?;
     if !canonical_parent.is_dir() {
         return Err("Validation error: output parent path is not a directory.".into());
@@ -297,7 +455,7 @@ pub fn validate_output_dir_contained(state: &AppState, raw_path: &str) -> Result
     }
 
     fs::create_dir_all(&target).map_err(|e| format!("Failed to create output directory: {e}"))?;
-    let canonical_target = fs::canonicalize(&target).map_err(|_| {
+    let canonical_target = dunce::canonicalize(&target).map_err(|_| {
         "Validation error: output directory cannot be verified after creation.".to_string()
     })?;
     if is_forbidden_system_or_sensitive_path(&canonical_target)
@@ -330,7 +488,7 @@ pub fn validate_settings_import_file(state: &AppState, raw_path: &str) -> Result
         return Err("Validation error: settings import file must have a .json extension.".into());
     }
 
-    let canonical = fs::canonicalize(&raw)
+    let canonical = dunce::canonicalize(&raw)
         .map_err(|_| "Validation error: settings file path could not be resolved.".to_string())?;
     if is_forbidden_system_or_sensitive_path(&canonical) {
         return Err(
@@ -347,4 +505,196 @@ pub fn validate_settings_import_file(state: &AppState, raw_path: &str) -> Result
     }
 
     Ok(canonical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_path_guard_blocks_system_roots_and_allows_sigma_windows_rules() {
+        let traversal = concat!("c:/", "users", "/alice/../../windows");
+        let blocked = [
+            "",
+            "c:",
+            "c:relative",
+            "c:/",
+            "c:///",
+            "//?/c:/",
+            "c:/windows",
+            "c:/windows/",
+            "c:/windows/system32/cmd.exe",
+            "c://windows/system32",
+            "c:/./windows",
+            "c:/windows.",
+            "c:/windows ",
+            "c:/windows:$i30:$index_allocation",
+            r"C:\Windows\System32",
+            "//?/c:/windows/win.ini",
+            "c:/program files/app/bin.exe",
+            "c:/program files (x86)/app",
+            "c:/programdata/secrets.json",
+            "d:/winnt/system32",
+            "c:/$recycle.bin/foo",
+            "c:/system volume information",
+            "//attacker/share/rules",
+            "//?/unc/attacker/share/rules",
+            "//./unc/attacker/share/rules",
+            "//./physicaldrive0",
+            "//./com1",
+            "//./c:/soc/rules.yml",
+            "/etc/passwd",
+            "relative/path",
+            "c:/soc/rules\0.yml",
+            traversal,
+        ];
+        for path in blocked {
+            assert!(
+                is_forbidden_windows_path(path, None),
+                "expected Windows guard to block {path:?}"
+            );
+        }
+
+        assert!(is_forbidden_windows_path(
+            "e:/customwin/system32",
+            Some("e:/customwin")
+        ));
+        assert!(is_forbidden_windows_path(
+            r"E:\CustomWin\System32",
+            Some(r"\\?\E:\CustomWin\")
+        ));
+        assert!(!is_forbidden_windows_path(
+            "e:/customwin_backup/rule.yml",
+            Some("e:/customwin")
+        ));
+        assert!(!is_forbidden_windows_path(
+            "c:/customwin/rule.yml",
+            Some("e:/customwin")
+        ));
+
+        let sigma_win = concat!(
+            "c:/",
+            "users",
+            "/alice/documents/sigma/rules/windows/process_creation/rule.yml"
+        );
+        let verbatim_notes = concat!(
+            "//?/c:/",
+            "users",
+            "/alice/documents/windows_notes/test.yml"
+        );
+        let allowed = [
+            sigma_win,
+            verbatim_notes,
+            "d:/soc/exports/windows/savedsearches.conf",
+            "c:/windows_backup/rules.yml",
+        ];
+        for path in allowed {
+            assert!(
+                !is_forbidden_windows_path(path, Some("c:/windows")),
+                "expected Windows guard to allow {path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_case_insensitive_containment_handles_drive_and_folder_casing() {
+        let root = concat!("C:\\", "Users", "\\alice\\Documents");
+        let root_slash = concat!("C:\\", "Users", "\\alice\\Documents\\");
+        let inside_mixed = concat!("c:\\", "users", "\\Alice\\Documents\\sigma\\windows");
+        let inside_verbatim = concat!("\\\\?\\C:\\", "Users", "\\Alice\\Documents\\sigma");
+        let inside_fwd = concat!("C:/", "Users", "/Alice/Documents/sigma");
+        let exact_upper = concat!("C:\\", "Users", "\\Alice\\Documents");
+        let sibling_evil = concat!("C:\\", "Users", "\\Alice\\DocumentsEvil\\sigma");
+        let other_drive = concat!("D:\\", "Users", "\\Alice\\Documents\\sigma");
+        let traversal = concat!("C:\\", "Users", "\\Alice\\Documents\\..\\Secrets");
+        let root_traversal = concat!("C:\\", "Users", "\\alice\\Documents\\..\\Documents");
+        let device_cand = concat!("\\\\.\\C:\\", "Users", "\\Alice\\Documents\\sigma");
+        let trailing_dot = concat!("C:\\", "Users", "\\Alice\\Documents.\\sigma");
+
+        assert!(windows_path_starts_with_ci(
+            Path::new(inside_mixed),
+            Path::new(root)
+        ));
+        assert!(windows_path_starts_with_ci(
+            Path::new(inside_verbatim),
+            Path::new(root)
+        ));
+        assert!(windows_path_starts_with_ci(
+            Path::new(inside_fwd),
+            Path::new(root_slash)
+        ));
+        assert!(windows_path_starts_with_ci(
+            Path::new(exact_upper),
+            Path::new(root)
+        ));
+        assert!(windows_path_starts_with_ci(
+            Path::new(r"\\?\UNC\server\share\a"),
+            Path::new(r"\\server\share")
+        ));
+
+        for (cand, base) in [
+            (sibling_evil, root),
+            (other_drive, root),
+            (r"\\server\share\a", r"server\share"),
+            (r"\\?\UNC\server\share\a", r"unc\server\share"),
+            (r"\\server\share\a", r"\\server"),
+            (traversal, root),
+            (exact_upper, root_traversal),
+            (device_cand, root),
+            (trailing_dot, root),
+            (r"c:users\alice", r"c:\users"),
+            (r"\Users\Alice", r"Users\Alice"),
+        ] {
+            assert!(
+                !windows_path_starts_with_ci(Path::new(cand), Path::new(base)),
+                "expected {cand:?} NOT to be contained in {base:?}"
+            );
+        }
+
+        let short_root = concat!("C:\\", "Users", "\\alice\\out");
+        let long_suffix = "a".repeat(260);
+        let long_cand = format!(
+            "{}{long_suffix}.conf",
+            concat!("\\\\?\\C:\\", "Users", "\\Alice\\out\\savedsearches_")
+        );
+        let long_sibling = format!(
+            "{}{long_suffix}.conf",
+            concat!("\\\\?\\C:\\", "Users", "\\Alice\\out_evil\\savedsearches_")
+        );
+        let long_traversal = format!(
+            "{}{long_suffix}.conf",
+            concat!(
+                "\\\\?\\C:\\",
+                "Users",
+                "\\Alice\\out\\..\\other\\savedsearches_"
+            )
+        );
+        let long_device = format!(
+            "{}{long_suffix}.conf",
+            concat!("\\\\.\\C:\\", "Users", "\\Alice\\out\\savedsearches_")
+        );
+        assert!(short_root.len() < 260 && long_cand.len() > 260);
+        assert!(windows_path_starts_with_ci(
+            Path::new(&long_cand),
+            Path::new(short_root)
+        ));
+        for bad in [&long_sibling, &long_traversal, &long_device] {
+            assert!(
+                !windows_path_starts_with_ci(Path::new(bad), Path::new(short_root)),
+                "expected long path {bad:?} NOT to be contained in {short_root:?}"
+            );
+        }
+
+        let cross_root = std::env::temp_dir().join("soclens-out");
+        assert!(is_path_contained_in(
+            &cross_root.join("sub").join("savedsearches.conf"),
+            &cross_root
+        ));
+        assert!(!is_path_contained_in(
+            &std::env::temp_dir()
+                .join("soclens-out-evil")
+                .join("savedsearches.conf"),
+            &cross_root
+        ));
+    }
 }

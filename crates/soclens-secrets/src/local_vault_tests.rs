@@ -38,9 +38,9 @@ fn rejects_short_or_malformed_nonce_without_panicking() {
     let vault_path = dir.path().join("bad_nonce.json");
     let payload = serde_json::json!({
         "version": 4,
-        "salt_b64": STANDARD.encode(OsRng.gen::<[u8; 16]>()),
-        "nonce_b64": STANDARD.encode(OsRng.gen::<[u8; 4]>()),
-        "ciphertext_b64": STANDARD.encode(OsRng.gen::<[u8; 32]>()),
+        "salt_b64": STANDARD.encode(crate::os_random_array::<16>().unwrap()),
+        "nonce_b64": STANDARD.encode(crate::os_random_array::<4>().unwrap()),
+        "ciphertext_b64": STANDARD.encode(crate::os_random_array::<32>().unwrap()),
     });
     fs::write(&vault_path, payload.to_string()).unwrap();
 
@@ -57,9 +57,9 @@ fn rejects_short_salt_and_wrong_version_without_running_kdf() {
         &bad_salt_path,
         serde_json::json!({
             "version": 4,
-            "salt_b64": STANDARD.encode(OsRng.gen::<[u8; 8]>()),
-            "nonce_b64": STANDARD.encode(OsRng.gen::<[u8; 12]>()),
-            "ciphertext_b64": STANDARD.encode(OsRng.gen::<[u8; 32]>()),
+            "salt_b64": STANDARD.encode(crate::os_random_array::<8>().unwrap()),
+            "nonce_b64": STANDARD.encode(crate::os_random_array::<12>().unwrap()),
+            "ciphertext_b64": STANDARD.encode(crate::os_random_array::<32>().unwrap()),
         })
         .to_string(),
     )
@@ -72,9 +72,9 @@ fn rejects_short_salt_and_wrong_version_without_running_kdf() {
         &bad_ver_path,
         serde_json::json!({
             "version": 3,
-            "salt_b64": STANDARD.encode(OsRng.gen::<[u8; 16]>()),
-            "nonce_b64": STANDARD.encode(OsRng.gen::<[u8; 12]>()),
-            "ciphertext_b64": STANDARD.encode(OsRng.gen::<[u8; 32]>()),
+            "salt_b64": STANDARD.encode(crate::os_random_array::<16>().unwrap()),
+            "nonce_b64": STANDARD.encode(crate::os_random_array::<12>().unwrap()),
+            "ciphertext_b64": STANDARD.encode(crate::os_random_array::<32>().unwrap()),
         })
         .to_string(),
     )
@@ -91,9 +91,9 @@ fn rejects_unbounded_argon2id_kdf_params_before_execution() {
         &dos_path,
         serde_json::json!({
             "version": 4,
-            "salt_b64": STANDARD.encode(OsRng.gen::<[u8; 16]>()),
-            "nonce_b64": STANDARD.encode(OsRng.gen::<[u8; 12]>()),
-            "ciphertext_b64": STANDARD.encode(OsRng.gen::<[u8; 32]>()),
+            "salt_b64": STANDARD.encode(crate::os_random_array::<16>().unwrap()),
+            "nonce_b64": STANDARD.encode(crate::os_random_array::<12>().unwrap()),
+            "ciphertext_b64": STANDARD.encode(crate::os_random_array::<32>().unwrap()),
             "kdf": {
                 "memory_kib": 4_194_304,
                 "time_cost": 4,
