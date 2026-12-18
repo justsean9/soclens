@@ -4,7 +4,6 @@ use crate::providers::{
     resolve_dedicated_llm_api_key, resolve_llm_api_key, resolve_provider_base_url,
 };
 use sha2::{Digest, Sha256};
-use soclens_connectors::http_client::is_loopback_host;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AccessibleSwarmModel, AccessibleSwarmModelsReport, AiTaskRoutingConfig, ConnectorSettings,
@@ -129,10 +128,7 @@ pub fn swarm_models_cache_fingerprint(
 }
 
 fn is_loopback_base_url(raw: &str) -> bool {
-    reqwest::Url::parse(raw.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(is_loopback_host))
-        .unwrap_or(false)
+    crate::providers::is_keyless_loopback_openai("openai", raw)
 }
 
 /// Returns `true` only when `provider` is a Swarm-capable streaming provider and has

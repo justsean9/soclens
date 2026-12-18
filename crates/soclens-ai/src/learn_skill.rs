@@ -63,11 +63,14 @@ pub async fn run_ai_learn_skill(
     let t0 = Instant::now();
     let user_input = redact_secrets(body.trim());
 
-    let all_msgs = channels_repo::list_chat_messages(
+    let bound_params = crate::orchestrator::bind_queue_tenant_scope(storage, params).await?;
+    let all_msgs = channels_repo::list_chat_messages_for_tenant(
         &storage.pool,
-        &params.scope_type,
-        &params.scope_id,
-        &params.sub_id,
+        &bound_params.scope_type,
+        &bound_params.scope_id,
+        &bound_params.sub_id,
+        &bound_params.tenant_id,
+        200,
     )
     .await?;
 

@@ -34,7 +34,7 @@ use crate::tool_exec::ToolExecutionOutput;
 use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use serde::{Deserialize, Serialize};
-use soclens_connectors::http_client::{build_streaming_http_client, is_loopback_host};
+use soclens_connectors::http_client::is_loopback_host;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{ConnectorSettings, SigmaEmbedCard, ToolTrace};
 use std::collections::HashMap;
@@ -212,6 +212,22 @@ pub type NativeToolExecutor = Box<
         + Sync,
 >;
 
+pub fn sanitize_compacted_ledger_preserving_outer_tags(raw: &str) -> String {
+    const OPEN: &str = "<untrusted_compacted_investigation_ledger>";
+    const CLOSE: &str = "</untrusted_compacted_investigation_ledger>";
+    let redacted = redact_secrets(raw);
+    if let Some(after_open) = redacted.strip_prefix(OPEN) {
+        if let Some(close_idx) = after_open.rfind(CLOSE) {
+            let inner = &after_open[..close_idx];
+            let tail = &after_open[close_idx + CLOSE.len()..];
+            let clean_inner = sanitize_untrusted_delimiters(inner);
+            let clean_tail = sanitize_untrusted_delimiters(tail);
+            return format!("{OPEN}{clean_inner}{CLOSE}{clean_tail}");
+        }
+    }
+    sanitize_untrusted_delimiters(&redacted)
+}
+
 /// Defense-in-depth outbound LLM egress redaction for system prompt, user prompt,
 /// and every normalized multi-turn history entry.
 pub fn sanitize_llm_request(req: &LlmStreamRequest) -> LlmStreamRequest {
@@ -223,7 +239,7 @@ pub fn sanitize_llm_request(req: &LlmStreamRequest) -> LlmStreamRequest {
         .iter()
         .map(|msg| LlmHistoryMessage {
             role: normalize_history_role(&msg.role).to_string(),
-            content: sanitize_untrusted_delimiters(&redact_secrets(&msg.content)),
+            content: sanitize_compacted_ledger_preserving_outer_tags(&msg.content),
         })
         .collect();
     sanitized
@@ -425,12 +441,13 @@ async fn stream_llm_completion_with_routing_inner(
         safe_req.https_proxy.as_deref()
     };
 
-    let client = build_streaming_http_client(
+    let client = soclens_connectors::http_client::build_streaming_http_client_with_bypass_proxy(
         safe_req.verify_ssl,
         safe_req.ca_bundle.as_deref(),
         eff_proxy,
         90,
         15,
+        bypass_proxy,
     )
     .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
 

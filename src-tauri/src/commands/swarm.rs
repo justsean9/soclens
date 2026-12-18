@@ -185,9 +185,25 @@ async fn resolve_swarm_sub_id(
     scope_type: &str,
     scope_id: &str,
     sub_id: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     if let Some(s) = sub_id.map(str::trim).filter(|s| !s.is_empty()) {
-        return s.to_string();
+        if scope_type.eq_ignore_ascii_case("queue") {
+            let primary_id = format!("thr_{scope_id}_primary");
+            if s != primary_id {
+                let thr = queue_repo::get_triage_thread(&state.pool(), s)
+                    .await
+                    .map_err(|e| format!("Storage error: {e}"))?;
+                match thr {
+                    Some(t) if t.alert_id == scope_id => {}
+                    _ => {
+                        return Err(format!(
+                            "Triage thread '{s}' does not belong to queue alert '{scope_id}'."
+                        ));
+                    }
+                }
+            }
+        }
+        return Ok(s.to_string());
     }
     if scope_type.eq_ignore_ascii_case("queue") {
         if let Ok(threads) = queue_repo::list_triage_threads(&state.pool(), scope_id).await {
@@ -196,12 +212,49 @@ async fn resolve_swarm_sub_id(
                 .find(|t| t.id.ends_with("_primary"))
                 .or_else(|| threads.first())
             {
-                return primary.id.clone();
+                return Ok(primary.id.clone());
             }
         }
-        return format!("{scope_id}_primary");
+        return Ok(format!("thr_{scope_id}_primary"));
     }
-    "default".to_string()
+    Ok("default".to_string())
+}
+
+async fn bind_swarm_scope_and_tenant(
+    state: &AppState,
+    clean_ws: &str,
+    clean_scope_type: &str,
+    clean_scope_id: &str,
+    caller_tenant_id: &str,
+    actor: &str,
+) -> Result<(String, String), String> {
+    if clean_ws.is_empty() || clean_scope_type.is_empty() || clean_scope_id.is_empty() {
+        return Err("Workspace ID, scope type, and scope ID are required.".into());
+    }
+    let norm_scope = clean_scope_type.to_ascii_lowercase();
+    if norm_scope != "channel" && norm_scope != "queue" {
+        return Err(format!(
+            "Unsupported Swarm scope_type '{clean_scope_type}'."
+        ));
+    }
+    ensure_scope_access(state, &norm_scope, clean_scope_id, actor).await?;
+    let eff_tenant = if norm_scope == "queue" {
+        let alert = queue_repo::get_queue_item(&state.pool(), clean_scope_id)
+            .await
+            .map_err(|e| format!("Storage error: {e}"))?
+            .ok_or_else(|| format!("Queue alert '{clean_scope_id}' not found."))?;
+        let at = alert.tenant_id.trim();
+        if at.is_empty() {
+            "global".to_string()
+        } else {
+            at.to_string()
+        }
+    } else if caller_tenant_id.trim().is_empty() {
+        "global".to_string()
+    } else {
+        caller_tenant_id.trim().to_string()
+    };
+    Ok((norm_scope, eff_tenant))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -247,25 +300,27 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
     let clean_ws = workspace_id.trim();
     let clean_scope_type = scope_type.trim();
     let clean_scope_id = scope_id.trim();
-    if clean_ws.is_empty() || clean_scope_type.is_empty() || clean_scope_id.is_empty() {
-        return Err("Workspace ID, scope type, and scope ID are required.".into());
-    }
-    ensure_scope_access(state, clean_scope_type, clean_scope_id, &actor).await?;
-    let eff_tenant = if tenant_id.trim().is_empty() {
-        "global".to_string()
-    } else {
-        tenant_id.trim().to_string()
-    };
+    let (norm_scope, eff_tenant) = bind_swarm_scope_and_tenant(
+        state,
+        clean_ws,
+        clean_scope_type,
+        clean_scope_id,
+        &tenant_id,
+        &actor,
+    )
+    .await?;
     let resolved_sub_id =
-        resolve_swarm_sub_id(state, clean_scope_type, clean_scope_id, sub_id.as_deref()).await;
+        resolve_swarm_sub_id(state, &norm_scope, clean_scope_id, sub_id.as_deref()).await?;
     let prior_context = build_swarm_prior_context(
         &state.storage(),
-        clean_scope_type,
+        &norm_scope,
         clean_scope_id,
         &resolved_sub_id,
         &eff_tenant,
     )
     .await;
+    let snap_settings = snap.settings.clone();
+    let _ = &snap_settings;
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
     let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
@@ -276,7 +331,7 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
     let cfg = SwarmRunConfig {
         workspace_id: clean_ws.to_string(),
         tenant_id: eff_tenant.clone(),
-        scope_type: clean_scope_type.to_string(),
+        scope_type: norm_scope,
         scope_id: clean_scope_id.to_string(),
         sub_id: resolved_sub_id,
         prior_context,
@@ -407,9 +462,20 @@ pub async fn start_swarm_mission_with_sub_id_inner(
     if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
         return Err("Global AI Kill Switch is engaged.".into());
     }
+    let clean_ws = workspace_id.trim();
     let clean_scope_type = scope_type.trim();
     let clean_scope_id = scope_id.trim();
-    ensure_scope_access(state, clean_scope_type, clean_scope_id, &actor).await?;
+    let (norm_scope, eff_tenant) = bind_swarm_scope_and_tenant(
+        state,
+        clean_ws,
+        clean_scope_type,
+        clean_scope_id,
+        &tenant_id,
+        &actor,
+    )
+    .await?;
+    let resolved_sub_id =
+        resolve_swarm_sub_id(state, &norm_scope, clean_scope_id, sub_id.as_deref()).await?;
     let clean_obj = redact_secrets(objective.trim());
     if clean_obj.is_empty() {
         return Err("Swarm objective cannot be empty.".into());
@@ -452,16 +518,9 @@ pub async fn start_swarm_mission_with_sub_id_inner(
         tokens.insert(mission_id.clone(), cancel_token.clone());
     }
 
-    let eff_tenant = if tenant_id.trim().is_empty() {
-        "global".to_string()
-    } else {
-        tenant_id.trim().to_string()
-    };
-    let resolved_sub_id =
-        resolve_swarm_sub_id(state, clean_scope_type, clean_scope_id, sub_id.as_deref()).await;
     let prior_context = build_swarm_prior_context(
         &state.storage(),
-        clean_scope_type,
+        &norm_scope,
         clean_scope_id,
         &resolved_sub_id,
         &eff_tenant,
@@ -470,9 +529,9 @@ pub async fn start_swarm_mission_with_sub_id_inner(
 
     let cfg = SwarmRunConfig {
         mission_id: mission_id.clone(),
-        workspace_id: workspace_id.trim().to_string(),
+        workspace_id: clean_ws.to_string(),
         tenant_id: eff_tenant.clone(),
-        scope_type: clean_scope_type.to_string(),
+        scope_type: norm_scope,
         scope_id: clean_scope_id.to_string(),
         sub_id: resolved_sub_id.clone(),
         title: format!("Swarm: {}", clean_obj.chars().take(48).collect::<String>()),

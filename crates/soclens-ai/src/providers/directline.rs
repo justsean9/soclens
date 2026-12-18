@@ -183,7 +183,9 @@ fn format_directline_history_digest(history: &[LlmHistoryMessage], max_chars: us
     let mut lines: Vec<String> = Vec::new();
     let mut used_chars = 0usize;
     for msg in history.iter().rev() {
-        let clean = sanitize_untrusted_delimiters(&redact_secrets(&msg.content));
+        let clean = sanitize_untrusted_delimiters(&redact_secrets(&msg.content))
+            .replace("[Prior Conversation Context]", "[prior-context-tag]")
+            .replace("[/Prior Conversation Context]", "[/prior-context-tag]");
         let trimmed = clean.trim();
         if trimmed.is_empty() {
             continue;

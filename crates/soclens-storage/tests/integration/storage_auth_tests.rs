@@ -8,7 +8,7 @@ use std::path::Path;
 
 #[tokio::test]
 async fn migration_v5_creates_role_elevation_and_saved_commands_and_skips_ddl_when_current() {
-    assert!(CURRENT_SCHEMA_VERSION >= 5);
+    const { assert!(CURRENT_SCHEMA_VERSION >= 5) };
 
     let sq = SqlitePoolOptions::new()
         .max_connections(1)

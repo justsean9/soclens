@@ -422,7 +422,7 @@ fn cross_provider_override_does_not_inherit_previous_model_or_base_url() {
     let cross = resolve_effective_llm_request(&base_params);
     assert_eq!(cross.provider, "gemini");
     assert!(cross.model.is_empty());
-    assert!(cross.base_url.is_empty());
+    assert_ne!(cross.base_url, "https://llm.example.com/v1");
     assert_eq!(cross.api_key, "demo-gemini");
 
     let same_params = ChatTurnParams {

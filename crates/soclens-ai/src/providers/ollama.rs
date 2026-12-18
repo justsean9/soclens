@@ -185,7 +185,10 @@ async fn process_ollama_ndjson_line(
         .pointer("/message/tool_calls")
         .and_then(|v| v.as_array())
     {
-        for tc in arr.iter().take(MAX_OLLAMA_TOOL_CALLS_PER_TURN) {
+        for tc in arr {
+            if acc.tool_calls.len() >= MAX_OLLAMA_TOOL_CALLS_PER_TURN {
+                break;
+            }
             if let Some(name) = tc
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
@@ -433,6 +436,13 @@ pub(super) async fn stream_ollama_with_tools(
                 continue;
             }
             if !allowed_names.contains(&norm_name) {
+                if let Err(reason) = loop_guard.check_before_call(&norm_name, &tc.args) {
+                    breaker_tripped = true;
+                    let clean_reason = redact_secrets(&reason);
+                    delta_tx
+                        .send(StreamDelta::Thinking(format!("{clean_reason}\n")))
+                        .await;
+                }
                 loop_guard.record_outcome(&norm_name, "blocked");
                 let msg = format!("Tool `{safe_name}` is not in the active declared tool set.");
                 delta_tx

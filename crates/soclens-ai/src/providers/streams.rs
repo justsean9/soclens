@@ -2,7 +2,6 @@ use super::openai_sse::MAX_SSE_STREAM_BYTES;
 use super::routing::{compact_tool_result_for_llm, default_target_max_tokens};
 use super::{LlmHistoryMessage, LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx};
 use crate::provider_helpers::{extract_provider_error, parse_gemini_response};
-use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use futures::StreamExt;
 use soclens_connectors::http_client::{validate_and_encode_path_segment, validate_outbound_url};
@@ -188,7 +187,7 @@ pub(super) fn build_alternating_messages(
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for h in history {
-        let clean = sanitize_untrusted_delimiters(&redact_secrets(&h.content));
+        let clean = super::sanitize_compacted_ledger_preserving_outer_tags(&h.content);
         if clean.trim().is_empty() {
             continue;
         }

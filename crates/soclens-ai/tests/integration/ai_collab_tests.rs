@@ -672,18 +672,16 @@ async fn slash_learn_proposes_without_writing_db_and_handles_bare_queue_and_json
     channels_repo::upsert_channel(&engine.pool, &make_channel("ch_bare", "Bare", true))
         .await
         .unwrap();
-    execute_dual_chat_turn(
-        &engine,
-        &ks,
-        base_params(
-            "channel",
-            "ch_bare",
-            "default",
-            "Investigated scheduled Qualys vulnerability scanner traffic from 198.51.100.77 on fabrikam-eu.",
-        ),
-    )
-    .await
-    .unwrap();
+    let mut p_bare_seed = base_params(
+        "channel",
+        "ch_bare",
+        "default",
+        "Investigated scheduled Qualys vulnerability scanner traffic from 198.51.100.77 on fabrikam-eu.",
+    );
+    p_bare_seed.tenant_id = "fabrikam-eu".into();
+    execute_dual_chat_turn(&engine, &ks, p_bare_seed)
+        .await
+        .unwrap();
     let mut p_bare = base_params("channel", "ch_bare", "default", "/learn");
     p_bare.tenant_id = "fabrikam-eu".into();
     let m_bare = execute_dual_chat_turn(&engine, &ks, p_bare).await.unwrap();

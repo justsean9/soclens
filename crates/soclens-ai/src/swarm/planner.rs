@@ -346,8 +346,9 @@ pub async fn plan_swarm_conversation(
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| crate::providers::resolve_effective_provider(&cfg.settings, None));
+    let raw_prov = cfg.settings.llm_provider.trim();
     let base_url = if !prov.is_empty()
-        && prov.eq_ignore_ascii_case(cfg.settings.llm_provider.trim())
+        && (prov.eq_ignore_ascii_case(raw_prov) || (raw_prov.is_empty() && prov == "ollama"))
         && !cfg.settings.llm_base_url.trim().is_empty()
     {
         cfg.settings.llm_base_url.trim().to_string()
@@ -429,7 +430,15 @@ pub async fn plan_swarm_conversation(
                 cfg.settings.llm_model.trim().to_string()
             }
         });
-    let base_url = resolve_provider_base_url(&prov, &cfg.settings);
+    let raw_prov = cfg.settings.llm_provider.trim();
+    let base_url = if !prov.is_empty()
+        && (prov.eq_ignore_ascii_case(raw_prov) || (raw_prov.is_empty() && prov == "ollama"))
+        && !cfg.settings.llm_base_url.trim().is_empty()
+    {
+        cfg.settings.llm_base_url.trim().to_string()
+    } else {
+        resolve_provider_base_url(&prov, &cfg.settings)
+    };
     let verify_ssl = cfg.settings.effective_verify_ssl();
     let ca_bundle = resolve_swarm_ca_bundle(&cfg.settings);
     let https_proxy = if routing.llm_bypass_proxy {
