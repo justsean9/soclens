@@ -135,7 +135,11 @@ pub(super) async fn maybe_auto_name_chat(
         }
     } else if params.scope_type == "queue" {
         if let Ok(Some(thr)) = queue_repo::get_triage_thread(&storage.pool, &params.sub_id).await {
-            if !thr.title_locked && !thr.auto_named && !thr.id.ends_with("_primary") {
+            if thr.alert_id == params.scope_id
+                && !thr.title_locked
+                && !thr.auto_named
+                && !thr.id.ends_with("_primary")
+            {
                 let title = generate_chat_title(prompt);
                 if queue_repo::auto_update_triage_thread_name(&storage.pool, &params.sub_id, &title)
                     .await
@@ -173,6 +177,9 @@ pub(super) async fn run_inner_turn(
     if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
         return Err(AiError::KillSwitchEngaged);
     }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let bound_params = bind_queue_tenant_scope(storage, params).await?;
     let clean_prompt = redact_secrets(redacted_prompt);
     let trimmed = clean_prompt.trim();
@@ -206,6 +213,9 @@ pub(super) async fn run_inner_turn(
     let mut base_params = bound_params.clone();
     base_params.prompt = clean_prompt.clone();
 
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     // Check for /skill on the remaining input.
     let parsed_skill = parse_slash_skill(&effective_input);
     let fast_path_outcome = if let Some((ref cmd, ref body)) = parsed_skill {
@@ -411,6 +421,12 @@ pub(super) async fn run_inner_turn(
         };
         let has_external = req.has_credentials();
 
+        if kill_switch.is_engaged() {
+            return Err(AiError::KillSwitchEngaged);
+        }
+        if cancel_token.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
         if has_external {
             match crate::compaction::prepare_turn_history_and_compact(
                 storage,
@@ -460,16 +476,31 @@ pub(super) async fn run_inner_turn(
                 }
                 let st_clone = storage.clone();
                 let ks_clone = kill_switch.clone();
+                let ct_clone = cancel_token.clone();
                 let p_clone = effective_params.clone();
                 let cfg_clone = effective_cfg.clone();
                 Some(Box::new(move |tool_name, args| {
                     let st = st_clone.clone();
                     let ks = ks_clone.clone();
+                    let ct = ct_clone.clone();
                     let p = p_clone.clone();
                     let cfg = cfg_clone.clone();
                     Box::pin(async move {
-                        let mut out =
-                            execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args).await;
+                        let cancelled_out = || crate::tool_exec::ToolExecutionOutput {
+                            summary: "Cancelled on workspace lock".into(),
+                            result_json: serde_json::json!({ "error": "Run cancelled" }),
+                            status: "cancelled".into(),
+                            matched_findings: Vec::new(),
+                            sigma_card: None,
+                        };
+                        if ct.is_cancelled() {
+                            return cancelled_out();
+                        }
+                        let mut out = tokio::select! {
+                            biased;
+                            _ = ct.cancelled() => return cancelled_out(),
+                            out = execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args) => out,
+                        };
                         let raw_json = out.result_json.to_string();
                         if raw_json.len() > 12 * 1024 {
                             let notice = out.result_json.get("_untrusted_data_notice").cloned();
@@ -518,6 +549,9 @@ pub(super) async fn run_inner_turn(
                         req.system_prompt
                     );
                     if let Some(stage1_exec) = make_tool_exec(!stage1_req.tools.is_empty()) {
+                        if cancel_token.is_cancelled() {
+                            return Err(AiError::Cancelled);
+                        }
                         let (s1_tx, mut s1_rx) = mpsc::channel(128);
                         let s1_routing = routing.clone();
                         let s1_policy = loop_policy;
@@ -535,6 +569,7 @@ pub(super) async fn run_inner_turn(
                         let mut s1_redactor = StreamingSecretRedactor::default();
                         loop {
                             tokio::select! {
+                                biased;
                                 _ = cancel_token.cancelled() => {
                                     if let Some(h) = s1_guard.0.take() {
                                         h.abort();
@@ -596,6 +631,12 @@ pub(super) async fn run_inner_turn(
             };
             let tool_exec_opt = make_tool_exec(!req.tools.is_empty());
 
+            if kill_switch.is_engaged() {
+                return Err(AiError::KillSwitchEngaged);
+            }
+            if cancel_token.is_cancelled() {
+                return Err(AiError::Cancelled);
+            }
             let (tx, mut rx) = mpsc::channel(256);
             let routing_clone = routing.clone();
             let mut handle_guard = AbortOnDrop(Some(tokio::spawn(async move {
@@ -623,6 +664,7 @@ pub(super) async fn run_inner_turn(
 
             loop {
                 tokio::select! {
+                    biased;
                     _ = cancel_token.cancelled() => {
                         if let Some(handle) = handle_guard.0.take() {
                             handle.abort();
@@ -850,6 +892,12 @@ pub(super) async fn run_inner_turn(
         created_at: Utc::now(),
     };
 
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     // Persist final message BEFORE clearing live preview in caller.
     channels_repo::append_chat_message(&storage.pool, &assistant_msg).await?;
     if params.scope_type == "channel" {
@@ -867,232 +915,5 @@ pub(super) async fn run_inner_turn(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::orchestrator::resolve_effective_llm_request;
-    use soclens_core::{AIPolicyConfig, ConnectorSettings};
-    use soclens_sigma::SigmaConversionProfile;
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-
-    #[tokio::test]
-    async fn run_inner_turn_persists_run_id_on_live_state_and_cross_provider_override() {
-        let dir = std::env::temp_dir().join(format!("soclens_orch_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let engine = StorageEngine::connect_sqlite(&dir.join("orch_unit.db"))
-            .await
-            .unwrap();
-        let params = ChatTurnParams {
-            scope_type: "channel".into(),
-            scope_id: "ch_general_hunt".into(),
-            sub_id: "default".into(),
-            analyst: "alice".into(),
-            tenant_id: "global".into(),
-            prompt: "/sigma".into(),
-            persona_system_prompt: String::new(),
-            settings: ConnectorSettings {
-                llm_provider: "openai".into(),
-                llm_model: "gpt-4o".into(),
-                llm_base_url: "https://openai.example.com/v1".into(),
-                ..Default::default()
-            },
-            secrets: HashMap::from([
-                ("rf_llm_api_key".into(), "demo-openai".into()),
-                ("gemini_api_key".into(), "demo-gemini".into()),
-            ]),
-            policy: AIPolicyConfig::default(),
-            sigma_profile: SigmaConversionProfile::default(),
-            provider_override: Some("gemini".into()),
-            model_override: None,
-            reasoning_effort: None,
-            enable_tools: true,
-            ..Default::default()
-        };
-        let req = resolve_effective_llm_request(&params);
-        assert_eq!(req.provider, "gemini");
-        assert!(req.model.is_empty());
-        assert_ne!(req.base_url, params.settings.llm_base_url);
-        assert_eq!(
-            req.base_url,
-            crate::providers::resolve_provider_base_url("gemini", &params.settings)
-        );
-        assert_eq!(req.api_key, "demo-gemini");
-
-        let mut live = LiveChatState {
-            scope_type: params.scope_type.clone(),
-            scope_id: params.scope_id.clone(),
-            sub_id: params.sub_id.clone(),
-            kind: "stream".into(),
-            status: "running".into(),
-            analyst: params.analyst.clone(),
-            question: params.prompt.clone(),
-            thinking: vec![],
-            content: String::new(),
-            tool_events: vec![],
-            run_id: Some("run_live_42".into()),
-            updated_at: Utc::now(),
-        };
-        let cancel = CancellationToken::new();
-        let ks = KillSwitchController::default();
-        let default_cfg = ChatToolConfig::default();
-        let msg = run_inner_turn(
-            &engine,
-            &params,
-            &default_cfg,
-            &params.prompt,
-            None,
-            &mut live,
-            &cancel,
-            &ks,
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(msg.sigma_card.is_some());
-        let rows = presence_repo::list_live_chat_states(
-            &engine.pool,
-            "channel",
-            "ch_general_hunt",
-            "default",
-        )
-        .await
-        .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].run_id.as_deref(), Some("run_live_42"));
-
-        // GuardRejection writes a redacted ai_tool_call forensic audit entry; ToolTrace does not double-log.
-        let secret = ["sk-proj-", "GuardAuditCanarySecret123456"].concat();
-        let mut traces = Vec::new();
-        let mut findings = Vec::new();
-        let mut card = None;
-        apply_stream_delta_audit(
-            &engine,
-            &params,
-            "tenant-alpha",
-            StreamDelta::ToolTrace(soclens_core::ToolTrace {
-                tool_name: "local_search_soc_knowledge".into(),
-                summary: "executed tool".into(),
-                status: "error".into(),
-                duration_ms: 0,
-            }),
-            &mut live,
-            &mut traces,
-            &mut findings,
-            &mut card,
-            None,
-        )
-        .await;
-        let logs_after_exec = audit_repo::list_audit_logs(&engine.pool, 20).await.unwrap();
-        assert!(
-            !logs_after_exec.iter().any(|l| l.action == "ai_tool_call"),
-            "StreamDelta::ToolTrace must not double-log ai_tool_call"
-        );
-
-        apply_stream_delta_audit(
-            &engine,
-            &params,
-            "tenant-alpha",
-            StreamDelta::GuardRejection(soclens_core::ToolTrace {
-                tool_name: secret.clone(),
-                summary: format!("Blocked undeclared tool with {secret}"),
-                status: "blocked".into(),
-                duration_ms: 0,
-            }),
-            &mut live,
-            &mut traces,
-            &mut findings,
-            &mut card,
-            None,
-        )
-        .await;
-        let logs_after_guard = audit_repo::list_audit_logs(&engine.pool, 20).await.unwrap();
-        let guard_logs: Vec<_> = logs_after_guard
-            .iter()
-            .filter(|l| l.action == "ai_tool_call")
-            .collect();
-        assert_eq!(guard_logs.len(), 1);
-        assert_eq!(guard_logs[0].status, "blocked");
-        assert!(!guard_logs[0].target.contains(&secret));
-        assert!(!guard_logs[0].detail.contains(&secret));
-        assert!(traces.iter().all(|t| !t.tool_name.contains(&secret)));
-
-        let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
-    }
-
-    #[tokio::test]
-    async fn execute_dual_chat_turn_with_stream_emits_deltas_for_channel_and_queue() {
-        use std::sync::{Arc, Mutex};
-        let dir = std::env::temp_dir().join(format!("soclens_stream_{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let engine = StorageEngine::connect_sqlite(&dir.join("stream.db"))
-            .await
-            .unwrap();
-        let ks = KillSwitchController::default();
-
-        for scope in ["channel", "queue"] {
-            let scope_id = if scope == "queue" {
-                let item = soclens_core::AlertQueueItem {
-                    id: "alert_stream_1".into(),
-                    source: soclens_core::AlertSource::SplunkEs,
-                    external_id: "EXT-1".into(),
-                    title: "Test".into(),
-                    severity: "high".into(),
-                    status: "new".into(),
-                    tenant_id: "default".into(),
-                    ..Default::default()
-                };
-                queue_repo::upsert_queue_item(&engine.pool, &item)
-                    .await
-                    .unwrap();
-                "alert_stream_1"
-            } else {
-                "ch_general_hunt"
-            };
-            let events: Arc<Mutex<Vec<StreamDelta>>> = Arc::new(Mutex::new(Vec::new()));
-            let events_ref = events.clone();
-            let cb: StreamDeltaCallback = Arc::new(move |d| {
-                events_ref.lock().unwrap().push(d);
-            });
-            let params = ChatTurnParams {
-                scope_type: scope.into(),
-                scope_id: scope_id.into(),
-                sub_id: "default".into(),
-                analyst: "alice".into(),
-                tenant_id: "default".into(),
-                prompt: "Check 8.8.8.8".into(),
-                persona_system_prompt: String::new(),
-                settings: ConnectorSettings::default(),
-                secrets: HashMap::new(),
-                policy: AIPolicyConfig::default(),
-                sigma_profile: SigmaConversionProfile::default(),
-                provider_override: None,
-                model_override: None,
-                reasoning_effort: None,
-                enable_tools: true,
-                ..Default::default()
-            };
-            let msg = crate::orchestrator::execute_dual_chat_turn_with_stream(
-                &engine,
-                &ks,
-                params,
-                None,
-                Some(cb),
-            )
-            .await
-            .unwrap();
-            assert!(!msg.content.is_empty());
-            let captured = events.lock().unwrap();
-            assert!(
-                captured
-                    .iter()
-                    .any(|e| matches!(e, StreamDelta::Thinking(_))),
-                "expected Thinking delta for {scope}"
-            );
-            assert!(
-                captured.iter().any(|e| matches!(e, StreamDelta::Token(_))),
-                "expected Token delta for {scope}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(PathBuf::from(&dir));
-    }
-}
+#[path = "turn_runner_tests.rs"]
+mod tests;

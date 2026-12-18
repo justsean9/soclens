@@ -9,7 +9,8 @@ mod streams;
 pub mod thinking_sanitizer;
 
 pub use directline::{
-    validate_directline_base_url, validate_directline_token_endpoint, DEFAULT_DIRECTLINE_BASE_URL,
+    clear_directline_session_cache, validate_directline_base_url,
+    validate_directline_token_endpoint, DEFAULT_DIRECTLINE_BASE_URL,
 };
 pub use discovery::{
     can_attach_provider_key, curated_models_for_provider, discover_ai_models,

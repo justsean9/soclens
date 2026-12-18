@@ -267,6 +267,7 @@ pub async fn plan_swarm_mission_inner(
     messages: Vec<SwarmPlanMessage>,
     current_draft: Option<SwarmDraftPlan>,
 ) -> Result<SwarmDraftPlan, String> {
+    let _ = crate::commands::auth::require_unlocked_epoch(state)?;
     plan_swarm_mission_with_sub_id_inner(
         state,
         workspace_id,
@@ -291,7 +292,9 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
     messages: Vec<SwarmPlanMessage>,
     current_draft: Option<SwarmDraftPlan>,
 ) -> Result<SwarmDraftPlan, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let (actor, _role) = require_swarm_operator(state, "plan_swarm_mission").await?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let snap = state.snapshot()?;
     let policy: AIPolicyConfig = snap.policy.clone();
     if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
@@ -300,6 +303,27 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
     let clean_ws = workspace_id.trim();
     let clean_scope_type = scope_type.trim();
     let clean_scope_id = scope_id.trim();
+    let plan_id = format!("swarm_plan_{}", Uuid::new_v4().simple());
+    let cancel_token = CancellationToken::new();
+    {
+        let mut tokens = state
+            .swarm_cancel_tokens
+            .lock()
+            .map_err(|_| "Swarm cancellation state unavailable.".to_string())?;
+        tokens.insert(plan_id.clone(), cancel_token.clone());
+    }
+    struct SwarmPlanGuard<'a> {
+        state: &'a AppState,
+        plan_id: String,
+    }
+    impl Drop for SwarmPlanGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut tokens) = self.state.swarm_cancel_tokens.lock() {
+                tokens.remove(&self.plan_id);
+            }
+        }
+    }
+    let _plan_guard = SwarmPlanGuard { state, plan_id };
     let (norm_scope, eff_tenant) = bind_swarm_scope_and_tenant(
         state,
         clean_ws,
@@ -319,11 +343,16 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
         &eff_tenant,
     )
     .await;
-    let snap_settings = snap.settings.clone();
-    let _ = &snap_settings;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
-    let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
+    let accessible = tokio::select! {
+        _ = cancel_token.cancelled() => {
+            return Err("Swarm mission cancelled due to workspace lock.".into());
+        }
+        acc = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false) => acc,
+    };
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let effective_cfg = ChatToolConfig {
         disabled_tools: policy.disabled_tools.clone(),
         ..Default::default()
@@ -343,7 +372,6 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
         accessible_models: Some(accessible),
         ..Default::default()
     };
-    let cancel_token = CancellationToken::new();
     match plan_swarm_conversation(
         &state.storage(),
         &state.kill_switch,
@@ -428,6 +456,7 @@ pub async fn start_swarm_mission_inner(
     worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
     event_tx: Option<mpsc::UnboundedSender<SwarmStreamEvent>>,
 ) -> Result<SwarmMission, String> {
+    let _ = crate::commands::auth::require_unlocked_epoch(state)?;
     start_swarm_mission_with_sub_id_inner(
         state,
         workspace_id,
@@ -456,7 +485,9 @@ pub async fn start_swarm_mission_with_sub_id_inner(
     worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
     event_tx: Option<mpsc::UnboundedSender<SwarmStreamEvent>>,
 ) -> Result<SwarmMission, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let (actor, _role) = require_swarm_operator(state, "start_swarm_mission").await?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let snap = state.snapshot()?;
     let policy: AIPolicyConfig = snap.policy.clone();
     if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
@@ -480,9 +511,44 @@ pub async fn start_swarm_mission_with_sub_id_inner(
     if clean_obj.is_empty() {
         return Err("Swarm objective cannot be empty.".into());
     }
+    let mission_id = format!("swarm_{}", Uuid::new_v4().simple());
+    let cancel_token = CancellationToken::new();
+    {
+        let mut tokens = state
+            .swarm_cancel_tokens
+            .lock()
+            .map_err(|_| "Swarm cancellation state unavailable.".to_string())?;
+        tokens.insert(mission_id.clone(), cancel_token.clone());
+    }
+    struct SwarmTokenGuard<'a> {
+        state: &'a AppState,
+        mission_id: String,
+    }
+    impl Drop for SwarmTokenGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut tokens) = self.state.swarm_cancel_tokens.lock() {
+                tokens.remove(&self.mission_id);
+            }
+        }
+    }
+    let _swarm_token_guard = SwarmTokenGuard {
+        state,
+        mission_id: mission_id.clone(),
+    };
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
-    let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
+    let accessible = tokio::select! {
+        _ = cancel_token.cancelled() => {
+            return Err("Swarm mission cancelled due to workspace lock.".into());
+        }
+        acc = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false) => acc,
+    };
+    if cancel_token.is_cancelled() {
+        return Err("Swarm mission cancelled due to workspace lock.".into());
+    }
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     if let Some(ref ovs) = worker_overrides {
         if !ovs.is_empty() {
             if let Err(reason) = validate_swarm_assignments(ovs, &accessible, &settings, &secrets) {
@@ -503,20 +569,15 @@ pub async fn start_swarm_mission_with_sub_id_inner(
         }
     }
     let enabled_integrations = list_enabled_integration_ids(&settings, Some(&secrets));
+    let _ = enabled_integrations;
     let effective_cfg = ChatToolConfig {
         disabled_tools: policy.disabled_tools.clone(),
         ..Default::default()
     };
-
-    let mission_id = format!("swarm_{}", Uuid::new_v4().simple());
-    let cancel_token = CancellationToken::new();
-    {
-        let mut tokens = state
-            .swarm_cancel_tokens
-            .lock()
-            .map_err(|_| "Swarm cancellation state unavailable.".to_string())?;
-        tokens.insert(mission_id.clone(), cancel_token.clone());
+    if cancel_token.is_cancelled() {
+        return Err("Swarm mission cancelled due to workspace lock.".into());
     }
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
 
     let prior_context = build_swarm_prior_context(
         &state.storage(),
@@ -557,10 +618,7 @@ pub async fn start_swarm_mission_with_sub_id_inner(
         event_tx,
     )
     .await;
-
-    if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
-        tokens.remove(&mission_id);
-    }
+    drop(_swarm_token_guard);
 
     match res {
         Ok(mission) => {

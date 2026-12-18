@@ -133,6 +133,9 @@ pub async fn run_ai_learn_skill(
     let mut used_llm = false;
     let mut parsed_opt: Option<(String, Vec<ProposedLearningItem>)> = None;
 
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     if has_external {
         req.system_prompt = build_curator_system_prompt(&effective_tenant);
         req.user_prompt =
@@ -142,6 +145,9 @@ pub async fn run_ai_learn_skill(
         } else {
             Some(serde_json::json!({ "type": "json_object" }))
         };
+        if cancel_token.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let req_clone = req.clone();
@@ -150,7 +156,15 @@ pub async fn run_ai_learn_skill(
             .model_context_limits
             .entry(req_clone.model.clone())
             .or_insert(131_072);
-        let handle = tokio::spawn(async move {
+        struct LearnAbortGuard(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
+        impl Drop for LearnAbortGuard {
+            fn drop(&mut self) {
+                if let Some(h) = self.0.take() {
+                    h.abort();
+                }
+            }
+        }
+        let mut handle_guard = LearnAbortGuard(Some(tokio::spawn(async move {
             stream_llm_completion_with_routing(
                 &req_clone,
                 &learn_routing,
@@ -159,20 +173,25 @@ pub async fn run_ai_learn_skill(
                 ToolLoopPolicy::default(),
             )
             .await
-        });
+        })));
         let mut raw_buf = String::new();
         let mut overflowed = false;
         loop {
             tokio::select! {
+                biased;
                 _ = cancel_token.cancelled() => {
-                    handle.abort();
+                    if let Some(h) = handle_guard.0.take() {
+                        h.abort();
+                    }
                     return Err(AiError::Cancelled);
                 }
                 maybe_delta = rx.recv() => {
                     let Some(delta) = maybe_delta else { break; };
                     if let StreamDelta::Token(tok) = delta {
                         if raw_buf.len().saturating_add(tok.len()) > MAX_LEARN_STREAM_BYTES {
-                            handle.abort();
+                            if let Some(h) = handle_guard.0.take() {
+                                h.abort();
+                            }
                             overflowed = true;
                             break;
                         }
@@ -181,7 +200,11 @@ pub async fn run_ai_learn_skill(
                 }
             }
         }
-        if !overflowed && matches!(handle.await, Ok(Ok(()))) {
+        let finished_ok = match handle_guard.0.take() {
+            Some(h) => matches!(h.await, Ok(Ok(()))),
+            None => false,
+        };
+        if !overflowed && finished_ok {
             let parsed = parse_llm_learning_proposals(&raw_buf, &effective_tenant, &existing);
             if !parsed.1.is_empty() {
                 used_llm = true;

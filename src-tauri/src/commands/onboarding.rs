@@ -576,7 +576,11 @@ pub(crate) async fn reconcile_allow_insecure_certs_if_locked_false(
     cached_pass: Option<&Zeroizing<String>>,
     pg_url_if_opened_insecure: Option<&Zeroizing<String>>,
     active_profile: &str,
+    expected_epoch: u64,
 ) -> Result<(), String> {
+    if state.current_auth_epoch() != expected_epoch {
+        return Err("Workspace lock state changed before TLS reconciliation.".into());
+    }
     let effective_insecure = state
         .snapshot()
         .map(|s| s.settings.allow_insecure_certs_enabled())
@@ -591,7 +595,7 @@ pub(crate) async fn reconcile_allow_insecure_certs_if_locked_false(
             .is_some_and(crate::state_persistence::resolve_allow_insecure_certs_from_profile)
     };
     if needs_local_reconcile {
-        reconcile_team_join_allow_insecure_certs(state, cached_pass).await?;
+        reconcile_team_join_allow_insecure_certs(state, cached_pass, expected_epoch).await?;
     }
     if let Some(url) = pg_url_if_opened_insecure {
         let verified_engine = StorageEngine::connect_postgres_with_tls_options(
@@ -602,7 +606,12 @@ pub(crate) async fn reconcile_allow_insecure_certs_if_locked_false(
         )
         .await
         .map_err(|e| format_postgres_connection_error(&e.to_string()))?;
-        state.swap_storage(verified_engine).await;
+        state
+            .swap_storage_at_epoch(verified_engine, expected_epoch, false)
+            .await?;
+        if state.current_auth_epoch() != expected_epoch {
+            return Err("Workspace lock state changed after TLS upgrade.".into());
+        }
         let storage = state.storage();
         rehydrate_state_from_storage(state, &storage, Some(active_profile), false).await?;
     }
@@ -620,6 +629,7 @@ pub(crate) async fn upgrade_postgres_tls_if_secured(
     {
         return Ok(());
     }
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let profile_dsn = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let lookup_dsn = |m: &HashMap<String, String>| {
@@ -647,7 +657,9 @@ pub(crate) async fn upgrade_postgres_tls_if_secured(
         )
         .await
         .map_err(|e| format_postgres_connection_error(&e.to_string()))?;
-        state.swap_storage(verified_engine).await;
+        state
+            .swap_storage_at_epoch(verified_engine, start_epoch, true)
+            .await?;
     }
     Ok(())
 }
@@ -655,7 +667,11 @@ pub(crate) async fn upgrade_postgres_tls_if_secured(
 pub(crate) async fn reconcile_team_join_allow_insecure_certs(
     state: &AppState,
     cached_pass: Option<&Zeroizing<String>>,
+    expected_epoch: u64,
 ) -> Result<(), String> {
+    if state.current_auth_epoch() != expected_epoch {
+        return Err("Workspace lock state changed before local TLS profile reconciliation.".into());
+    }
     let effective_insecure = state
         .snapshot()
         .map(|s| s.settings.allow_insecure_certs_enabled())
@@ -665,6 +681,9 @@ pub(crate) async fn reconcile_team_join_allow_insecure_certs(
     }
     let reconciled_store = {
         let mut st = state.settings_store.lock().map_err(|e| e.to_string())?;
+        if state.current_auth_epoch() != expected_epoch {
+            return Err("Workspace lock state changed before mutating settings_store.".into());
+        }
         let active = st.active_profile.clone();
         let entry = st.profiles.entry(active).or_default();
         entry.retain(|k, _| {
@@ -674,6 +693,9 @@ pub(crate) async fn reconcile_team_join_allow_insecure_certs(
         entry.insert("allow_insecure_certs".to_string(), "false".to_string());
         st.clone()
     };
+    if state.current_auth_epoch() != expected_epoch {
+        return Err("Workspace lock state changed before persisting reconciled settings.".into());
+    }
     let settings_path = PathBuf::from(&state.settings_path);
     let reconciled_summary = match cached_pass {
         Some(pw) => {
@@ -700,7 +722,8 @@ pub async fn complete_onboarding_inner(
     state: &AppState,
     payload: CompleteOnboardingPayload,
 ) -> Result<BootstrapState, String> {
-    {
+    let _unlock_guard = state.unlock_gate.lock().await;
+    let ob_epoch = {
         let auth = state
             .auth
             .lock()
@@ -708,7 +731,8 @@ pub async fn complete_onboarding_inner(
         if auth.phase != AuthPhase::OnboardingRequired {
             return Err("Onboarding has already been completed.".to_string());
         }
-    }
+        state.current_auth_epoch()
+    };
 
     let onboarding_file = OnboardingStateFile::new(payload.unlock_mode, &payload.setup_mode)?;
     let setup_mode = onboarding_file.setup_mode.as_str();
@@ -822,6 +846,9 @@ pub async fn complete_onboarding_inner(
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
             let vk = state.resolve_vault_master_key_for_write_async(None).await?;
+            if let Ok(mut g) = state.vault_master_key.lock() {
+                *g = None;
+            }
             save_encrypted_secrets_zeroizing_async(
                 vault_path,
                 vk.clone(),
@@ -853,73 +880,121 @@ pub async fn complete_onboarding_inner(
     };
 
     let admin_key = match provided_admin_key {
-        Some(k) => {
-            let _ = os_keyring_store_async(
-                VAULT_KEYRING_SERVICE.to_string(),
-                ADMIN_KEYRING_ACCOUNT.to_string(),
-                k.to_base64(),
-            )
-            .await;
-            Some(k)
-        }
-        None if setup_mode == "team_admin" || is_local_sqlite => {
-            let k = AdminSettingsKey::generate();
-            let _ = os_keyring_store_async(
-                VAULT_KEYRING_SERVICE.to_string(),
-                ADMIN_KEYRING_ACCOUNT.to_string(),
-                k.to_base64(),
-            )
-            .await;
-            Some(k)
-        }
+        Some(k) => Some(k),
+        None if setup_mode == "team_admin" || is_local_sqlite => Some(AdminSettingsKey::generate()),
         None => None,
     };
-
-    state.set_admin_settings_key_in_memory(admin_key.clone());
-    if let Ok(mut vk) = state.vault_master_key.lock() {
-        *vk = Some(vault_key);
-    }
-    if let Ok(mut st) = state.settings_store.lock() {
-        *st = store.clone();
-    }
-    if let Ok(mut es) = state.encryption_summary.lock() {
-        *es = enc_summary;
+    if let Some(ref k) = admin_key {
+        let _ = os_keyring_store_async(
+            VAULT_KEYRING_SERVICE.to_string(),
+            ADMIN_KEYRING_ACCOUNT.to_string(),
+            k.to_base64(),
+        )
+        .await;
     }
 
-    state.swap_storage(next_engine).await;
-
-    if setup_mode == "team_admin" {
-        let ttl = payload
-            .role_session_ttl_minutes
-            .unwrap_or(60)
-            .clamp(1, 1440);
-        let actor = resolve_verified_identity(state)
-            .map(|i| i.analyst_id)
-            .unwrap_or_else(|_| "onboarding_admin".to_string());
-        for (role_name, raw_pw) in [
-            ("admin", payload.initial_admin_password.as_deref()),
-            ("tier2", payload.initial_tier2_password.as_deref()),
-        ] {
-            if let Some(pw_str) = raw_pw.map(str::trim).filter(|s| !s.is_empty()) {
-                let pw_zero = Zeroizing::new(pw_str.to_string());
-                let hash =
-                    tokio::task::spawn_blocking(move || hash_role_password(pw_zero.as_str()))
-                        .await
-                        .map_err(|e| format!("Role password hash task failed: {e}"))?
-                        .map_err(|e| e.to_string())?;
-                upsert_role_policy(&state.pool(), role_name, &hash, true, ttl, &actor)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            }
+    if let Err(err) = state
+        .swap_storage_at_epoch(next_engine, ob_epoch, false)
+        .await
+    {
+        for v in vault_secrets.values_mut() {
+            v.zeroize();
         }
-        if let Some(profile_map) = store.profiles.get(&store.active_profile) {
-            for (k, v) in profile_map {
-                if matches!(k.as_str(), "db_dsn" | "db_backend" | "allow_insecure_certs")
-                    || is_pam_local_key(k)
-                    || setting_scope_for_key(k) == SETTING_SCOPE_PERSONAL
-                {
+        if state.current_auth_epoch() != ob_epoch {
+            crate::commands::auth::perform_lock_workspace_sync(state);
+        }
+        return Err(err);
+    }
+
+    let commit_res: Result<(), String> = async {
+        if state.current_auth_epoch() != ob_epoch {
+            return Err("Onboarding state changed before committing secrets.".to_string());
+        }
+        state.set_admin_settings_key_in_memory(admin_key.clone());
+        if let Ok(mut vk) = state.vault_master_key.lock() {
+            *vk = Some(vault_key);
+        }
+        if let Ok(mut st) = state.settings_store.lock() {
+            *st = store.clone();
+        }
+        if let Ok(mut es) = state.encryption_summary.lock() {
+            *es = enc_summary;
+        }
+        if state.current_auth_epoch() != ob_epoch {
+            return Err("Onboarding state changed while committing secrets.".to_string());
+        }
+
+        if setup_mode == "team_admin" {
+            let ttl = payload
+                .role_session_ttl_minutes
+                .unwrap_or(60)
+                .clamp(1, 1440);
+            let actor = resolve_verified_identity(state)
+                .map(|i| i.analyst_id)
+                .unwrap_or_else(|_| "onboarding_admin".to_string());
+            for (role_name, raw_pw) in [
+                ("admin", payload.initial_admin_password.as_deref()),
+                ("tier2", payload.initial_tier2_password.as_deref()),
+            ] {
+                if let Some(pw_str) = raw_pw.map(str::trim).filter(|s| !s.is_empty()) {
+                    let pw_zero = Zeroizing::new(pw_str.to_string());
+                    let hash =
+                        tokio::task::spawn_blocking(move || hash_role_password(pw_zero.as_str()))
+                            .await
+                            .map_err(|e| format!("Role password hash task failed: {e}"))?
+                            .map_err(|e| e.to_string())?;
+                    upsert_role_policy(&state.pool(), role_name, &hash, true, ttl, &actor)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            if let Some(profile_map) = store.profiles.get(&store.active_profile) {
+                for (k, v) in profile_map {
+                    if matches!(k.as_str(), "db_dsn" | "db_backend" | "allow_insecure_certs")
+                        || is_pam_local_key(k)
+                        || setting_scope_for_key(k) == SETTING_SCOPE_PERSONAL
+                    {
+                        continue;
+                    }
+                    let cat = SETTING_SPECS
+                        .iter()
+                        .find(|s| s.key == k)
+                        .map(|s| s.category);
+                    admin_settings_repo::upsert_admin_controlled_setting_with_key(
+                        &state.pool(),
+                        Some(&store.active_profile),
+                        k,
+                        v,
+                        cat,
+                        Some(false),
+                        Some(true),
+                        &actor,
+                        admin_key.as_ref(),
+                    )
+                    .await
+                    .map_err(|e| redact_secrets(&e.to_string()))?;
+                }
+            }
+            admin_settings_repo::upsert_admin_controlled_setting_with_key(
+                &state.pool(),
+                Some(&store.active_profile),
+                "allow_insecure_certs",
+                &payload.allow_insecure_certs.to_string(),
+                Some("network"),
+                Some(false),
+                Some(true),
+                &actor,
+                admin_key.as_ref(),
+            )
+            .await
+            .map_err(|e| {
+                format!("Failed to persist allow_insecure_certs to admin_controlled_settings: {e}")
+            })?;
+            for (k, v) in &vault_secrets {
+                if is_pam_local_key(k) {
                     continue;
                 }
+                let locked = setting_scope_for_key(k) != SETTING_SCOPE_PERSONAL;
                 let cat = SETTING_SPECS
                     .iter()
                     .find(|s| s.key == k)
@@ -930,85 +1005,62 @@ pub async fn complete_onboarding_inner(
                     k,
                     v,
                     cat,
-                    Some(false),
                     Some(true),
+                    Some(locked),
                     &actor,
                     admin_key.as_ref(),
                 )
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?;
             }
+            state.storage().emit_sync(
+                "settings_updated",
+                "settings",
+                &store.active_profile,
+                "default",
+            );
         }
-        admin_settings_repo::upsert_admin_controlled_setting_with_key(
-            &state.pool(),
-            Some(&store.active_profile),
-            "allow_insecure_certs",
-            &payload.allow_insecure_certs.to_string(),
-            Some("network"),
-            Some(false),
-            Some(true),
-            &actor,
-            admin_key.as_ref(),
-        )
-        .await
-        .map_err(|e| {
-            format!("Failed to persist allow_insecure_certs to admin_controlled_settings: {e}")
-        })?;
-        for (k, v) in &vault_secrets {
-            if is_pam_local_key(k) {
-                continue;
-            }
-            let locked = setting_scope_for_key(k) != SETTING_SCOPE_PERSONAL;
-            let cat = SETTING_SPECS
-                .iter()
-                .find(|s| s.key == k)
-                .map(|s| s.category);
-            admin_settings_repo::upsert_admin_controlled_setting_with_key(
-                &state.pool(),
-                Some(&store.active_profile),
-                k,
-                v,
-                cat,
-                Some(true),
-                Some(locked),
-                &actor,
-                admin_key.as_ref(),
+
+        save_onboarding_state(&state.workspace_dir, &onboarding_file)?;
+        let storage = state.storage();
+        let _ =
+            rehydrate_state_from_storage(state, &storage, Some(&store.active_profile), false).await;
+        if state.current_auth_epoch() != ob_epoch {
+            return Err("Onboarding state changed during storage rehydration.".to_string());
+        }
+
+        if setup_mode == "team_join" && payload.allow_insecure_certs {
+            reconcile_allow_insecure_certs_if_locked_false(
+                state,
+                cached_pass.as_ref(),
+                valid_dsn.as_ref(),
+                &store.active_profile,
+                ob_epoch,
             )
-            .await
-            .map_err(|e| redact_secrets(&e.to_string()))?;
+            .await?;
         }
-        state.storage().emit_sync(
-            "settings_updated",
-            "settings",
-            &store.active_profile,
-            "default",
-        );
-    }
-    for v in vault_secrets.values_mut() {
-        v.zeroize();
-    }
 
-    save_onboarding_state(&state.workspace_dir, &onboarding_file)?;
-    let storage = state.storage();
-    let _ = rehydrate_state_from_storage(state, &storage, Some(&store.active_profile), false).await;
-
-    if setup_mode == "team_join" && payload.allow_insecure_certs {
-        reconcile_allow_insecure_certs_if_locked_false(
-            state,
-            cached_pass.as_ref(),
-            valid_dsn.as_ref(),
-            &store.active_profile,
-        )
-        .await?;
-    }
-
-    {
         let mut auth = state.auth.lock().map_err(|e| e.to_string())?;
+        if auth.phase != AuthPhase::OnboardingRequired || state.current_auth_epoch() != ob_epoch {
+            return Err("Onboarding state changed before completion; aborting.".to_string());
+        }
+        state
+            .auth_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         auth.phase = AuthPhase::Unlocked;
         auth.unlock_mode = payload.unlock_mode;
         auth.settings_passphrase = cached_pass;
         auth.db_connection_error = None;
         auth.touch_activity();
+        Ok(())
+    }
+    .await;
+    for v in vault_secrets.values_mut() {
+        v.zeroize();
+    }
+    if let Err(err) = commit_res {
+        crate::commands::auth::perform_lock_workspace_sync(state);
+        return Err(err);
     }
 
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;

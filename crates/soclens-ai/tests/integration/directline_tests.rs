@@ -1162,3 +1162,346 @@ async fn directline_dual_chat_parity_works_with_token_endpoint_only() {
         .expect("token-endpoint-only copilot_directline must work in Dual-Chat");
     assert_eq!(msg.content, "Token-endpoint-only dual chat ok.");
 }
+
+#[tokio::test]
+async fn directline_skips_un_echoed_pre_send_greeting_and_accepts_intermediate_reply_to_id() {
+    let server = MockServer::start().await;
+    let secret = "dl-greeting-race-sec";
+    let conv_token = "dl-greeting-race-tok";
+
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "conversationId": "conv-real",
+            "token": conv_token,
+            "expires_in": 1800
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations/conv-real/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "conv-real|0000001"
+        })))
+        .mount(&server)
+        .await;
+
+    let poll_n = Arc::new(AtomicUsize::new(0));
+    let poll_n_c = Arc::clone(&poll_n);
+    Mock::given(method("GET"))
+        .and(path("/v3/directline/conversations/conv-real/activities"))
+        .respond_with(move |_: &Request| {
+            let step = poll_n_c.fetch_add(1, Ordering::SeqCst);
+            match step {
+                0 => {
+                    // Poll 0: Direct Line returns Conversation Start greeting (seq 0) plus malformed,
+                    // foreign-conv, and u64-overflow activity IDs BEFORE user activity conv-real|0000001
+                    // has been echoed in GET. All must fail closed without panicking.
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "activities": [
+                            {
+                                "id": "conv-real|0000000",
+                                "type": "message",
+                                "from": { "id": "copilot-bot" },
+                                "text": "Welcome to Copilot Studio! Ask me anything."
+                            },
+                            {
+                                "id": "|1",
+                                "type": "message",
+                                "from": { "id": "copilot-bot" },
+                                "text": "MALFORMED_EMPTY_CONV_GREETING"
+                            },
+                            {
+                                "id": "conv-real|-1",
+                                "type": "message",
+                                "from": { "id": "copilot-bot" },
+                                "text": "MALFORMED_NEGATIVE_SEQ_GREETING"
+                            },
+                            {
+                                "id": "conv-real|99999999999999999999999999999",
+                                "type": "message",
+                                "from": { "id": "copilot-bot" },
+                                "text": "OVERFLOW_U64_SEQ_GREETING"
+                            },
+                            {
+                                "id": "foreign-conv|0000009",
+                                "type": "message",
+                                "from": { "id": "copilot-bot" },
+                                "text": "FOREIGN_CONV_SEQ_GREETING"
+                            }
+                        ],
+                        "watermark": "0"
+                    }))
+                }
+                1 => {
+                    // Poll 1: User echo + typing activity (seq 2)
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "activities": [
+                            {
+                                "id": "conv-real|0000001",
+                                "type": "message",
+                                "from": { "id": "dl_user" },
+                                "text": "Summarize alert 198.51.100.42"
+                            },
+                            {
+                                "id": "conv-real|0000002",
+                                "type": "typing",
+                                "replyToId": "conv-real|0000001",
+                                "from": { "id": "copilot-bot" }
+                            }
+                        ],
+                        "watermark": "2"
+                    }))
+                }
+                _ => {
+                    // Poll 2+: Copilot Studio generative answer referencing intermediate activity seq 2
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "activities": [{
+                            "id": "conv-real|0000003",
+                            "type": "message",
+                            "replyToId": "conv-real|0000002",
+                            "from": { "id": "copilot-bot" },
+                            "text": "Actual Copilot Studio answer to your chat."
+                        }],
+                        "watermark": "3"
+                    }))
+                }
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let req = dl_req(format!("{}/v3/directline", server.uri()), secret, None);
+    let (tx, rx) = mpsc::unbounded_channel();
+    stream_directline_with_config(&client, &req, StreamDeltaTx::Unbounded(tx), fast_poll_cfg())
+        .await
+        .expect("Direct Line should wait past un-echoed greeting and return real answer");
+
+    let text = collect_tokens(rx);
+    assert!(
+        !text.contains("Welcome to Copilot Studio"),
+        "pre-send Conversation Start greeting must not be emitted as chat reply: {text}"
+    );
+    assert_eq!(text, "Actual Copilot Studio answer to your chat.");
+}
+
+#[tokio::test]
+async fn directline_rejects_cross_turn_stale_non_seq_reply_to_id_and_caps_button_recursion() {
+    let server = MockServer::start().await;
+
+    let conv_starts = Arc::new(AtomicUsize::new(0));
+    let conv_starts_c = Arc::clone(&conv_starts);
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations"))
+        .respond_with(move |_: &Request| {
+            conv_starts_c.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(201).set_body_json(json!({
+                "conversationId": "conv-opaque",
+                "token": "tok-opaque",
+                "expires_in": 1800
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let post_turn = Arc::new(AtomicUsize::new(0));
+    let post_turn_c = Arc::clone(&post_turn);
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations/conv-opaque/activities"))
+        .respond_with(move |_: &Request| {
+            let t = post_turn_c.fetch_add(1, Ordering::SeqCst) + 1;
+            ResponseTemplate::new(200).set_body_json(json!({
+                "id": format!("opaque-user-uuid-{t}")
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let mut deep_buttons = json!([{ "title": "DEEP_LEAF_PAST_32_MUST_BE_DROPPED" }]);
+    for _ in 0..36 {
+        deep_buttons = json!({ "buttons": deep_buttons });
+    }
+
+    let post_turn_r = Arc::clone(&post_turn);
+    Mock::given(method("GET"))
+        .and(path("/v3/directline/conversations/conv-opaque/activities"))
+        .respond_with(move |_: &Request| {
+            let turn = post_turn_r.load(Ordering::SeqCst);
+            if turn <= 1 {
+                // Turn 1: user echo omitted; bot replies directly to opaque-user-uuid-1
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activities": [{
+                        "id": "opaque-bot-1",
+                        "type": "message",
+                        "replyToId": "opaque-user-uuid-1",
+                        "from": { "id": "bot" },
+                        "text": "Turn 1 opaque ok."
+                    }],
+                    "watermark": "wm-op-1"
+                }))
+            } else if turn == 2 {
+                // Turn 2: valid Turn 2 reply sets saw_sent_echo = true FIRST, followed by a delayed/replayed
+                // activity referencing Turn 1's un-echoed opaque-user-uuid-1 (plus HeroCard & deep buttons).
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activities": [
+                        {
+                            "id": "opaque-bot-2",
+                            "type": "message",
+                            "replyToId": "opaque-user-uuid-2",
+                            "from": { "id": "bot" },
+                            "text": "Turn 2 fresh reply.",
+                            "attachments": [
+                                {
+                                    "contentType": "application/vnd.microsoft.card.hero",
+                                    "content": {
+                                        "buttons": [{ "type": "openUrl", "title": "Inspect Host" }]
+                                    }
+                                },
+                                {
+                                    "contentType": "application/vnd.microsoft.card.adaptive",
+                                    "content": deep_buttons
+                                }
+                            ]
+                        },
+                        {
+                            "id": "t1-late-typing",
+                            "type": "typing",
+                            "replyToId": "opaque-user-uuid-1",
+                            "from": { "id": "bot" }
+                        },
+                        {
+                            "id": "opaque-bot-1-chained-via-typing",
+                            "type": "message",
+                            "replyToId": "t1-late-typing",
+                            "from": { "id": "bot" },
+                            "text": "CHAINED_STALE_TYPING_LEAK"
+                        },
+                        {
+                            "id": "t1-late-end",
+                            "type": "endOfConversation",
+                            "replyToId": "opaque-user-uuid-1",
+                            "from": { "id": "bot" }
+                        },
+                        {
+                            "id": "opaque-bot-1-late-replay",
+                            "type": "message",
+                            "replyToId": "opaque-user-uuid-1",
+                            "from": { "id": "bot" },
+                            "text": "STALE_TURN_1_REPLAY_LEAK"
+                        }
+                    ],
+                    "watermark": "wm-op-2"
+                }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activities": [{
+                        "id": format!("opaque-bot-{turn}"),
+                        "type": "message",
+                        "replyToId": format!("opaque-user-uuid-{turn}"),
+                        "from": { "id": "bot" },
+                        "text": "Turn 3 fresh conversation reply."
+                    }],
+                    "watermark": "wm-op-3"
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let base = format!("{}/v3/directline", server.uri());
+    let sk = format!("tenant-op:channel:{}", uuid::Uuid::new_v4().simple());
+
+    let (tx1, rx1) = mpsc::unbounded_channel();
+    stream_directline_with_config(
+        &client,
+        &dl_req(base.clone(), "dl-op-sec", Some(&sk)),
+        StreamDeltaTx::Unbounded(tx1),
+        fast_poll_cfg(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(collect_tokens(rx1), "Turn 1 opaque ok.");
+
+    let (tx2, rx2) = mpsc::unbounded_channel();
+    stream_directline_with_config(
+        &client,
+        &dl_req(base, "dl-op-sec", Some(&sk)),
+        StreamDeltaTx::Unbounded(tx2),
+        fast_poll_cfg(),
+    )
+    .await
+    .unwrap();
+    let out2 = collect_tokens(rx2);
+    assert!(
+        !out2.contains("STALE_TURN_1_REPLAY_LEAK") && !out2.contains("CHAINED_STALE_TYPING_LEAK"),
+        "stale cross-turn opaque replyToId (direct or chained via stale typing) must fail closed, got: {out2}"
+    );
+    assert!(out2.contains("Turn 2 fresh reply."));
+    assert!(out2.contains("Inspect Host"));
+    assert!(
+        !out2.contains("DEEP_LEAF_PAST_32_MUST_BE_DROPPED"),
+        "adaptive card button recursion must stop at MAX_ADAPTIVE_CARD_DEPTH"
+    );
+
+    // Clearing the Direct Line session cache (including mid-turn before cache_put) must evict and reject stale-epoch writes.
+    assert_eq!(
+        conv_starts.load(Ordering::SeqCst),
+        1,
+        "stale Turn 1 endOfConversation must not prematurely evict Turn 2 session"
+    );
+    soclens_ai::providers::clear_directline_session_cache();
+    let (tx3, rx3) = mpsc::unbounded_channel();
+    let mid_turn_cfg = DirectLinePollConfig {
+        follow_up_delay: Duration::from_millis(60),
+        ..fast_poll_cfg()
+    };
+    let clear_mid = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        soclens_ai::providers::clear_directline_session_cache();
+    });
+    stream_directline_with_config(
+        &client,
+        &dl_req(
+            format!("{}/v3/directline", server.uri()),
+            "dl-op-sec",
+            Some(&sk),
+        ),
+        StreamDeltaTx::Unbounded(tx3),
+        mid_turn_cfg,
+    )
+    .await
+    .unwrap();
+    clear_mid.await.unwrap();
+    assert_eq!(collect_tokens(rx3), "Turn 3 fresh conversation reply.");
+    assert_eq!(conv_starts.load(Ordering::SeqCst), 2);
+
+    // Because clear_directline_session_cache fired mid-Turn-3 before cache_put, Turn 3's stale-epoch
+    // cache_put must have been dropped, forcing Turn 4 to start conversation #3!
+    let (tx4, _rx4) = mpsc::unbounded_channel();
+    stream_directline_with_config(
+        &client,
+        &dl_req(
+            format!("{}/v3/directline", server.uri()),
+            "dl-op-sec",
+            Some(&sk),
+        ),
+        StreamDeltaTx::Unbounded(tx4),
+        fast_poll_cfg(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        conv_starts.load(Ordering::SeqCst),
+        3,
+        "mid-turn clear_directline_session_cache must prevent post-lock cache_put from re-inserting stale token"
+    );
+}

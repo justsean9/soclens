@@ -638,6 +638,7 @@ async fn learn_skill_on_shared_channel_isolates_tenant_messages() {
         enable_tools: false,
         caller_can_operate_swarm: false,
         caller_id: "beta.analyst".into(),
+        pre_registered_run: None,
     };
 
     let res = execute_dual_chat_turn(&engine, &ks, params).await.unwrap();
@@ -805,6 +806,7 @@ async fn streaming_client_bypass_proxy_ignores_bad_https_proxy() {
         enable_tools: false,
         caller_can_operate_swarm: false,
         caller_id: "analyst".into(),
+        pre_registered_run: None,
     };
     let msg = execute_dual_chat_turn(&engine, &ks, params).await.unwrap();
     assert!(msg.content.contains("Bypass proxy ok"));
@@ -952,6 +954,7 @@ async fn direct_run_ai_learn_skill_on_queue_binds_alert_tenant_against_spoof() {
         enable_tools: false,
         caller_can_operate_swarm: false,
         caller_id: "analyst".into(),
+        pre_registered_run: None,
     };
     let res = soclens_ai::learn_skill::run_ai_learn_skill(
         "",

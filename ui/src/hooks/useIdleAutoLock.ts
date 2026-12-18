@@ -103,8 +103,16 @@ export function useAppAuthLifecycle({
   useEffect(() => {
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
-    void ipcListen("auth:state_changed", () => {
+    void ipcListen<{ phase?: string }>("auth:state_changed", (payload) => {
       if (disposed) return;
+      if (payload && typeof payload.phase === "string" && payload.phase !== "unlocked") {
+        clearSensitiveState();
+        setAuthStatus((prev) =>
+          prev
+            ? { ...prev, phase: payload.phase as AuthStatusPayload["phase"] }
+            : prev,
+        );
+      }
       void soclensApi
         .getAuthStatus()
         .then((next) => {

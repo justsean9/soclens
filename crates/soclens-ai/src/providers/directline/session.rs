@@ -53,10 +53,23 @@ pub(super) struct DirectLineSession {
     pub prior_user_ids: VecDeque<String>,
 }
 
-static SESSION_CACHE: OnceLock<Mutex<HashMap<String, DirectLineSession>>> = OnceLock::new();
+static SESSION_CACHE: OnceLock<Mutex<(u64, HashMap<String, DirectLineSession>)>> = OnceLock::new();
 
-fn session_cache() -> &'static Mutex<HashMap<String, DirectLineSession>> {
-    SESSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn session_cache() -> &'static Mutex<(u64, HashMap<String, DirectLineSession>)> {
+    SESSION_CACHE.get_or_init(|| Mutex::new((0, HashMap::new())))
+}
+
+/// Scrub and evict all cached Direct Line conversation tokens on workspace lock,
+/// advancing the cache epoch so in-flight turns cannot re-populate stale tokens.
+pub fn clear_directline_session_cache() {
+    if let Ok(mut guard) = session_cache().lock() {
+        guard.0 = guard.0.wrapping_add(1);
+        guard.1.clear();
+    }
+}
+
+pub(super) fn current_cache_epoch() -> u64 {
+    session_cache().lock().map(|g| g.0).unwrap_or(0)
 }
 
 pub fn validate_directline_base_url(raw: &str) -> Result<String, AiError> {
@@ -124,15 +137,18 @@ pub(super) fn sha256_hex(input: &str) -> String {
 
 pub(super) fn cache_get(cache_key: &str) -> Option<DirectLineSession> {
     let mut guard = session_cache().lock().ok()?;
-    let entry = guard.get_mut(cache_key)?;
+    let entry = guard.1.get_mut(cache_key)?;
     entry.last_used_at = Instant::now();
     Some(entry.clone())
 }
 
-pub(super) fn cache_put(cache_key: String, mut session: DirectLineSession) {
+pub(super) fn cache_put(cache_key: String, mut session: DirectLineSession, expected_epoch: u64) {
     session.last_used_at = Instant::now();
     if let Ok(mut guard) = session_cache().lock() {
-        if let Some(existing) = guard.get(&cache_key) {
+        if guard.0 != expected_epoch {
+            return;
+        }
+        if let Some(existing) = guard.1.get(&cache_key) {
             if existing.encoded_conversation_id == session.encoded_conversation_id {
                 let mut merged_prior = existing.prior_user_ids.clone();
                 for id in &session.prior_user_ids {
@@ -157,22 +173,23 @@ pub(super) fn cache_put(cache_key: String, mut session: DirectLineSession) {
                     session.watermark = existing.watermark.clone();
                 }
             }
-        } else if guard.len() >= MAX_DIRECTLINE_SESSIONS {
+        } else if guard.1.len() >= MAX_DIRECTLINE_SESSIONS {
             if let Some(oldest_key) = guard
+                .1
                 .iter()
                 .min_by_key(|(_, v)| v.last_used_at)
                 .map(|(k, _)| k.clone())
             {
-                guard.remove(&oldest_key);
+                guard.1.remove(&oldest_key);
             }
         }
-        guard.insert(cache_key, session);
+        guard.1.insert(cache_key, session);
     }
 }
 
 pub(super) fn cache_remove(cache_key: &str) {
     if let Ok(mut guard) = session_cache().lock() {
-        guard.remove(cache_key);
+        guard.1.remove(cache_key);
     }
 }
 
@@ -526,13 +543,14 @@ mod tests {
         for i in 1..=MAX_SEEN_ACTIVITY_IDS {
             push_seen_id(&mut base.seen_ids, format!("a{i}"));
         }
-        cache_put(key.clone(), base.clone());
+        let epoch = current_cache_epoch();
+        cache_put(key.clone(), base.clone(), epoch);
 
         let mut next = base;
         push_prior_user_id(&mut next.prior_user_ids, "u129".into());
         push_seen_id(&mut next.seen_ids, "a513".into());
         next.watermark = Some("11".into());
-        cache_put(key.clone(), next);
+        cache_put(key.clone(), next, epoch);
 
         let stored = cache_get(&key).expect("cached session");
         cache_remove(&key);

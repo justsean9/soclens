@@ -13,6 +13,7 @@ pub mod provider_helpers;
 pub mod providers;
 pub mod skills;
 mod skills_compact;
+mod skills_decode;
 pub mod swarm;
 pub mod tool_exec;
 pub mod triage;

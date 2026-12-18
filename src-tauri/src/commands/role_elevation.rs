@@ -1,7 +1,6 @@
 //! Session role elevation (Tier-2 / Admin), role password policy management,
 //! and optional PostgreSQL session credential swap IPC commands.
 
-use crate::commands::auth::require_unlocked;
 use crate::commands::rbac::{
     authorize_analyst_or_admin, caller_role_str, redacted_audit_log, require_admin,
     resolve_base_caller_role, resolve_caller_role, CallerRole, RbacContext,
@@ -91,9 +90,12 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
         return;
     }
 
+    let start_epoch = state.auth_epoch.load(std::sync::atomic::Ordering::SeqCst);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let storage_cell = Arc::clone(&state.storage_cell);
         let events_tx = state.events_tx.clone();
+        let auth_arc = Arc::clone(&state.auth);
+        let epoch_arc = Arc::clone(&state.auth_epoch);
         let rbac_arc = Arc::clone(&state.rbac);
         let runtime_snapshot = Arc::clone(&state.runtime_snapshot);
         let workspace_dir = state.workspace_dir.clone();
@@ -115,7 +117,7 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
             let next_engine = if let Some(dsn) = base_dsn {
                 match StorageEngine::connect_postgres_with_tls_options(
                     &dsn,
-                    Some(events_tx),
+                    Some(events_tx.clone()),
                     false,
                     allow_insecure_certs,
                 )
@@ -135,13 +137,37 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
                     .ok()
             };
 
-            let Some(next) = next_engine else {
+            let Some(mut next) = next_engine else {
                 return;
             };
+            let is_valid = || {
+                epoch_arc.load(std::sync::atomic::Ordering::SeqCst) == start_epoch
+                    && auth_arc
+                        .lock()
+                        .map(|a| a.phase == crate::auth_state::AuthPhase::Unlocked)
+                        .unwrap_or(false)
+                    && rbac_arc
+                        .lock()
+                        .map(|r| r.elevated_role.is_none())
+                        .unwrap_or(false)
+            };
+            if !is_valid() {
+                next.shutdown().await;
+                return;
+            }
+            next.events_tx = events_tx;
             let next_pool = next.pool.clone();
-            let old = {
+            let swapped_old = {
                 let mut guard = storage_cell.write().unwrap_or_else(|e| e.into_inner());
-                std::mem::replace(&mut *guard, next.clone())
+                if !is_valid() {
+                    None
+                } else {
+                    Some(std::mem::replace(&mut *guard, next.clone()))
+                }
+            };
+            let Some(old) = swapped_old else {
+                next.shutdown().await;
+                return;
             };
             old.shutdown().await;
 
@@ -155,7 +181,20 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
                 (None, false, false, true)
             };
 
+            if epoch_arc.load(std::sync::atomic::Ordering::SeqCst) != start_epoch
+                || !auth_arc
+                    .lock()
+                    .map(|a| a.phase == crate::auth_state::AuthPhase::Unlocked)
+                    .unwrap_or(false)
+            {
+                return;
+            }
             if let Ok(mut rbac) = rbac_arc.lock() {
+                if rbac.elevated_role.is_some()
+                    || epoch_arc.load(std::sync::atomic::Ordering::SeqCst) != start_epoch
+                {
+                    return;
+                }
                 rbac.shared_db_mode = is_postgres;
                 rbac.db_session_user = db_session_user;
                 rbac.db_role_is_admin = db_role_is_admin;
@@ -174,6 +213,229 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
             }
         });
     }
+}
+
+pub(crate) async fn swap_storage_at_epoch_impl(
+    state: &AppState,
+    mut next: StorageEngine,
+    expected_epoch: u64,
+    require_unlocked: bool,
+) -> Result<(), String> {
+    let is_valid = || {
+        if require_unlocked {
+            state.is_unlocked_at_epoch(expected_epoch)
+        } else {
+            state.current_auth_epoch() == expected_epoch
+        }
+    };
+    if !is_valid() {
+        next.shutdown().await;
+        return Err("Permission denied: workspace lock state changed before storage swap.".into());
+    }
+    next.events_tx = state.events_tx.clone();
+    let swapped_old = {
+        let mut guard = state
+            .storage_cell
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if !is_valid() {
+            None
+        } else {
+            Some(std::mem::replace(&mut *guard, next.clone()))
+        }
+    };
+    let Some(old) = swapped_old else {
+        next.shutdown().await;
+        return Err("Permission denied: workspace lock state changed during storage swap.".into());
+    };
+    old.shutdown().await;
+
+    let is_postgres = matches!(next.pool, DbPool::Postgres(_));
+    let (db_session_user, db_role_is_admin, db_role_is_tier2, can_write) = if is_postgres {
+        let (user, is_adm, is_t2) = probe_postgres_session_identity_with_tier2(&next.pool).await;
+        let cw = probe_can_write_admin_settings(&next.pool).await;
+        (user, is_adm, is_t2, cw)
+    } else {
+        (None, false, false, true)
+    };
+
+    {
+        let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
+        if !is_valid() {
+            return Err(
+                "Permission denied: workspace lock state changed during RBAC probe.".into(),
+            );
+        }
+        rbac.shared_db_mode = is_postgres;
+        rbac.db_session_user = db_session_user;
+        rbac.db_role_is_admin = db_role_is_admin;
+        rbac.db_role_is_tier2 = db_role_is_tier2;
+        rbac.can_write_admin_settings = can_write;
+        rbac.elevated_role = None;
+        rbac.elevated_until = None;
+    }
+    if !is_valid() {
+        return Err("Permission denied: workspace lock state changed after RBAC update.".into());
+    }
+    sync_role_policy_flags_into_rbac(&state.rbac, &next.pool).await;
+    if !is_valid() {
+        return Err("Permission denied: workspace lock state changed before rehydration.".into());
+    }
+    if let Err(err) = crate::hydration_commit::rehydrate_state_from_storage_with_epoch_impl(
+        state,
+        &next,
+        None,
+        true,
+        &[],
+        require_unlocked.then_some(expected_epoch),
+    )
+    .await
+    {
+        if require_unlocked && !state.is_unlocked_at_epoch(expected_epoch) {
+            return Err(err);
+        }
+        eprintln!("[soclens] Snapshot rehydration after storage swap failed: {err}");
+    }
+    Ok(())
+}
+
+pub(crate) fn summarize_rbac_for_auth_status(
+    state: &AppState,
+) -> Result<
+    (
+        String,
+        crate::commands::auth_preferences::RoleElevationSummary,
+    ),
+    String,
+> {
+    let (os_identity, can_write_admin_settings, elevated_until_epoch_ms) = {
+        let rbac = state
+            .rbac
+            .lock()
+            .map_err(|_| "RBAC state unavailable.".to_string())?;
+        let until_ms = rbac.elevated_until.and_then(|u| {
+            let now = Instant::now();
+            (u > now).then(|| {
+                let rem = u.saturating_duration_since(now);
+                (chrono::Utc::now() + chrono::Duration::from_std(rem).unwrap_or_default())
+                    .timestamp_millis()
+            })
+        });
+        (
+            rbac.os_identity.analyst_id.clone(),
+            rbac.can_write_admin_settings,
+            until_ms,
+        )
+    };
+    let base_role = crate::commands::rbac::caller_role_str(
+        crate::commands::rbac::resolve_base_caller_role(state)
+            .unwrap_or(crate::commands::rbac::CallerRole::Analyst),
+    )
+    .to_string();
+    let (_, effective_role) =
+        crate::commands::rbac::resolve_caller_rbac_role(state).unwrap_or((false, "analyst".into()));
+    Ok((
+        os_identity,
+        crate::commands::auth_preferences::RoleElevationSummary {
+            base_role,
+            effective_role,
+            elevated_until_epoch_ms,
+            can_write_admin_settings,
+        },
+    ))
+}
+
+pub(crate) fn is_lock_revert_epoch_valid(
+    auth: &std::sync::Mutex<crate::auth_state::AuthRuntimeState>,
+    auth_epoch: &std::sync::atomic::AtomicU64,
+    expected_lock_epoch: u64,
+) -> bool {
+    auth_epoch.load(std::sync::atomic::Ordering::SeqCst) == expected_lock_epoch
+        && auth
+            .lock()
+            .map(|a| a.phase == crate::auth_state::AuthPhase::Locked)
+            .unwrap_or(false)
+}
+
+async fn revert_pg_to_sqlite_for_lock_arcs(
+    storage_cell: Arc<std::sync::RwLock<StorageEngine>>,
+    events_tx: tokio::sync::broadcast::Sender<soclens_storage::WorkspaceSyncEvent>,
+    auth_arc: Arc<std::sync::Mutex<crate::auth_state::AuthRuntimeState>>,
+    epoch_arc: Arc<std::sync::atomic::AtomicU64>,
+    rbac_arc: Arc<std::sync::Mutex<crate::commands::rbac::RbacContext>>,
+    workspace_dir: std::path::PathBuf,
+    lock_epoch: u64,
+) {
+    let is_pg = storage_cell
+        .read()
+        .map(|g| matches!(g.pool, DbPool::Postgres(_)))
+        .unwrap_or(false);
+    if !is_pg || !is_lock_revert_epoch_valid(&auth_arc, &epoch_arc, lock_epoch) {
+        return;
+    }
+    let Ok(mut boot_sqlite) =
+        StorageEngine::connect_sqlite_with_options(&workspace_dir.join("soclens.db"), false).await
+    else {
+        return;
+    };
+    if !is_lock_revert_epoch_valid(&auth_arc, &epoch_arc, lock_epoch) {
+        boot_sqlite.shutdown().await;
+        return;
+    }
+    boot_sqlite.events_tx = events_tx;
+    let outcome = {
+        let mut guard = storage_cell.write().unwrap_or_else(|e| e.into_inner());
+        if !is_lock_revert_epoch_valid(&auth_arc, &epoch_arc, lock_epoch) {
+            Err(boot_sqlite)
+        } else {
+            let old = std::mem::replace(&mut *guard, boot_sqlite);
+            if let Ok(mut rbac) = rbac_arc.lock() {
+                *rbac = crate::commands::rbac::RbacContext::for_local_sqlite();
+            }
+            Ok(old)
+        }
+    };
+    match outcome {
+        Ok(old_engine) => old_engine.shutdown().await,
+        Err(unused_sqlite) => unused_sqlite.shutdown().await,
+    }
+}
+
+pub(crate) async fn revert_pg_to_sqlite_for_lock(state: &AppState, lock_epoch: u64) {
+    revert_pg_to_sqlite_for_lock_arcs(
+        Arc::clone(&state.storage_cell),
+        state.events_tx.clone(),
+        Arc::clone(&state.auth),
+        Arc::clone(&state.auth_epoch),
+        Arc::clone(&state.rbac),
+        state.workspace_dir.clone(),
+        lock_epoch,
+    )
+    .await;
+}
+
+pub(crate) fn spawn_lock_sqlite_revert(state: &AppState, lock_epoch: u64) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let storage_cell = Arc::clone(&state.storage_cell);
+    let events_tx = state.events_tx.clone();
+    let auth_arc = Arc::clone(&state.auth);
+    let epoch_arc = Arc::clone(&state.auth_epoch);
+    let rbac_arc = Arc::clone(&state.rbac);
+    let workspace_dir = state.workspace_dir.clone();
+    handle.spawn(async move {
+        revert_pg_to_sqlite_for_lock_arcs(
+            storage_cell,
+            events_tx,
+            auth_arc,
+            epoch_arc,
+            rbac_arc,
+            workspace_dir,
+            lock_epoch,
+        )
+        .await;
+    });
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,7 +506,7 @@ pub async fn configure_role_password_inner(
     password: String,
     session_ttl_minutes: Option<i32>,
 ) -> Result<RoleElevationPolicySummary, String> {
-    require_unlocked(state)?;
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = require_admin(state, "configure_role_password").await?;
     let (clean_role, _) = normalize_policy_role_name(&role_name)?;
     let ttl = session_ttl_minutes.unwrap_or(60).clamp(1, 1440);
@@ -255,11 +517,21 @@ pub async fn configure_role_password_inner(
         .map_err(|e| format!("Role password hash task failed: {e}"))?
         .map_err(|e| e.to_string())?;
 
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let summary = upsert_role_policy(&state.pool(), clean_role, &hash, true, ttl, &actor)
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Ok(mut rbac) = state.rbac.lock() {
+    {
+        let mut rbac = state
+            .rbac
+            .lock()
+            .map_err(|_| "RBAC state lock poisoned.".to_string())?;
+        if !state.is_unlocked_at_epoch(start_epoch) {
+            return Err(
+                "Permission denied: workspace locked during role password configuration.".into(),
+            );
+        }
         if clean_role == "tier2" {
             rbac.tier2_password_policy_enabled = true;
         } else if clean_role == "admin" {
@@ -271,6 +543,7 @@ pub async fn configure_role_password_inner(
         }
     }
 
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let _ = audit_repo::append_audit_log(
         &state.pool(),
         &redacted_audit_log(
@@ -283,7 +556,9 @@ pub async fn configure_role_password_inner(
     )
     .await;
 
-    state.emit_auth_state_changed();
+    if state.is_unlocked_at_epoch(start_epoch) {
+        state.emit_auth_state_changed();
+    }
     Ok(summary)
 }
 
@@ -303,16 +578,24 @@ pub async fn disable_role_password_inner(
     state: &AppState,
     role_name: String,
 ) -> Result<bool, String> {
-    require_unlocked(state)?;
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = require_admin(state, "disable_role_password").await?;
     let (clean_role, _) = normalize_policy_role_name(&role_name)?;
 
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let updated = disable_role_policy(&state.pool(), clean_role, &actor)
         .await
         .map_err(|e| e.to_string())?;
 
-    if updated {
-        if let Ok(mut rbac) = state.rbac.lock() {
+    {
+        let mut rbac = state
+            .rbac
+            .lock()
+            .map_err(|_| "RBAC state lock poisoned.".to_string())?;
+        if !state.is_unlocked_at_epoch(start_epoch) {
+            return Err("Permission denied: workspace locked during role password disable.".into());
+        }
+        if updated {
             if clean_role == "tier2" {
                 rbac.tier2_password_policy_enabled = false;
             } else if clean_role == "admin" {
@@ -321,6 +604,7 @@ pub async fn disable_role_password_inner(
         }
     }
 
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let _ = audit_repo::append_audit_log(
         &state.pool(),
         &redacted_audit_log(
@@ -333,7 +617,9 @@ pub async fn disable_role_password_inner(
     )
     .await;
 
-    state.emit_auth_state_changed();
+    if state.is_unlocked_at_epoch(start_epoch) {
+        state.emit_auth_state_changed();
+    }
     Ok(updated)
 }
 
@@ -354,7 +640,7 @@ pub async fn elevate_session_role_inner(
     optional_pg_username: Option<String>,
     optional_pg_password: Option<String>,
 ) -> Result<RoleElevationStatusPayload, String> {
-    require_unlocked(state)?;
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = authorize_analyst_or_admin(state, "elevate_session_role").await?;
     let (clean_role, caller_role) = normalize_policy_role_name(&target_role)?;
     let rate_scope = format!("role:{clean_role}");
@@ -444,7 +730,9 @@ pub async fn elevate_session_role_inner(
             )
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?;
-            state.swap_storage(pg_engine).await;
+            state
+                .swap_storage_at_epoch(pg_engine, start_epoch, true)
+                .await?;
             swapped_pg_session = true;
         }
     }
@@ -452,6 +740,7 @@ pub async fn elevate_session_role_inner(
     let ttl_secs = (policy.session_ttl_minutes.max(1) as u64) * 60;
     {
         let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
         rbac.elevated_role = Some(caller_role);
         rbac.elevated_until = Some(Instant::now() + Duration::from_secs(ttl_secs));
         if swapped_pg_session {
@@ -499,7 +788,7 @@ pub async fn elevate_session_role(
 pub async fn drop_elevated_role_inner(
     state: &AppState,
 ) -> Result<RoleElevationStatusPayload, String> {
-    require_unlocked(state)?;
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = authorize_analyst_or_admin(state, "drop_elevated_role").await?;
     let was_elevated_pg = {
         let mut rbac = state.rbac.lock().map_err(|e| e.to_string())?;
@@ -529,7 +818,9 @@ pub async fn drop_elevated_role_inner(
         )
         .await
         .map_err(|e| redact_secrets(&e.to_string()))?;
-        state.swap_storage(pg_engine).await;
+        state
+            .swap_storage_at_epoch(pg_engine, start_epoch, true)
+            .await?;
     }
     let _ = audit_repo::append_audit_log(
         &state.pool(),

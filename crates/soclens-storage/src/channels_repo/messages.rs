@@ -88,7 +88,7 @@ pub async fn list_chat_messages(
     match pool {
         DbPool::Sqlite(sq) => sqlx::query(
             "SELECT id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
-             FROM chat_messages WHERE scope_type = ?1 AND scope_id = ?2 AND sub_id = ?3 ORDER BY created_at ASC",
+             FROM chat_messages WHERE scope_type = ?1 AND scope_id = ?2 AND sub_id = ?3 ORDER BY created_at ASC, rowid ASC",
         )
         .bind(scope_type)
         .bind(scope_id)
@@ -100,7 +100,8 @@ pub async fn list_chat_messages(
         .collect(),
         DbPool::Postgres(pg) => sqlx::query(
             "SELECT id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
-             FROM chat_messages WHERE scope_type = $1 AND scope_id = $2 AND sub_id = $3 ORDER BY created_at ASC",
+             FROM chat_messages WHERE scope_type = $1 AND scope_id = $2 AND sub_id = $3
+             ORDER BY created_at ASC, CASE WHEN role = 'user' THEN 0 ELSE 1 END ASC, id ASC",
         )
         .bind(scope_type)
         .bind(scope_id)

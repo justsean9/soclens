@@ -1,4 +1,5 @@
 use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
+use crate::skills_decode::try_decode_base64_text;
 use crate::AiError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -318,6 +319,12 @@ pub async fn execute_fast_path_skill(
     cancel_token: &CancellationToken,
     kill_switch: &KillSwitchController,
 ) -> Result<Option<FastPathOutcome>, AiError> {
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     if matches!(cmd, "/swarm" | "/watch") && !params.caller_can_operate_swarm {
         let audit_tool = if cmd == "/swarm" {
             "swarm_mission"
@@ -342,7 +349,7 @@ pub async fn execute_fast_path_skill(
             run_sigma_skill(body, storage, params, effective_cfg, live).await,
         )),
         "/ioc" => Ok(Some(
-            run_ioc_skill(body, storage, params, effective_cfg).await,
+            run_ioc_skill(body, storage, params, effective_cfg, cancel_token).await?,
         )),
         "/spl" => Ok(Some(
             run_spl_skill(body, storage, params, effective_cfg).await,
@@ -647,7 +654,11 @@ async fn run_ioc_skill(
     storage: &StorageEngine,
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
-) -> FastPathOutcome {
+    cancel_token: &CancellationToken,
+) -> Result<FastPathOutcome, AiError> {
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let mut out = FastPathOutcome::default();
     if let Err(blocked_msg) = check_tool_allowed("osint_lookup_ioc", params, effective_cfg) {
         out.content = blocked_msg;
@@ -666,13 +677,13 @@ async fn run_ioc_skill(
             "Skipped (Ask-Only / disabled by policy)",
         )
         .await;
-        return out;
+        return Ok(out);
     }
 
     let target = ioc_body.trim();
     if target.is_empty() {
         out.content = "Usage: `/ioc <ip|domain|hash|url>` (alias `/lookup`).".into();
-        return out;
+        return Ok(out);
     }
 
     let t0 = Instant::now();
@@ -697,14 +708,19 @@ async fn run_ioc_skill(
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
     let osint_keys = soclens_connectors::osint::filter_osint_16_feed_secrets(&params.secrets);
-    let bundle = lookup_ioc_across_16_feeds_with_tls_options(
-        target,
-        &osint_keys,
-        params.settings.effective_verify_ssl(),
-        ca_bundle,
-        https_proxy,
-    )
-    .await;
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
+    let bundle = tokio::select! {
+        _ = cancel_token.cancelled() => return Err(AiError::Cancelled),
+        b = lookup_ioc_across_16_feeds_with_tls_options(
+            target,
+            &osint_keys,
+            params.settings.effective_verify_ssl(),
+            ca_bundle,
+            https_proxy,
+        ) => b,
+    };
     if !bundle.feeds.is_empty() && bundle.feeds.iter().all(|f| f.status == "blocked") {
         let reason = bundle
             .feeds
@@ -730,7 +746,7 @@ async fn run_ioc_skill(
             &reason,
         )
         .await;
-        return out;
+        return Ok(out);
     }
     let active_hits: Vec<String> = bundle
         .feeds
@@ -772,7 +788,7 @@ async fn run_ioc_skill(
         &summary,
     )
     .await;
-    out
+    Ok(out)
 }
 
 async fn run_spl_skill(
@@ -1014,73 +1030,4 @@ fn try_decode_hex(input: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-fn try_decode_base64_text(input: &str) -> Option<(&'static str, String)> {
-    let compact: String = input
-        .trim()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if compact.len() < 8 {
-        return None;
-    }
-    let bytes = decode_b64(&compact)?;
-    if bytes.is_empty() {
-        return None;
-    }
-    // Check UTF-16LE (common in PowerShell -EncodedCommand)
-    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
-        let odd_zeros = bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
-        if odd_zeros * 4 >= bytes.len() {
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&[lo, hi]| u16::from_le_bytes([lo, hi]))
-                .collect();
-            let text = String::from_utf16_lossy(&units);
-            if !text.trim().is_empty() {
-                return Some(("Base64 (UTF-16LE)", text));
-            }
-        }
-    }
-    let printable = bytes
-        .iter()
-        .filter(|&&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
-        .count();
-    if printable * 2 >= bytes.len() {
-        Some((
-            "Base64 Decoded",
-            String::from_utf8_lossy(&bytes).to_string(),
-        ))
-    } else {
-        None
-    }
-}
-
-fn decode_b64(input: &str) -> Option<Vec<u8>> {
-    let mut buf = Vec::with_capacity(input.len() * 3 / 4);
-    let mut acc: u32 = 0;
-    let mut bits: u8 = 0;
-    for b in input.bytes() {
-        if b == b'=' {
-            break;
-        }
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(val);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            buf.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    Some(buf)
 }

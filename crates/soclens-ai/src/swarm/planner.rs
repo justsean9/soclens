@@ -323,9 +323,11 @@ pub async fn plan_swarm_conversation(
     let routing = resolve_routing_config(&cfg.settings, admin_routing.as_ref());
     let accessible = match &cfg.accessible_models {
         Some(rep) => rep.clone(),
-        None => {
-            discover_accessible_swarm_models(&cfg.settings, &cfg.secrets, &routing, false).await
-        }
+        None => tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Err(AiError::Cancelled),
+            rep = discover_accessible_swarm_models(&cfg.settings, &cfg.secrets, &routing, false) => rep,
+        },
     };
     let launch_intent = detect_launch_intent(messages);
     let mut draft = build_deterministic_draft(
@@ -469,9 +471,23 @@ pub async fn plan_swarm_conversation(
         directline_token_endpoint: None,
     };
 
+    if kill_switch.is_engaged() || cfg.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let (d_tx, mut d_rx) = mpsc::unbounded_channel();
     let rt_c = routing.clone();
-    let handle = tokio::spawn(async move {
+    struct PlanAbortGuard(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
+    impl Drop for PlanAbortGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                h.abort();
+            }
+        }
+    }
+    let mut handle_guard = PlanAbortGuard(Some(tokio::spawn(async move {
         stream_llm_completion_with_routing(
             &req,
             &rt_c,
@@ -480,20 +496,25 @@ pub async fn plan_swarm_conversation(
             ToolLoopPolicy::default(),
         )
         .await
-    });
+    })));
 
     let mut raw_output = String::new();
     let mut redactor = StreamingSecretRedactor::default();
     loop {
         tokio::select! {
+            biased;
             _ = cancel_token.cancelled() => {
-                handle.abort();
+                if let Some(h) = handle_guard.0.take() {
+                    h.abort();
+                }
                 return Err(AiError::Cancelled);
             }
             maybe_d = d_rx.recv() => {
                 let Some(delta) = maybe_d else { break; };
                 if kill_switch.is_engaged() {
-                    handle.abort();
+                    if let Some(h) = handle_guard.0.take() {
+                        h.abort();
+                    }
                     return Err(AiError::KillSwitchEngaged);
                 }
                 if let StreamDelta::Token(tok) = delta {
@@ -504,7 +525,11 @@ pub async fn plan_swarm_conversation(
     }
     raw_output.push_str(&redactor.finish());
 
-    if let Ok(Ok(())) = handle.await {
+    let join_ok = match handle_guard.0.take() {
+        Some(h) => matches!(h.await, Ok(Ok(()))),
+        None => false,
+    };
+    if join_ok {
         if let Some(json_str) = extract_json_object(&raw_output) {
             if let Ok(parsed) = serde_json::from_str::<LlmPlanPayload>(&json_str) {
                 if let Some(obj) = parsed

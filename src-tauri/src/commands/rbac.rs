@@ -110,6 +110,19 @@ impl RbacContext {
     pub fn for_local_sqlite() -> Self {
         Self::from_runtime(false, None, false)
     }
+
+    pub fn reset_for_workspace_lock(&mut self) {
+        self.shared_db_mode = false;
+        self.db_session_user = None;
+        self.db_role_is_admin = false;
+        self.db_role_is_tier2 = false;
+        self.can_write_admin_settings = true;
+        self.tier2_password_policy_enabled = false;
+        self.admin_password_policy_enabled = false;
+        self.elevated_role = None;
+        self.elevated_until = None;
+        self.elevated_pg_session = false;
+    }
 }
 
 pub fn parse_admin_analysts_csv(raw: &str) -> HashSet<String> {

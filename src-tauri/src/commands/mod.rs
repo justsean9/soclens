@@ -69,6 +69,8 @@ pub(crate) mod webhooks_store;
 #[cfg(test)]
 mod ai_pg_hydration_tests;
 #[cfg(test)]
+mod auth_lock_race_tests;
+#[cfg(test)]
 mod auth_security_tests;
 #[cfg(test)]
 mod chat_collab_tests;

@@ -227,14 +227,30 @@ async fn execute_swarm_worker(
             let wp_c = worker_params.clone();
             let ec_c = cfg.effective_cfg.clone();
             let ledger_c = Arc::clone(ledger);
+            let ct_c = cancel_token.clone();
             Some(Box::new(move |t_name, args| {
                 let st = st_c.clone();
                 let ks = ks_c.clone();
                 let wp = wp_c.clone();
                 let ec = ec_c.clone();
                 let lg = Arc::clone(&ledger_c);
+                let ct = ct_c.clone();
                 Box::pin(async move {
-                    let out = execute_native_tool(&st, &ks, &wp, &ec, &t_name, &args).await;
+                    let cancelled_out = || crate::tool_exec::ToolExecutionOutput {
+                        summary: "Cancelled on workspace lock".into(),
+                        result_json: serde_json::json!({ "error": "Run cancelled" }),
+                        status: "cancelled".into(),
+                        matched_findings: Vec::new(),
+                        sigma_card: None,
+                    };
+                    if ct.is_cancelled() {
+                        return cancelled_out();
+                    }
+                    let out = tokio::select! {
+                        biased;
+                        _ = ct.cancelled() => return cancelled_out(),
+                        res = execute_native_tool(&st, &ks, &wp, &ec, &t_name, &args) => res,
+                    };
                     let mut guard = lg.lock().await;
                     let _ = guard.record_tool_output(&t_name, &out.result_json.to_string(), 0.8);
                     out
@@ -244,9 +260,23 @@ async fn execute_swarm_worker(
             None
         };
 
+        if kill_switch.is_engaged() {
+            return Err(AiError::KillSwitchEngaged);
+        }
+        if cancel_token.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
         let (d_tx, mut d_rx) = mpsc::unbounded_channel();
         let routing_c = routing.clone();
-        let handle = tokio::spawn(async move {
+        struct InnerWorkerAbort(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
+        impl Drop for InnerWorkerAbort {
+            fn drop(&mut self) {
+                if let Some(h) = self.0.take() {
+                    h.abort();
+                }
+            }
+        }
+        let mut handle_guard = InnerWorkerAbort(Some(tokio::spawn(async move {
             stream_llm_completion_with_routing(
                 &req,
                 &routing_c,
@@ -255,19 +285,24 @@ async fn execute_swarm_worker(
                 ToolLoopPolicy::default(),
             )
             .await
-        });
+        })));
         let mut redactor = StreamingSecretRedactor::default();
         let mut thinking_redactor = StreamingSecretRedactor::default();
         loop {
             tokio::select! {
+                biased;
                 _ = cancel_token.cancelled() => {
-                    handle.abort();
+                    if let Some(h) = handle_guard.0.take() {
+                        h.abort();
+                    }
                     return Err(AiError::Cancelled);
                 }
                 maybe_d = d_rx.recv() => {
                     let Some(delta) = maybe_d else { break; };
                     if kill_switch.is_engaged() {
-                        handle.abort();
+                        if let Some(h) = handle_guard.0.take() {
+                            h.abort();
+                        }
                         return Err(AiError::KillSwitchEngaged);
                     }
                     match delta {
@@ -284,13 +319,15 @@ async fn execute_swarm_worker(
         }
         raw_output.push_str(&redactor.finish());
         thinking_buf.push_str(&thinking_redactor.finish());
-        if let Ok(Err(e)) = handle.await {
-            worker_status = "error".to_string();
-            raw_output = format!(
-                "Worker `{}` error ({})",
-                spec.handle,
-                redact_secrets(&e.to_string())
-            );
+        if let Some(h) = handle_guard.0.take() {
+            if let Ok(Err(e)) = h.await {
+                worker_status = "error".to_string();
+                raw_output = format!(
+                    "Worker `{}` error ({})",
+                    spec.handle,
+                    redact_secrets(&e.to_string())
+                );
+            }
         }
     } else {
         raw_output = format!(
@@ -332,6 +369,9 @@ async fn execute_swarm_worker(
         latency_ms: Some(elapsed_ms),
         bisection_window: None,
     };
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     swarm_repo::upsert_worker(&storage.pool, &worker).await?;
     Ok((worker, compacted_summary))
 }
@@ -425,6 +465,12 @@ pub async fn run_swarm_mission(
         },
     );
 
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let sem = Arc::new(Semaphore::new(max_workers));
     let ledger = Arc::new(Mutex::new(EvidenceLedger::default()));
 
@@ -475,9 +521,38 @@ pub async fn run_swarm_mission(
         }));
     }
 
+    struct WorkerHandlesGuard(
+        std::collections::VecDeque<
+            tokio::task::JoinHandle<Result<(SwarmWorkerState, String), AiError>>,
+        >,
+    );
+    impl Drop for WorkerHandlesGuard {
+        fn drop(&mut self) {
+            for h in self.0.drain(..) {
+                h.abort();
+            }
+        }
+    }
+    let mut handles_guard = WorkerHandlesGuard(handles.into_iter().collect());
     let mut board_lines = Vec::new();
-    for handle in handles {
-        if kill_switch.is_engaged() || cancel_token.is_cancelled() {
+    while let Some(mut handle) = handles_guard.0.pop_front() {
+        let joined = if kill_switch.is_engaged() || cancel_token.is_cancelled() {
+            handle.abort();
+            None
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    handle.abort();
+                    None
+                }
+                res = &mut handle => Some(res),
+            }
+        };
+        let Some(join_res) = joined else {
+            for rest in handles_guard.0.drain(..) {
+                rest.abort();
+            }
             mission.status = "aborted".into();
             mission.updated_at = Utc::now();
             let _ = swarm_repo::upsert_mission(&storage.pool, &mission).await;
@@ -498,8 +573,8 @@ pub async fn run_swarm_mission(
             } else {
                 AiError::Cancelled
             });
-        }
-        match handle.await {
+        };
+        match join_res {
             Ok(Ok((worker, summary))) => {
                 let evt = SwarmBoardEvent {
                     id: format!("brd_{}", Uuid::new_v4().simple()),
@@ -663,6 +738,12 @@ pub async fn run_swarm_mission(
     }
 
     // Run @skeptic-verifier (tools = []) to verify worker findings unless explicitly disabled.
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let final_summary = if verifier_disabled {
         board_lines.join("\n")
     } else {
@@ -735,6 +816,12 @@ pub async fn run_swarm_mission(
         verifier_summary
     };
 
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     mission.status = "completed".into();
     mission.updated_at = Utc::now();
     mission.completed_at = Some(Utc::now());

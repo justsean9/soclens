@@ -442,6 +442,12 @@ pub async fn auto_name_chat_inner(
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Triage thread `{sub_id}` not found."))?;
+        if thr.alert_id.trim() != scope_id.trim() {
+            return Err(
+                "Permission denied: triage thread does not belong to the specified queue alert."
+                    .into(),
+            );
+        }
         if thr.id.ends_with("_primary") || (!force_rename && (thr.title_locked || thr.auto_named)) {
             return Ok(thr.title);
         }

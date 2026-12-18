@@ -1,13 +1,28 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import App from "../App";
+import { maskOptimisticPrompt } from "../hooks/useChatMessaging";
 import { createMinimalBootstrap, createMockTauriController } from "./helpers/mockTauri";
 import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 
 const tauriCtrl = createMockTauriController();
 
+interface MockChannelInstance<T = unknown> {
+  send: (evt: T) => void;
+}
+
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => tauriCtrl.invoke(cmd, args),
+  Channel: class <T> {
+    readonly handler: (evt: T) => void;
+    constructor(handler: (evt: T) => void) {
+      this.handler = handler;
+    }
+    send(evt: T) {
+      this.handler(evt);
+    }
+  },
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -169,5 +184,564 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
         expect.objectContaining({ scopeType: "queue", scopeId: "alert_demo_1" }),
       );
     });
+  });
+
+  it("displays all multi-turn user and assistant chats in Hunt and Queue AI Chat even without workspace:sync_event", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+
+    try {
+      const boot = createMinimalBootstrap();
+      const storedByScope = new Map<string, Array<Record<string, unknown>>>();
+      let msgCounter = 0;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string, rawArgs?: unknown) => {
+        const args = rawArgs as Record<string, unknown> | undefined;
+        if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (cmd === "list_available_tools") return [];
+        if (cmd === "list_chat_skills") return [];
+        if (cmd === "list_chat_groups") return [];
+        if (cmd === "list_known_analysts") return ["alice.analyst"];
+        if (cmd === "list_alert_providers") return [];
+        if (cmd === "list_knowledge") return [];
+        if (cmd === "list_active_runs") return [];
+        if (cmd === "get_live_chat_states") return [];
+        if (cmd === "get_chat_messages") {
+          const key = `${String(args?.scopeType)}:${String(args?.scopeId)}:${String(args?.subId)}`;
+          return [...(storedByScope.get(key) ?? [])];
+        }
+        if (cmd === "get_alert_threads") {
+          return [
+            {
+              id: "th_demo_1",
+              alert_id: "alert_demo_1",
+              title: "Primary Triage",
+              created_by: "alice.analyst",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ];
+        }
+        if (cmd === "send_chat_message") {
+          const scopeType = String(args?.scopeType ?? "channel");
+          const scopeId = String(args?.scopeId ?? "");
+          const subId = String(args?.subId ?? "default");
+          const prompt = String(args?.prompt ?? "");
+          const key = `${scopeType}:${scopeId}:${subId}`;
+          const list = storedByScope.get(key) ?? [];
+          const userMsg = {
+            id: `msg_user_${++msgCounter}`,
+            scope_type: scopeType,
+            scope_id: scopeId,
+            sub_id: subId,
+            role: "user",
+            author: "alice.analyst",
+            content: prompt,
+            thinking_steps: [],
+            tool_calls: [],
+            matched_findings: [],
+            sigma_card: null,
+            learning_proposal: null,
+            created_at: new Date(Date.now() + msgCounter * 10).toISOString(),
+          };
+          const assistantMsg = {
+            id: `msg_asst_${++msgCounter}`,
+            scope_type: scopeType,
+            scope_id: scopeId,
+            sub_id: subId,
+            role: "assistant",
+            author: "SOCLens AI",
+            content: `Reply to: ${prompt}`,
+            thinking_steps: [],
+            tool_calls: [],
+            matched_findings: [],
+            sigma_card: null,
+            learning_proposal: null,
+            created_at: new Date(Date.now() + msgCounter * 10).toISOString(),
+          };
+          list.push(userMsg, assistantMsg);
+          storedByScope.set(key, list);
+
+          // Simulate Tauri Channel streaming + Done(assistantMsg) WITHOUT workspace:sync_event!
+          const onEvent = args?.onEvent as MockChannelInstance | undefined;
+          onEvent?.send({ type: "token", data: assistantMsg.content });
+          onEvent?.send({ type: "done", data: assistantMsg });
+          return assistantMsg;
+        }
+        return null;
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findAllByText(/general-hunt/i);
+
+      // Navigate to Free Chat (AI Threat Hunt)
+      await user.click(screen.getByTestId("nav-tab-free-chat"));
+      const composer = await screen.findByLabelText(/Message composer/i);
+
+      // Send Turn 1
+      fireEvent.change(composer, { target: { value: "First user chat prompt" } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+
+      await screen.findByText(/^Reply to: First user chat prompt$/i);
+      expect(screen.getByText(/^First user chat prompt$/i)).toBeInTheDocument();
+
+      // Send Turn 2 (where SQLite users previously saw NO more of their own messages!)
+      const composerAfterTurn1 = screen.getByLabelText(/Message composer/i);
+      fireEvent.change(composerAfterTurn1, { target: { value: "Second user chat follow-up" } });
+      fireEvent.keyDown(composerAfterTurn1, { key: "Enter" });
+
+      await screen.findByText(/^Reply to: Second user chat follow-up$/i);
+      expect(screen.getByText(/^First user chat prompt$/i)).toBeInTheDocument();
+      expect(screen.getByText(/^Second user chat follow-up$/i)).toBeInTheDocument();
+
+      // Switch to Queue AI Chat tab and send 2 turns there as well
+      await user.click(screen.getByTestId("nav-tab-queue-chat"));
+      const alertRows = await screen.findAllByText(/Encoded PowerShell Staging/i);
+      await user.click(alertRows[0]);
+      const aiChatTab = await screen.findByTestId("inspector-tab-chat");
+      await user.click(aiChatTab);
+
+      const queueComposer = await screen.findByPlaceholderText(/Ask about focused queue finding/i);
+      fireEvent.change(queueComposer, { target: { value: "Queue turn one question" } });
+      fireEvent.keyDown(queueComposer, { key: "Enter" });
+      await screen.findByText(/^Reply to: Queue turn one question$/i);
+      expect(screen.getByText(/^Queue turn one question$/i)).toBeInTheDocument();
+
+      fireEvent.change(queueComposer, { target: { value: "Queue turn two question" } });
+      fireEvent.keyDown(queueComposer, { key: "Enter" });
+      await screen.findByText(/^Reply to: Queue turn two question$/i);
+      expect(screen.getByText(/^Queue turn one question$/i)).toBeInTheDocument();
+      expect(screen.getByText(/^Queue turn two question$/i)).toBeInTheDocument();
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("prevents duplicate user bubbles on sync_event, masks optimistic secrets, evicts on getChatMessages failure, and blocks cross-scope bleed", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+
+    try {
+      const boot = createMinimalBootstrap();
+      boot.channels.push({
+        ...boot.channels[0],
+        id: "ch_second_hunt",
+        slug: "second-hunt",
+        name: "second-hunt",
+      });
+      boot.queue_items.push({
+        ...boot.queue_items[0],
+        id: "alert_demo_2",
+        external_id: "ES-202",
+        title: "Second Tenant Alert",
+        tenant_id: "tenant-bravo",
+      });
+
+      const storedByScope = new Map<string, Array<Record<string, unknown>>>();
+      let resolveChannelASend: (() => void) | null = null;
+      let failGetMessagesForSecond = false;
+      let emptyGetMessagesForSecond = false;
+      const rawCanary = `sk-${"live1234567890abcdef1234567890"}`;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string, rawArgs?: unknown) => {
+        const args = rawArgs as Record<string, unknown> | undefined;
+        if (cmd === "get_auth_status") return makeUnlockedAuthStatus();
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (cmd === "list_available_tools") return [];
+        if (cmd === "list_chat_skills") return [];
+        if (cmd === "list_chat_groups") return [];
+        if (cmd === "list_known_analysts") return ["alice.analyst"];
+        if (cmd === "list_alert_providers") return [];
+        if (cmd === "list_knowledge") return [];
+        if (cmd === "list_active_runs") return [];
+        if (cmd === "get_live_chat_states") return [];
+        if (cmd === "get_chat_messages") {
+          const scopeId = String(args?.scopeId ?? "");
+          if (scopeId === "ch_second_hunt" && failGetMessagesForSecond) {
+            throw new Error("Storage read error");
+          }
+          if (scopeId === "ch_second_hunt" && emptyGetMessagesForSecond) {
+            return [];
+          }
+          const key = `${String(args?.scopeType)}:${scopeId}:${String(args?.subId)}`;
+          return [...(storedByScope.get(key) ?? [])];
+        }
+        if (cmd === "get_alert_threads") {
+          const aid = String(args?.alertId ?? "");
+          return [
+            {
+              id: `th_${aid}_primary`,
+              alert_id: aid,
+              title: "Primary Triage",
+              created_by: "alice.analyst",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ];
+        }
+        if (cmd === "send_chat_message") {
+          const scopeType = String(args?.scopeType ?? "channel");
+          const scopeId = String(args?.scopeId ?? "");
+          const subId = String(args?.subId ?? "default");
+          const prompt = String(args?.prompt ?? "");
+          const key = `${scopeType}:${scopeId}:${subId}`;
+          const redacted = prompt.replace(/sk-[A-Za-z0-9]{20,}/g, "[REDACTED_API_KEY]");
+          const userMsg = {
+            id: `msg_u_${scopeId}`,
+            scope_type: scopeType,
+            scope_id: scopeId,
+            sub_id: subId,
+            role: "user",
+            author: "alice.analyst",
+            content: redacted,
+            thinking_steps: [],
+            tool_calls: [],
+            matched_findings: [],
+            sigma_card: null,
+            learning_proposal: null,
+            created_at: new Date().toISOString(),
+          };
+          const list = storedByScope.get(key) ?? [];
+          list.push(userMsg);
+          storedByScope.set(key, list);
+
+          if (scopeId === "ch_general_hunt") {
+            await new Promise<void>((res) => {
+              resolveChannelASend = res;
+            });
+          }
+
+          const asstMsg = {
+            id: `msg_a_${scopeId}`,
+            scope_type: scopeType,
+            scope_id: scopeId,
+            sub_id: subId,
+            role: "assistant",
+            author: "SOCLens AI",
+            content: `Ack ${scopeId}`,
+            thinking_steps: [],
+            tool_calls: [],
+            matched_findings: [],
+            sigma_card: null,
+            learning_proposal: null,
+            created_at: new Date().toISOString(),
+          };
+          list.push(asstMsg);
+          const onEvent = args?.onEvent as MockChannelInstance | undefined;
+          onEvent?.send({ type: "done", data: asstMsg });
+          return asstMsg;
+        }
+        return null;
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findAllByText(/general-hunt/i);
+      await user.click(screen.getByTestId("nav-tab-free-chat"));
+
+      const composer = await screen.findByLabelText(/Message composer/i);
+      fireEvent.change(composer, { target: { value: `Check token ${rawCanary}` } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+
+      // 1. Raw canary secret must NEVER appear unmasked in optimistic UI state
+      await waitFor(() => {
+        expect(tauriCtrl.invoke).toHaveBeenCalledWith(
+          "send_chat_message",
+          expect.objectContaining({ scopeId: "ch_general_hunt" }),
+        );
+      });
+      expect(document.body.textContent ?? "").not.toContain(rawCanary);
+
+      // 2. Mid-flight workspace:sync_event (chat_message_created) must replace optimistic bubble, NOT duplicate it
+      await act(async () => {
+        tauriCtrl.emit("workspace:sync_event", {
+          event_type: "chat_message_created",
+          scope_type: "channel",
+          scope_id: "ch_general_hunt",
+          sub_id: "default",
+        });
+      });
+      const userMatches = await screen.findAllByText(/Check token/i);
+      expect(userMatches).toHaveLength(1);
+
+      // 3. Switching to ch_second_hunt while ch_general_hunt is still in-flight must NOT bleed ch_general_hunt messages
+      const secondChanBtn = screen.getAllByText(/second-hunt/i)[0];
+      await user.click(secondChanBtn);
+      await waitFor(() => {
+        expect(screen.queryByText(/Check token/i)).toBeNull();
+      });
+
+      // 4. If getChatMessages fails OR returns empty [] after send on ch_second_hunt, optimistic user bubble is evicted
+      failGetMessagesForSecond = true;
+      const composer2 = await screen.findByLabelText(/Message composer/i);
+      fireEvent.change(composer2, { target: { value: "Transient second prompt" } });
+      fireEvent.keyDown(composer2, { key: "Enter" });
+      await screen.findByText(/^Ack ch_second_hunt$/i);
+      await waitFor(() => {
+        expect(screen.queryByText(/Transient second prompt/i)).toBeNull();
+      });
+
+      failGetMessagesForSecond = false;
+      emptyGetMessagesForSecond = true;
+      fireEvent.change(composer2, { target: { value: "Empty persisted prompt" } });
+      fireEvent.keyDown(composer2, { key: "Enter" });
+      await waitFor(() => {
+        expect(screen.queryByText(/Empty persisted prompt/i)).toBeNull();
+      });
+
+      // Finish Channel A send cleanly while viewing ch_second_hunt (still no bleed!)
+      await act(async () => {
+        resolveChannelASend?.();
+      });
+      expect(screen.queryByText(/Ack ch_general_hunt/i)).toBeNull();
+
+      // 5. Queue alert-to-alert switch clears previous alert messages and targets new alert's thread
+      await user.click(screen.getByTestId("nav-tab-queue-chat"));
+      await user.click((await screen.findAllByText(/Encoded PowerShell Staging/i))[0]);
+      await user.click(await screen.findByTestId("inspector-tab-chat"));
+      const qComp1 = await screen.findByPlaceholderText(/Ask about focused queue finding/i);
+      fireEvent.change(qComp1, { target: { value: "Tenant alpha secret note" } });
+      fireEvent.keyDown(qComp1, { key: "Enter" });
+      await screen.findByText(/^Ack alert_demo_1$/i);
+
+      // Directly switch to alert_demo_2 (tenant-bravo) without closing the inspector sheet
+      await user.click((await screen.findAllByText(/Second Tenant Alert/i))[0]);
+      await waitFor(() => {
+        expect(screen.queryByText(/Tenant alpha secret note/i)).toBeNull();
+        expect(screen.queryByText(/Ack alert_demo_1/i)).toBeNull();
+      });
+      const qComp2 = await screen.findByPlaceholderText(/Ask about focused queue finding/i);
+      fireEvent.change(qComp2, { target: { value: "Tenant bravo triage question" } });
+      fireEvent.keyDown(qComp2, { key: "Enter" });
+      await screen.findByText(/^Ack alert_demo_2$/i);
+      expect(tauriCtrl.invoke).toHaveBeenCalledWith(
+        "send_chat_message",
+        expect.objectContaining({
+          scopeType: "queue",
+          scopeId: "alert_demo_2",
+          subId: "th_alert_demo_2_primary",
+        }),
+      );
+      expect(tauriCtrl.invoke).not.toHaveBeenCalledWith(
+        "get_chat_messages",
+        expect.objectContaining({
+          scopeType: "queue",
+          scopeId: "alert_demo_2",
+          subId: "th_alert_demo_1_primary",
+        }),
+      );
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("masks quoted passwords (with spaces), URI userinfo, Vault hvs/hvb tokens, ASIA keys, Splunk/RF headers, webhooks, and query tokens", () => {
+    const quotedPw = "SuperSecretQuoted99!";
+    const spacedPw = "my spaced passphrase 987!";
+    const uriPw = "UriHunterPass88!";
+    const vaultTok = `hvs.${"CAESIJ1234567890abcdefXYZ"}`;
+    const vaultBatch = `hvb.${"BatchToken9876543210abcdef"}`;
+    const asiaKey = `ASIA${"1234567890ABCDEF"}`;
+    const headerKey = "xApiHeaderSecretValue12345";
+    const splunkTok = "SplunkAuthSecretToken987654";
+    const rfTok = "RfHeaderTokenValue123456789";
+    const querySig = "SasSignatureSecret123456789";
+    const refreshTok = "RefreshQueryTokenValue987654";
+    const basicCred = "BasicBase64EncodedSecret9876";
+    const awsSecret = "AwsSecretAccessKeyCanary987654";
+    const geminiAq = `AQ.${"GeminiSessionTokenCanary123456"}`;
+    const jsonApiKey = "JsonQuotedApiKeyCanary987654";
+    const tokenOnlyUri = "TokenOnlyUriSecret987654";
+    const schemelessPw = "SchemelessProxyPass987654!";
+    const privKeyVal = "InlinePrivateKeySecret987654";
+    const secretKeyVal = "InlineSecretKeyCanary987654";
+    const accessKeyVal = "InlineAccessKeyCanary987654";
+    const kvRefreshVal = "KvRefreshTokenSecret987654";
+    const kvBearerVal = "KvBearerTokenSecret987654";
+    const kvVaultVal = "KvVaultTokenSecret987654";
+    const noHyphenHdrVal = ["NoHyphenHeader", "Canary987654"].join("");
+    const httpHookSecret = "HttpPlainHookSecret987654";
+    const workflowSecret = "WorkflowGovHookSecret987654";
+    const slackHook = [
+      "https://hooks.",
+      "slack",
+      ".com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
+    ].join("");
+    const httpSlackHook = [
+      "http://hooks.",
+      "slack",
+      `.com/services/T00000000/B00000000/${httpHookSecret}`,
+    ].join("");
+    const slackGovWorkflow = [
+      "https://hooks.",
+      "slack-gov",
+      `.com/workflows/T00000000/A00000000/${workflowSecret}`,
+    ].join("");
+    const sample = [
+      `password="${quotedPw}"`,
+      `passwd="${spacedPw}"`,
+      `api_key='${quotedPw}'`,
+      `{"api_key": "${jsonApiKey}"}`,
+      `private_key="${privKeyVal}"`,
+      `secret_key=${secretKeyVal}`,
+      `access_key="${accessKeyVal}"`,
+      `refresh_token="${kvRefreshVal}"`,
+      `bearer_token=${kvBearerVal}`,
+      `vault_token="${kvVaultVal}"`,
+      `x-apikey: ${noHyphenHdrVal}`,
+      `proxyuser:${schemelessPw}@proxy.example.test:8443/p`,
+      `https://${tokenOnlyUri}@api.example.test/v1`,
+      `https://analyst:${uriPw}@api.example.test/v1/events?sig=${querySig}&refresh_token=${refreshTok}`,
+      `vault=${vaultTok}`,
+      `batch=${vaultBatch}`,
+      `aws=${asiaKey}`,
+      `aws_secret_access_key=${awsSecret}`,
+      `gem=${geminiAq}`,
+      `x-api-key: ${headerKey}`,
+      `Authorization: Splunk ${splunkTok}`,
+      `Authorization: Basic ${basicCred}`,
+      `x-rftoken: ${rfTok}`,
+      slackHook,
+      httpSlackHook,
+      slackGovWorkflow,
+    ].join(" ");
+    const masked = maskOptimisticPrompt(sample);
+    for (const secret of [
+      quotedPw,
+      spacedPw,
+      uriPw,
+      jsonApiKey,
+      tokenOnlyUri,
+      schemelessPw,
+      privKeyVal,
+      secretKeyVal,
+      accessKeyVal,
+      kvRefreshVal,
+      kvBearerVal,
+      kvVaultVal,
+      noHyphenHdrVal,
+      httpHookSecret,
+      workflowSecret,
+      vaultTok,
+      vaultBatch,
+      asiaKey,
+      awsSecret,
+      geminiAq,
+      headerKey,
+      splunkTok,
+      basicCred,
+      rfTok,
+      querySig,
+      refreshTok,
+      "XXXXXXXXXXXXXXXXXXXXXXXX",
+    ]) {
+      expect(masked).not.toContain(secret);
+    }
+  });
+
+  it("scrubs active optimistic and streaming chat state immediately when auth:state_changed locks mid-stream", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+
+    try {
+      const boot = createMinimalBootstrap();
+      let locked = false;
+      let capturedStream: MockChannelInstance | undefined;
+      let finishSend: (() => void) | null = null;
+      let releaseLockedAuthStatus: (() => void) | null = null;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string, rawArgs?: unknown) => {
+        const args = rawArgs as Record<string, unknown> | undefined;
+        if (cmd === "get_auth_status") {
+          if (locked) {
+            await new Promise<void>((res) => {
+              releaseLockedAuthStatus = res;
+            });
+            return { ...makeUnlockedAuthStatus(), phase: "locked" };
+          }
+          return makeUnlockedAuthStatus();
+        }
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (cmd === "get_chat_messages" || cmd === "get_live_chat_states") return [];
+        if (cmd === "send_chat_message") {
+          capturedStream = args?.onEvent as MockChannelInstance | undefined;
+          capturedStream?.send({ type: "token", data: "SensitiveMidStreamChunk" });
+          await new Promise<void>((res) => {
+            finishSend = res;
+          });
+          capturedStream?.send({ type: "token", data: "LatePostLockLeakChunk" });
+          return null;
+        }
+        if (
+          cmd === "list_available_tools" ||
+          cmd === "list_chat_skills" ||
+          cmd === "list_chat_groups" ||
+          cmd === "list_known_analysts" ||
+          cmd === "list_alert_providers" ||
+          cmd === "list_knowledge" ||
+          cmd === "list_active_runs"
+        ) {
+          return [];
+        }
+        return null;
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findAllByText(/general-hunt/i);
+      await user.click(screen.getByTestId("nav-tab-free-chat"));
+
+      const composer = await screen.findByLabelText(/Message composer/i);
+      fireEvent.change(composer, { target: { value: "ConfidentialUnlockedPrompt" } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+      await screen.findByText(/ConfidentialUnlockedPrompt/i);
+
+      // Lock workspace mid-stream via auth:state_changed carrying phase: "locked"
+      // while get_auth_status IPC is still pending: UI MUST scrub immediately without waiting for get_auth_status!
+      locked = true;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "locked" });
+      });
+      expect(document.body.textContent ?? "").not.toContain("ConfidentialUnlockedPrompt");
+      expect(document.body.textContent ?? "").not.toContain("SensitiveMidStreamChunk");
+
+      await act(async () => {
+        releaseLockedAuthStatus?.();
+      });
+
+      // Late stream completion after lock must be dropped by messagingEpochRef check
+      await act(async () => {
+        finishSend?.();
+      });
+      expect(document.body.textContent ?? "").not.toContain("LatePostLockLeakChunk");
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
   });
 });

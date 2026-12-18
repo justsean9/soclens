@@ -629,7 +629,7 @@ async fn t15_team_join_reconciles_allow_insecure_certs_to_locked_false_policy() 
     assert!(!state.snapshot().unwrap().settings.allow_insecure_certs);
 
     let pass = Zeroizing::new("strong-team-join-pass-123".to_string());
-    reconcile_team_join_allow_insecure_certs(&state, Some(&pass))
+    reconcile_team_join_allow_insecure_certs(&state, Some(&pass), state.current_auth_epoch())
         .await
         .unwrap();
 
@@ -866,4 +866,203 @@ async fn t18_unlocked_non_admin_cannot_probe_onboarding_db_with_allow_insecure_c
     assert!(logs
         .iter()
         .any(|l| l.action == "probe_onboarding_database" && l.status == "denied"));
+}
+
+#[tokio::test]
+async fn t19_sqlite_onboarding_and_unlock_preserve_events_tx_for_multi_turn_chat_sync() {
+    use crate::commands::chat_core::{create_channel_inner, send_chat_message_inner};
+
+    let ws = TestWorkspace::new("t19_sqlite_events_tx_sync");
+    let pass = "CorrectHorseBatteryStaple-2026-Sync!";
+
+    let ob_state = AppState::new_onboarding_for_test(
+        ws.path_buf(),
+        Arc::new(StaticOsAuthenticator::always_ok()),
+    )
+    .await;
+    // Subscribe BEFORE onboarding swaps storage, matching src-tauri/src/lib.rs boot listener.
+    let mut boot_rx = ob_state.events_tx.subscribe();
+
+    complete_onboarding_inner(
+        &ob_state,
+        CompleteOnboardingPayload {
+            setup_mode: "local_sqlite".into(),
+            unlock_mode: UnlockMode::MasterPassphrase,
+            master_passphrase: Some(pass.to_string()),
+            postgres_url: None,
+            seed_demo_alerts: false,
+            allow_insecure_certs: false,
+            admin_settings_key_b64: None,
+            initial_admin_password: None,
+            initial_tier2_password: None,
+            role_session_ttl_minutes: None,
+            display_name: Some("sqlite.analyst".into()),
+            timezone: Some("UTC".into()),
+            network: None,
+            pam: None,
+            integrations: vec![],
+            ai_config: None,
+            personal_overrides: std::collections::HashMap::new(),
+        },
+    )
+    .await
+    .expect("sqlite onboarding should succeed");
+
+    let ch = create_channel_inner(
+        &ob_state,
+        "New Chat".into(),
+        "hunt_channel".into(),
+        String::new(),
+        false,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create_channel_inner should succeed");
+
+    // Drain any prior events, then verify BOTH turn 1 and turn 2 emit chat_message_created on boot_rx.
+    while boot_rx.try_recv().is_ok() {}
+    send_chat_message_inner(
+        &ob_state,
+        "channel".into(),
+        ch.id.clone(),
+        "default".into(),
+        "First message on sqlite".into(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("turn 1 should succeed");
+
+    let mut turn1_created = 0usize;
+    while let Ok(evt) = boot_rx.try_recv() {
+        if evt.event_type == "chat_message_created" && evt.scope_id == ch.id {
+            turn1_created += 1;
+        }
+    }
+    assert_eq!(
+        turn1_created, 2,
+        "SQLite post-onboarding turn 1 must emit chat_message_created for both user and assistant messages"
+    );
+
+    send_chat_message_inner(
+        &ob_state,
+        "channel".into(),
+        ch.id.clone(),
+        "default".into(),
+        "Second message on sqlite".into(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("turn 2 should succeed");
+
+    let mut turn2_created = 0usize;
+    while let Ok(evt) = boot_rx.try_recv() {
+        if evt.event_type == "chat_message_created" && evt.scope_id == ch.id {
+            turn2_created += 1;
+        }
+    }
+    assert_eq!(
+        turn2_created, 2,
+        "SQLite post-onboarding turn 2 must emit chat_message_created for both user and assistant messages"
+    );
+    drop(ob_state);
+
+    // Cold-boot locked AppState -> subscribe BEFORE unlock -> unlock SQLite -> send turn 3.
+    let locked =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+    let mut cold_boot_rx = locked.events_tx.subscribe();
+    unlock_workspace_inner(&locked, Some(pass.to_string()))
+        .await
+        .expect("sqlite unlock should succeed");
+    while cold_boot_rx.try_recv().is_ok() {}
+
+    send_chat_message_inner(
+        &locked,
+        "channel".into(),
+        ch.id.clone(),
+        "default".into(),
+        "Third message after cold-boot sqlite unlock".into(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("turn 3 should succeed");
+
+    let mut turn3_created = 0usize;
+    while let Ok(evt) = cold_boot_rx.try_recv() {
+        if evt.event_type == "chat_message_created" && evt.scope_id == ch.id {
+            turn3_created += 1;
+        }
+    }
+    assert_eq!(
+        turn3_created, 2,
+        "SQLite cold-boot unlock turn 3 must emit chat_message_created on boot events_tx"
+    );
+}
+
+#[tokio::test]
+async fn t20_lock_cancels_active_chat_runs_and_blocks_locked_sync_or_stale_epoch_revert() {
+    use crate::commands::role_elevation::is_lock_revert_epoch_valid;
+    use crate::should_emit_workspace_sync_event;
+    use soclens_ai::orchestrator::ActiveRunInfo;
+
+    let ws = TestWorkspace::new("t20_lock_epoch_and_sync_gate");
+    let state = ws.state().await;
+    assert!(should_emit_workspace_sync_event(&state));
+
+    let run_tok = state.kill_switch.register_run(ActiveRunInfo {
+        run_id: "run_lock_test_1".into(),
+        scope_type: "channel".into(),
+        scope_id: "ch_general_hunt".into(),
+        sub_id: "default".into(),
+        analyst: "alice".into(),
+    });
+    assert!(!run_tok.is_cancelled());
+
+    let pre_lock_epoch = state.auth_epoch.load(std::sync::atomic::Ordering::SeqCst);
+    perform_lock_workspace_sync(&state);
+
+    // 1. Active dual-chat runs must be cancelled immediately upon lock (without permanently engaging kill switch).
+    assert!(run_tok.is_cancelled());
+    assert!(!state.kill_switch.is_engaged());
+
+    // 2. Workspace sync events must be suppressed while locked.
+    assert!(!should_emit_workspace_sync_event(&state));
+
+    // 3. Stale epoch from before lock (or after a subsequent unlock) must fail lock-revert validation.
+    let locked_epoch = state.auth_epoch.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(locked_epoch > pre_lock_epoch);
+    assert!(!is_lock_revert_epoch_valid(
+        &state.auth,
+        &state.auth_epoch,
+        pre_lock_epoch
+    ));
+    assert!(is_lock_revert_epoch_valid(
+        &state.auth,
+        &state.auth_epoch,
+        locked_epoch
+    ));
+
+    state.auth.lock().unwrap().phase = AuthPhase::Unlocked;
+    assert!(!is_lock_revert_epoch_valid(
+        &state.auth,
+        &state.auth_epoch,
+        locked_epoch
+    ));
 }

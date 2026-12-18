@@ -127,8 +127,13 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const toolConfigOpRef = useRef(0);
   const activeContextKeyRef = useRef("");
 
-  const resolvedThreadId = threads[0]?.id || props.activeThreadId || "_primary";
-  const activeThread = threads.find((t) => t.id === resolvedThreadId);
+  const scopedThreads = alert ? threads.filter((t) => !t.alert_id || t.alert_id === alert.id) : [];
+  const resolvedThreadId =
+    (props.activeThreadId &&
+    (props.activeThreadId === "default" || scopedThreads.some((t) => t.id === props.activeThreadId))
+      ? props.activeThreadId
+      : scopedThreads[0]?.id) || "";
+  const activeThread = scopedThreads.find((t) => t.id === resolvedThreadId);
   const activeThreadTitle = activeThread?.title ?? "Primary Triage";
   const showThinking = props.showThinking ?? localVis.show_thinking;
   const showTools = props.showTools ?? localVis.show_tools;
