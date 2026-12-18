@@ -319,4 +319,23 @@ impl StorageEngine {
     pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceProfile>, StorageError> {
         channels_repo::list_workspaces(&self.pool).await
     }
+
+    #[doc(hidden)]
+    pub fn new_lazy_postgres_for_test(events_tx: broadcast::Sender<WorkspaceSyncEvent>) -> Self {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://soclens_test@127.0.0.1:1/soclens_offline_test")
+            .expect("lazy PgPool options valid");
+        Self {
+            pool: DbPool::Postgres(pool),
+            events_tx,
+            instance_id: uuid::Uuid::new_v4().to_string(),
+            shutdown_token: CancellationToken::new(),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn instance_id_for_test(&self) -> &str {
+        &self.instance_id
+    }
 }

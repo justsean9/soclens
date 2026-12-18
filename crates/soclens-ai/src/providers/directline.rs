@@ -50,12 +50,26 @@ struct DirectLineSession {
     last_used_at: Instant,
     last_context_hash: Option<String>,
     seen_ids: VecDeque<String>,
+    prior_sent_ids: VecDeque<String>,
 }
 
-static SESSION_CACHE: OnceLock<Mutex<HashMap<String, DirectLineSession>>> = OnceLock::new();
+static SESSION_CACHE: OnceLock<Mutex<(u64, HashMap<String, DirectLineSession>)>> = OnceLock::new();
 
-fn session_cache() -> &'static Mutex<HashMap<String, DirectLineSession>> {
-    SESSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn session_cache() -> &'static Mutex<(u64, HashMap<String, DirectLineSession>)> {
+    SESSION_CACHE.get_or_init(|| Mutex::new((0, HashMap::new())))
+}
+
+/// Scrub and evict all cached Direct Line conversation tokens on workspace lock,
+/// advancing the cache epoch so in-flight turns cannot re-populate stale tokens.
+pub fn clear_directline_session_cache() {
+    if let Ok(mut guard) = session_cache().lock() {
+        guard.0 = guard.0.wrapping_add(1);
+        guard.1.clear();
+    }
+}
+
+fn current_cache_epoch() -> u64 {
+    session_cache().lock().map(|g| g.0).unwrap_or(0)
 }
 
 pub fn validate_directline_base_url(raw: &str) -> Result<String, AiError> {
@@ -119,30 +133,34 @@ fn sha256_hex(input: &str) -> String {
 
 fn cache_get(cache_key: &str) -> Option<DirectLineSession> {
     let mut guard = session_cache().lock().ok()?;
-    let entry = guard.get_mut(cache_key)?;
+    let entry = guard.1.get_mut(cache_key)?;
     entry.last_used_at = Instant::now();
     Some(entry.clone())
 }
 
-fn cache_put(cache_key: String, mut session: DirectLineSession) {
+fn cache_put(cache_key: String, mut session: DirectLineSession, expected_epoch: u64) {
     session.last_used_at = Instant::now();
     if let Ok(mut guard) = session_cache().lock() {
-        if guard.len() >= MAX_DIRECTLINE_SESSIONS && !guard.contains_key(&cache_key) {
+        if guard.0 != expected_epoch {
+            return;
+        }
+        if guard.1.len() >= MAX_DIRECTLINE_SESSIONS && !guard.1.contains_key(&cache_key) {
             if let Some(oldest_key) = guard
+                .1
                 .iter()
                 .min_by_key(|(_, v)| v.last_used_at)
                 .map(|(k, _)| k.clone())
             {
-                guard.remove(&oldest_key);
+                guard.1.remove(&oldest_key);
             }
         }
-        guard.insert(cache_key, session);
+        guard.1.insert(cache_key, session);
     }
 }
 
 fn cache_remove(cache_key: &str) {
     if let Ok(mut guard) = session_cache().lock() {
-        guard.remove(cache_key);
+        guard.1.remove(cache_key);
     }
 }
 
@@ -299,6 +317,7 @@ async fn start_conversation(
         last_used_at: Instant::now(),
         last_context_hash: None,
         seen_ids: VecDeque::new(),
+        prior_sent_ids: VecDeque::new(),
     })
 }
 
@@ -427,7 +446,7 @@ fn collect_adaptive_card_text(val: &Value, depth: usize, out: &mut Vec<String>) 
                     }
                 }
             }
-            for key in ["body", "items", "columns", "actions", "content"] {
+            for key in ["body", "items", "columns", "actions", "buttons", "content"] {
                 if let Some(child) = map.get(key) {
                     collect_adaptive_card_text(child, depth + 1, out);
                 }
@@ -461,6 +480,14 @@ fn extract_activity_markdown(activity: &Value) -> String {
         }
     }
     redact_secrets(&parts.join("\n\n"))
+}
+
+fn parse_directline_seq(activity_id: &str) -> Option<(&str, u64)> {
+    let (conv, seq_str) = activity_id.trim().rsplit_once('|')?;
+    if conv.is_empty() || seq_str.is_empty() || !seq_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seq_str.parse::<u64>().ok().map(|seq| (conv, seq))
 }
 
 fn push_seen_id(seen: &mut VecDeque<String>, id: String) {
@@ -505,6 +532,7 @@ pub async fn stream_directline_with_config(
         ));
     };
 
+    let cache_epoch = current_cache_epoch();
     let cache_key = req
         .session_key
         .as_deref()
@@ -575,6 +603,8 @@ pub async fn stream_directline_with_config(
     }
 
     let deadline = Instant::now() + config.max_wait;
+    let prior_seen_ids = session.seen_ids.clone();
+    let mut current_turn_ids: Vec<String> = Vec::new();
     let mut emitted_any = false;
     let mut ended = false;
     let mut follow_up_done = false;
@@ -619,12 +649,7 @@ pub async fn stream_directline_with_config(
         }
 
         let activities = json["activities"].as_array().cloned().unwrap_or_default();
-        let batch_has_sent_id = sent_id.as_ref().is_some_and(|sid| {
-            activities
-                .iter()
-                .any(|a| a["id"].as_str().map(str::trim) == Some(sid.as_str()))
-        });
-        let mut saw_sent_in_batch = !batch_has_sent_id;
+        let mut saw_sent_in_batch = false;
 
         for act in &activities {
             let act_id = act["id"].as_str().map(str::trim).unwrap_or("");
@@ -653,16 +678,56 @@ pub async fn stream_directline_with_config(
             let is_direct_reply = sent_id
                 .as_ref()
                 .is_some_and(|sid| !reply_to.is_empty() && reply_to == sid);
-            if !saw_sent_echo && !saw_sent_in_batch && !is_direct_reply {
+            let seq_cmp_vs_sent = sent_id.as_deref().and_then(|sid| {
+                let (s_conv, s_seq) = parse_directline_seq(sid)?;
+                let (a_conv, a_seq) = parse_directline_seq(act_id)?;
+                (s_conv == a_conv).then(|| a_seq.cmp(&s_seq))
+            });
+            let is_strictly_before_sent = seq_cmp_vs_sent == Some(std::cmp::Ordering::Less);
+            let is_strictly_after_sent = seq_cmp_vs_sent == Some(std::cmp::Ordering::Greater);
+
+            if is_strictly_before_sent
+                || (!saw_sent_echo
+                    && !saw_sent_in_batch
+                    && !is_direct_reply
+                    && !is_strictly_after_sent)
+            {
                 // Skip proactive greetings that preceded the user's message.
                 if !act_id.is_empty() {
                     push_seen_id(&mut session.seen_ids, act_id.to_string());
                 }
                 continue;
             }
-
+            if is_direct_reply {
+                saw_sent_echo = true;
+            }
             if !act_id.is_empty() {
                 push_seen_id(&mut session.seen_ids, act_id.to_string());
+            }
+            if !reply_to.is_empty() {
+                let reply_allowed = match sent_id.as_deref() {
+                    None => {
+                        !prior_seen_ids.iter().any(|id| id == reply_to)
+                            && !session.prior_sent_ids.iter().any(|id| id == reply_to)
+                    }
+                    Some(sid) => {
+                        reply_to == sid
+                            || current_turn_ids.iter().any(|id| id == reply_to)
+                            || (!prior_seen_ids.iter().any(|id| id == reply_to)
+                                && !session.prior_sent_ids.iter().any(|id| id == reply_to)
+                                && matches!(
+                                    (parse_directline_seq(sid), parse_directline_seq(reply_to)),
+                                    (Some((s_conv, s_seq)), Some((r_conv, r_seq)))
+                                        if s_conv == r_conv && r_seq >= s_seq
+                                ))
+                    }
+                };
+                if !reply_allowed {
+                    continue;
+                }
+            }
+            if !act_id.is_empty() {
+                current_turn_ids.push(act_id.to_string());
             }
             let act_type = act["type"].as_str().map(str::trim).unwrap_or("");
             if act_type == "endOfConversation" {
@@ -670,9 +735,6 @@ pub async fn stream_directline_with_config(
                 continue;
             }
             if act_type != "message" {
-                continue;
-            }
-            if !reply_to.is_empty() && sent_id.as_ref().is_some_and(|sid| reply_to != sid) {
                 continue;
             }
 
@@ -713,11 +775,14 @@ pub async fn stream_directline_with_config(
         }
     }
 
+    if let Some(sid) = sent_id {
+        push_seen_id(&mut session.prior_sent_ids, sid);
+    }
     if let Some(ck) = cache_key {
         if ended {
             cache_remove(&ck);
         } else {
-            cache_put(ck, session);
+            cache_put(ck, session, cache_epoch);
         }
     }
 

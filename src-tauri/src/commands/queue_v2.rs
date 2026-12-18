@@ -26,8 +26,8 @@ use crate::state::AppState;
 use chrono::Utc;
 use serde_json::Value;
 use soclens_ai::triage::{
-    refine_closeout_note_with_kill_switch as ai_refine_closeout_note_with_kill_switch,
-    run_alert_triage_with_kill_switch as ai_run_alert_triage_with_kill_switch, TriageLlmConfig,
+    refine_closeout_note_with_cancel as ai_refine_closeout_note_with_cancel,
+    run_alert_triage_with_cancel as ai_run_alert_triage_with_cancel, TriageLlmConfig,
 };
 use soclens_connectors::generic_ingest::import_alert_payload as ingest_alert_payload;
 use soclens_connectors::provider::{descriptor_from_custom_config, list_all_provider_descriptors};
@@ -50,6 +50,43 @@ fn triage_context(
     let secrets = state.effective_secrets_snapshot()?;
     let policy = state.snapshot()?.policy.clone();
     Ok((TriageLlmConfig { settings, secrets }, policy))
+}
+
+struct QueueAiRunGuard<'a> {
+    ks: &'a soclens_ai::orchestrator::KillSwitchController,
+    run_id: String,
+}
+
+impl Drop for QueueAiRunGuard<'_> {
+    fn drop(&mut self) {
+        self.ks.unregister_run(&self.run_id);
+    }
+}
+
+fn register_queue_ai_run<'a>(
+    state: &'a AppState,
+    start_epoch: u64,
+    actor: &str,
+    scope_id: &str,
+    sub_id: &str,
+) -> Result<(tokio_util::sync::CancellationToken, QueueAiRunGuard<'a>), String> {
+    let run_id = format!("triage_{}", Uuid::new_v4().simple());
+    let tok = state
+        .kill_switch
+        .try_register_run(soclens_ai::orchestrator::ActiveRunInfo {
+            run_id: run_id.clone(),
+            scope_type: "queue".to_string(),
+            scope_id: scope_id.to_string(),
+            sub_id: sub_id.to_string(),
+            analyst: actor.to_string(),
+        })
+        .map_err(|e| e.to_string())?;
+    let guard = QueueAiRunGuard {
+        ks: &state.kill_switch,
+        run_id,
+    };
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    Ok((tok, guard))
 }
 
 pub async fn list_alert_providers_inner(
@@ -196,6 +233,7 @@ pub async fn import_alert_payload_inner(
     tenant_id: Option<String>,
     auto_triage: Option<bool>,
 ) -> Result<Vec<AlertQueueItem>, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = resolve_actor(state)?;
     if payload.len() > MAX_IMPORT_PAYLOAD_BYTES {
         return Err("Validation error: alert payload exceeds 2 MiB maximum size.".into());
@@ -214,10 +252,28 @@ pub async fn import_alert_payload_inner(
     .map_err(|e| e.to_string())?;
 
     let do_triage = auto_triage.unwrap_or(false);
-    let triage_ctx = do_triage.then(|| triage_context(state)).transpose()?;
+    let triage_run = if do_triage && !state.kill_switch.is_engaged() {
+        Some(register_queue_ai_run(
+            state,
+            start_epoch,
+            &actor,
+            provider_id.as_deref().unwrap_or("import"),
+            "batch_triage",
+        )?)
+    } else {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        None
+    };
 
     let mut saved = Vec::with_capacity(parsed.len());
     for item in parsed {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        if triage_run
+            .as_ref()
+            .is_some_and(|(tok, _)| tok.is_cancelled())
+        {
+            return Err("Permission denied: workspace locked or triage cancelled.".into());
+        }
         queue_repo::upsert_queue_item(&state.pool(), &item)
             .await
             .map_err(|e| e.to_string())?;
@@ -230,23 +286,41 @@ pub async fn import_alert_payload_inner(
             )
             .await;
         }
-        let final_item = if let Some((cfg, pol)) = triage_ctx.as_ref() {
-            ai_run_alert_triage_with_kill_switch(
+        let final_item = if do_triage {
+            crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+            let (cfg, pol) = triage_context(state)?;
+            let cancel_ref = triage_run.as_ref().map(|(tok, _)| tok);
+            match ai_run_alert_triage_with_cancel(
                 &state.storage(),
-                cfg,
-                pol,
+                &cfg,
+                &pol,
                 &item.id,
                 false,
                 Some(&state.kill_switch),
+                cancel_ref,
             )
             .await
-            .unwrap_or(item)
+            {
+                Ok(triaged) => triaged,
+                Err(soclens_ai::AiError::Cancelled) => {
+                    return Err("Permission denied: workspace locked or triage cancelled.".into());
+                }
+                Err(soclens_ai::AiError::KillSwitchEngaged) => {
+                    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+                    item
+                }
+                Err(_) => {
+                    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+                    item
+                }
+            }
         } else {
             item
         };
         saved.push(final_item);
     }
 
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     append_audit(
         state,
         &actor,
@@ -293,21 +367,26 @@ pub async fn run_alert_ai_triage_inner(
     alert_id: String,
     force: Option<bool>,
 ) -> Result<AlertQueueItem, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = resolve_actor(state)?;
     if state.kill_switch.is_engaged() {
         return Err("AI Kill Switch is engaged; alert AI triage is disabled.".into());
     }
+    let (cancel_tok, _run_guard) =
+        register_queue_ai_run(state, start_epoch, &actor, alert_id.trim(), "triage")?;
     let (llm_cfg, policy) = triage_context(state)?;
-    let updated = ai_run_alert_triage_with_kill_switch(
+    let updated = ai_run_alert_triage_with_cancel(
         &state.storage(),
         &llm_cfg,
         &policy,
         alert_id.trim(),
         force.unwrap_or(false),
         Some(&state.kill_switch),
+        Some(&cancel_tok),
     )
     .await
     .map_err(|e| redact_secrets(&e.to_string()))?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     append_audit(
         state,
         &actor,
@@ -350,16 +429,20 @@ pub async fn refine_closeout_note_inner(
     style: String,
     disposition: String,
 ) -> Result<String, String> {
-    let _actor = resolve_actor(state)?;
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
+    let actor = resolve_actor(state)?;
     if state.kill_switch.is_engaged() {
         return Err("AI Kill Switch is engaged; closeout note refinement is disabled.".into());
     }
+    let (cancel_tok, _run_guard) =
+        register_queue_ai_run(state, start_epoch, &actor, alert_id.trim(), "refine_note")?;
     let alert = queue_repo::get_queue_item(&state.pool(), alert_id.trim())
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: alert '{}' not found.", alert_id.trim()))?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let (llm_cfg, policy) = triage_context(state)?;
-    Ok(ai_refine_closeout_note_with_kill_switch(
+    let refined = ai_refine_closeout_note_with_cancel(
         &alert,
         &current_note,
         &style,
@@ -367,8 +450,12 @@ pub async fn refine_closeout_note_inner(
         Some(&llm_cfg),
         Some(&policy),
         Some(&state.kill_switch),
+        Some(&cancel_tok),
     )
-    .await)
+    .await
+    .map_err(|e| redact_secrets(&e.to_string()))?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    Ok(refined)
 }
 
 #[tauri::command]

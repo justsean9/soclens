@@ -244,6 +244,14 @@ macro_rules! soclens_invoke_handler {
     };
 }
 
+pub(crate) fn should_emit_workspace_sync_event(state: &AppState) -> bool {
+    state
+        .auth
+        .lock()
+        .map(|a| a.phase == auth_state::AuthPhase::Unlocked)
+        .unwrap_or(false)
+}
+
 pub fn run() {
     let app_state = tauri::async_runtime::block_on(AppState::init())
         .expect("Failed to initialize SOCLens storage");
@@ -276,6 +284,13 @@ pub fn run() {
                 loop {
                     match rx.recv().await {
                         Ok(evt) => {
+                            let is_unlocked = sync_handle
+                                .try_state::<AppState>()
+                                .map(|st| should_emit_workspace_sync_event(&st))
+                                .unwrap_or(false);
+                            if !is_unlocked {
+                                continue;
+                            }
                             if let Some(st) = sync_handle.try_state::<AppState>() {
                                 let _ = crate::hydration_commit::handle_workspace_sync_rehydration(
                                     &st,
@@ -283,9 +298,22 @@ pub fn run() {
                                 )
                                 .await;
                             }
-                            let _ = sync_handle.emit("workspace:sync_event", evt);
+                            if sync_handle
+                                .try_state::<AppState>()
+                                .map(|st| should_emit_workspace_sync_event(&st))
+                                .unwrap_or(false)
+                            {
+                                let _ = sync_handle.emit("workspace:sync_event", evt);
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            let is_unlocked = sync_handle
+                                .try_state::<AppState>()
+                                .map(|st| should_emit_workspace_sync_event(&st))
+                                .unwrap_or(false);
+                            if !is_unlocked {
+                                continue;
+                            }
                             eprintln!(
                                 "[soclens] workspace:sync_event lagged by {skipped} event(s); emitting resync"
                             );
@@ -296,16 +324,22 @@ pub fn run() {
                                 )
                                 .await;
                             }
-                            let _ = sync_handle.emit(
-                                "workspace:sync_event",
-                                soclens_storage::WorkspaceSyncEvent {
-                                    event_type: "resync".into(),
-                                    scope_type: "workspace".into(),
-                                    scope_id: "default".into(),
-                                    sub_id: "default".into(),
-                                    timestamp: chrono::Utc::now(),
-                                },
-                            );
+                            if sync_handle
+                                .try_state::<AppState>()
+                                .map(|st| should_emit_workspace_sync_event(&st))
+                                .unwrap_or(false)
+                            {
+                                let _ = sync_handle.emit(
+                                    "workspace:sync_event",
+                                    soclens_storage::WorkspaceSyncEvent {
+                                        event_type: "resync".into(),
+                                        scope_type: "workspace".into(),
+                                        scope_id: "default".into(),
+                                        sub_id: "default".into(),
+                                        timestamp: chrono::Utc::now(),
+                                    },
+                                );
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }

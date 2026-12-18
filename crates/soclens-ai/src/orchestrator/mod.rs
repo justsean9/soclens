@@ -86,6 +86,14 @@ impl KillSwitchController {
         false
     }
 
+    pub fn cancel_all_runs(&self) {
+        if let Ok(guard) = self.runs.lock() {
+            for (_, tok) in guard.values() {
+                tok.cancel();
+            }
+        }
+    }
+
     pub fn list_active_runs(&self) -> Vec<ActiveRunInfo> {
         self.runs
             .lock()
@@ -126,6 +134,8 @@ pub struct ChatTurnParams {
     pub caller_can_operate_swarm: bool,
     /// Verified server-side caller identity for forensic audit attribution.
     pub caller_id: String,
+    /// Optional pre-registered `(run_id, cancel_token)` bound to the caller's auth epoch before async setup.
+    pub pre_registered_run: Option<(String, CancellationToken)>,
 }
 
 /// Fail-closed tenant scope binding for queue alert triage threads:
@@ -183,8 +193,34 @@ pub async fn execute_dual_chat_turn_with_stream(
     on_delta: Option<StreamDeltaCallback>,
 ) -> Result<ChatMessage, AiError> {
     if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
+        if let Some((ref pre_id, _)) = params.pre_registered_run {
+            kill_switch.unregister_run(pre_id);
+        }
         return Err(AiError::KillSwitchEngaged);
     }
+
+    let (run_id, cancel_token) = match params.pre_registered_run.clone() {
+        Some((id, tok)) => (id, tok),
+        None => {
+            let id = format!("run_{}", Uuid::new_v4().simple());
+            let tok = kill_switch.try_register_run(ActiveRunInfo {
+                run_id: id.clone(),
+                scope_type: params.scope_type.clone(),
+                scope_id: params.scope_id.clone(),
+                sub_id: params.sub_id.clone(),
+                analyst: params.analyst.clone(),
+            })?;
+            (id, tok)
+        }
+    };
+    let _run_guard = ActiveRunGuard {
+        kill_switch,
+        run_id: run_id.clone(),
+    };
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
+
     let params = bind_queue_tenant_scope(storage, &params).await?;
 
     let effective_cfg = match tool_config_override {
@@ -208,6 +244,14 @@ pub async fn execute_dual_chat_turn_with_stream(
     .await?
     .is_empty();
 
+    if cancel_token.is_cancelled() || kill_switch.is_engaged() {
+        return Err(if kill_switch.is_engaged() {
+            AiError::KillSwitchEngaged
+        } else {
+            AiError::Cancelled
+        });
+    }
+
     let redacted_prompt = redact_secrets(&params.prompt);
     let user_msg = ChatMessage {
         id: format!("msg_{}", Uuid::new_v4().simple()),
@@ -225,6 +269,13 @@ pub async fn execute_dual_chat_turn_with_stream(
         created_at: Utc::now(),
     };
     channels_repo::append_chat_message(&storage.pool, &user_msg).await?;
+    if cancel_token.is_cancelled() || kill_switch.is_engaged() {
+        return Err(if kill_switch.is_engaged() {
+            AiError::KillSwitchEngaged
+        } else {
+            AiError::Cancelled
+        });
+    }
     storage.emit_sync(
         "chat_message_created",
         &params.scope_type,
@@ -232,22 +283,16 @@ pub async fn execute_dual_chat_turn_with_stream(
         &params.sub_id,
     );
 
-    if is_first_user_message {
+    if is_first_user_message && !cancel_token.is_cancelled() {
         turn_runner::maybe_auto_name_chat(storage, &params, &user_msg.content).await;
     }
-
-    let run_id = format!("run_{}", Uuid::new_v4().simple());
-    let cancel_token = kill_switch.try_register_run(ActiveRunInfo {
-        run_id: run_id.clone(),
-        scope_type: params.scope_type.clone(),
-        scope_id: params.scope_id.clone(),
-        sub_id: params.sub_id.clone(),
-        analyst: params.analyst.clone(),
-    })?;
-    let _run_guard = ActiveRunGuard {
-        kill_switch,
-        run_id: run_id.clone(),
-    };
+    if cancel_token.is_cancelled() || kill_switch.is_engaged() {
+        return Err(if kill_switch.is_engaged() {
+            AiError::KillSwitchEngaged
+        } else {
+            AiError::Cancelled
+        });
+    }
 
     let _ = presence_repo::clear_live_chat_state(
         &storage.pool,

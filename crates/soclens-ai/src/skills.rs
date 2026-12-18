@@ -309,6 +309,12 @@ pub async fn execute_fast_path_skill(
     cancel_token: &CancellationToken,
     kill_switch: &KillSwitchController,
 ) -> Result<Option<FastPathOutcome>, AiError> {
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     if matches!(cmd, "/swarm" | "/watch") && !params.caller_can_operate_swarm {
         let audit_tool = if cmd == "/swarm" {
             "swarm_mission"
@@ -333,7 +339,7 @@ pub async fn execute_fast_path_skill(
             run_sigma_skill(body, storage, params, effective_cfg, live).await,
         )),
         "/ioc" => Ok(Some(
-            run_ioc_skill(body, storage, params, effective_cfg).await,
+            run_ioc_skill(body, storage, params, effective_cfg, cancel_token).await?,
         )),
         "/spl" => Ok(Some(
             run_spl_skill(body, storage, params, effective_cfg).await,
@@ -626,7 +632,11 @@ async fn run_ioc_skill(
     storage: &StorageEngine,
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
-) -> FastPathOutcome {
+    cancel_token: &CancellationToken,
+) -> Result<FastPathOutcome, AiError> {
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let mut out = FastPathOutcome::default();
     if let Err(blocked_msg) = check_tool_allowed("osint_lookup_ioc", params, effective_cfg) {
         out.content = blocked_msg;
@@ -645,13 +655,13 @@ async fn run_ioc_skill(
             "Skipped (Ask-Only / disabled by policy)",
         )
         .await;
-        return out;
+        return Ok(out);
     }
 
     let target = ioc_body.trim();
     if target.is_empty() {
         out.content = "Usage: `/ioc <ip|domain|hash|url>` (alias `/lookup`).".into();
-        return out;
+        return Ok(out);
     }
 
     let t0 = Instant::now();
@@ -676,14 +686,19 @@ async fn run_ioc_skill(
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
     let osint_keys = soclens_connectors::osint::filter_osint_16_feed_secrets(&params.secrets);
-    let bundle = lookup_ioc_across_16_feeds_with_tls_options(
-        target,
-        &osint_keys,
-        params.settings.effective_verify_ssl(),
-        ca_bundle,
-        https_proxy,
-    )
-    .await;
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
+    let bundle = tokio::select! {
+        _ = cancel_token.cancelled() => return Err(AiError::Cancelled),
+        b = lookup_ioc_across_16_feeds_with_tls_options(
+            target,
+            &osint_keys,
+            params.settings.effective_verify_ssl(),
+            ca_bundle,
+            https_proxy,
+        ) => b,
+    };
     if !bundle.feeds.is_empty() && bundle.feeds.iter().all(|f| f.status == "blocked") {
         let reason = bundle
             .feeds
@@ -709,7 +724,7 @@ async fn run_ioc_skill(
             &reason,
         )
         .await;
-        return out;
+        return Ok(out);
     }
     let active_hits: Vec<String> = bundle
         .feeds
@@ -751,7 +766,7 @@ async fn run_ioc_skill(
         &summary,
     )
     .await;
-    out
+    Ok(out)
 }
 
 async fn run_spl_skill(

@@ -6,7 +6,6 @@ use crate::hydration::{
     is_dynamic_secret_key, redact_connector_settings_with_db_rows, SECRET_KEY_PAIRS,
 };
 use crate::pam_auto::has_pam_ref_prefix;
-use crate::state_persistence::probe_postgres_session_identity_with_tier2;
 pub use crate::state_persistence::{
     format_postgres_connection_error, load_db_dsn_from_keyring, load_db_dsn_from_keyring_async,
     load_local_preferences, local_preferences_path, persist_vault_master_key_to_keyring,
@@ -29,10 +28,7 @@ use soclens_secrets::settings_store::SettingsStore;
 use soclens_secrets::StaticOsAuthenticator;
 use soclens_secrets::{NativeOsAuthenticator, OsAuthenticator};
 use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
-use soclens_storage::{
-    audit_repo, probe_can_write_admin_settings, AdminSettingsKey, DbPool, StorageEngine,
-    WorkspaceSyncEvent,
-};
+use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine, WorkspaceSyncEvent};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -128,6 +124,7 @@ pub struct AppState {
     pub tray_icon: Arc<Mutex<Option<tauri::tray::TrayIcon>>>,
     pub entity_rebuild_pending: Arc<AtomicBool>,
     pub auth_epoch: Arc<AtomicU64>,
+    pub unlock_gate: tokio::sync::Mutex<()>,
     pub runtime_commit_gate: tokio::sync::Mutex<()>,
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
     pub swarm_cancel_tokens: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
@@ -155,45 +152,35 @@ impl AppState {
     }
 
     pub async fn swap_storage(&self, next: StorageEngine) {
-        let old = {
-            let mut guard = self.storage_cell.write().unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *guard, next.clone())
-        };
-        old.shutdown().await;
-
-        let is_postgres = matches!(next.pool, DbPool::Postgres(_));
-        let (db_session_user, db_role_is_admin, db_role_is_tier2, can_write) = if is_postgres {
-            let (user, is_adm, is_t2) =
-                probe_postgres_session_identity_with_tier2(&next.pool).await;
-            let cw = probe_can_write_admin_settings(&next.pool).await;
-            (user, is_adm, is_t2, cw)
-        } else {
-            (None, false, false, true)
-        };
-
-        if let Ok(mut rbac) = self.rbac.lock() {
-            rbac.shared_db_mode = is_postgres;
-            rbac.db_session_user = db_session_user;
-            rbac.db_role_is_admin = db_role_is_admin;
-            rbac.db_role_is_tier2 = db_role_is_tier2;
-            rbac.can_write_admin_settings = can_write;
-            rbac.elevated_role = None;
-            rbac.elevated_until = None;
-        }
-        crate::commands::role_elevation::sync_role_policy_flags_into_rbac(&self.rbac, &next.pool)
+        let _ = self
+            .swap_storage_at_epoch(next, self.current_auth_epoch(), false)
             .await;
+    }
 
-        if let Err(err) =
-            crate::hydration::rehydrate_state_from_storage(self, &next, None, true).await
-        {
-            eprintln!("[soclens] Snapshot rehydration after storage swap failed: {err}");
-        }
+    pub async fn swap_storage_at_epoch(
+        &self,
+        next: StorageEngine,
+        expected_epoch: u64,
+        require_unlocked: bool,
+    ) -> Result<(), String> {
+        crate::commands::role_elevation::swap_storage_at_epoch_impl(
+            self,
+            next,
+            expected_epoch,
+            require_unlocked,
+        )
+        .await
     }
 
     pub fn emit_auth_state_changed(&self) {
+        let phase = self.auth.lock().ok().map(|a| a.phase);
         if let Ok(guard) = self.app_handle.lock() {
             if let Some(handle) = guard.as_ref() {
-                let _ = tauri::Emitter::emit(handle, "auth:state_changed", serde_json::json!({}));
+                let payload = match phase {
+                    Some(p) => serde_json::json!({ "phase": p }),
+                    None => serde_json::json!({}),
+                };
+                let _ = tauri::Emitter::emit(handle, "auth:state_changed", payload);
             }
         }
     }
@@ -977,6 +964,7 @@ impl AppState {
             tray_icon: Arc::new(Mutex::new(None)),
             entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
             auth_epoch: Arc::new(AtomicU64::new(0)),
+            unlock_gate: tokio::sync::Mutex::new(()),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
@@ -1040,6 +1028,7 @@ impl AppState {
             tray_icon: Arc::new(Mutex::new(None)),
             entity_rebuild_pending: Arc::new(AtomicBool::new(false)),
             auth_epoch: Arc::new(AtomicU64::new(0)),
+            unlock_gate: tokio::sync::Mutex::new(()),
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),

@@ -313,7 +313,7 @@ export function App() {
   const {
     freeMessages, setFreeMessages, freeLiveStates, setFreeLiveStates,
     queueMessages, setQueueMessages, queueLiveStates, setQueueLiveStates,
-    chatErrors, refreshFreeChat, refreshQueueChat,
+    chatErrors, resetChatMessagingState, refreshFreeChat, refreshQueueChat,
     handleSendScopedMessage: rawSendScopedMessage, handleStopRun,
   } = useChatMessaging({
     mountedRef, bootstrap, activeChannelRef, selectedAlertIdRef, activeQueueThreadRef,
@@ -375,14 +375,15 @@ export function App() {
   const clearSensitiveState = useCallback(() => {
     setBootstrap(null);
     bootstrapAppliedRef.current = false;
-    setFreeMessages([]);
-    setQueueMessages([]);
+    activeChannelRef.current = "";
+    setActiveChannelId("");
+    resetChatMessagingState();
     setSelectedAlert(null);
     setAlertThreads([]);
     setPersonas([]);
     setSavedCommands([]);
     setActiveRuns([]);
-  }, [setFreeMessages, setQueueMessages]);
+  }, [resetChatMessagingState]);
 
   const loadUnlockedWorkspace = useCallback(async () => {
     await loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
@@ -405,19 +406,19 @@ export function App() {
   });
 
   useEffect(() => {
+    setFreeMessages((prev) => (prev.every((m) => m.scope_type === "channel" && m.scope_id === activeChannelId) ? prev : prev.filter((m) => m.scope_type === "channel" && m.scope_id === activeChannelId)));
+    setFreeLiveStates((prev) => (prev.every((s) => s.scope_type === "channel" && s.scope_id === activeChannelId) ? prev : prev.filter((s) => s.scope_type === "channel" && s.scope_id === activeChannelId)));
     if (activeChannelId) void refreshFreeChat(activeChannelId);
-  }, [activeChannelId, refreshFreeChat]);
+  }, [activeChannelId, refreshFreeChat, setFreeLiveStates, setFreeMessages]);
 
   useEffect(() => {
-    if (!selectedAlert) {
-      alertThreadsSeqRef.current += 1;
-      setAlertThreads([]);
-      setQueueMessages([]);
-      setQueueLiveStates([]);
-      return;
-    }
+    alertThreadsSeqRef.current += 1;
+    setAlertThreads([]); activeQueueThreadRef.current = ""; setActiveQueueThreadId("");
+    setQueueMessages((prev) => prev.filter((m) => m.scope_type === "queue" && m.scope_id === (selectedAlert?.id ?? "")));
+    setQueueLiveStates((prev) => prev.filter((s) => s.scope_type === "queue" && s.scope_id === (selectedAlert?.id ?? "")));
+    if (!selectedAlert) return;
     let cancelled = false;
-    const seq = ++alertThreadsSeqRef.current;
+    const seq = alertThreadsSeqRef.current;
     const alertId = selectedAlert.id;
     void soclensApi
       .getAlertThreads(alertId)
@@ -446,10 +447,12 @@ export function App() {
   }, [selectedAlert?.id, setQueueLiveStates, setQueueMessages]);
 
   useEffect(() => {
-    if (selectedAlert && activeQueueThreadId) {
-      void refreshQueueChat(selectedAlert.id, activeQueueThreadId);
-    }
-  }, [selectedAlert?.id, activeQueueThreadId, refreshQueueChat]);
+    const aid = selectedAlert?.id ?? "";
+    const threadMatchesAlert = Boolean(activeQueueThreadId) && (activeQueueThreadId === "default" ? alertThreads.every((t) => !t.alert_id || t.alert_id === aid) : alertThreads.some((t) => t.id === activeQueueThreadId && (!t.alert_id || t.alert_id === aid)));
+    setQueueMessages((prev) => (prev.every((m) => m.scope_type === "queue" && m.scope_id === aid && m.sub_id === activeQueueThreadId) ? prev : prev.filter((m) => m.scope_type === "queue" && m.scope_id === aid && m.sub_id === activeQueueThreadId)));
+    setQueueLiveStates((prev) => (prev.every((s) => s.scope_type === "queue" && s.scope_id === aid && s.sub_id === activeQueueThreadId) ? prev : prev.filter((s) => s.scope_type === "queue" && s.scope_id === aid && s.sub_id === activeQueueThreadId)));
+    if (selectedAlert && threadMatchesAlert) void refreshQueueChat(selectedAlert.id, activeQueueThreadId);
+  }, [selectedAlert?.id, activeQueueThreadId, alertThreads, refreshQueueChat, setQueueLiveStates, setQueueMessages]);
 
   const handleSettingsSynced = useCallback(() => setSettingsSyncRevision((v) => v + 1), []);
 
@@ -619,7 +622,7 @@ export function App() {
   }, [activeChannelId, handleSendScopedMessage]);
 
   const handleSendQueueChat = useCallback(async (prompt: string, opts?: ChatSendOptions) => {
-    if (!selectedAlert) return;
+    if (!selectedAlert || !activeQueueThreadId) return;
     await handleSendScopedMessage("queue", selectedAlert.id, activeQueueThreadId, prompt, opts);
   }, [activeQueueThreadId, handleSendScopedMessage, selectedAlert]);
 
@@ -637,6 +640,7 @@ export function App() {
   channelActionsRef.current = async () => {
     const created = await handleNewThread();
     if (created?.id) {
+      activeChannelRef.current = created.id;
       setActiveChannelId(created.id);
       return created.id;
     }
@@ -917,9 +921,11 @@ export function App() {
                     onSelectThread={setActiveQueueThreadId} onCreateThread={() => void handleCreateQueueThread()}
                     onDeleteThread={handleDeleteQueueThread}
                     onSendMessage={(prompt: string, opts?: ChatSendOptions) => handleSendQueueChat(prompt, opts)}
-                    onSendAlertMessage={(alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) =>
-                      handleSendScopedMessage("queue", alertId, threadId || "default", prompt, opts)
-                    }
+                    onSendAlertMessage={async (alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) => {
+                      const effThread = threadId || (await soclensApi.getAlertThreads(alertId).catch(() => [])).find((t) => !t.alert_id || t.alert_id === alertId)?.id || "default";
+                      if (selectedAlertIdRef.current === alertId && activeQueueThreadRef.current !== effThread) { activeQueueThreadRef.current = effThread; setActiveQueueThreadId(effThread); }
+                      return handleSendScopedMessage("queue", alertId, effThread, prompt, opts);
+                    }}
                     onStopRun={(runId: string) => handleStopRun(runId)}
                     onTyping={(active) => { if (selectedAlert) void soclensApi.updateTypingPresence("queue", selectedAlert.id, activeQueueThreadId, active); }}
                     onToggleVisibility={(k: "show_thinking" | "show_tools" | "show_matched_findings", v: boolean) => void handleToggleChatVisibility(k, v)}
