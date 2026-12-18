@@ -7,6 +7,7 @@ use soclens_secrets::fs_secure::write_private_atomic;
 use soclens_secrets::{inspect_settings_protection_mode, SettingsProtectionMode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -188,6 +189,56 @@ pub fn detect_initial_unlock_mode(workspace_dir: &Path, settings_path: &Path) ->
     }
 }
 
+const SETTINGS_LOAD_ERROR_POISON_MSG: &str =
+    "Settings load error state unavailable; restart SOCLens to recover.";
+
+fn is_regular_settings_file(settings_path: &Path) -> bool {
+    std::fs::symlink_metadata(settings_path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+}
+
+/// Fail closed when `settings_load_error` is set and `settings_path` is not an existing regular
+/// file (including missing files, directories, and symlinks/dangling symlinks). When a regular
+/// file exists at `settings_path`, allows unlock to attempt reloading and recovery.
+pub fn check_settings_load_error_blocks_unlock(
+    lock: &Mutex<Option<String>>,
+    settings_path: &Path,
+) -> Result<(), String> {
+    let guard = lock
+        .lock()
+        .map_err(|_| SETTINGS_LOAD_ERROR_POISON_MSG.to_string())?;
+    if let Some(ref err) = *guard {
+        if !is_regular_settings_file(settings_path) {
+            return Err(err.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Update `settings_load_error`, refusing to clear an existing `Some(...)` to `None` unless
+/// `settings_path` is an existing regular file.
+pub fn commit_settings_load_error(
+    lock: &Mutex<Option<String>>,
+    settings_path: &Path,
+    next: Option<String>,
+) {
+    let Ok(mut guard) = lock.lock() else {
+        return;
+    };
+    if next.is_some() || guard.is_none() || is_regular_settings_file(settings_path) {
+        *guard = next;
+    }
+}
+
+/// Read a cloned copy of `settings_load_error`, failing closed if the mutex is poisoned.
+pub fn read_settings_load_error(lock: &Mutex<Option<String>>) -> Option<String> {
+    match lock.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => Some(SETTINGS_LOAD_ERROR_POISON_MSG.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +294,87 @@ mod tests {
         assert!(limiter.check("admin").is_ok());
         assert_eq!(limiter.record_failure("admin"), Some(60));
         assert!(limiter.check("admin").is_err());
+    }
+
+    #[test]
+    fn settings_load_error_helpers_fail_closed_unless_regular_file_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("settings.json");
+        let subdir = dir.path().join("settings_dir");
+        std::fs::create_dir(&subdir).unwrap();
+        let regular = dir.path().join("regular_settings.json");
+        std::fs::write(&regular, "{}").unwrap();
+
+        let lock: Mutex<Option<String>> = Mutex::new(None);
+        assert!(check_settings_load_error_blocks_unlock(&lock, &missing).is_ok());
+        assert_eq!(read_settings_load_error(&lock), None);
+
+        commit_settings_load_error(&lock, &missing, Some("initial err".into()));
+        assert_eq!(
+            read_settings_load_error(&lock).as_deref(),
+            Some("initial err")
+        );
+        assert_eq!(
+            check_settings_load_error_blocks_unlock(&lock, &missing)
+                .unwrap_err()
+                .as_str(),
+            "initial err"
+        );
+        assert!(check_settings_load_error_blocks_unlock(&lock, &subdir).is_err());
+
+        #[cfg(unix)]
+        {
+            let dangling = dir.path().join("dangling.json");
+            std::os::unix::fs::symlink(dir.path().join("no_such_target.json"), &dangling).unwrap();
+            assert!(check_settings_load_error_blocks_unlock(&lock, &dangling).is_err());
+            commit_settings_load_error(&lock, &dangling, None);
+            assert_eq!(
+                read_settings_load_error(&lock).as_deref(),
+                Some("initial err")
+            );
+        }
+
+        // Cannot wipe Some -> None while missing or non-regular, but can replace with a new Some.
+        commit_settings_load_error(&lock, &missing, None);
+        assert_eq!(
+            read_settings_load_error(&lock).as_deref(),
+            Some("initial err")
+        );
+        commit_settings_load_error(&lock, &missing, Some("newer err".into()));
+        assert_eq!(
+            read_settings_load_error(&lock).as_deref(),
+            Some("newer err")
+        );
+
+        // Regular file allows unlock check and clearing to None.
+        assert!(check_settings_load_error_blocks_unlock(&lock, &regular).is_ok());
+        commit_settings_load_error(&lock, &regular, None);
+        assert_eq!(read_settings_load_error(&lock), None);
+    }
+
+    #[test]
+    fn settings_load_error_helpers_fail_closed_on_poisoned_mutex() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular = dir.path().join("settings.json");
+        std::fs::write(&regular, "{}").unwrap();
+        let lock: std::sync::Arc<Mutex<Option<String>>> = std::sync::Arc::new(Mutex::new(None));
+        let poisoned_ref = std::sync::Arc::clone(&lock);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_ref.lock().unwrap();
+            panic!("poison settings_load_error mutex");
+        })
+        .join();
+
+        assert_eq!(
+            check_settings_load_error_blocks_unlock(&lock, &regular)
+                .unwrap_err()
+                .as_str(),
+            SETTINGS_LOAD_ERROR_POISON_MSG
+        );
+        commit_settings_load_error(&lock, &regular, None);
+        assert_eq!(
+            read_settings_load_error(&lock).as_deref(),
+            Some(SETTINGS_LOAD_ERROR_POISON_MSG)
+        );
     }
 }

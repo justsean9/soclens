@@ -25,6 +25,7 @@ interface DatabaseSettingsSectionProps {
   items: SanitizedSettingItem[];
   draft?: Record<string, string>;
   targetProfile: string;
+  activeProfile?: string;
   clearKeys?: string[];
   showTechnicalKeys?: boolean;
   allowLocked?: boolean;
@@ -38,6 +39,7 @@ interface DatabaseSettingsSectionProps {
 export function DatabaseSettingsSection({
   items,
   targetProfile,
+  activeProfile,
   showTechnicalKeys = false,
   allowLocked = false,
   onApplied,
@@ -115,30 +117,34 @@ export function DatabaseSettingsSection({
       let applyMsg = "Database configuration saved and hot-swapped.";
       const trimmedDsn = dsnDraft.trim();
       const hasNewDsn = Boolean(trimmedDsn && !isMaskedPlaceholder);
+      const effectiveActiveProfile = activeProfile ?? targetProfile;
+      let configuredLiveBackend = false;
 
       if (backend === "sqlite") {
         applyMsg = await soclensApi.configureDatabaseBackend(undefined);
+        configuredLiveBackend = true;
       } else if (hasNewDsn) {
         applyMsg = await soclensApi.configureDatabaseBackend(trimmedDsn);
+        configuredLiveBackend = true;
       } else if (isMaskedPlaceholder || hasStoredDsn) {
         applyMsg = "PostgreSQL DSN preserved from encrypted store.";
       } else {
         throw new Error("PostgreSQL connection details are required when db_backend is postgres.");
       }
 
-      const updates: Record<string, string> = { db_backend: backend };
-      if (hasNewDsn) {
-        updates.db_dsn = trimmedDsn;
-      } else if (backend === "postgres" && (isMaskedPlaceholder || hasStoredDsn)) {
-        updates.db_dsn = "********";
+      let next: BootstrapState;
+      if (configuredLiveBackend && targetProfile === effectiveActiveProfile && !clearDsn) {
+        next = await soclensApi.getBootstrapState();
+      } else {
+        const updates: Record<string, string> = { db_backend: backend };
+        if (hasNewDsn) {
+          updates.db_dsn = trimmedDsn;
+        } else if (backend === "postgres" && (isMaskedPlaceholder || hasStoredDsn)) {
+          updates.db_dsn = "********";
+        }
+        const dbClearKeys = clearDsn ? ["db_dsn"] : [];
+        next = await soclensApi.saveStructuredSettings(targetProfile, updates, dbClearKeys);
       }
-      const dbClearKeys = clearDsn ? ["db_dsn"] : [];
-
-      const next = await soclensApi.saveStructuredSettings(
-        targetProfile,
-        updates,
-        dbClearKeys,
-      );
       await onApplied(next, applyMsg);
       setSuccessMsg(applyMsg);
       setClearDsn(false);

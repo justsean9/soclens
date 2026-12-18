@@ -1,6 +1,7 @@
 //! Workspace authentication, lock/unlock lifecycle, and idle auto-lock enforcement.
 
 use crate::auth_state::{
+    check_settings_load_error_blocks_unlock, commit_settings_load_error, read_settings_load_error,
     AuthPhase, UnlockMode, DEFAULT_IDLE_AUTO_LOCK_MINUTES, MAX_IDLE_AUTO_LOCK_MINUTES,
 };
 use crate::commands::auth_preferences::resolve_admin_key_on_unlock;
@@ -181,6 +182,7 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
         role_elevation,
         admin_settings_key_present,
         db_connection_error,
+        settings_load_error: read_settings_load_error(&state.settings_load_error),
     })
 }
 
@@ -209,6 +211,7 @@ pub async fn unlock_workspace_inner(
         auth.unlock_mode
     };
     let settings_path = PathBuf::from(&state.settings_path);
+    check_settings_load_error_blocks_unlock(&state.settings_load_error, &settings_path)?;
     if inspect_settings_protection_mode(&settings_path) == SettingsProtectionMode::Passphrase {
         unlock_mode = UnlockMode::MasterPassphrase;
     }
@@ -229,7 +232,7 @@ pub async fn unlock_workspace_inner(
                 .ok_or_else(|| "Master passphrase is required to unlock.".to_string())?;
 
             let (store, summary) = match load_settings_from_path_async(
-                settings_path,
+                settings_path.clone(),
                 default_local_keyfile_path(),
                 Some(raw_pass.clone()),
             )
@@ -285,7 +288,7 @@ pub async fn unlock_workspace_inner(
             .map_err(|e| format!("Permission denied: {e}"))?;
 
             let (store, summary, load_err) = match load_settings_from_path_async(
-                settings_path,
+                settings_path.clone(),
                 default_local_keyfile_path(),
                 None,
             )
@@ -305,6 +308,7 @@ pub async fn unlock_workspace_inner(
             (store, summary, load_err, vault_key, None)
         }
     };
+    check_settings_load_error_blocks_unlock(&state.settings_load_error, &settings_path)?;
 
     let unlock_epoch = {
         let auth = state.auth.lock().map_err(|e| e.to_string())?;
@@ -408,9 +412,7 @@ pub async fn unlock_workspace_inner(
     if let Ok(mut es) = state.encryption_summary.lock() {
         *es = enc_summary;
     }
-    if let Ok(mut le) = state.settings_load_error.lock() {
-        *le = load_error;
-    }
+    commit_settings_load_error(&state.settings_load_error, &settings_path, load_error);
     if let Err(e) = state
         .swap_storage_at_epoch(next_engine, unlock_epoch, false)
         .await

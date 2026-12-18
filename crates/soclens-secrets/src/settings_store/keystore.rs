@@ -240,6 +240,11 @@ fn read_local_kek_file(keyfile: &Path) -> Result<(String, Zeroizing<Vec<u8>>), S
 pub(crate) fn get_or_create_local_kek(
     keyfile: &Path,
 ) -> Result<(String, Zeroizing<Vec<u8>>), SecretError> {
+    if keyfile.as_os_str().is_empty() {
+        return Err(SecretError::Crypto(
+            "Refusing to use empty local keyfile path".into(),
+        ));
+    }
     if keyfile.exists() {
         return read_local_kek_file(keyfile);
     }

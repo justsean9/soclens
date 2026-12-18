@@ -313,6 +313,7 @@ export function SettingsCategoryPanel({
           items={dbItems}
           draft={draft}
           targetProfile={data.target_profile}
+          activeProfile={data.active_profile}
           clearKeys={clearKeys}
           allowLocked={allowLocked}
           onChange={onChangeDraft}

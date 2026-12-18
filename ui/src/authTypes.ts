@@ -32,6 +32,7 @@ export interface AuthStatusPayload {
   role_elevation: RoleElevationSummary;
   admin_settings_key_present: boolean;
   db_connection_error: string | null;
+  settings_load_error?: string | null;
 }
 
 export interface UpdateAuthPreferencesPayload {

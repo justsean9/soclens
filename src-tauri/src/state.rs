@@ -23,7 +23,9 @@ use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
-use soclens_secrets::settings_store::SettingsStore;
+#[cfg(windows)]
+use soclens_secrets::settings_store as ss;
+use soclens_secrets::settings_store::{resolve_default_settings_path, SettingsStore};
 #[cfg(test)]
 use soclens_secrets::StaticOsAuthenticator;
 use soclens_secrets::{NativeOsAuthenticator, OsAuthenticator};
@@ -916,12 +918,25 @@ impl AppState {
     /// with ZERO OS keyring reads, ZERO `settings.json`/`vault.enc.json` decryption,
     /// ZERO Postgres connections, and ZERO PAM hydration.
     pub async fn init() -> Result<Self, String> {
-        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        let base = dirs::data_local_dir().ok_or(
+            "Cannot resolve local application data directory (LOCALAPPDATA / XDG_DATA_HOME unavailable)",
+        )?;
         let workspace_dir = base.join("soclens").join("workspace");
         ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
 
-        let settings_path_buf = soclens_secrets::settings_store::default_settings_path();
-        let phase = detect_initial_auth_phase(&workspace_dir, &settings_path_buf);
+        let settings_path_buf = resolve_default_settings_path().map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
+        let initial_settings_load_error: Option<String> = None;
+        #[cfg(windows)]
+        let initial_settings_load_error = ss::roaming_windows_settings_path().and_then(|old| {
+            let res = ss::migrate_roaming_windows_settings_if_needed(&settings_path_buf, &old);
+            ss::finish_roaming_windows_migration(res)
+        });
+        let phase = if initial_settings_load_error.is_some() {
+            crate::auth_state::AuthPhase::Locked
+        } else {
+            detect_initial_auth_phase(&workspace_dir, &settings_path_buf)
+        };
         let unlock_mode = detect_initial_unlock_mode(&workspace_dir, &settings_path_buf);
 
         let storage =
@@ -945,7 +960,7 @@ impl AppState {
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: settings_path_buf.to_string_lossy().to_string(),
             encryption_summary: Arc::new(Mutex::new("Locked".to_string())),
-            settings_load_error: Arc::new(Mutex::new(None)),
+            settings_load_error: Arc::new(Mutex::new(initial_settings_load_error)),
             vault_master_key: Arc::new(Mutex::new(None)),
             admin_settings_key: Arc::new(Mutex::new(None)),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),

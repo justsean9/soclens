@@ -26,6 +26,13 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), SecretError> {
 /// directory, enforcing `0700` parent directory and `0600` file permissions on Unix
 /// (and best-effort owner-only ACLs on Windows).
 pub fn write_private_atomic(path: &Path, contents: &[u8]) -> Result<(), SecretError> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Refusing to write secret file to empty path",
+        )
+        .into());
+    }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             return Err(io::Error::new(
@@ -233,6 +240,43 @@ mod tests {
         let err = write_private_atomic(&link_path, b"overwrite").unwrap_err();
         assert!(err.to_string().contains("symlink"));
         assert_eq!(fs::read(&real_target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn refuses_empty_path_without_touching_cwd() {
+        let cwd = std::env::current_dir().unwrap();
+        let before_entries: Vec<_> = fs::read_dir(&cwd)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        #[cfg(unix)]
+        let before_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+
+        let err = write_private_atomic(Path::new(""), b"secret").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SecretError::Io(ref io_err)
+                    if io_err.kind() == io::ErrorKind::InvalidInput
+                        && io_err.to_string().contains("empty")
+            ),
+            "expected InvalidInput for empty path, got: {err}"
+        );
+
+        let after_entries: Vec<_> = fs::read_dir(&cwd)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert_eq!(after_entries, before_entries);
+        #[cfg(unix)]
+        {
+            let after_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+            assert_eq!(after_mode, before_mode);
+        }
     }
 
     #[test]

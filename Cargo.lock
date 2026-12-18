@@ -4518,6 +4518,7 @@ dependencies = [
  "soclens-guards",
  "tempfile",
  "url",
+ "whoami",
 ]
 
 [[package]]

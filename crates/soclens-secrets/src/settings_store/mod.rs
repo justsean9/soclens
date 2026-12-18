@@ -19,8 +19,10 @@ use rand::rngs::OsRng;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -29,6 +31,7 @@ pub const CIPHER_GCM_SIV: &str = "AES-256-GCM-SIV";
 pub const CIPHER_GCM: &str = "AES-256-GCM";
 pub const KEYCHAIN_SERVICE_NAME: &str = "soclens.core_config.settings";
 pub const DEFAULT_KEYCHAIN_ACCOUNT: &str = "master-kek-v1";
+pub const MAX_ROAMING_MIGRATION_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Controls whether saving settings may fall back to a local `0600` `.settings.key` file
 /// when the OS keystore is unavailable. Defaults to [`KeystoreFallbackPolicy::FailClosed`].
@@ -144,60 +147,243 @@ impl LoadedSettingsResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathPlatform {
+    Macos,
+    Windows,
+    Unix,
+}
+
+impl PathPlatform {
+    const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Macos
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Unix
+        }
+    }
+}
+
+pub(crate) fn resolve_path_from_dirs(
+    platform: PathPlatform,
+    home_dir: Option<PathBuf>,
+    data_local_dir: Option<PathBuf>,
+    xdg_dir: Option<String>,
+    file_name: &str,
+    unix_home_subdir: &str,
+    err_label: &str,
+) -> Result<PathBuf, SecretError> {
+    let resolved = match platform {
+        PathPlatform::Macos => home_dir.filter(|p| !p.as_os_str().is_empty()).map(|h| {
+            h.join("Library/Application Support/soclens")
+                .join(file_name)
+        }),
+        PathPlatform::Windows => data_local_dir
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|d| d.join("soclens").join(file_name)),
+        PathPlatform::Unix => xdg_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Path::new(s).is_absolute())
+            .map(|s| PathBuf::from(s).join("soclens").join(file_name))
+            .or_else(|| {
+                home_dir
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|h| h.join(unix_home_subdir).join("soclens").join(file_name))
+            }),
+    };
+    resolved.ok_or_else(|| SecretError::Crypto(format!("Cannot resolve {err_label}")))
+}
+
+pub fn resolve_default_settings_path() -> Result<PathBuf, SecretError> {
+    resolve_path_from_dirs(
+        PathPlatform::current(),
+        dirs::home_dir(),
+        dirs::data_local_dir(),
+        std::env::var("XDG_CONFIG_HOME").ok(),
+        "settings.json",
+        ".config",
+        "user settings directory",
+    )
+}
+
+pub fn resolve_default_local_keyfile_path() -> Result<PathBuf, SecretError> {
+    resolve_path_from_dirs(
+        PathPlatform::current(),
+        dirs::home_dir(),
+        dirs::data_local_dir(),
+        std::env::var("XDG_DATA_HOME").ok(),
+        ".settings.key",
+        ".local/share",
+        "user local keyfile directory",
+    )
+}
+
 pub fn default_settings_path() -> PathBuf {
-    if let Ok(env_path) = std::env::var("SOCLENS_SETTINGS_FILE") {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if cfg!(target_os = "macos") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join("Library/Application Support/soclens/settings.json");
-        }
-    }
-    if cfg!(target_os = "windows") {
-        if let Some(cfg_dir) = dirs::config_dir() {
-            return cfg_dir.join("soclens").join("settings.json");
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("soclens/settings.json");
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config/soclens/settings.json")
+    resolve_default_settings_path().unwrap_or_default()
 }
 
 pub fn default_local_keyfile_path() -> PathBuf {
-    if let Ok(env_path) = std::env::var("SOCLENS_SETTINGS_KEY_FILE") {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+    resolve_default_local_keyfile_path().unwrap_or_default()
+}
+
+/// Return the Windows roaming settings path when distinct from the current pinned path.
+pub fn roaming_windows_settings_path() -> Option<PathBuf> {
+    let roaming = dirs::config_dir()?.join("soclens").join("settings.json");
+    let current = resolve_default_settings_path().ok()?;
+    let same = if cfg!(windows) {
+        current
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&roaming.to_string_lossy())
+    } else {
+        current == roaming
+    };
+    (!same).then_some(roaming)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoamingMigrationOutcome {
+    NotNeeded,
+    Migrated,
+    RejectedPolicy(String),
+}
+
+fn reject_symlink_or_non_dir_parent(
+    path: &Path,
+    label: &str,
+) -> Result<Option<RoamingMigrationOutcome>, SecretError> {
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(Some(RoamingMigrationOutcome::RejectedPolicy(format!(
+                "{label} parent directory is a symlink"
+            ))))
+        }
+        Ok(meta) if !meta.is_dir() => Ok(Some(RoamingMigrationOutcome::RejectedPolicy(format!(
+            "{label} parent path is not a directory"
+        )))),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Non-destructively copy a Windows roaming `settings.json` to `target` if `target` does
+/// not already exist, rejecting symlinked parents, symlinks, non-regular files, and oversized
+/// files (`> MAX_ROAMING_MIGRATION_BYTES`). Leaves `roaming` untouched as a backup.
+pub fn migrate_roaming_windows_settings_if_needed(
+    target: &Path,
+    roaming: &Path,
+) -> Result<RoamingMigrationOutcome, SecretError> {
+    if target.as_os_str().is_empty() || roaming.as_os_str().is_empty() {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(
+            "Settings migration path is empty".into(),
+        ));
+    }
+    if target == roaming {
+        return Ok(RoamingMigrationOutcome::NotNeeded);
+    }
+    if let Some(rejected) = reject_symlink_or_non_dir_parent(target, "Target settings")? {
+        return Ok(rejected);
+    }
+    match fs::symlink_metadata(target) {
+        Ok(_) => return Ok(RoamingMigrationOutcome::NotNeeded),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if let Some(rejected) = reject_symlink_or_non_dir_parent(roaming, "Roaming settings")? {
+        return Ok(rejected);
+    }
+    let roaming_meta = match fs::symlink_metadata(roaming) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(RoamingMigrationOutcome::NotNeeded);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if roaming_meta.file_type().is_symlink() {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(
+            "Roaming settings file is a symlink".into(),
+        ));
+    }
+    if !roaming_meta.file_type().is_file() {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(
+            "Roaming settings path is not a regular file".into(),
+        ));
+    }
+    if roaming_meta.len() > MAX_ROAMING_MIGRATION_BYTES {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(format!(
+            "Roaming settings file exceeds {MAX_ROAMING_MIGRATION_BYTES} byte limit"
+        )));
+    }
+
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        open_opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = open_opts.open(roaming)?;
+    let open_meta = file.metadata()?;
+    if open_meta.file_type().is_symlink() || !open_meta.file_type().is_file() {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(
+            "Opened roaming settings path is not a regular file".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open_meta.dev() != roaming_meta.dev() || open_meta.ino() != roaming_meta.ino() {
+            return Ok(RoamingMigrationOutcome::RejectedPolicy(
+                "Roaming settings file changed during migration".into(),
+            ));
         }
     }
-    if cfg!(target_os = "macos") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join("Library/Application Support/soclens/.settings.key");
-        }
+    if open_meta.len() > MAX_ROAMING_MIGRATION_BYTES {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(format!(
+            "Roaming settings file exceeds {MAX_ROAMING_MIGRATION_BYTES} byte limit"
+        )));
     }
-    if cfg!(target_os = "windows") {
-        if let Some(local_dir) = dirs::data_local_dir() {
-            return local_dir.join("soclens").join(".settings.key");
-        }
+
+    let initial_cap = usize::try_from(open_meta.len()).unwrap_or(0).min(64 * 1024);
+    let mut bytes = Zeroizing::new(Vec::with_capacity(initial_cap));
+    file.take(MAX_ROAMING_MIGRATION_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ROAMING_MIGRATION_BYTES {
+        return Ok(RoamingMigrationOutcome::RejectedPolicy(format!(
+            "Roaming settings file exceeds {MAX_ROAMING_MIGRATION_BYTES} byte limit"
+        )));
     }
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("soclens/.settings.key");
+
+    write_private_atomic(target, bytes.as_slice())?;
+    Ok(RoamingMigrationOutcome::Migrated)
+}
+
+/// Convert a startup roaming migration result into an optional redacted load error: logs policy
+/// rejections as warnings (allowing startup to continue) and surfaces I/O failures so callers can
+/// keep the workspace locked instead of starting fresh onboarding.
+pub fn finish_roaming_windows_migration(
+    outcome: Result<RoamingMigrationOutcome, SecretError>,
+) -> Option<String> {
+    match outcome {
+        Ok(RoamingMigrationOutcome::RejectedPolicy(reason)) => {
+            eprintln!(
+                "[soclens] Skipped rejected roaming settings migration: {}",
+                redact_secrets(&reason)
+            );
+            None
         }
+        Err(err) => Some(redact_secrets(&format!(
+            "Failed to migrate roaming Windows settings: {err}"
+        ))),
+        Ok(RoamingMigrationOutcome::NotNeeded | RoamingMigrationOutcome::Migrated) => None,
     }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".local/share/soclens/.settings.key")
 }
 
 pub fn load_settings_from_path(
@@ -329,8 +515,14 @@ fn normalize_store_json(val: &Value) -> SettingsStore {
 }
 
 pub fn load_settings_store(passphrase: Option<&str>) -> LoadedSettingsResult {
-    let primary = default_settings_path();
-    let keyfile = default_local_keyfile_path();
+    let primary = match resolve_default_settings_path() {
+        Ok(p) => p,
+        Err(e) => return LoadedSettingsResult::from_load_result(&PathBuf::new(), Err(e)),
+    };
+    let keyfile = match resolve_default_local_keyfile_path() {
+        Ok(k) => k,
+        Err(e) => return LoadedSettingsResult::from_load_result(&primary, Err(e)),
+    };
     let res = load_settings_from_path(&primary, &keyfile, passphrase);
     LoadedSettingsResult::from_load_result(&primary, res)
 }
@@ -338,8 +530,8 @@ pub fn load_settings_store(passphrase: Option<&str>) -> LoadedSettingsResult {
 pub fn try_load_settings_store(
     passphrase: Option<&str>,
 ) -> Result<LoadedSettingsResult, SecretError> {
-    let primary = default_settings_path();
-    let keyfile = default_local_keyfile_path();
+    let primary = resolve_default_settings_path()?;
+    let keyfile = resolve_default_local_keyfile_path()?;
     let (store, summary) = load_settings_from_path(&primary, &keyfile, passphrase)?;
     Ok(LoadedSettingsResult {
         store,
@@ -386,8 +578,8 @@ pub async fn load_settings_from_path_async(
 }
 
 pub fn save_settings_store(store: &SettingsStore) -> Result<String, SecretError> {
-    let path = default_settings_path();
-    let keyfile = default_local_keyfile_path();
+    let path = resolve_default_settings_path()?;
+    let keyfile = resolve_default_local_keyfile_path()?;
     save_settings_to_path(store, &path, &keyfile, KeystoreFallbackPolicy::FailClosed)
 }
 

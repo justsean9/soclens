@@ -52,6 +52,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .tooltip(initial_tooltip)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
