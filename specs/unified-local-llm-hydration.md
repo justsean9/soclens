@@ -1,5 +1,15 @@
 # Unified Local / Self-Hosted LLM Auto-Probing & Isolated Provider Hydration Design (SOCLens v4.0.3)
 
+**Status:** Partially Implemented (migrated 2026-12-18 from `docs/superpowers/specs/2026-12-17-unified-local-llm-hydration-design.md`)
+
+> [!NOTE]
+> **Migration Status (audited against `v4.1.0` `e6ed587` + `fix_local_llm_context` merge, 2026-12-18):** Core architecture (§5.1--§5.3, §5.4 #1--#6 & #8) and all threat-model controls (`T-LOC-01`--`T-LOC-05`) shipped. Per `AGENTS.md` Code Precedence:
+> - **Intentional refinements:** `local_llm.rs` uses per-process CSPRNG-keyed SipHash (`RandomState`) for `key_fingerprint` instead of SHA-256 (`e6ed587`), and native Ollama `/api/chat` now supports native tool declarations + fallback via `ollama::stream_ollama_with_tools` (merged from `fix_local_llm_context`).
+> - **Remaining open items (tracked in `.planning/plans/2026-12-17-unified-local-llm-hydration.md`):**
+>   1. Include the resolved base URL in the `"LLM Provider"` health card detail (`src-tauri/src/commands/connectors.rs`).
+>   2. Render `"Local LLM"` instead of raw `"ollama"` in `ChatModelPopover.tsx`'s collapsed trigger pill (`ui/src/components/chat/ChatModelPopover.tsx`).
+>   3. Tighten 2 partial test assertions: `AiTaskRoutingPanel` 7-slot `"Local LLM"` badge + post-save re-probe (`ui/src/test/settings_usability_and_errors.test.tsx`), and Queue/Hunt non-empty `ollama` HTTP `llm_base_url` coverage (`ui/src/test/hydration_settings_queue.test.tsx`).
+
 ## 1. Intent & Background
 
 Analysts and administrators running local or LAN-hosted LLM engines (Ollama, LM Studio, vLLM, `llama.cpp` / `llama-server`, LocalAI, LiteLLM, OpenWebUI) need a single, reliable **Local / Self-Hosted LLM** configuration that automatically detects whether the local server speaks native Ollama (`/api/tags`, `/api/chat`) or OpenAI-compatible (`/v1/models`, `/v1/chat/completions`), hydrates live models immediately without silent no-ops, and never shares or overwrites base URLs across Cloud OpenAI, Anthropic, or Gemini.
