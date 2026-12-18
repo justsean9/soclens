@@ -929,6 +929,14 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       ["https://ok.example/?time=12:30&u=alice:", "TsPassAmpTail99", "&a=1@evil.example"].join(""),
       ["https://ok.example/?time=12:30&u=alice:", "TsPassPctAt99", "%40evil.example"].join(""),
       ["https://ok.example/?time=12:30&contact=alice:", "TsPassContact99", "@example.com"].join(""),
+      ["https://ok.example/?next=https://a.example&a=", "PctAtPath99", "%@evil.example/login"].join(""),
+      ["https://ok.example/?next=https://a.example&a=", "PctAtBare99", "%@evil.example"].join(""),
+      ["https%3A%2F%2Fok.example%2F%3Fnext%3Dhttps%3A%2F%2Fa.example%26a%3D", "DblPctPath99", "%%40evil.example%2Flogin"].join(""),
+      ["https%3A%2F%2Fok.example%2F%3Fnext%3Dhttps://tok.example&a=", "DblPctMixed99", "%%40evil.example"].join(""),
+      ["https://ok.example/?q=100% https://tok.example&a=", "PctSpaceTok99", "@evil.example"].join(""),
+      ["https://ok.example/?q=1%\"//tok.example&a=", "PctQuoteTok99", "@evil.example"].join(""),
+      ["https://ok.example/?q=100%\nhttps://tok.example&a=", "PctNlTok99", "@evil.example"].join(""),
+      ["(https://tok.example),)", "CommaParenTok99", "@evil.example"].join(""),
     ].join(" ");
     const maskedBoundary = maskOptimisticPrompt(boundarySample);
     for (const secret of [
@@ -959,6 +967,14 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       "TsPassAmpTail99",
       "TsPassPctAt99",
       "TsPassContact99",
+      "PctAtPath99",
+      "PctAtBare99",
+      "DblPctPath99",
+      "DblPctMixed99",
+      "PctSpaceTok99",
+      "PctQuoteTok99",
+      "PctNlTok99",
+      "CommaParenTok99",
     ]) {
       expect(maskedBoundary).not.toContain(secret);
     }
@@ -986,6 +1002,9 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     maskOptimisticPrompt("https://a.example.test/?u=".repeat(2000));
     maskOptimisticPrompt(["https://a.logic.", "azure", ".com/x"].join("").repeat(1500));
     maskOptimisticPrompt(`password=\\"`.repeat(4000));
+    maskOptimisticPrompt("https://ok.example/?" + "time=12:30&".repeat(4000) + "u=a:p@evil.example");
+    maskOptimisticPrompt("https://ok.example/?" + "time=12:30&".repeat(4000) + "contact=ops@example.com");
+    maskOptimisticPrompt("https://ok.example/?" + "time=12%3A30&".repeat(4000) + "u=a:p@evil.example");
     expect(performance.now() - tStart).toBeLessThan(500);
   });
 

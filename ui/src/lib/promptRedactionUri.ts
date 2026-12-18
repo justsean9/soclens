@@ -32,6 +32,15 @@ function isHexDigit(c: number): boolean {
   return isAsciiDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
 }
 
+function isPctEscapeAt(input: string, idx: number): boolean {
+  return (
+    idx + 2 < input.length &&
+    input.charCodeAt(idx) === 37 &&
+    isHexDigit(input.charCodeAt(idx + 1)) &&
+    isHexDigit(input.charCodeAt(idx + 2))
+  );
+}
+
 function isSchemeChar(c: number): boolean {
   return isAsciiAlpha(c) || isAsciiDigit(c) || c === 43 || c === 45 || c === 46;
 }
@@ -321,7 +330,7 @@ function isSafeQueryChain(
         hitChainSep = true;
         break;
       }
-      if (ch === "%" && v + 2 < len) {
+      if (isPctEscapeAt(input, v)) {
         const code = lower.slice(v + 1, v + 3);
         if (isPctScheme && PCT_HARD_STOPS.has(code)) {
           if (atPos >= 0) return false;
@@ -354,6 +363,7 @@ function isSafeQueryChain(
         v += 3;
         continue;
       }
+      if (ch === "%" && atPos >= 0) return false;
       if (ch === "@") {
         if (atPos >= 0 || colonCount > 0) return false;
         atPos = v;
@@ -375,7 +385,7 @@ function isSafeQueryChain(
       v += 1;
     }
 
-    if (v === limit && limit < len && !hitChainSep && valEnd === valStart) return false;
+    if (v >= limit && limit < len && !hitChainSep && valEnd === valStart) return false;
     if (v >= len && !hitChainSep) {
       valEnd = len;
       nextP = len;
@@ -438,8 +448,7 @@ function followedByBareEmailOrEnd(
       if (ch === ",") {
         allowEmail = true;
         p += 1;
-        skipped += 1;
-        continue;
+        break;
       }
       if (ch === ")" || ch === "]" || ch === "}") {
         p += 1;
@@ -451,8 +460,7 @@ function followedByBareEmailOrEnd(
         if (code === "2c") {
           allowEmail = true;
           p += 3;
-          skipped += 1;
-          continue;
+          break;
         }
         if (code === "29" || code === "5d" || code === "7d") {
           p += 3;
@@ -529,7 +537,7 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
         tokenHasQuery = false;
       } else if (c === "?" || c === "#") {
         tokenHasQuery = true;
-      } else if (c === "%" && qCursor + 2 < len) {
+      } else if (isPctEscapeAt(input, qCursor)) {
         const code = lower.slice(qCursor + 1, qCursor + 3);
         if (code === "3f" || code === "23") {
           tokenHasQuery = true;
@@ -712,13 +720,19 @@ function nextAtMarker(
   return { idx: cache.pct, len: 3 };
 }
 
-function findEarliestColon(lower: string, from: number, end: number): { idx: number; len: number } | null {
-  const slice = lower.slice(from, end);
-  const encColon = slice.indexOf("%3a");
-  const rawColon = slice.indexOf(":");
-  if (encColon >= 0 && (rawColon < 0 || encColon < rawColon)) return { idx: from + encColon, len: 3 };
-  if (rawColon >= 0) return { idx: from + rawColon, len: 1 };
-  return null;
+function nextColonMarker(
+  lower: string,
+  from: number,
+  end: number,
+  cache: { raw: number; pct: number },
+): { idx: number; len: number } | null {
+  if (cache.raw >= 0 && cache.raw < from) cache.raw = lower.indexOf(":", from);
+  if (cache.pct >= 0 && cache.pct < from) cache.pct = lower.indexOf("%3a", from);
+  const rawOk = cache.raw >= 0 && cache.raw < end;
+  const pctOk = cache.pct >= 0 && cache.pct + 2 < end;
+  if (!rawOk && !pctOk) return null;
+  if (pctOk && (!rawOk || cache.pct < cache.raw)) return { idx: cache.pct, len: 3 };
+  return { idx: cache.raw, len: 1 };
 }
 
 function extractUserBeforeColon(input: string, lower: string, floor: number, colonIdx: number): string {
@@ -736,15 +750,22 @@ function extractUserBeforeColon(input: string, lower: string, floor: number, col
  * ensures each index is scanned backward at most once.
  */
 function redactSchemelessUserinfo(input: string): string {
+  if (!input.includes(":") && !/%3a/i.test(input)) return input;
   const lower = input.toLowerCase();
-  const cache = { raw: input.indexOf("@"), pct: lower.indexOf("%40") };
+  const atCache = { raw: input.indexOf("@"), pct: lower.indexOf("%40") };
+  const colonCache = { raw: lower.indexOf(":"), pct: lower.indexOf("%3a") };
+  const ampCache = { idx: input.indexOf("&") };
+  const nextAmpBefore = (from: number, end: number): number => {
+    if (ampCache.idx >= 0 && ampCache.idx < from) ampCache.idx = input.indexOf("&", from);
+    return ampCache.idx >= 0 && ampCache.idx < end ? ampCache.idx : -1;
+  };
   let out = "";
   let emit = 0;
   let stopFloor = 0;
   let scan = 0;
 
   while (scan < input.length) {
-    const marker = nextAtMarker(input, lower, scan, cache);
+    const marker = nextAtMarker(input, lower, scan, atCache);
     if (!marker) break;
     const atEnd = marker.idx + marker.len;
     scan = atEnd;
@@ -775,7 +796,7 @@ function redactSchemelessUserinfo(input: string): string {
     }
 
     let curFloor = tokenStart;
-    let sep = findEarliestColon(lower, curFloor, marker.idx);
+    let sep = nextColonMarker(lower, curFloor, marker.idx, colonCache);
     if (!sep) {
       stopFloor = atEnd;
       continue;
@@ -783,36 +804,37 @@ function redactSchemelessUserinfo(input: string): string {
 
     let user = extractUserBeforeColon(input, lower, curFloor, sep.idx);
     let passStart = sep.idx + sep.len;
-    let pass = input.slice(passStart, marker.idx);
     const precededByQuery =
       (tokenStart > 0 && input[tokenStart - 1] === "?") ||
       (tokenStart >= 3 && lower.startsWith("%3f", tokenStart - 3));
 
     // Preserve numeric timestamp query params ONLY when the entire remaining query chain is
     // strictly safe (e.g. `?time=12:30&contact=ops@example.com`). If a later credential exists
-    // (e.g. `?time=12:30&u=alice:Pass@evil.example`), skip the benign timestamp prefix(es) and
-    // redact from the first non-timestamp `:` onward; if no later `:` exists, fail closed.
+    // (e.g. `?time=12:30&u=alice:Pass@evil.example`), skip benign timestamp prefix(es) using
+    // monotonic cached cursors (strictly O(n), no per-iteration tail slices) and redact from the
+    // first non-timestamp `:` onward; if no later `:` exists, fail closed.
     if (precededByQuery) {
-      const firstAmp = pass.indexOf("&");
-      if (firstAmp >= 0 && isSafeTimestampBeforeAmp(user, pass.slice(0, firstAmp))) {
-        if (isSafeQueryChain(input, lower, passStart + firstAmp + 1, false)) {
+      const firstAmp = nextAmpBefore(passStart, marker.idx);
+      if (firstAmp >= 0 && isSafeTimestampBeforeAmp(user, input.slice(passStart, firstAmp))) {
+        if (isSafeQueryChain(input, lower, firstAmp + 1, false)) {
           stopFloor = atEnd;
           continue;
         }
         while (true) {
-          const amp = pass.indexOf("&");
-          if (amp < 0 || !isSafeTimestampBeforeAmp(user, pass.slice(0, amp))) break;
-          const afterAmp = passStart + amp + 1;
-          const nextSep = findEarliestColon(lower, afterAmp, marker.idx);
+          const amp = nextAmpBefore(passStart, marker.idx);
+          if (amp < 0 || !isSafeTimestampBeforeAmp(user, input.slice(passStart, amp))) break;
+          const afterAmp = amp + 1;
+          const nextSep = nextColonMarker(lower, afterAmp, marker.idx, colonCache);
           if (!nextSep) break;
           curFloor = afterAmp;
           sep = nextSep;
           user = extractUserBeforeColon(input, lower, curFloor, sep.idx);
           passStart = sep.idx + sep.len;
-          pass = input.slice(passStart, marker.idx);
         }
       }
     }
+
+    const pass = input.slice(passStart, marker.idx);
 
     if (
       !pass ||
