@@ -70,15 +70,8 @@ const PCT_HOST_PREFIX_RE =
   /^(?:localhost(?=$|%3a|%2f|%3f|%23|%26|%3b|[:/?#&\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|%5b(?:[0-9a-fA-F.]|%3a)+%5d|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|[A-Za-z0-9-]+(?:%3a|:)\d{1,5}(?=$|%2f|%3f|%23|%26|%3b|[/?#&\s"'<>),;\]}]))/i;
 
 const PCT_HARD_STOPS = new Set(["2f", "5c", "3f", "23", "22", "27", "3c", "3e", "20", "09", "0a", "0d"]);
-const PCT_SOFT_STOPS = new Set(["26", "3b", "2c", "29", "5d", "7d"]);
-const PCT_SCHEMELESS_STOPS = new Set([
-  ...PCT_HARD_STOPS,
-  ...PCT_SOFT_STOPS,
-  "3d",
-  "28",
-  "5b",
-  "7b",
-]);
+const PCT_SOFT_CHAR: Record<string, string> = { "26": "&", "3b": ";", "2c": ",", "29": ")", "5d": "]", "7d": "}" };
+const PCT_SCHEMELESS_STOPS = new Set([...PCT_HARD_STOPS, ...Object.keys(PCT_SOFT_CHAR), "3d", "28", "5b", "7b"]);
 
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -96,16 +89,8 @@ function isSchemeChar(code: number): boolean {
   return isAsciiAlpha(code) || isAsciiDigit(code) || code === 43 || code === 45 || code === 46;
 }
 
-function isUserChar(code: number): boolean {
-  return (
-    isAsciiAlpha(code) ||
-    isAsciiDigit(code) ||
-    code === 46 ||
-    code === 95 ||
-    code === 37 ||
-    code === 43 ||
-    code === 45
-  );
+function isUserChar(c: number): boolean {
+  return isAsciiAlpha(c) || isAsciiDigit(c) || c === 46 || c === 95 || c === 37 || c === 43 || c === 45;
 }
 
 function isHostBodyChar(code: number): boolean {
@@ -117,17 +102,7 @@ function isWhitespace(ch: string): boolean {
 }
 
 function isHardAuthorityStop(ch: string): boolean {
-  return (
-    isWhitespace(ch) ||
-    ch === "/" ||
-    ch === "\\" ||
-    ch === "?" ||
-    ch === "#" ||
-    ch === '"' ||
-    ch === "'" ||
-    ch === "<" ||
-    ch === ">"
-  );
+  return isWhitespace(ch) || ch === "/" || ch === "\\" || ch === "?" || ch === "#" || ch === '"' || ch === "'" || ch === "<" || ch === ">";
 }
 
 function isSoftAuthorityStop(ch: string): boolean {
@@ -135,24 +110,10 @@ function isSoftAuthorityStop(ch: string): boolean {
 }
 
 function isProtoRelPrefix(ch: string): boolean {
-  return (
-    isWhitespace(ch) ||
-    ch === '"' ||
-    ch === "'" ||
-    ch === "(" ||
-    ch === "<" ||
-    ch === "[" ||
-    ch === "{" ||
-    ch === "," ||
-    ch === ";" ||
-    ch === "=" ||
-    ch === "?" ||
-    ch === "&" ||
-    ch === "#"
-  );
+  return isWhitespace(ch) || ch === '"' || ch === "'" || ch === "(" || ch === "<" || ch === "[" || ch === "{" || ch === "," || ch === ";" || ch === "=" || ch === "?" || ch === "&" || ch === "#";
 }
 
-function hasValidSchemeBefore(input: string, colonIdx: number): boolean {
+function findSchemeStart(input: string, colonIdx: number): number {
   let i = colonIdx;
   while (i > 0) {
     // Stop at `%XX` percent-escapes (e.g. `?next%3Dscheme://` or `%22scheme://`) so hex digits
@@ -170,7 +131,155 @@ function hasValidSchemeBefore(input: string, colonIdx: number): boolean {
     }
     i -= 1;
   }
-  return i < colonIdx && isAsciiAlpha(input.charCodeAt(i));
+  return i < colonIdx && isAsciiAlpha(input.charCodeAt(i)) ? i : -1;
+}
+
+function hasMatchingOpenBracket(
+  input: string, lower: string, schemeStart: number, closeChar: string, isPctScheme: boolean,
+): boolean {
+  const openChar = closeChar === ")" ? "(" : closeChar === "]" ? "[" : "{";
+  if (schemeStart > 0 && input[schemeStart - 1] === openChar) return true;
+  if (isPctScheme && schemeStart >= 3) {
+    return lower.startsWith(closeChar === ")" ? "%28" : closeChar === "]" ? "%5b" : "%7b", schemeStart - 3);
+  }
+  return false;
+}
+
+/**
+ * Mirrors `starts_with_query_param_key` in `credentials.rs`: returns true only if `input[start..]`
+ * starts with `key=value` (or `key%3dvalue` when `isPctScheme`) whose value does not contain
+ * `@host` followed by `/ \ : ? #` (`a=1@evil.example/login`). Bounded to <= 512 chars (O(1)).
+ */
+function startsWithSafeQueryParam(
+  input: string,
+  lower: string,
+  start: number,
+  isPctScheme: boolean,
+): boolean {
+  const len = input.length;
+  if (start >= len || !isAsciiAlpha(input.charCodeAt(start))) return false;
+  let k = start + 1;
+  while (k < len && k - start < 64) {
+    const c = input.charCodeAt(k);
+    if (!isAsciiAlpha(c) && !isAsciiDigit(c) && c !== 95 && c !== 45 && c !== 46) break;
+    k += 1;
+  }
+  let valStart = -1;
+  if (k < len && input[k] === "=") {
+    valStart = k + 1;
+  } else if (isPctScheme && k + 2 < len && lower.startsWith("%3d", k)) {
+    valStart = k + 3;
+  } else {
+    return false;
+  }
+  if (valStart >= len) return false;
+  const first = input[valStart];
+  if (first === "@" || first === "&" || first === "=" || isWhitespace(first)) return false;
+  if (isPctScheme && lower.startsWith("%40", valStart)) return false;
+
+  const limit = Math.min(len, valStart + 512);
+  let v = valStart;
+  let seenAt = false;
+  while (v < limit) {
+    const ch = input[v];
+    if (isWhitespace(ch) || ch === "&" || ch === '"' || ch === "'" || ch === "<" || ch === ">") {
+      return true;
+    }
+    if (isPctScheme && ch === "%" && v + 2 < len) {
+      const code = lower.slice(v + 1, v + 3);
+      if (code === "26" || code === "22" || code === "27" || code === "3c" || code === "3e") {
+        return true;
+      }
+      if (code === "40") {
+        seenAt = true;
+        v += 3;
+        continue;
+      }
+      if (seenAt && (code === "2f" || code === "5c" || code === "3a" || code === "3f" || code === "23")) {
+        return false;
+      }
+    }
+    if (ch === "@") {
+      seenAt = true;
+    } else if (seenAt && (ch === "/" || ch === "\\" || ch === ":" || ch === "?" || ch === "#")) {
+      return false;
+    }
+    v += 1;
+  }
+  return v >= len;
+}
+
+/**
+ * Returns true only if `input[start..]` immediately after a closing delimiter ends the token or
+ * contains at most a bare `local@domain` email (no `:`, single `@`, no `/ \ : ? #` after `@`).
+ * Bounded to <= 320 chars (O(1)) so adversarial inputs fail closed without rescanning.
+ */
+function followedByBareEmailOrEnd(
+  input: string,
+  lower: string,
+  start: number,
+  isPctScheme: boolean,
+): boolean {
+  const len = input.length;
+  let p = start;
+  let skipped = 0;
+  while (p < len && skipped < 4) {
+    const ch = input[p];
+    if (ch === "," || ch === ")" || ch === "]" || ch === "}" || ch === ";") {
+      p += 1;
+      skipped += 1;
+      continue;
+    }
+    if (isPctScheme && ch === "%" && p + 2 < len && PCT_SOFT_CHAR[lower.slice(p + 1, p + 3)]) {
+      p += 3;
+      skipped += 1;
+      continue;
+    }
+    break;
+  }
+  if (p >= len) return true;
+  const limit = Math.min(len, p + 320);
+  let atPos = -1;
+  let atLen = 0;
+  let q = p;
+  while (q < limit) {
+    const ch = input[q];
+    if (isWhitespace(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">" || ch === "(" || isSoftAuthorityStop(ch)) {
+      break;
+    }
+    if (isPctScheme && ch === "%" && q + 2 < len) {
+      const code = lower.slice(q + 1, q + 3);
+      if (PCT_HARD_STOPS.has(code)) {
+        if (atPos >= 0 && (code === "2f" || code === "5c" || code === "3f" || code === "23")) return false;
+        break;
+      }
+      if (PCT_SOFT_CHAR[code]) break;
+      if (code === "40") {
+        if (atPos >= 0) return false;
+        atPos = q;
+        atLen = 3;
+        q += 3;
+        continue;
+      }
+      if (code === "3a") return false;
+    }
+    if (ch === "@") {
+      if (atPos >= 0) return false;
+      atPos = q;
+      atLen = 1;
+    } else if (ch === ":") {
+      return false;
+    } else if (ch === "/" || ch === "\\" || ch === "?" || ch === "#") {
+      if (atPos >= 0) return false;
+      break;
+    }
+    q += 1;
+  }
+  if (q === limit && limit < len) return false;
+  if (atPos < 0) return true;
+  const local = input.slice(p, atPos);
+  const domain = input.slice(atPos + atLen, q);
+  return local.length > 0 && domain.length > 0 && isCompleteHost(domain, false);
 }
 
 function isDigitsOnly(s: string): boolean {
@@ -241,7 +350,7 @@ function isCompleteHost(raw: string, allowSingleLabelPort: boolean): boolean {
 function isHostStart(input: string, lower: string, idx: number): boolean {
   if (idx >= input.length) return false;
   const c = input.charCodeAt(idx);
-  if (isAsciiAlpha(c) || isAsciiDigit(c) || c === 91) return true;
+  if (isAsciiAlpha(c) || isAsciiDigit(c) || c === 91 || c === 95) return true;
   return c === 37 && lower.startsWith("5b", idx + 1);
 }
 
@@ -276,26 +385,31 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
 
   while (i < len) {
     let authStart = -1;
+    let schemeStart = i;
     let isPctScheme = false;
     const ch = input[i];
 
-    if (ch === ":" && i + 1 < len && (input[i + 1] === "/" || input[i + 1] === "\\") && hasValidSchemeBefore(input, i)) {
-      let s = i + 1;
-      while (s < len && (input[s] === "/" || input[s] === "\\")) {
-        s += 1;
+    if (ch === ":" && i + 1 < len && (input[i + 1] === "/" || input[i + 1] === "\\")) {
+      const found = findSchemeStart(input, i);
+      if (found >= 0) {
+        let s = i + 1;
+        while (s < len && (input[s] === "/" || input[s] === "\\")) {
+          s += 1;
+        }
+        authStart = s;
+        schemeStart = found;
       }
-      authStart = s;
-    } else if (
-      ch === "%" &&
-      lower.startsWith("%3a%2f%2f", i) &&
-      hasValidSchemeBefore(input, i)
-    ) {
-      let s = i + 9;
-      while (s + 2 < len && (lower.startsWith("%2f", s) || lower.startsWith("%5c", s))) {
-        s += 3;
+    } else if (ch === "%" && lower.startsWith("%3a%2f%2f", i)) {
+      const found = findSchemeStart(input, i);
+      if (found >= 0) {
+        let s = i + 9;
+        while (s + 2 < len && (lower.startsWith("%2f", s) || lower.startsWith("%5c", s))) {
+          s += 3;
+        }
+        authStart = s;
+        schemeStart = found;
+        isPctScheme = true;
       }
-      authStart = s;
-      isPctScheme = true;
     } else if (
       ch === "/" &&
       i + 1 < len &&
@@ -303,6 +417,7 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
       (i === 0 || isProtoRelPrefix(input[i - 1]))
     ) {
       authStart = i + 2;
+      schemeStart = i;
     }
 
     if (authStart < 0) {
@@ -316,6 +431,8 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
     let hostStart = authStart;
     let hostValidChars = true;
     let hostHasColon = false;
+    let hostHasDot = false;
+    let hostHasBracket = false;
     let bracketOpen = false;
 
     while (pos < len) {
@@ -334,6 +451,8 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
         hostStart = pos;
         hostValidChars = true;
         hostHasColon = false;
+        hostHasDot = false;
+        hostHasBracket = false;
         bracketOpen = false;
         continue;
       }
@@ -342,6 +461,7 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
         const step = c === "[" ? 1 : 3;
         if (pos === hostStart) {
           bracketOpen = true;
+          hostHasBracket = true;
         } else {
           hostValidChars = false;
         }
@@ -356,20 +476,47 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
       }
 
       const rawSoft = !bracketOpen && isSoftAuthorityStop(c);
-      const pctSoft = !bracketOpen && isPctScheme && isPct && PCT_SOFT_STOPS.has(pctCode);
-      if (rawSoft || pctSoft) {
-        if (hostValidChars && pos > hostStart && pos - hostStart <= 255) {
+      const pctDelim = !bracketOpen && isPctScheme && isPct ? PCT_SOFT_CHAR[pctCode] : undefined;
+      if (rawSoft || pctDelim) {
+        const step = rawSoft ? 1 : 3;
+        const delimChar = rawSoft ? c : pctDelim!;
+        const segLen = pos - hostStart;
+        const maybeHost =
+          hostValidChars &&
+          segLen > 0 &&
+          segLen <= 255 &&
+          (hostHasDot || hostHasColon || hostHasBracket || segLen === 9);
+        if (maybeHost) {
           const seg = input.slice(hostStart, pos);
-          const complete =
-            lastAt >= 0
-              ? isCompleteHost(seg, true)
-              : !hostHasColon && isCompleteHost(seg, false);
-          if (complete) break;
+          const afterDelim = pos + step;
+          if (lastAt >= 0) {
+            if (isCompleteHost(seg, true)) {
+              const safeAfter =
+                delimChar === "&"
+                  ? startsWithSafeQueryParam(input, lower, afterDelim, isPctScheme)
+                  : followedByBareEmailOrEnd(input, lower, afterDelim, isPctScheme);
+              if (safeAfter) break;
+            }
+          } else if (!hostHasColon && isCompleteHost(seg, false)) {
+            // Before `@`, never break on `;` or `,` (bare dotted/IP/localhost tokens like
+            // `tok.example;Secret@evil.example`). Break on `&` only for a safe `key=val`
+            // query param, and on `)`/`]`/`}` only when matching an opening bracket before
+            // the scheme and followed by end-of-token or a bare email (no URL path/colon).
+            if (delimChar === "&") {
+              if (startsWithSafeQueryParam(input, lower, afterDelim, isPctScheme)) break;
+            } else if (
+              (delimChar === ")" || delimChar === "]" || delimChar === "}") &&
+              hasMatchingOpenBracket(input, lower, schemeStart, delimChar, isPctScheme) &&
+              followedByBareEmailOrEnd(input, lower, afterDelim, isPctScheme)
+            ) {
+              break;
+            }
+          }
         }
-        // Fail closed once a soft delimiter is not preceded by a complete host; prevents
-        // calling isCompleteHost repeatedly on adversarial `a,a,a,...` inputs.
+        // Fail closed once a soft delimiter is not a validated boundary; prevents calling
+        // isCompleteHost repeatedly on adversarial `a,a,a,...` inputs.
         hostValidChars = false;
-        pos += rawSoft ? 1 : 3;
+        pos += step;
         continue;
       }
 
@@ -377,6 +524,10 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
         hostHasColon = true;
         pos += c === ":" ? 1 : 3;
         continue;
+      }
+
+      if (c === ".") {
+        hostHasDot = true;
       }
 
       if (!isHostBodyChar(input.charCodeAt(pos))) {
@@ -418,15 +569,16 @@ function redactAuthorityUserinfo(input: string, lower: string): string {
   return emit === 0 ? input : out + input.slice(emit);
 }
 
-function isSchemelessStop(ch: string): boolean {
-  return (
-    isHardAuthorityStop(ch) ||
-    isSoftAuthorityStop(ch) ||
-    ch === "=" ||
-    ch === "(" ||
-    ch === "[" ||
-    ch === "{"
-  );
+function isSafeTimestampBeforeAmp(user: string, beforeFirstAmp: string): boolean {
+  if (user.length === 0 || beforeFirstAmp.length === 0) return false;
+  for (let i = 0; i < user.length; i += 1) {
+    if (!isAsciiDigit(user.charCodeAt(i))) return false;
+  }
+  for (let i = 0; i < beforeFirstAmp.length; i += 1) {
+    const c = beforeFirstAmp.charCodeAt(i);
+    if (!isAsciiDigit(c) && c !== 58 && c !== 46 && c !== 90 && c !== 122 && c !== 43 && c !== 45) return false;
+  }
+  return true;
 }
 
 function nextAtMarker(
@@ -479,25 +631,27 @@ function redactSchemelessUserinfo(input: string): string {
       continue;
     }
 
-    let start = marker.idx;
-    while (start > stopFloor && !isSchemelessStop(input[start - 1])) {
+    // Scan back to the nearest hard stop (or stopFloor) without truncating on `; , ) ] } = &`
+    // inside passwords; then locate the rightmost valid username immediately before `:`.
+    let tokenStart = marker.idx;
+    while (tokenStart > stopFloor && !isHardAuthorityStop(input[tokenStart - 1])) {
       if (
-        start >= stopFloor + 3 &&
-        input[start - 3] === "%" &&
-        PCT_SCHEMELESS_STOPS.has(lower.slice(start - 2, start))
+        tokenStart >= stopFloor + 3 &&
+        input[tokenStart - 3] === "%" &&
+        PCT_HARD_STOPS.has(lower.slice(tokenStart - 2, tokenStart))
       ) {
         break;
       }
-      start -= 1;
+      tokenStart -= 1;
     }
-    if (start >= marker.idx) {
+    if (tokenStart >= marker.idx) {
       stopFloor = atEnd;
       continue;
     }
-    const userinfo = input.slice(start, marker.idx);
-    const uiLower = lower.slice(start, marker.idx);
-    const encColon = uiLower.indexOf("%3a");
-    const rawColon = uiLower.indexOf(":");
+    const tokenSlice = input.slice(tokenStart, marker.idx);
+    const tokenLower = lower.slice(tokenStart, marker.idx);
+    const encColon = tokenLower.indexOf("%3a");
+    const rawColon = tokenLower.indexOf(":");
     const sep =
       encColon >= 0 && (rawColon < 0 || encColon < rawColon)
         ? { idx: encColon, len: 3 }
@@ -508,28 +662,63 @@ function redactSchemelessUserinfo(input: string): string {
       stopFloor = atEnd;
       continue;
     }
-    let validUser = true;
-    for (let u = 0; u < sep.idx; u += 1) {
-      if (!isUserChar(userinfo.charCodeAt(u))) {
-        validUser = false;
+    let userStart = sep.idx;
+    while (userStart > 0 && isUserChar(tokenSlice.charCodeAt(userStart - 1))) {
+      if (
+        userStart >= 3 &&
+        tokenSlice[userStart - 3] === "%" &&
+        PCT_SCHEMELESS_STOPS.has(tokenLower.slice(userStart - 2, userStart))
+      ) {
         break;
       }
+      userStart -= 1;
     }
-    if (!validUser) {
-      stopFloor = atEnd;
-      continue;
-    }
-    const pass = userinfo.slice(sep.idx + sep.len);
+    const user = tokenSlice.slice(userStart, sep.idx);
+    const passStartRel = sep.idx + sep.len;
+    const pass = tokenSlice.slice(passStartRel);
     if (
       !pass ||
       pass === "[REDACTED]" ||
       pass.startsWith("//") ||
-      uiLower.startsWith("%2f%2f", sep.idx + sep.len)
+      tokenLower.startsWith("%2f%2f", passStartRel)
     ) {
       stopFloor = atEnd;
       continue;
     }
-    out += input.slice(emit, start + sep.idx + sep.len) + "[REDACTED]";
+    // Preserve numeric timestamp query params followed by safe params ending in a bare email
+    // (e.g. `?time=12:30&contact=ops@example.com`), mirroring `credentials.rs:399-417`.
+    const ampIdx = pass.indexOf("&");
+    const precededByQuery =
+      (tokenStart > 0 && input[tokenStart - 1] === "?") ||
+      (tokenStart >= 3 && lower.startsWith("%3f", tokenStart - 3));
+    if (ampIdx >= 0 && precededByQuery && isSafeTimestampBeforeAmp(user, pass.slice(0, ampIdx))) {
+      let allSafe = true;
+      let segStart = ampIdx + 1;
+      while (segStart <= pass.length) {
+        const nextAmp = pass.indexOf("&", segStart);
+        const absStart = tokenStart + passStartRel + segStart;
+        if (!startsWithSafeQueryParam(input, lower, absStart, false)) {
+          allSafe = false;
+          break;
+        }
+        if (nextAmp < 0) break;
+        segStart = nextAmp + 1;
+      }
+      if (allSafe) {
+        stopFloor = atEnd;
+        continue;
+      }
+    }
+    // Preserve plain `mailto:user@domain` (no embedded colon separator in pass).
+    if (
+      user.toLowerCase() === "mailto" &&
+      !pass.includes(":") &&
+      !tokenLower.slice(passStartRel).includes("%3a")
+    ) {
+      stopFloor = atEnd;
+      continue;
+    }
+    out += input.slice(emit, tokenStart + passStartRel) + "[REDACTED]";
     emit = marker.idx;
     stopFloor = atEnd;
   }
@@ -612,17 +801,7 @@ function findQueryValueEnd(input: string, start: number): number {
   let i = start;
   while (i < input.length) {
     const ch = input[i];
-    if (
-      isWhitespace(ch) ||
-      ch === '"' ||
-      ch === "'" ||
-      ch === "<" ||
-      ch === ">" ||
-      ch === "&" ||
-      ch === "#" ||
-      ch === ";" ||
-      ch === "?"
-    ) {
+    if (isWhitespace(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">" || ch === "&" || ch === "#" || ch === ";" || ch === "?") {
       break;
     }
     if (ch === "%" && i + 2 < input.length) {

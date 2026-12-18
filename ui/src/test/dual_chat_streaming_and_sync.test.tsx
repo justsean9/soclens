@@ -829,6 +829,66 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     ).toContain("ops@example.com");
     expect(maskOptimisticPrompt("(https://evil.example.test),ops@example.com")).toContain("ops@example.com");
 
+    // Dotted/IP/localhost bare tokens before soft delimiters, schemeless soft-delim passwords,
+    // underscore-prefixed hosts, and safe numeric timestamp query param preservation.
+    const paritySample = [
+      ["https://tok.example;", "SecretDotSemi123", "@evil.example/login"].join(""),
+      `{"url":"${["https://tok.example;", "SecretJsonDotSemi123", "@evil.example"].join("")}"}`,
+      ["https://tok.example,", "SecretDotComma123", "@evil.example/login"].join(""),
+      ["https://tok.example&", "SecretDotAmp123", "@evil.example/login"].join(""),
+      ["https://tok.example)", "SecretDotParen123", "@evil.example/login"].join(""),
+      ["https://tok.example]", "SecretDotBrack123", "@evil.example/login"].join(""),
+      ["https://tok.example}", "SecretDotBrace123", "@evil.example/login"].join(""),
+      ["https://localhost;", "SecretLocalSemi123", "@evil.example/login"].join(""),
+      ["https://192.0.2.1;", "SecretIpSemi123", "@evil.example/login"].join(""),
+      ["//tok.example;", "SecretProtoRelDot999", "@evil.example/login"].join(""),
+      ["https:/tok.example;", "SecretSingleSlashDot999", "@evil.example/login"].join(""),
+      ["https%3A%2F%2Fa.example%3B", "SecretPctDotSemi123", "%40evil.example%2Flogin"].join(""),
+      ["https://ok.example/?next=https://a.example&", "a=1", "@evil.example/login"].join(""),
+      ["(https://tok.example)", "SecretParenPath999", "@evil.example/login)"].join(""),
+      ["alice:", "Pass;SecretSchemelessSemi123", "@example.com"].join(""),
+      ["alice:", "Pass,SecretSchemelessComma123", "@example.com"].join(""),
+      ["alice:", "Pass)SecretSchemelessParen123", "@example.com"].join(""),
+      ["alice:", "Pass]SecretSchemelessBrack123", "@example.com"].join(""),
+      ["alice:", "Pass}SecretSchemelessBrace123", "@example.com"].join(""),
+      ["alice:", "Pass=SecretSchemelessEq123", "@example.com"].join(""),
+      ["alice:", "Pass&SecretSchemelessAmp123", "@example.com"].join(""),
+      ["https://ok.example/?u=alice:", "Pass;SecretQuerySemi999", "@evil.example&contact=ops@example.com"].join(""),
+      ["https://", "tokUnderscoreHost999", "@_svc.example"].join(""),
+    ].join(" ");
+    const maskedParity = maskOptimisticPrompt(paritySample);
+    for (const secret of [
+      "SecretDotSemi123",
+      "SecretJsonDotSemi123",
+      "SecretDotComma123",
+      "SecretDotAmp123",
+      "SecretDotParen123",
+      "SecretDotBrack123",
+      "SecretDotBrace123",
+      "SecretLocalSemi123",
+      "SecretIpSemi123",
+      "SecretProtoRelDot999",
+      "SecretSingleSlashDot999",
+      "SecretPctDotSemi123",
+      "a.example&a=1",
+      "SecretParenPath999",
+      "SecretSchemelessSemi123",
+      "SecretSchemelessComma123",
+      "SecretSchemelessParen123",
+      "SecretSchemelessBrack123",
+      "SecretSchemelessBrace123",
+      "SecretSchemelessEq123",
+      "SecretSchemelessAmp123",
+      "SecretQuerySemi999",
+      "tokUnderscoreHost999",
+    ]) {
+      expect(maskedParity).not.toContain(secret);
+    }
+    expect(maskedParity).toContain("contact=ops@example.com");
+    expect(maskOptimisticPrompt("https://ok.example/?time=12:30&contact=ops@example.com")).toBe(
+      "https://ok.example/?time=12:30&contact=ops@example.com",
+    );
+
     // ReDoS regression: adversarial 40 KB+ inputs must stay strictly linear (< 500ms even under CI load;
     // prior quadratic regexes exceeded 7,000ms).
     const tStart = performance.now();
