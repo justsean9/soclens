@@ -126,6 +126,26 @@ pub fn load_from_os_keyring_zeroizing(service: &str, account: &str) -> Option<Ze
     load_from_os_keyring(service, account).map(Zeroizing::new)
 }
 
+/// Read a secret from the OS keyring, distinguishing `keyring::Error::NoEntry` (`Ok(None)`)
+/// from transient/backend keyring failures (`Err`).
+pub fn load_from_os_keyring_zeroizing_result(
+    service: &str,
+    account: &str,
+) -> Result<Option<Zeroizing<String>>, SecretError> {
+    if service.trim().is_empty() || account.trim().is_empty() {
+        return Err(SecretError::Crypto(
+            "OS keyring service and account must be non-empty".into(),
+        ));
+    }
+    let entry = keyring::Entry::new(service, account)
+        .map_err(|e| SecretError::Crypto(format!("Keyring init failed: {e}")))?;
+    match entry.get_password() {
+        Ok(secret) => Ok(Some(Zeroizing::new(secret))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(SecretError::Crypto(format!("Keyring read failed: {e}"))),
+    }
+}
+
 /// Fail-closed helper that retrieves an existing 256-bit hex master key from the OS keyring
 /// or generates and persists a fresh CSPRNG key when no entry exists. Fails closed if the
 /// OS keyring backend is unavailable rather than falling back to a hardcoded secret.
@@ -379,6 +399,15 @@ pub async fn load_from_os_keyring_async(
     tokio::task::spawn_blocking(move || load_from_os_keyring(&service, &account))
         .await
         .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))
+}
+
+pub async fn load_from_os_keyring_zeroizing_result_async(
+    service: String,
+    account: String,
+) -> Result<Option<Zeroizing<String>>, SecretError> {
+    tokio::task::spawn_blocking(move || load_from_os_keyring_zeroizing_result(&service, &account))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
 }
 
 pub async fn load_from_os_keyring_zeroizing_async(

@@ -614,7 +614,8 @@ pub async fn save_settings_inner(
         .map(|g| g.is_none())
         .unwrap_or(false);
     let mut saved_summary: Option<String> = None;
-    if (stale_removed || (personal_pref_changed && can_persist_settings_file))
+    if (stale_removed || personal_pref_changed)
+        && can_persist_settings_file
         && !state.settings_path.trim().is_empty()
     {
         let sp = std::path::PathBuf::from(&state.settings_path);

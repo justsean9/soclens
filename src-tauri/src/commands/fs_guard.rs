@@ -345,7 +345,7 @@ fn is_contained_in_roots(canonical: &Path, roots: &[PathBuf]) -> bool {
 
 fn reject_symlink_at_path(path: &Path) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
+        if soclens_core::is_symlink_or_reparse_point(&meta) {
             return Err(
                 "Validation error: symbolic links are not permitted at target path.".into(),
             );

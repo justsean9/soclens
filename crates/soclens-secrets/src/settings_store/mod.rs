@@ -17,6 +17,7 @@ use crypto::{
 use keystore::{build_os_key_protection, KeystoreProvider, SystemKeystoreProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use soclens_core::is_symlink_or_reparse_point;
 use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
 use std::fs;
@@ -250,20 +251,6 @@ pub enum RoamingMigrationOutcome {
     /// Fail-closed rejection (target-side symlink/non-dir, empty path, or oversized roaming file)
     /// that must keep the workspace locked rather than starting fresh onboarding.
     RejectedBlocking(String),
-}
-
-fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
 }
 
 fn reject_symlink_or_non_dir_parent(

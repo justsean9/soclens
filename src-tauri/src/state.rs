@@ -6,8 +6,8 @@ use crate::hydration::{is_dynamic_secret_key, SECRET_KEY_PAIRS};
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
     delete_db_dsn_from_keyring_async, format_postgres_connection_error, load_db_dsn_from_keyring,
-    load_db_dsn_from_keyring_async, load_local_preferences, local_preferences_path,
-    maybe_mirror_db_dsn_on_unlock_with, persist_runtime_settings_kv,
+    load_db_dsn_from_keyring_async, load_db_dsn_from_keyring_result_async, load_local_preferences,
+    local_preferences_path, maybe_mirror_db_dsn_on_unlock_with, persist_runtime_settings_kv,
     persist_runtime_settings_kv_at_epoch, persist_vault_master_key_to_keyring,
     persist_vault_master_key_to_keyring_async, read_db_backend_kind,
     resolve_candidate_vault_key_for_new_vault, resolve_candidate_vault_key_for_new_vault_async,

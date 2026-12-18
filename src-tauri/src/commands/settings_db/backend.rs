@@ -9,7 +9,7 @@ use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::settings_store_guard::canonicalize_profile_map;
 use crate::state::{
     delete_db_dsn_from_keyring_async, format_postgres_connection_error, load_db_dsn_from_keyring,
-    load_db_dsn_from_keyring_async, persist_runtime_settings_kv_at_epoch,
+    load_db_dsn_from_keyring_result_async, persist_runtime_settings_kv_at_epoch,
     store_db_dsn_in_keyring_async, write_db_backend_kind_async, AppState,
 };
 use crate::state_persistence::validate_postgres_dsn_with_insecure;
@@ -232,15 +232,19 @@ pub async fn configure_database_backend_inner(
             new_engine,
             persist_settings_file,
         },
-        load_db_dsn_from_keyring_async,
+        load_db_dsn_from_keyring_result_async,
         store_db_dsn_in_keyring_async,
         |prev| async move {
             match prev {
                 Some(old) => {
-                    let _ = store_db_dsn_in_keyring_async(old).await;
+                    if let Err(err) = store_db_dsn_in_keyring_async(old).await {
+                        eprintln!("[soclens] Keyring DSN rollback restore failed: {err}");
+                    }
                 }
                 None => {
-                    let _ = delete_db_dsn_from_keyring_async().await;
+                    if let Err(err) = delete_db_dsn_from_keyring_async().await {
+                        eprintln!("[soclens] Keyring DSN rollback delete failed: {err}");
+                    }
                 }
             }
         },
@@ -297,7 +301,7 @@ where
     commit_database_backend_switch_with_keyring(
         state,
         commit,
-        || async { None },
+        || async { Ok(None) },
         store_dsn,
         |_prev| async {},
     )
@@ -313,7 +317,7 @@ async fn commit_database_backend_switch_with_keyring<FL, FutL, FS, FutS, FR, Fut
 ) -> Result<(), String>
 where
     FL: FnOnce() -> FutL,
-    FutL: std::future::Future<Output = Option<Zeroizing<String>>>,
+    FutL: std::future::Future<Output = Result<Option<Zeroizing<String>>, String>>,
     FS: FnOnce(Zeroizing<String>) -> FutS,
     FutS: std::future::Future<Output = Result<(), String>>,
     FR: FnOnce(Option<Zeroizing<String>>) -> FutR,
@@ -353,7 +357,15 @@ where
     let mut prior_dsn_for_rollback: Option<Option<Zeroizing<String>>> = None;
     if unlock_mode == UnlockMode::OsNative {
         if let Some(url) = valid_url {
-            let prev = load_dsn().await;
+            let prev = match load_dsn().await {
+                Ok(existing) => existing,
+                Err(e) => {
+                    new_engine.shutdown().await;
+                    return Err(format!(
+                        "Failed to read existing PostgreSQL DSN from OS keyring: {e}"
+                    ));
+                }
+            };
             if let Err(err) = ensure_still_unlocked_at_epoch(state, start_epoch) {
                 new_engine.shutdown().await;
                 return Err(err);
@@ -398,9 +410,13 @@ where
             let store = state.settings_store.lock().map_err(|e| e.to_string())?;
             patch_store_db_backend(&store, backend_val, valid_url)
         };
-        let new_summary = if persist_settings_file
-            && read_settings_load_error(&state.settings_load_error).is_none()
-        {
+        let new_summary = if persist_settings_file {
+            if read_settings_load_error(&state.settings_load_error).is_some() {
+                return Err(
+                    "Refusing to overwrite settings.json while a settings load error is active."
+                        .into(),
+                );
+            }
             ensure_still_unlocked_at_epoch(state, start_epoch)?;
             Some(save_settings_store_for_state(state, patched_store.clone()).await?)
         } else {
@@ -763,7 +779,7 @@ mod tests {
                 new_engine: next_engine,
                 persist_settings_file: false,
             },
-            move || async move { Some(prior_cb) },
+            move || async move { Ok(Some(prior_cb)) },
             move |_| async move {
                 perform_lock_workspace_sync(&state_cb);
                 Ok(())
@@ -847,6 +863,95 @@ mod tests {
                 .await
                 .unwrap(),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn backend_os_native_load_dsn_error_aborts_without_storing_or_deleting() {
+        let ws = TestWorkspace::new("backend_keyring_load_err");
+        let state = AppState::new_for_test(ws.path_buf()).await;
+        state.auth.lock().unwrap().unlock_mode = UnlockMode::OsNative;
+        let start_epoch = state.current_auth_epoch();
+        let next = sample_pg_dsn();
+        let store_calls = Arc::new(AtomicUsize::new(0));
+        let restore_calls = Arc::new(AtomicUsize::new(0));
+        let sc = Arc::clone(&store_calls);
+        let rc = Arc::clone(&restore_calls);
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .unwrap();
+
+        let err = commit_database_backend_switch_with_keyring(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&next),
+                new_engine: next_engine,
+                persist_settings_file: false,
+            },
+            || async { Err("dbus timeout".into()) },
+            move |_| async move {
+                sc.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            move |_| async move {
+                rc.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await
+        .expect_err("transient keyring read error must abort fail-closed");
+
+        assert!(
+            err.contains("Failed to read existing PostgreSQL DSN"),
+            "got: {err}"
+        );
+        assert_eq!(store_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(restore_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn backend_os_native_deletes_new_keyring_dsn_when_prior_was_no_entry() {
+        let ws = TestWorkspace::new("backend_keyring_rollback_none");
+        let state = Arc::new(AppState::new_for_test(ws.path_buf()).await);
+        state.auth.lock().unwrap().unlock_mode = UnlockMode::OsNative;
+        let start_epoch = state.current_auth_epoch();
+        let next = sample_pg_dsn();
+        let restored = Arc::new(std::sync::Mutex::new(None::<Option<String>>));
+        let restored_cb = Arc::clone(&restored);
+        let state_cb = Arc::clone(&state);
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .unwrap();
+
+        let err = commit_database_backend_switch_with_keyring(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&next),
+                new_engine: next_engine,
+                persist_settings_file: false,
+            },
+            || async { Ok(None) },
+            move |_| async move {
+                perform_lock_workspace_sync(&state_cb);
+                Ok(())
+            },
+            move |old| async move {
+                *restored_cb.lock().unwrap() = Some(old.map(|z| z.to_string()));
+            },
+        )
+        .await
+        .expect_err("lock after store must abort");
+
+        assert!(err.contains("workspace locked"), "got: {err}");
+        assert_eq!(
+            *restored.lock().unwrap(),
+            Some(None),
+            "must delete newly added DSN"
         );
     }
 }

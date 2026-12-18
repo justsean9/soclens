@@ -504,6 +504,12 @@ fn subprocess_matchers() -> &'static SubprocessMatchers {
                 "opener::reveal",
                 Regex::new(r"\bopener\s*::\s*reveal\b").unwrap(),
             ),
+            (
+                "opener::{reveal,*}",
+                Regex::new(r"\bopener\s*::\s*\{[^}]*(?:\breveal\b|\*)").unwrap(),
+            ),
+            ("opener::*", Regex::new(r"\bopener\s*::\s*\*").unwrap()),
+            ("opener as", Regex::new(r"\bopener\s+as\b").unwrap()),
         ],
         std_process: Regex::new(r"\bstd\s*::\s*process\b").unwrap(),
         // Only `std::process::exit` (src-tauri/src/main.rs) and `std::process::ExitCode`
@@ -520,20 +526,26 @@ fn cwd_fallback_matchers() -> &'static [(&'static str, Regex)] {
         vec![
             (
                 "PathBuf::from(\".\")",
-                Regex::new(r#"\bPathBuf\s*::\s*from\s*\(\s*"\./?"\s*\)"#).unwrap(),
+                Regex::new(r##"\bPathBuf\s*::\s*from\s*\(\s*(?:r#*)?"\.(?:/|\\{1,2})?"#*\s*\)"##)
+                    .unwrap(),
             ),
-            ("current_dir(", Regex::new(r"\bcurrent_dir\s*\(").unwrap()),
+            (
+                "current_dir(",
+                Regex::new(r"\b(?:current_dir\s*\(|std\s*::\s*env\s*::\s*current_dir\b)").unwrap(),
+            ),
             (
                 "Path::new(\".\")",
-                Regex::new(r#"\bPath\s*::\s*new\s*\(\s*"\./?"\s*\)"#).unwrap(),
+                Regex::new(r##"\bPath\s*::\s*new\s*\(\s*(?:r#*)?"\.(?:/|\\{1,2})?"#*\s*\)"##)
+                    .unwrap(),
             ),
             (
                 "OsStr::new(\".\")",
-                Regex::new(r#"\bOsStr\s*::\s*new\s*\(\s*"\./?"\s*\)"#).unwrap(),
+                Regex::new(r##"\bOsStr\s*::\s*new\s*\(\s*(?:r#*)?"\.(?:/|\\{1,2})?"#*\s*\)"##)
+                    .unwrap(),
             ),
             (
                 "canonicalize(\".\")",
-                Regex::new(r#"\bcanonicalize\s*\(\s*"\./?"\s*\)"#).unwrap(),
+                Regex::new(r##"\bcanonicalize\s*\(\s*(?:r#*)?"\.(?:/|\\{1,2})?"#*\s*\)"##).unwrap(),
             ),
         ]
     })
@@ -698,6 +710,14 @@ fn zero_desktop_runtime_subprocess_spawns() {
         Some("opener::reveal")
     );
     assert_eq!(
+        find_forbidden_subprocess_token("use opener::{open, reveal};", "src-tauri/src/a.rs"),
+        Some("opener::{reveal,*}")
+    );
+    assert_eq!(
+        find_forbidden_subprocess_token("use opener::*;", "src-tauri/src/a.rs"),
+        Some("opener::*")
+    );
+    assert_eq!(
         find_forbidden_subprocess_token(
             "use soclens_core::leak_scanner;",
             "crates/soclens-ai/src/a.rs"
@@ -799,6 +819,10 @@ fn no_settings_path_env_override_or_cwd_fallback() {
     }
     assert_eq!(
         find_forbidden_path_token("Path::new(\"./\")", "src-tauri/src/auth_state.rs"),
+        Some("Path::new(\".\")")
+    );
+    assert_eq!(
+        find_forbidden_path_token("Path::new(r\".\")", "src-tauri/src/auth_state.rs"),
         Some("Path::new(\".\")")
     );
     assert_eq!(

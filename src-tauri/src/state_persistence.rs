@@ -9,7 +9,8 @@ use soclens_secrets::fs_secure::write_private_atomic;
 use soclens_secrets::local_vault::{
     delete_from_os_keyring_async, get_or_create_os_keyring_master_key,
     get_or_create_os_keyring_master_key_async, load_from_os_keyring_zeroizing,
-    load_from_os_keyring_zeroizing_async, store_in_os_keyring, store_in_os_keyring_async,
+    load_from_os_keyring_zeroizing_async, load_from_os_keyring_zeroizing_result_async,
+    store_in_os_keyring, store_in_os_keyring_async,
 };
 use soclens_storage::{AdminSettingsKey, DbPool};
 use std::collections::HashMap;
@@ -326,6 +327,23 @@ pub async fn load_db_dsn_from_keyring_async() -> Option<Zeroizing<String>> {
     .filter(|u| !u.trim().is_empty() && u.trim() != "********")
 }
 
+pub async fn load_db_dsn_from_keyring_result_async() -> Result<Option<Zeroizing<String>>, String> {
+    #[cfg(not(test))]
+    {
+        let raw = load_from_os_keyring_zeroizing_result_async(
+            VAULT_KEYRING_SERVICE.to_string(),
+            DB_DSN_KEYRING_ACCOUNT.to_string(),
+        )
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))?;
+        Ok(raw.filter(|u| !u.trim().is_empty() && u.trim() != "********"))
+    }
+    #[cfg(test)]
+    {
+        Ok(None)
+    }
+}
+
 pub fn store_db_dsn_in_keyring(dsn: &str) {
     if !dsn.trim().is_empty() {
         let _ = os_keyring_store(VAULT_KEYRING_SERVICE, DB_DSN_KEYRING_ACCOUNT, dsn.trim());
@@ -475,7 +493,9 @@ pub async fn persist_runtime_settings_kv_at_epoch(
     save_local_preferences_async(state.workspace_dir.clone(), local_prefs).await?;
     check_epoch()?;
     let pool = state.pool();
-    if state.is_shared_db_mode() {
+    let is_shared = matches!(pool, DbPool::Postgres(_))
+        || state.rbac.lock().map(|r| r.shared_db_mode).unwrap_or(true);
+    if is_shared {
         if crate::commands::rbac::is_caller_admin(state).unwrap_or(false) {
             soclens_storage::audit_repo::set_kv_setting(
                 &pool,

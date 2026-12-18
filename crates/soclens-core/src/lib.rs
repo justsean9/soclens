@@ -82,6 +82,22 @@ pub(crate) fn is_windows_drive_or_unc_root(raw: &str) -> bool {
 
 /// Return `true` when `dir` is a filesystem root, a Windows drive or UNC share
 /// root, or the system temp directory (including canonical aliases).
+/// Return `true` if `meta` is a symbolic link (or, on Windows, any NTFS reparse point such as
+/// a directory junction or mount point).
+pub fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 pub fn is_shared_root_path(dir: &std::path::Path) -> bool {
     if dir.as_os_str().is_empty() {
         return false;
@@ -163,7 +179,7 @@ pub fn ensure_private_dir(dir: &std::path::Path, reject_shared_root: bool) -> st
 
     match std::fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse_point(&meta) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "Refusing to use symlink as private directory",

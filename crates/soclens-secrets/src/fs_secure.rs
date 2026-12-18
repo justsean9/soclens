@@ -367,6 +367,28 @@ mod tests {
         );
         assert_eq!(fs::read(&raced).unwrap(), b"newer-concurrent");
 
+        #[cfg(unix)]
+        {
+            let raced_link = dir.path().join("raced_dangling_link.json");
+            let dangling_dst = dir.path().join("must_not_exist.json");
+            let raced_link_clone = raced_link.clone();
+            let dangling_dst_clone = dangling_dst.clone();
+            let link_created =
+                write_private_atomic_if_absent_with_hook(&raced_link, b"stale-roaming", || {
+                    std::os::unix::fs::symlink(&dangling_dst_clone, &raced_link_clone).unwrap();
+                })
+                .unwrap();
+            assert!(
+                !link_created,
+                "concurrently planted dangling symlink must not be followed"
+            );
+            assert!(fs::symlink_metadata(&raced_link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(fs::symlink_metadata(&dangling_dst).is_err());
+        }
+
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
