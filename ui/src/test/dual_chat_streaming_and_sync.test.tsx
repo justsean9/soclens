@@ -733,7 +733,104 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     const invalidPem = ["prefix -----BEGIN ", "bad PRIVATE KEY----- suffix"].join("");
     expect(maskOptimisticPrompt(invalidPem)).toBe(invalidPem);
 
-    // ReDoS regression: 40 KB+ adversarial inputs hitting every path must finish in < 100ms on V8.
+    // Final UI delta security regressions: URI userinfo soft-delimiters (without eating trailing emails),
+    // invisible-char split tokens, nested/bogus BEGIN inside PEM, %XX-preceded schemes, nested webhooks,
+    // mixed raw/pct encodings, IPv6/single-label pct hosts, localhost+&, and escaped-quote JSON KVs.
+    const splitSk = ["sk", "-proj-abcdef", "ghijklmnop", "\u200B", "SecretTail999"].join("");
+    const splitGhp = ["ghp", "_12345678901234567890", "\u200B", "GhTail999"].join("");
+    const splitJwt = ["eyJ", "hbGciOiJ", ".", "eyJzdWIi", ".", "c2lnbmF0", "\u200B", "SigTail999"].join("");
+    const splitBearer = ["Authorization: Bearer abcdefghijkl", "\u200B", "BearerTail999"].join("");
+    const pemBogusInner = [
+      "-----BEGIN ", "RSA PRIVATE KEY-----\n",
+      "-----BEGIN ", "bogus\nMIIEowIBAAKCAQEABogus777\n",
+      "-----END ", "RSA PRIVATE KEY-----",
+    ].join("");
+    const pemCertInner = [
+      "-----BEGIN ", "PRIVATE KEY-----\n",
+      "PEM_CERT_BODY_SECRET_12345\n",
+      "-----BEGIN ", "CERTIFICATE-----\n",
+      "-----END ", "PRIVATE KEY-----",
+    ].join("");
+    const nestedWebhook = [
+      "https://safe.example.test/?next=https://hooks.", "slack",
+      ".com/services/T00000000/B00000000/HookNestLeak123",
+    ].join("");
+    const deltaSample = [
+      "https://alice:my;SecretSemi123@api.example.test/v1",
+      "https://alice:my&SecretAmp123@api.example.test/v1",
+      "https://alice:my,SecretComma123@api.example.test/v1",
+      "https://alice:my)SecretParen123@api.example.test/v1",
+      "https://alice:my]SecretBrack123@api.example.test/v1",
+      "https://alice:my}SecretBrace123@api.example.test/v1",
+      "https://tok;SecretTokSemi123@api.example.test/x",
+      "https://tok&SecretTokAmp123@api.example.test/x",
+      "https%3A%2F%2Fu%3Amy,SecretPctComma123%40api.example.test%2Fx",
+      "https%3A%2F%2Fu%3Amy)SecretPctParen123%40api.example.test%2Fx",
+      "https://safe.example.test/?next%3Dhttps%3A%2F%2Fu%3ApwPctEq%40inner%40evil.example.test%2Fx",
+      "https://safe.example.test/?next%3Dhttps://tokPctEq123@evil.example.test/x",
+      "%22https://tokPctQuote123@evil.example.test%22",
+      "https://u:pwMixed123%40api.example.test/x",
+      "https%3A%2F%2Fu%3ApwMixed456@api.example.test%2Fx",
+      "u%3ApwDblPct%40inner%40api.example.test",
+      "https://safe.example.test/?next=u:pwLocalAmp123@localhost&a=1",
+      "https%3A%2F%2Fu%3ApwIpv6Pct%40%5B%3A%3A1%5D%2Fx",
+      "http%3A%2F%2Fu%3ApwRedisPct%40redis%3A6379",
+      `{"msg": "password=\\"myEscSecret123\\""}`,
+      `"{\\"api_key\\":\\"EscJsonSecret123\\"}"`,
+      splitSk,
+      splitGhp,
+      splitJwt,
+      splitBearer,
+      pemBogusInner,
+      pemCertInner,
+      nestedWebhook,
+      `password="my\uFF02FwQuoteCombo123"`,
+      ["https://foo:", "barOuter123", "@1&next=https://u:", "pwNestedAfter123", "@evil.example.test/x"].join(""),
+    ].join(" ");
+    const maskedDelta = maskOptimisticPrompt(deltaSample);
+    for (const secret of [
+      "SecretSemi123",
+      "SecretAmp123",
+      "SecretComma123",
+      "SecretParen123",
+      "SecretBrack123",
+      "SecretBrace123",
+      "SecretTokSemi123",
+      "SecretTokAmp123",
+      "SecretPctComma123",
+      "SecretPctParen123",
+      "pwPctEq",
+      "tokPctEq123",
+      "tokPctQuote123",
+      "pwMixed123",
+      "pwMixed456",
+      "pwDblPct",
+      "pwLocalAmp123",
+      "pwIpv6Pct",
+      "pwRedisPct",
+      "myEscSecret123",
+      "EscJsonSecret123",
+      "SecretTail999",
+      "GhTail999",
+      "SigTail999",
+      "BearerTail999",
+      "MIIEowIBAAKCAQEABogus777",
+      "PEM_CERT_BODY_SECRET_12345",
+      "HookNestLeak123",
+      "FwQuoteCombo123",
+      "barOuter123",
+      "pwNestedAfter123",
+    ]) {
+      expect(maskedDelta).not.toContain(secret);
+    }
+    // Benign emails after complete hosts must be preserved.
+    expect(
+      maskOptimisticPrompt("https://safe.example.test/?next=https://evil.example.test&contact=ops@example.com"),
+    ).toContain("ops@example.com");
+    expect(maskOptimisticPrompt("(https://evil.example.test),ops@example.com")).toContain("ops@example.com");
+
+    // ReDoS regression: adversarial 40 KB+ inputs must stay strictly linear (< 500ms even under CI load;
+    // prior quadratic regexes exceeded 7,000ms).
     const tStart = performance.now();
     maskOptimisticPrompt("\u200B" + "a_".repeat(20000) + ":x");
     maskOptimisticPrompt("https://" + "a.".repeat(20000) + "@x");
@@ -749,7 +846,13 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     maskOptimisticPrompt("@".repeat(40000));
     maskOptimisticPrompt("%40a.b".repeat(10000));
     maskOptimisticPrompt("https://a.example.test/?" + "k=v&".repeat(10000) + "x=1");
-    expect(performance.now() - tStart).toBeLessThan(100);
+    maskOptimisticPrompt("https://" + "a,".repeat(20000) + "@x");
+    maskOptimisticPrompt("https://" + "a,b@".repeat(10000));
+    maskOptimisticPrompt("a.b@".repeat(10000) + "c.d");
+    maskOptimisticPrompt("https://a.example.test/?u=".repeat(2000));
+    maskOptimisticPrompt(["https://a.logic.", "azure", ".com/x"].join("").repeat(1500));
+    maskOptimisticPrompt(`password=\\"`.repeat(4000));
+    expect(performance.now() - tStart).toBeLessThan(500);
   });
 
   it("scrubs active optimistic and streaming chat state immediately when auth:state_changed locks mid-stream", async () => {

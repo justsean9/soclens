@@ -2,19 +2,20 @@
  * Optimistic client-side secret redaction mirroring `crates/soclens-core/src/redaction/mod.rs`
  * so raw secrets cannot flash or persist in React preview/chat/swarm state before IPC returns.
  *
- * Uses strictly linear-time O(n) scans and anchored patterns (no polynomial ReDoS on V8) and
- * ASCII `\uXXXX` / `\u{XXXXX}` escapes exclusively to preserve invisible-Unicode hygiene.
+ * Uses strictly linear-time O(n) scans and anchored/disjoint patterns (no polynomial ReDoS on V8)
+ * and ASCII `\uXXXX` / `\u{XXXXX}` escapes exclusively to preserve invisible-Unicode hygiene.
  */
 
 const FORBIDDEN_INVISIBLE_RE =
   /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u1806\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
 
-const UNICODE_EVASION_PROBE_RE =
-  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u1806\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3002\u3164\uFE00-\uFE0F\uFEFF\uFF01-\uFF5E\uFF61\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+const FORBIDDEN_INVISIBLE_PROBE_RE =
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u1806\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
 
-function normalizeForSecretProbe(input: string): string {
+const FULLWIDTH_OR_IDEOGRAPHIC_RE = /[\u3002\uFF01-\uFF5E\uFF61]/;
+
+function foldFullwidthForSecretProbe(input: string): string {
   return input
-    .replace(FORBIDDEN_INVISIBLE_RE, "")
     .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
     .replace(/[\u3002\uFF61]/g, ".");
 }
@@ -64,28 +65,41 @@ const STRICT_QUERY_PARAMS = new Set([
 const SHORT_QUERY_PARAMS = new Set(["token", "sig", "signature", "key", "code", "secret"]);
 
 const HOST_PREFIX_RE =
-  /^(?:localhost(?=$|[:/?#\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+)/i;
+  /^(?:localhost(?=$|[:/?#&\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|[A-Za-z0-9-]+:\d{1,5}(?=$|[/?#&\s"'<>),;\]}]))/i;
 const PCT_HOST_PREFIX_RE =
-  /^(?:localhost(?=$|%3a|%2f|%3f|%23|%26|%3b|[:/?#\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+)/i;
+  /^(?:localhost(?=$|%3a|%2f|%3f|%23|%26|%3b|[:/?#&\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|%5b(?:[0-9a-fA-F.]|%3a)+%5d|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|[A-Za-z0-9-]+(?:%3a|:)\d{1,5}(?=$|%2f|%3f|%23|%26|%3b|[/?#&\s"'<>),;\]}]))/i;
+
+const PCT_HARD_STOPS = new Set(["2f", "5c", "3f", "23", "22", "27", "3c", "3e", "20", "09", "0a", "0d"]);
+const PCT_SOFT_STOPS = new Set(["26", "3b", "2c", "29", "5d", "7d"]);
+const PCT_SCHEMELESS_STOPS = new Set([
+  ...PCT_HARD_STOPS,
+  ...PCT_SOFT_STOPS,
+  "3d",
+  "28",
+  "5b",
+  "7b",
+]);
 
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isHexDigit(code: number): boolean {
+  return isAsciiDigit(code) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
 function isSchemeChar(code: number): boolean {
-  return (
-    isAsciiAlpha(code) ||
-    (code >= 48 && code <= 57) ||
-    code === 43 ||
-    code === 45 ||
-    code === 46
-  );
+  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 43 || code === 45 || code === 46;
 }
 
 function isUserChar(code: number): boolean {
   return (
     isAsciiAlpha(code) ||
-    (code >= 48 && code <= 57) ||
+    isAsciiDigit(code) ||
     code === 46 ||
     code === 95 ||
     code === 37 ||
@@ -94,113 +108,144 @@ function isUserChar(code: number): boolean {
   );
 }
 
+function isHostBodyChar(code: number): boolean {
+  return isAsciiAlpha(code) || isAsciiDigit(code) || code === 45 || code === 46 || code === 58;
+}
+
 function isWhitespace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
 }
 
-function isAuthorityStop(ch: string): boolean {
+function isHardAuthorityStop(ch: string): boolean {
   return (
     isWhitespace(ch) ||
-    ch === "/" || ch === "?" || ch === "#" || ch === "&" ||
-    ch === '"' || ch === "'" || ch === "<" || ch === ">" ||
-    ch === "," || ch === ";" || ch === ")" || ch === "]" || ch === "}"
+    ch === "/" ||
+    ch === "\\" ||
+    ch === "?" ||
+    ch === "#" ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === "<" ||
+    ch === ">"
   );
+}
+
+function isSoftAuthorityStop(ch: string): boolean {
+  return ch === "&" || ch === ";" || ch === "," || ch === ")" || ch === "]" || ch === "}";
 }
 
 function isProtoRelPrefix(ch: string): boolean {
   return (
     isWhitespace(ch) ||
-    ch === '"' || ch === "'" || ch === "(" || ch === "<" ||
-    ch === "[" || ch === "{" || ch === "," || ch === ";" ||
-    ch === "=" || ch === "?" || ch === "&"
+    ch === '"' ||
+    ch === "'" ||
+    ch === "(" ||
+    ch === "<" ||
+    ch === "[" ||
+    ch === "{" ||
+    ch === "," ||
+    ch === ";" ||
+    ch === "=" ||
+    ch === "?" ||
+    ch === "&" ||
+    ch === "#"
   );
 }
 
 function hasValidSchemeBefore(input: string, colonIdx: number): boolean {
   let i = colonIdx;
-  while (i > 0 && isSchemeChar(input.charCodeAt(i - 1))) {
+  while (i > 0) {
+    // Stop at `%XX` percent-escapes (e.g. `?next%3Dscheme://` or `%22scheme://`) so hex digits
+    // like `3D` or `22` do not fuse into the scheme name.
+    if (
+      i >= 3 &&
+      input.charCodeAt(i - 3) === 37 &&
+      isHexDigit(input.charCodeAt(i - 2)) &&
+      isHexDigit(input.charCodeAt(i - 1))
+    ) {
+      break;
+    }
+    if (!isSchemeChar(input.charCodeAt(i - 1))) {
+      break;
+    }
     i -= 1;
   }
   return i < colonIdx && isAsciiAlpha(input.charCodeAt(i));
 }
 
-function redactAuthoritySlice(authority: string): string {
-  const atIdx = authority.lastIndexOf("@");
-  if (atIdx <= 0) return authority;
-  const userinfo = authority.slice(0, atIdx);
-  const host = authority.slice(atIdx);
-  if (host.length <= 1) return authority;
-  const colonIdx = userinfo.indexOf(":");
+function isDigitsOnly(s: string): boolean {
+  if (s.length === 0 || s.length > 5) return false;
+  for (let i = 0; i < s.length; i += 1) {
+    if (!isAsciiDigit(s.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function isValidDnsLabel(label: string): boolean {
+  if (label.length === 0 || label.length > 63) return false;
+  if (label.startsWith("-") || label.endsWith("-")) return false;
+  for (let i = 0; i < label.length; i += 1) {
+    const c = label.charCodeAt(i);
+    if (!isAsciiAlpha(c) && !isAsciiDigit(c) && c !== 45) return false;
+  }
+  return true;
+}
+
+/**
+ * Mirrors `is_complete_authority_host_before_amp` in `credentials.rs`.
+ * Always called on bounded slices (<= 255 chars) with no backtracking regexes.
+ */
+function isCompleteHost(raw: string, allowSingleLabelPort: boolean): boolean {
+  if (raw.length === 0 || raw.length > 255) return false;
+  const candidate = raw.includes("%")
+    ? raw.replace(/%3a/gi, ":").replace(/%5b/gi, "[").replace(/%5d/gi, "]")
+    : raw;
+  if (candidate.startsWith("[")) {
+    const close = candidate.indexOf("]");
+    if (close < 2) return false;
+    const inner = candidate.slice(1, close);
+    if (!inner.includes(":")) return false;
+    for (let i = 0; i < inner.length; i += 1) {
+      const c = inner.charCodeAt(i);
+      if (!isHexDigit(c) && c !== 58 && c !== 46) return false;
+    }
+    const rest = candidate.slice(close + 1);
+    return rest === "" || (rest.startsWith(":") && isDigitsOnly(rest.slice(1)));
+  }
+  let hostOnly = candidate;
+  let hasPort = false;
+  const colonIdx = candidate.lastIndexOf(":");
   if (colonIdx >= 0) {
-    const pass = userinfo.slice(colonIdx + 1);
-    if (!pass || pass === "[REDACTED]") return authority;
-    return `${userinfo.slice(0, colonIdx + 1)}[REDACTED]${host}`;
+    const port = candidate.slice(colonIdx + 1);
+    if (!isDigitsOnly(port)) return false;
+    hostOnly = candidate.slice(0, colonIdx);
+    if (hostOnly.includes(":")) return false;
+    hasPort = true;
   }
-  if (userinfo === "[REDACTED]") return authority;
-  return `[REDACTED]${host}`;
+  if (hostOnly.toLowerCase() === "localhost") return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostOnly)) return true;
+  const bare = hostOnly.endsWith(".") ? hostOnly.slice(0, -1) : hostOnly;
+  const dotIdx = bare.lastIndexOf(".");
+  if (dotIdx < 0) {
+    return allowSingleLabelPort && hasPort && isValidDnsLabel(bare);
+  }
+  const tld = bare.slice(dotIdx + 1);
+  if (tld.length < 2 || tld.length > 24) return false;
+  for (let i = 0; i < tld.length; i += 1) {
+    if (!isAsciiAlpha(tld.charCodeAt(i))) return false;
+  }
+  const labels = bare.split(".");
+  return labels.length >= 2 && labels.every(isValidDnsLabel);
 }
 
-function redactRawSchemeAndProtoRel(input: string): string {
-  let out = "";
-  let emit = 0;
-  let i = 0;
-  const len = input.length;
-  while (i < len) {
-    let authStart = -1;
-    const ch = input[i];
-    if (ch === ":" && i + 1 < len && input[i + 1] === "/" && hasValidSchemeBefore(input, i)) {
-      let s = i + 1;
-      let slashes = 0;
-      while (s < len && input[s] === "/" && slashes < 3) {
-        s += 1;
-        slashes += 1;
-      }
-      authStart = s;
-    } else if (
-      ch === "/" &&
-      i + 1 < len &&
-      input[i + 1] === "/" &&
-      (i === 0 || isProtoRelPrefix(input[i - 1]))
-    ) {
-      authStart = i + 2;
-    }
-    if (authStart < 0) {
-      i += 1;
-      continue;
-    }
-    let authEnd = authStart;
-    while (authEnd < len && !isAuthorityStop(input[authEnd])) {
-      authEnd += 1;
-    }
-    const authority = input.slice(authStart, authEnd);
-    const redacted = redactAuthoritySlice(authority);
-    if (redacted !== authority) {
-      out += input.slice(emit, authStart) + redacted;
-      emit = authEnd;
-    }
-    i = authEnd;
-  }
-  return emit === 0 ? input : out + input.slice(emit);
+function isHostStart(input: string, lower: string, idx: number): boolean {
+  if (idx >= input.length) return false;
+  const c = input.charCodeAt(idx);
+  if (isAsciiAlpha(c) || isAsciiDigit(c) || c === 91) return true;
+  return c === 37 && lower.startsWith("5b", idx + 1);
 }
 
-function isPctAuthorityStop(lower: string, idx: number): boolean {
-  const ch = lower[idx];
-  if (isAuthorityStop(ch)) return true;
-  if (ch === "%" && idx + 2 < lower.length) {
-    const code = lower.slice(idx + 1, idx + 3);
-    return code === "2f" || code === "3f" || code === "23" || code === "26" || code === "3b";
-  }
-  return false;
-}
-
-function redactPctAuthoritySlice(authority: string): string {
-  const lower = authority.toLowerCase();
-  const atIdx = lower.lastIndexOf("%40");
-  if (atIdx <= 0) return authority;
-  const afterAt = authority.slice(atIdx + 3);
-  if (!PCT_HOST_PREFIX_RE.test(afterAt)) return authority;
-  const userinfo = authority.slice(0, atIdx);
-  const uiLower = userinfo.toLowerCase();
+function redactUserinfoSegment(userinfo: string, uiLower: string): string | null {
   const encColon = uiLower.indexOf("%3a");
   const rawColon = uiLower.indexOf(":");
   const sep =
@@ -211,108 +256,284 @@ function redactPctAuthoritySlice(authority: string): string {
         : null;
   if (sep) {
     const pass = userinfo.slice(sep.idx + sep.len);
-    if (!pass || pass === "[REDACTED]") return authority;
-    return `${userinfo.slice(0, sep.idx + sep.len)}[REDACTED]${authority.slice(atIdx)}`;
+    if (!pass || pass === "[REDACTED]") return null;
+    return `${userinfo.slice(0, sep.idx + sep.len)}[REDACTED]`;
   }
-  if (userinfo === "[REDACTED]") return authority;
-  return `[REDACTED]${authority.slice(atIdx)}`;
+  if (!userinfo || userinfo === "[REDACTED]") return null;
+  return "[REDACTED]";
 }
 
-function redactPctSchemeUserinfo(input: string): string {
-  const lower = input.toLowerCase();
+/**
+ * Single-pass O(n) authority userinfo redactor handling raw (`scheme://`, `scheme:/`,
+ * protocol-relative `//`), percent-encoded (`scheme%3A%2F%2F`), and mixed encodings
+ * (e.g. `scheme://u:pw%40host/x` and `scheme%3A%2F%2Fu%3Apw@host%2Fx`).
+ */
+function redactAuthorityUserinfo(input: string, lower: string): string {
+  const len = input.length;
   let out = "";
   let emit = 0;
-  let scan = 0;
-  while (scan < input.length) {
-    const idx = lower.indexOf("%3a%2f%2f", scan);
-    if (idx < 0) break;
-    if (!hasValidSchemeBefore(input, idx)) {
-      scan = idx + 3;
+  let i = 0;
+
+  while (i < len) {
+    let authStart = -1;
+    let isPctScheme = false;
+    const ch = input[i];
+
+    if (ch === ":" && i + 1 < len && (input[i + 1] === "/" || input[i + 1] === "\\") && hasValidSchemeBefore(input, i)) {
+      let s = i + 1;
+      while (s < len && (input[s] === "/" || input[s] === "\\")) {
+        s += 1;
+      }
+      authStart = s;
+    } else if (
+      ch === "%" &&
+      lower.startsWith("%3a%2f%2f", i) &&
+      hasValidSchemeBefore(input, i)
+    ) {
+      let s = i + 9;
+      while (s + 2 < len && (lower.startsWith("%2f", s) || lower.startsWith("%5c", s))) {
+        s += 3;
+      }
+      authStart = s;
+      isPctScheme = true;
+    } else if (
+      ch === "/" &&
+      i + 1 < len &&
+      input[i + 1] === "/" &&
+      (i === 0 || isProtoRelPrefix(input[i - 1]))
+    ) {
+      authStart = i + 2;
+    }
+
+    if (authStart < 0) {
+      i += 1;
       continue;
     }
-    let authStart = idx + 9;
-    if (lower.startsWith("%2f", authStart)) {
-      authStart += 3;
+
+    let pos = authStart;
+    let lastAt = -1;
+    let lastAtLen = 0;
+    let hostStart = authStart;
+    let hostValidChars = true;
+    let hostHasColon = false;
+    let bracketOpen = false;
+
+    while (pos < len) {
+      const c = input[pos];
+      if (isHardAuthorityStop(c)) break;
+      const isPct = c === "%" && pos + 2 < len;
+      const pctCode = isPct ? lower.slice(pos + 1, pos + 3) : "";
+
+      if (isPctScheme && isPct && PCT_HARD_STOPS.has(pctCode)) break;
+
+      if (c === "@" || (isPct && pctCode === "40")) {
+        const atLen = c === "@" ? 1 : 3;
+        lastAt = pos;
+        lastAtLen = atLen;
+        pos += atLen;
+        hostStart = pos;
+        hostValidChars = true;
+        hostHasColon = false;
+        bracketOpen = false;
+        continue;
+      }
+
+      if (c === "[" || (isPct && pctCode === "5b")) {
+        const step = c === "[" ? 1 : 3;
+        if (pos === hostStart) {
+          bracketOpen = true;
+        } else {
+          hostValidChars = false;
+        }
+        pos += step;
+        continue;
+      }
+
+      if (bracketOpen && (c === "]" || (isPct && pctCode === "5d"))) {
+        bracketOpen = false;
+        pos += c === "]" ? 1 : 3;
+        continue;
+      }
+
+      const rawSoft = !bracketOpen && isSoftAuthorityStop(c);
+      const pctSoft = !bracketOpen && isPctScheme && isPct && PCT_SOFT_STOPS.has(pctCode);
+      if (rawSoft || pctSoft) {
+        if (hostValidChars && pos > hostStart && pos - hostStart <= 255) {
+          const seg = input.slice(hostStart, pos);
+          const complete =
+            lastAt >= 0
+              ? isCompleteHost(seg, true)
+              : !hostHasColon && isCompleteHost(seg, false);
+          if (complete) break;
+        }
+        // Fail closed once a soft delimiter is not preceded by a complete host; prevents
+        // calling isCompleteHost repeatedly on adversarial `a,a,a,...` inputs.
+        hostValidChars = false;
+        pos += rawSoft ? 1 : 3;
+        continue;
+      }
+
+      if (c === ":" || (isPct && pctCode === "3a")) {
+        hostHasColon = true;
+        pos += c === ":" ? 1 : 3;
+        continue;
+      }
+
+      if (!isHostBodyChar(input.charCodeAt(pos))) {
+        hostValidChars = false;
+      }
+      pos += 1;
     }
-    let authEnd = authStart;
-    while (authEnd < input.length && !isPctAuthorityStop(lower, authEnd)) {
-      authEnd += 1;
+
+    const authEnd = pos;
+    if (lastAt > authStart && isHostStart(input, lower, lastAt + lastAtLen)) {
+      const replacement = redactUserinfoSegment(
+        input.slice(authStart, lastAt),
+        lower.slice(authStart, lastAt),
+      );
+      if (replacement !== null) {
+        out += input.slice(emit, authStart) + replacement;
+        emit = lastAt;
+      }
     }
-    const authority = input.slice(authStart, authEnd);
-    const redacted = redactPctAuthoritySlice(authority);
-    if (redacted !== authority) {
-      out += input.slice(emit, authStart) + redacted;
-      emit = authEnd;
+    if (
+      authEnd > authStart &&
+      authEnd < len &&
+      input[authEnd] === "/" &&
+      input[authEnd - 1] === ":"
+    ) {
+      // Allow a nested `scheme://` immediately after a non-host token (e.g. `tok&next=scheme://...`).
+      i = authEnd - 1;
+    } else if (
+      authEnd >= authStart + 3 &&
+      lower.startsWith("%2f%2f", authEnd) &&
+      lower.startsWith("%3a", authEnd - 3)
+    ) {
+      i = authEnd - 3;
+    } else {
+      i = authEnd;
     }
-    scan = authEnd;
   }
+
   return emit === 0 ? input : out + input.slice(emit);
 }
 
 function isSchemelessStop(ch: string): boolean {
   return (
-    isAuthorityStop(ch) ||
-    ch === "@" || ch === "=" || ch === "(" || ch === "[" || ch === "{"
+    isHardAuthorityStop(ch) ||
+    isSoftAuthorityStop(ch) ||
+    ch === "=" ||
+    ch === "(" ||
+    ch === "[" ||
+    ch === "{"
   );
 }
 
+function nextAtMarker(
+  input: string,
+  lower: string,
+  from: number,
+  cache: { raw: number; pct: number },
+): { idx: number; len: number } | null {
+  if (cache.raw >= 0 && cache.raw < from) {
+    cache.raw = input.indexOf("@", from);
+  }
+  if (cache.pct >= 0 && cache.pct < from) {
+    cache.pct = lower.indexOf("%40", from);
+  }
+  if (cache.raw < 0 && cache.pct < 0) return null;
+  if (cache.raw >= 0 && (cache.pct < 0 || cache.raw < cache.pct)) {
+    return { idx: cache.raw, len: 1 };
+  }
+  return { idx: cache.pct, len: 3 };
+}
+
+/**
+ * Single-pass O(n) schemeless `user:pass@host` redactor supporting raw, percent-encoded,
+ * mixed encodings, and embedded `@`/`%40` inside passwords. `stopFloor` ensures each index
+ * is scanned backward at most once.
+ */
 function redactSchemelessUserinfo(input: string): string {
+  const lower = input.toLowerCase();
+  const cache = { raw: input.indexOf("@"), pct: lower.indexOf("%40") };
   let out = "";
   let emit = 0;
+  let stopFloor = 0;
   let scan = 0;
+
   while (scan < input.length) {
-    const atIdx = input.indexOf("@", scan);
-    if (atIdx < 0) break;
-    scan = atIdx + 1;
-    if (!HOST_PREFIX_RE.test(input.slice(atIdx + 1, atIdx + 260))) continue;
-    let start = atIdx;
-    while (start > emit && !isSchemelessStop(input[start - 1])) {
+    const marker = nextAtMarker(input, lower, scan, cache);
+    if (!marker) break;
+    const atEnd = marker.idx + marker.len;
+    scan = atEnd;
+
+    const hostSlice = input.slice(atEnd, atEnd + 260);
+    const hostMatch = (marker.len === 1 ? HOST_PREFIX_RE : PCT_HOST_PREFIX_RE).exec(hostSlice);
+    if (!hostMatch) continue;
+    const afterHostIdx = atEnd + hostMatch[0].length;
+    if (
+      afterHostIdx < input.length &&
+      (input[afterHostIdx] === "@" || lower.startsWith("%40", afterHostIdx))
+    ) {
+      // Another `@` follows the candidate host in the same token; defer to the rightmost host.
+      continue;
+    }
+
+    let start = marker.idx;
+    while (start > stopFloor && !isSchemelessStop(input[start - 1])) {
+      if (
+        start >= stopFloor + 3 &&
+        input[start - 3] === "%" &&
+        PCT_SCHEMELESS_STOPS.has(lower.slice(start - 2, start))
+      ) {
+        break;
+      }
       start -= 1;
     }
-    if (start >= atIdx) continue;
-    const userinfo = input.slice(start, atIdx);
-    const colonIdx = userinfo.indexOf(":");
-    if (colonIdx < 0) continue;
+    if (start >= marker.idx) {
+      stopFloor = atEnd;
+      continue;
+    }
+    const userinfo = input.slice(start, marker.idx);
+    const uiLower = lower.slice(start, marker.idx);
+    const encColon = uiLower.indexOf("%3a");
+    const rawColon = uiLower.indexOf(":");
+    const sep =
+      encColon >= 0 && (rawColon < 0 || encColon < rawColon)
+        ? { idx: encColon, len: 3 }
+        : rawColon >= 0
+          ? { idx: rawColon, len: 1 }
+          : null;
+    if (!sep) {
+      stopFloor = atEnd;
+      continue;
+    }
     let validUser = true;
-    for (let u = 0; u < colonIdx; u += 1) {
+    for (let u = 0; u < sep.idx; u += 1) {
       if (!isUserChar(userinfo.charCodeAt(u))) {
         validUser = false;
         break;
       }
     }
-    if (!validUser) continue;
-    const pass = userinfo.slice(colonIdx + 1);
-    if (!pass || pass === "[REDACTED]" || pass.startsWith("//")) continue;
-    out += input.slice(emit, start + colonIdx + 1) + "[REDACTED]";
-    emit = atIdx;
-  }
-  return emit === 0 ? input : out + input.slice(emit);
-}
-
-function redactPctSchemelessUserinfo(input: string): string {
-  const lower = input.toLowerCase();
-  let out = "";
-  let emit = 0;
-  let scan = 0;
-  while (scan < input.length) {
-    const atIdx = lower.indexOf("%40", scan);
-    if (atIdx < 0) break;
-    scan = atIdx + 3;
-    if (!PCT_HOST_PREFIX_RE.test(input.slice(atIdx + 3, atIdx + 262))) continue;
-    let start = atIdx;
-    while (start > emit && !isSchemelessStop(input[start - 1])) {
-      if (start >= 3 && lower.startsWith("%40", start - 3)) break;
-      start -= 1;
+    if (!validUser) {
+      stopFloor = atEnd;
+      continue;
     }
-    if (start >= atIdx) continue;
-    const uiLower = lower.slice(start, atIdx);
-    const colonIdx = uiLower.indexOf("%3a");
-    if (colonIdx < 0) continue;
-    const pass = input.slice(start + colonIdx + 3, atIdx);
-    if (!pass || pass === "[REDACTED]") continue;
-    out += input.slice(emit, start + colonIdx + 3) + "[REDACTED]";
-    emit = atIdx;
+    const pass = userinfo.slice(sep.idx + sep.len);
+    if (
+      !pass ||
+      pass === "[REDACTED]" ||
+      pass.startsWith("//") ||
+      uiLower.startsWith("%2f%2f", sep.idx + sep.len)
+    ) {
+      stopFloor = atEnd;
+      continue;
+    }
+    out += input.slice(emit, start + sep.idx + sep.len) + "[REDACTED]";
+    emit = marker.idx;
+    stopFloor = atEnd;
   }
+
   return emit === 0 ? input : out + input.slice(emit);
 }
 
@@ -320,31 +541,19 @@ function redactUriUserinfo(input: string): string {
   const hasAt = input.includes("@");
   const hasEncAt = /%40/i.test(input);
   if (!hasAt && !hasEncAt) return input;
-  let out = input;
-  if (hasAt) {
-    out = redactRawSchemeAndProtoRel(out);
-    out = redactSchemelessUserinfo(out);
-  }
-  if (hasEncAt) {
-    out = redactPctSchemeUserinfo(out);
-    out = redactPctSchemelessUserinfo(out);
-  }
-  return out;
+  const afterAuth = redactAuthorityUserinfo(input, input.toLowerCase());
+  return redactSchemelessUserinfo(afterAuth);
 }
 
-const WEBHOOK_URL_RE = /https?:\/\/[^\s"'<>]+/gi;
+const HTTP_SCHEME_RE = /https?:\/\//gi;
 
-function isSensitiveWebhookUrl(url: string): boolean {
-  const lower = url.toLowerCase();
-  const schemeEnd = lower.indexOf("://");
-  if (schemeEnd < 0) return false;
-  const rest = lower.slice(schemeEnd + 3);
-  const slashIdx = rest.indexOf("/");
-  if (slashIdx < 0 || slashIdx === rest.length - 1) return false;
-  const rawHost = rest.slice(0, slashIdx);
+function isSensitiveWebhookSegment(lower: string, authStart: number, segEnd: number): boolean {
+  const slashIdx = lower.indexOf("/", authStart);
+  if (slashIdx < 0 || slashIdx >= segEnd - 1) return false;
+  const rawHost = lower.slice(authStart, slashIdx);
   const atIdx = rawHost.lastIndexOf("@");
   const host = atIdx >= 0 ? rawHost.slice(atIdx + 1) : rawHost;
-  const path = rest.slice(slashIdx);
+  const path = lower.slice(slashIdx, segEnd);
   if (
     (host === "hooks.slack.com" || host === "hooks.slack-gov.com") &&
     (path.startsWith("/services/") || path.startsWith("/workflows/"))
@@ -366,14 +575,53 @@ function isSensitiveWebhookUrl(url: string): boolean {
   return false;
 }
 
+function redactWebhookUrls(input: string): string {
+  if (!input.includes("://")) return input;
+  const lower = input.toLowerCase();
+  const starts: number[] = [];
+  const authStarts: number[] = [];
+  HTTP_SCHEME_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = HTTP_SCHEME_RE.exec(lower)) !== null) {
+    starts.push(m.index);
+    authStarts.push(HTTP_SCHEME_RE.lastIndex);
+  }
+  if (starts.length === 0) return input;
+
+  let out = "";
+  let emit = 0;
+  for (let idx = 0; idx < starts.length; idx += 1) {
+    const start = starts[idx];
+    if (start < emit) continue;
+    const limit = idx + 1 < starts.length ? starts[idx + 1] : input.length;
+    let segEnd = authStarts[idx];
+    while (segEnd < limit) {
+      const ch = input[segEnd];
+      if (isWhitespace(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">") break;
+      segEnd += 1;
+    }
+    if (isSensitiveWebhookSegment(lower, authStarts[idx], segEnd)) {
+      out += input.slice(emit, start) + "[REDACTED_WEBHOOK_URL]";
+      emit = segEnd;
+    }
+  }
+  return emit === 0 ? input : out + input.slice(emit);
+}
+
 function findQueryValueEnd(input: string, start: number): number {
   let i = start;
   while (i < input.length) {
     const ch = input[i];
     if (
       isWhitespace(ch) ||
-      ch === '"' || ch === "'" || ch === "<" || ch === ">" ||
-      ch === "&" || ch === "#" || ch === ";" || ch === "?"
+      ch === '"' ||
+      ch === "'" ||
+      ch === "<" ||
+      ch === ">" ||
+      ch === "&" ||
+      ch === "#" ||
+      ch === ";" ||
+      ch === "?"
     ) {
       break;
     }
@@ -413,11 +661,12 @@ function redactQueryParams(input: string): string {
   return emit === 0 ? input : out + input.slice(emit);
 }
 
-const KV_HEAD_RE = /(?<![A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]+)\1[ \t]*[:=][ \t]*/g;
+const KV_HEAD_RE = /(?<![A-Za-z0-9_-])(\\"|\\'|['"])?([A-Za-z0-9_-]+)\1[ \t]*[:=][ \t]*/g;
 
 function redactKvPairs(input: string): string {
   if (!input.includes(":") && !input.includes("=")) return input;
   KV_HEAD_RE.lastIndex = 0;
+  const noClosing = { dq: false, sq: false, escDq: false, escSq: false };
   let out = "";
   let emit = 0;
   let match: RegExpExecArray | null;
@@ -427,23 +676,66 @@ function redactKvPairs(input: string): string {
     const valStart = KV_HEAD_RE.lastIndex;
     if (valStart >= input.length) break;
     const first = input[valStart];
-    if (first === '"' || first === "'") {
-      let end = valStart + 1;
-      while (end < input.length && input[end] !== first && input[end] !== "\r" && input[end] !== "\n") {
+    if (first === "\\" && valStart + 1 < input.length && (input[valStart + 1] === '"' || input[valStart + 1] === "'")) {
+      const q = input[valStart + 1];
+      const flag = q === '"' ? "escDq" : "escSq";
+      if (noClosing[flag]) continue;
+      let end = valStart + 2;
+      let closed = false;
+      while (end < input.length) {
+        const c = input[end];
+        if (c === "\r" || c === "\n" || c === q) break;
+        if (c === "\\" && end + 1 < input.length) {
+          if (input[end + 1] === q) {
+            closed = true;
+            break;
+          }
+          if (input[end + 1] === "\\") {
+            end += 2;
+            continue;
+          }
+        }
         end += 1;
       }
-      if (end < input.length && input[end] === first && end - (valStart + 1) >= 6) {
-        out += input.slice(emit, valStart + 1) + "[REDACTED]" + first;
-        emit = end + 1;
-        KV_HEAD_RE.lastIndex = end + 1;
+      if (closed) {
+        if (end - (valStart + 2) >= 6) {
+          out += input.slice(emit, valStart + 2) + "[REDACTED]\\" + q;
+          emit = end + 2;
+          KV_HEAD_RE.lastIndex = end + 2;
+        }
+      } else if (end >= input.length) {
+        noClosing[flag] = true;
+      }
+    } else if (first === '"' || first === "'") {
+      const flag = first === '"' ? "dq" : "sq";
+      if (noClosing[flag]) continue;
+      let end = valStart + 1;
+      while (end < input.length && input[end] !== first && input[end] !== "\r" && input[end] !== "\n") {
+        if (input[end] === "\\" && end + 1 < input.length && input[end + 1] !== "\r" && input[end + 1] !== "\n") {
+          end += 2;
+          continue;
+        }
+        end += 1;
+      }
+      if (end < input.length && input[end] === first) {
+        if (end - (valStart + 1) >= 6) {
+          out += input.slice(emit, valStart + 1) + "[REDACTED]" + first;
+          emit = end + 1;
+          KV_HEAD_RE.lastIndex = end + 1;
+        }
+      } else if (end >= input.length) {
+        noClosing[flag] = true;
       }
     } else {
       let end = valStart;
       while (
         end < input.length &&
         !isWhitespace(input[end]) &&
-        input[end] !== '"' && input[end] !== "'" &&
-        input[end] !== "," && input[end] !== ";" && input[end] !== "}"
+        input[end] !== '"' &&
+        input[end] !== "'" &&
+        input[end] !== "," &&
+        input[end] !== ";" &&
+        input[end] !== "}"
       ) {
         end += 1;
       }
@@ -457,76 +749,49 @@ function redactKvPairs(input: string): string {
   return emit === 0 ? input : out + input.slice(emit);
 }
 
-function isValidPemLabel(label: string): boolean {
-  for (let i = 0; i < label.length; i += 1) {
-    const c = label.charCodeAt(i);
-    const ok = (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 32;
-    if (!ok) return false;
-  }
-  return true;
-}
+const PEM_MARKER_RE = /-----(BEGIN|END) ([A-Z0-9 ]{0,128})PRIVATE KEY-----/g;
 
 function redactPrivateKeys(input: string): string {
-  const BEGIN_PREFIX = "-----BEGIN ";
-  const HEADER_SUFFIX = "PRIVATE KEY-----";
-  if (!input.includes(BEGIN_PREFIX) || !input.includes("-----END ")) return input;
+  if (!input.includes("-----BEGIN ") || !input.includes("-----END ")) return input;
+  PEM_MARKER_RE.lastIndex = 0;
+  const openBegins = new Map<string, number>();
+  const spans: Array<[number, number]> = [];
+  let match: RegExpExecArray | null;
+  while ((match = PEM_MARKER_RE.exec(input)) !== null) {
+    const kind = match[1];
+    const label = match[2];
+    if (kind === "BEGIN") {
+      if (!openBegins.has(label)) {
+        openBegins.set(label, match.index);
+      }
+    } else {
+      const start = openBegins.get(label);
+      if (start !== undefined) {
+        openBegins.delete(label);
+        let mergedStart = start;
+        const end = PEM_MARKER_RE.lastIndex;
+        while (spans.length > 0 && spans[spans.length - 1][1] >= mergedStart) {
+          mergedStart = Math.min(mergedStart, spans[spans.length - 1][0]);
+          spans.pop();
+        }
+        spans.push([mergedStart, end]);
+      }
+    }
+  }
+  if (spans.length === 0) return input;
   let out = "";
   let emit = 0;
-  let scan = 0;
-  let cachedHeaderEnd = -1;
-  const cachedEnds = new Map<string, number>();
-
-  while (scan < input.length) {
-    const start = input.indexOf(BEGIN_PREFIX, scan);
-    if (start < 0) break;
-    const labelStart = start + BEGIN_PREFIX.length;
-    if (cachedHeaderEnd < labelStart) {
-      cachedHeaderEnd = input.indexOf(HEADER_SUFFIX, labelStart);
-    }
-    if (cachedHeaderEnd < 0) break;
-    const nextBegin = input.indexOf(BEGIN_PREFIX, labelStart);
-    if (nextBegin >= 0 && nextBegin < cachedHeaderEnd) {
-      scan = nextBegin;
-      continue;
-    }
-    const label = input.slice(labelStart, cachedHeaderEnd);
-    const bodyStart = cachedHeaderEnd + HEADER_SUFFIX.length;
-    if (!isValidPemLabel(label)) {
-      scan = labelStart;
-      continue;
-    }
-    const endMarker = `-----END ${label}${HEADER_SUFFIX}`;
-    let end: number;
-    if (nextBegin >= 0) {
-      const rel = input.slice(bodyStart, nextBegin).indexOf(endMarker);
-      end = rel >= 0 ? bodyStart + rel : -1;
-    } else {
-      let cached = cachedEnds.get(endMarker);
-      if (cached === undefined || (cached >= 0 && cached < bodyStart)) {
-        cached = input.indexOf(endMarker, bodyStart);
-        cachedEnds.set(endMarker, cached);
-      }
-      end = cached;
-    }
-    if (end < 0) {
-      scan = nextBegin >= 0 ? nextBegin : bodyStart;
-      continue;
-    }
+  for (const [start, end] of spans) {
     out += input.slice(emit, start) + "[REDACTED_PRIVATE_KEY]";
-    emit = end + endMarker.length;
-    scan = emit;
+    emit = end;
   }
-  return emit === 0 ? input : out + input.slice(emit);
+  return out + input.slice(emit);
 }
 
 function redactDirect(raw: string): string {
   let out = redactPrivateKeys(raw);
   out = redactUriUserinfo(out);
-  if (out.includes("://")) {
-    out = out.replace(WEBHOOK_URL_RE, (url) =>
-      isSensitiveWebhookUrl(url) ? "[REDACTED_WEBHOOK_URL]" : url,
-    );
-  }
+  out = redactWebhookUrls(out);
   out = out
     .replace(/\bsk-(?:proj-|svcacct-|ant-)?[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_API_KEY]")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[REDACTED_GITHUB_TOKEN]")
@@ -550,13 +815,19 @@ function redactDirect(raw: string): string {
 }
 
 export function maskOptimisticPrompt(raw: string): string {
-  const direct = redactDirect(raw);
-  if (UNICODE_EVASION_PROBE_RE.test(direct)) {
-    const normalized = normalizeForSecretProbe(direct);
-    const redactedNorm = redactDirect(normalized);
-    if (redactedNorm !== normalized) {
-      return redactedNorm;
+  // Stage 1: strip invisible/BiDi chars before matching so `\b`-bounded tokens cannot split
+  // (`sk-...\u200BTail`), without prematurely folding fullwidth quotes inside `password="my\uFF02..."`.
+  const stage1Input = FORBIDDEN_INVISIBLE_PROBE_RE.test(raw)
+    ? raw.replace(FORBIDDEN_INVISIBLE_RE, "")
+    : raw;
+  const stage1 = redactDirect(stage1Input);
+  // Stage 2: if fullwidth/ideographic chars remain, fold them and re-run redaction.
+  if (FULLWIDTH_OR_IDEOGRAPHIC_RE.test(stage1)) {
+    const folded = foldFullwidthForSecretProbe(stage1);
+    const redactedFolded = redactDirect(folded);
+    if (redactedFolded !== folded) {
+      return redactedFolded;
     }
   }
-  return direct;
+  return stage1;
 }
