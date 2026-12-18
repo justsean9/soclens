@@ -390,3 +390,58 @@ pub fn convert_declarations_to_openai_tools(decls: &[Value]) -> Vec<Value> {
         })
         .collect()
 }
+
+/// Scope tool declarations for compact local models (`< 65K` context) to `<= max_tools`
+/// while preserving core local/knowledge/IOC/Sigma tools and prompt-matched domain tools.
+pub fn scope_compact_model_tools(
+    mut decls: Vec<Value>,
+    prompt: &str,
+    max_tools: usize,
+) -> Vec<Value> {
+    if decls.len() <= max_tools {
+        return decls;
+    }
+    let low = prompt.to_ascii_lowercase();
+    let want_splunk = low.contains("splunk") || low.contains("spl") || low.contains("siem");
+    let want_s1 = low.contains("s1") || low.contains("sentinel") || low.contains("endpoint");
+    let want_cloud = low.contains("okta")
+        || low.contains("entra")
+        || low.contains("m365")
+        || low.contains("cloud")
+        || low.contains("wiz");
+    let want_email = low.contains("email") || low.contains("phish");
+    let want_ticket =
+        low.contains("servicenow") || low.contains("salesforce") || low.contains("ticket");
+    let want_grafana = low.contains("grafana") || low.contains("loki") || low.contains("promql");
+
+    decls.retain(|decl| {
+        let name = decl
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        name.starts_with("local_")
+            || name.starts_with("osint_")
+            || name.starts_with("unified_")
+            || name == "sigma_convert_rule"
+            || name == "spl_readonly_guard"
+            || (want_splunk && name.starts_with("splunk_"))
+            || (want_s1 && (name.starts_with("s1_") || name.starts_with("sentinelone_")))
+            || (want_cloud
+                && (name.starts_with("okta_")
+                    || name.starts_with("entra_")
+                    || name.starts_with("m365_")
+                    || name.starts_with("wiz_")
+                    || name.starts_with("defender_")))
+            || (want_email && name.contains("email"))
+            || (want_ticket && (name.starts_with("servicenow_") || name.starts_with("salesforce_")))
+            || (want_grafana && (name.starts_with("grafana_") || name.starts_with("loki_")))
+    });
+    decls.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        na.cmp(nb)
+    });
+    decls.truncate(max_tools);
+    decls
+}

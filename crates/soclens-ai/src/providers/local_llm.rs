@@ -1,7 +1,6 @@
+use super::ollama::stream_ollama_with_tools;
 use super::openai::stream_openai_compat_with_local_policy;
-use super::streams::{consume_ollama_ndjson_response, read_bounded_body, stream_ollama};
 use super::{LlmStreamRequest, NativeToolExecutor, StreamDeltaTx, ToolLoopPolicy};
-use crate::provider_helpers::extract_provider_error;
 use crate::AiError;
 use serde::{Deserialize, Serialize};
 use soclens_connectors::http_client::{
@@ -438,6 +437,13 @@ pub(super) async fn stream_local_llm(
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
     let plan = resolve_local_probe_plan(&req.base_url).map_err(AiError::Provider)?;
+    let shared_exec = tool_executor.map(std::sync::Arc::new);
+    let clone_exec = || -> Option<NativeToolExecutor> {
+        shared_exec.as_ref().map(|arc| {
+            let arc = std::sync::Arc::clone(arc);
+            Box::new(move |name, args| arc(name, args)) as NativeToolExecutor
+        })
+    };
 
     if let Some((cached_dialect, _)) = lookup_cached_local_dialect(&plan) {
         let mut routed_req = req.clone();
@@ -449,7 +455,7 @@ pub(super) async fn stream_local_llm(
                     &routed_req,
                     routing,
                     delta_tx.clone(),
-                    tool_executor,
+                    clone_exec(),
                     loop_policy,
                     true,
                 )
@@ -459,14 +465,30 @@ pub(super) async fn stream_local_llm(
                     if msg.contains("HTTP 404") || msg.contains("HTTP 405") {
                         invalidate_cached_local_dialect(&plan);
                         routed_req.base_url = plan.ollama_root;
-                        return stream_ollama(client, &routed_req, delta_tx).await;
+                        return stream_ollama_with_tools(
+                            client,
+                            &routed_req,
+                            routing,
+                            delta_tx,
+                            clone_exec(),
+                            loop_policy,
+                        )
+                        .await;
                     }
                 }
                 return res;
             }
             LocalLlmDialect::OllamaNative => {
                 routed_req.base_url = plan.ollama_root.clone();
-                let res = stream_ollama(client, &routed_req, delta_tx.clone()).await;
+                let res = stream_ollama_with_tools(
+                    client,
+                    &routed_req,
+                    routing,
+                    delta_tx.clone(),
+                    clone_exec(),
+                    loop_policy,
+                )
+                .await;
                 if let Err(ref e) = res {
                     let msg = e.to_string();
                     if msg.contains("HTTP 404") || msg.contains("HTTP 405") {
@@ -477,7 +499,7 @@ pub(super) async fn stream_local_llm(
                             &routed_req,
                             routing,
                             delta_tx,
-                            tool_executor,
+                            clone_exec(),
                             loop_policy,
                             true,
                         )
@@ -497,7 +519,7 @@ pub(super) async fn stream_local_llm(
             &routed_req,
             routing,
             delta_tx,
-            tool_executor,
+            clone_exec(),
             loop_policy,
             true,
         )
@@ -508,51 +530,37 @@ pub(super) async fn stream_local_llm(
         return res;
     }
 
-    // Uncached bare root URL: try POST /api/chat first; on HTTP 404/405 fallback to /v1/chat/completions.
-    let model = if req.model.trim().is_empty() {
-        "llama3.1"
-    } else {
-        req.model.trim()
-    };
-    let mut builder =
-        client
-            .post(format!("{}/api/chat", plan.ollama_root))
-            .json(&serde_json::json!({
-                "model": model,
-                "stream": true,
-                "messages": [
-                    {"role": "system", "content": redact_secrets(&req.system_prompt)},
-                    {"role": "user", "content": redact_secrets(&req.user_prompt)}
-                ]
-            }));
-    if !req.api_key.trim().is_empty() {
-        builder = builder.bearer_auth(req.api_key.trim());
-    }
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-    {
-        cache_local_dialect(&plan, LocalLlmDialect::OpenAiCompat, &plan.openai_base);
-        let mut routed_req = req.clone();
-        routed_req.base_url = plan.openai_base;
-        return stream_openai_compat_with_local_policy(
-            client,
-            &routed_req,
-            routing,
-            delta_tx,
-            tool_executor,
-            loop_policy,
-            true,
-        )
-        .await;
-    }
-    if !status.is_success() {
-        let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
-        return Err(AiError::Provider(extract_provider_error(status, &text)));
+    // Uncached bare root URL: try native Ollama /api/chat (with history & tools) first;
+    // on HTTP 404/405 fallback to OpenAI-compatible /v1/chat/completions.
+    let mut routed_req = req.clone();
+    routed_req.base_url = plan.ollama_root.clone();
+    let res = stream_ollama_with_tools(
+        client,
+        &routed_req,
+        routing,
+        delta_tx.clone(),
+        clone_exec(),
+        loop_policy,
+    )
+    .await;
+    if let Err(ref e) = res {
+        let msg = e.to_string();
+        if msg.contains("HTTP 404") || msg.contains("HTTP 405") {
+            cache_local_dialect(&plan, LocalLlmDialect::OpenAiCompat, &plan.openai_base);
+            routed_req.base_url = plan.openai_base;
+            return stream_openai_compat_with_local_policy(
+                client,
+                &routed_req,
+                routing,
+                delta_tx,
+                clone_exec(),
+                loop_policy,
+                true,
+            )
+            .await;
+        }
+        return res;
     }
     cache_local_dialect(&plan, LocalLlmDialect::OllamaNative, &plan.ollama_root);
-    consume_ollama_ndjson_response(resp, delta_tx).await
+    Ok(())
 }

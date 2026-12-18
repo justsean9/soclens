@@ -10,9 +10,10 @@ use tauri::{AppHandle, Manager};
 /// `AppState::kill_switch`, `AppState::policy`, persistent `ai_policy` DB state,
 /// `workspace:sync_event`, and `forensic_audit_logs` strictly synchronized.
 pub async fn toggle_kill_switch_for_tray(state: &AppState) -> Result<bool, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = require_admin(state, "tray_toggle_kill_switch").await?;
     let next = !state.kill_switch.is_engaged();
-    apply_kill_switch_state(state, next, &actor, "tray_menu").await
+    apply_kill_switch_state(state, next, &actor, "tray_menu", Some(start_epoch)).await
 }
 
 pub fn update_tray_kill_switch(state: &AppState, engaged: bool) {

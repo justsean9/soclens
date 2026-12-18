@@ -172,3 +172,155 @@ pub fn parse_gemini_response(json: &Value) -> Result<ParsedGeminiTurn, AiError> 
         finish_message,
     })
 }
+
+/// Hard cap (256 KiB) for internal helper LLM completions (compaction merge, coordinator pivot).
+pub(crate) const MAX_INTERNAL_LLM_STREAM_BYTES: usize = 256 * 1024;
+
+struct StreamAbortOnDrop(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
+
+impl Drop for StreamAbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Fail-closed check for kill switch engagement or run cancellation.
+#[inline]
+pub(crate) fn ensure_not_halted(
+    kill_switch: &crate::orchestrator::KillSwitchController,
+    cancel_token: &tokio_util::sync::CancellationToken,
+) -> Result<(), AiError> {
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
+    Ok(())
+}
+
+/// Collect streamed `StreamDelta::Token` text for an internal, tool-less helper completion
+/// (e.g. context compaction or Swarm Wave 2 pivot evaluation).
+///
+/// Enforces an `AbortOnDrop` task guard, a bounded `mpsc` channel, a `max_bytes` cap,
+/// an overall `timeout`, and immediate abort on `cancel_token` or `kill_switch`.
+/// Returns `Ok(None)` on timeout, byte-cap overflow, or provider error so callers can
+/// fall back deterministically; returns `Err(Cancelled | KillSwitchEngaged)` when halted.
+pub(crate) async fn collect_bounded_llm_text(
+    req: crate::providers::LlmStreamRequest,
+    routing: soclens_core::AiTaskRoutingConfig,
+    timeout: std::time::Duration,
+    max_bytes: usize,
+    cancel_token: &tokio_util::sync::CancellationToken,
+    kill_switch: &crate::orchestrator::KillSwitchController,
+) -> Result<Option<String>, AiError> {
+    use crate::providers::{
+        stream_llm_completion_with_routing, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
+    };
+
+    ensure_not_halted(kill_switch, cancel_token)?;
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamDelta>(128);
+    let mut handle_guard = StreamAbortOnDrop(Some(tokio::spawn(async move {
+        stream_llm_completion_with_routing(
+            &req,
+            &routing,
+            StreamDeltaTx::Bounded(tx),
+            None,
+            ToolLoopPolicy::default(),
+        )
+        .await
+    })));
+
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let ks_wait = kill_switch.wait_engaged();
+    tokio::pin!(ks_wait);
+
+    let mut raw = String::new();
+    let mut aborted_soft = false;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut ks_wait => {
+                if let Some(h) = handle_guard.0.take() {
+                    h.abort();
+                }
+                return Err(AiError::KillSwitchEngaged);
+            }
+            _ = cancel_token.cancelled() => {
+                if let Some(h) = handle_guard.0.take() {
+                    h.abort();
+                }
+                return Err(if kill_switch.is_engaged() {
+                    AiError::KillSwitchEngaged
+                } else {
+                    AiError::Cancelled
+                });
+            }
+            _ = &mut deadline => {
+                if let Some(h) = handle_guard.0.take() {
+                    h.abort();
+                }
+                aborted_soft = true;
+                break;
+            }
+            maybe_delta = rx.recv() => {
+                let Some(delta) = maybe_delta else {
+                    break;
+                };
+                ensure_not_halted(kill_switch, cancel_token)?;
+                if let StreamDelta::Token(tok) = delta {
+                    if raw.len().saturating_add(tok.len()) > max_bytes {
+                        if let Some(h) = handle_guard.0.take() {
+                            h.abort();
+                        }
+                        aborted_soft = true;
+                        break;
+                    }
+                    raw.push_str(&tok);
+                }
+            }
+        }
+    }
+
+    ensure_not_halted(kill_switch, cancel_token)?;
+    if aborted_soft {
+        return Ok(None);
+    }
+
+    let Some(mut handle) = handle_guard.0.take() else {
+        return Ok(None);
+    };
+    let join_res = tokio::select! {
+        biased;
+        _ = &mut ks_wait => {
+            handle.abort();
+            return Err(AiError::KillSwitchEngaged);
+        }
+        _ = cancel_token.cancelled() => {
+            handle.abort();
+            return Err(if kill_switch.is_engaged() {
+                AiError::KillSwitchEngaged
+            } else {
+                AiError::Cancelled
+            });
+        }
+        _ = &mut deadline => {
+            handle.abort();
+            return Ok(None);
+        }
+        res = &mut handle => res,
+    };
+
+    ensure_not_halted(kill_switch, cancel_token)?;
+    match join_res {
+        Ok(Ok(())) => Ok(Some(raw)),
+        Ok(Err(AiError::KillSwitchEngaged)) => Err(AiError::KillSwitchEngaged),
+        Ok(Err(AiError::Cancelled)) => Err(AiError::Cancelled),
+        Ok(Err(_)) | Err(_) => Ok(None),
+    }
+}

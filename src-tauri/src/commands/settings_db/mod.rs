@@ -16,14 +16,28 @@ pub async fn apply_kill_switch_state(
     engaged: bool,
     actor: &str,
     origin: &str,
+    expected_epoch: Option<u64>,
 ) -> Result<bool, String> {
     let _commit_guard = state.runtime_commit_gate.lock().await;
-    state.kill_switch.set_engaged(engaged);
-    crate::tray::update_tray_kill_switch(state, engaged);
-    let policy_json = state.update_snapshot(|snap| {
+    if let Some(epoch) = expected_epoch {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, epoch)?;
+    }
+    let policy_json = state.update_snapshot_if_unlocked_at_epoch(expected_epoch, |snap| {
         snap.policy.kill_switch_engaged = engaged;
         serde_json::to_string(&snap.policy).map_err(|e| e.to_string())
     })??;
+    state.kill_switch.set_engaged(engaged);
+    if engaged {
+        if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
+            for (_, tok) in tokens.drain() {
+                tok.cancel();
+            }
+        }
+    }
+    crate::tray::update_tray_kill_switch(state, engaged);
+    if let Some(epoch) = expected_epoch {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, epoch)?;
+    }
     audit_repo::set_kv_setting(&state.pool(), "ai_policy", &policy_json)
         .await
         .map_err(|e| e.to_string())?;
@@ -49,8 +63,9 @@ pub async fn apply_kill_switch_state(
 }
 
 pub async fn set_kill_switch_inner(state: &AppState, engaged: bool) -> Result<bool, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = require_admin(state, "set_kill_switch").await?;
-    apply_kill_switch_state(state, engaged, &actor, "ipc").await
+    apply_kill_switch_state(state, engaged, &actor, "ipc", Some(start_epoch)).await
 }
 
 #[tauri::command]

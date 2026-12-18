@@ -387,6 +387,7 @@ pub async fn delete_triage_thread(
                 "DELETE FROM chat_messages WHERE scope_type = 'queue' AND scope_id = ?1 AND sub_id = ?2",
                 "DELETE FROM chat_live_states WHERE scope_type = 'queue' AND scope_id = ?1 AND sub_id = ?2",
                 "DELETE FROM chat_tool_configs WHERE scope_type = 'queue' AND scope_id = ?1 AND sub_id = ?2",
+                "DELETE FROM chat_context_checkpoints WHERE scope_type = 'queue' AND scope_id = ?1 AND sub_id = ?2",
             ] {
                 sqlx::query(sql)
                     .bind(&thread.alert_id)
@@ -406,6 +407,7 @@ pub async fn delete_triage_thread(
                 "DELETE FROM chat_messages WHERE scope_type = 'queue' AND scope_id = $1 AND sub_id = $2",
                 "DELETE FROM chat_live_states WHERE scope_type = 'queue' AND scope_id = $1 AND sub_id = $2",
                 "DELETE FROM chat_tool_configs WHERE scope_type = 'queue' AND scope_id = $1 AND sub_id = $2",
+                "DELETE FROM chat_context_checkpoints WHERE scope_type = 'queue' AND scope_id = $1 AND sub_id = $2",
             ] {
                 sqlx::query(sql)
                     .bind(&thread.alert_id)

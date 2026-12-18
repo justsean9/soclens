@@ -101,7 +101,7 @@ export interface QueueCopilotShellProps {
   llmBaseUrl?: string;
   toolConfigRevision?: number;
   onLearningProposalResolved?: (messageId: string, updated: LearningProposalCard) => void;
-  onEscalateToSwarm?: (alert: AlertQueueItem) => void;
+  onEscalateToSwarm?: (alert: AlertQueueItem, subId?: string) => void;
   savedCommands?: SavedCommandItem[];
   onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
   onOpenSavedCommandsModal?: () => void;
@@ -127,8 +127,13 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
   const toolConfigOpRef = useRef(0);
   const activeContextKeyRef = useRef("");
 
-  const resolvedThreadId = threads[0]?.id || props.activeThreadId || "_primary";
-  const activeThread = threads.find((t) => t.id === resolvedThreadId);
+  const scopedThreads = alert ? threads.filter((t) => !t.alert_id || t.alert_id === alert.id) : [];
+  const resolvedThreadId =
+    (props.activeThreadId &&
+    (props.activeThreadId === "default" || scopedThreads.some((t) => t.id === props.activeThreadId))
+      ? props.activeThreadId
+      : scopedThreads[0]?.id) || "";
+  const activeThread = scopedThreads.find((t) => t.id === resolvedThreadId);
   const activeThreadTitle = activeThread?.title ?? "Primary Triage";
   const showThinking = props.showThinking ?? localVis.show_thinking;
   const showTools = props.showTools ?? localVis.show_tools;
@@ -275,7 +280,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
               size="xs"
               variant="outline"
               className="h-6 px-1.5 text-[0.625rem]"
-              onClick={() => props.onEscalateToSwarm?.(alert)}
+              onClick={() => props.onEscalateToSwarm?.(alert, resolvedThreadId)}
               title="Escalate alert to Investigation Swarm"
               data-testid="queue-escalate-swarm"
             >

@@ -9,7 +9,7 @@ import { HuntHeaderBar } from "../views/chat/HuntHeaderBar";
 import { QueueCopilotShell } from "../views/queue/QueueCopilotShell";
 import { parseSwarmSlashPrompt, useAppSwarmState } from "../hooks/useAppSwarmState";
 import { createDevPreviewSwarmState } from "../ipc/devPreviewSwarm";
-import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
+import { DEFAULT_CHAT_SKILLS, parseCompactSlashPrompt } from "../lib/chatSkills";
 import { createMinimalBootstrap } from "./helpers/mockTauri";
 import type {
   AccessibleSwarmModelsReport,
@@ -534,8 +534,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     expect(screen.getByTestId("swarm-board-post-2")).toBeInTheDocument();
     await user.clear(screen.getByTestId("swarm-board-search"));
 
+    const steerSecret = ["sk-", "proj-", "steerWorkerSecret999"].join("");
     await user.click(screen.getByTestId("steer-worker-siem_hunter"));
-    await user.type(screen.getByPlaceholderText(/Narrow Splunk lookback/i), "Focus on WS-FIN-042");
+    await user.type(screen.getByPlaceholderText(/Narrow Splunk lookback/i), `Focus on WS-FIN-042 ${steerSecret}`);
     await user.click(screen.getByRole("button", { name: /Send Steer/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -544,9 +545,11 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
           workspaceId: "ws_default",
           tenantId: "acme-corp",
           workerRole: "siem_hunter",
+          instruction: "Focus on WS-FIN-042 [REDACTED_API_KEY]",
         }),
       );
     });
+    expect(document.body.textContent ?? "").not.toContain(steerSecret);
 
     await user.click(screen.getByRole("tab", { name: /Members/i }));
     expect(await screen.findByTestId("swarm-worker-grid")).toBeInTheDocument();
@@ -627,7 +630,11 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
 
   it("intercepts /swarm in both Hunt Chat and Queue Triage, and exposes Escalate to Swarm with context", async () => {
     const cmds = DEFAULT_CHAT_SKILLS.map((s) => s.command);
-    expect(cmds).toEqual(expect.arrayContaining(["/swarm", "/research", "/watch"]));
+    expect(cmds).toEqual(expect.arrayContaining(["/swarm", "/research", "/watch", "/compact"]));
+
+    expect(parseCompactSlashPrompt("/compact")).toBe("");
+    expect(parseCompactSlashPrompt("/compact focus on lateral movement")).toBe("focus on lateral movement");
+    expect(parseCompactSlashPrompt("normal question")).toBeNull();
 
     expect(parseSwarmSlashPrompt("/swarm Hunt PowerShell beacons")).toBe("Hunt PowerShell beacons");
     expect(parseSwarmSlashPrompt("/swarm")).toBe("");
@@ -920,5 +927,58 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
       />,
     );
     await expectNoA11yViolations(container);
+  });
+
+  it("propagates subId from SwarmKickoffContext through plan_swarm_mission and start_swarm_mission", async () => {
+    const user = userEvent.setup();
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+    render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="acme-corp"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+        kickoffContext={{
+          scopeType: "queue",
+          scopeId: "al_99",
+          subId: "thread_triage_2",
+          scopeLabel: "Suspicious PowerShell",
+          tenantId: "acme-corp",
+        }}
+      />,
+    );
+
+    await user.type(screen.getByTestId("swarm-coordinator-input"), "Trace lateral movement");
+    await user.click(screen.getByTestId("swarm-coordinator-send"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "plan_swarm_mission",
+        expect.objectContaining({
+          scopeType: "queue",
+          scopeId: "al_99",
+          subId: "thread_triage_2",
+        }),
+      );
+    });
+
+    await user.click(screen.getByTestId("swarm-launch-btn"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "start_swarm_mission",
+        expect.objectContaining({
+          scopeType: "queue",
+          scopeId: "al_99",
+          subId: "thread_triage_2",
+        }),
+      );
+    });
   });
 });

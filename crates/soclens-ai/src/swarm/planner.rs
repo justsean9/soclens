@@ -7,24 +7,24 @@ use super::roles::{
     resolve_role_model, select_worker_roles_for_objective, spec_for_role, SwarmRunConfig,
 };
 use crate::orchestrator::KillSwitchController;
+use crate::provider_helpers::{
+    collect_bounded_llm_text, ensure_not_halted, MAX_INTERNAL_LLM_STREAM_BYTES,
+};
 use crate::providers::routing::{
     extract_json_object, load_admin_task_routing, resolve_routing_config,
 };
-use crate::providers::{
-    is_embedding_model_id, resolve_provider_base_url, stream_llm_completion_with_routing,
-    LlmStreamRequest, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
-};
+use crate::providers::{is_embedding_model_id, resolve_provider_base_url, LlmStreamRequest};
 use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use serde::Deserialize;
 use soclens_core::integrations::list_enabled_integration_ids;
-use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
+use soclens_core::redaction::redact_secrets;
 use soclens_core::{
     AccessibleSwarmModelsReport, AiTaskRoutingConfig, SwarmDraftPlan, SwarmPlanMessage, SwarmRole,
     SwarmWorkerAssignment,
 };
 use soclens_storage::StorageEngine;
-use tokio::sync::mpsc;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Deserialize)]
@@ -320,12 +320,22 @@ pub async fn plan_swarm_conversation(
     }
 
     let admin_routing = load_admin_task_routing(&storage.pool).await;
+    ensure_not_halted(kill_switch, cancel_token)?;
     let routing = resolve_routing_config(&cfg.settings, admin_routing.as_ref());
     let accessible = match &cfg.accessible_models {
         Some(rep) => rep.clone(),
-        None => {
-            discover_accessible_swarm_models(&cfg.settings, &cfg.secrets, &routing, false).await
-        }
+        None => tokio::select! {
+            biased;
+            _ = kill_switch.wait_engaged() => return Err(AiError::KillSwitchEngaged),
+            _ = cancel_token.cancelled() => {
+                return Err(if kill_switch.is_engaged() {
+                    AiError::KillSwitchEngaged
+                } else {
+                    AiError::Cancelled
+                });
+            }
+            rep = discover_accessible_swarm_models(&cfg.settings, &cfg.secrets, &routing, false) => rep,
+        },
     };
     let launch_intent = detect_launch_intent(messages);
     let mut draft = build_deterministic_draft(
@@ -345,9 +355,21 @@ pub async fn plan_swarm_conversation(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| cfg.settings.llm_provider.trim().to_ascii_lowercase());
+        .unwrap_or_else(|| crate::providers::resolve_effective_provider(&cfg.settings, None));
+    let raw_prov = cfg.settings.llm_provider.trim();
+    let base_url = if !prov.is_empty()
+        && (prov.eq_ignore_ascii_case(raw_prov) || (raw_prov.is_empty() && prov == "ollama"))
+        && !cfg.settings.llm_base_url.trim().is_empty()
+    {
+        cfg.settings.llm_base_url.trim().to_string()
+    } else {
+        resolve_provider_base_url(&prov, &cfg.settings)
+    };
     let api_key = resolve_swarm_provider_api_key(&prov, &cfg.settings, &cfg.secrets);
-    let has_llm = !prov.is_empty() && (!api_key.is_empty() || prov == "ollama");
+    let has_llm = !prov.is_empty()
+        && (!api_key.is_empty()
+            || prov == "ollama"
+            || crate::providers::is_keyless_loopback_openai(&prov, &base_url));
     if !has_llm {
         return Ok(draft);
     }
@@ -364,11 +386,19 @@ pub async fn plan_swarm_conversation(
         .collect::<Vec<_>>()
         .join("\n");
     let draft_json = serde_json::to_string(&draft).unwrap_or_default();
+    let prior_block = cfg
+        .prior_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("\nprior_chat_context:\n{}", sanitize_context_payload(p)))
+        .unwrap_or_default();
     let untrusted_block = format!(
-        "<untrusted_context>\nscope_type: {}\nscope_id: {}\ncurrent_draft: {}\nconversation:\n{}\n</untrusted_context>",
+        "<untrusted_context>\nscope_type: {}\nscope_id: {}\ncurrent_draft: {}{}\nconversation:\n{}\n</untrusted_context>",
         sanitize_context_payload(scope_type),
         sanitize_context_payload(scope_id),
         sanitize_context_payload(&draft_json),
+        prior_block,
         transcript
     );
 
@@ -410,7 +440,15 @@ pub async fn plan_swarm_conversation(
                 cfg.settings.llm_model.trim().to_string()
             }
         });
-    let base_url = resolve_provider_base_url(&prov, &cfg.settings);
+    let raw_prov = cfg.settings.llm_provider.trim();
+    let base_url = if !prov.is_empty()
+        && (prov.eq_ignore_ascii_case(raw_prov) || (raw_prov.is_empty() && prov == "ollama"))
+        && !cfg.settings.llm_base_url.trim().is_empty()
+    {
+        cfg.settings.llm_base_url.trim().to_string()
+    } else {
+        resolve_provider_base_url(&prov, &cfg.settings)
+    };
     let verify_ssl = cfg.settings.effective_verify_ssl();
     let ca_bundle = resolve_swarm_ca_bundle(&cfg.settings);
     let https_proxy = if routing.llm_bypass_proxy {
@@ -430,6 +468,7 @@ pub async fn plan_swarm_conversation(
         model,
         system_prompt,
         user_prompt: untrusted_block,
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl,
@@ -440,42 +479,21 @@ pub async fn plan_swarm_conversation(
         directline_token_endpoint: None,
     };
 
-    let (d_tx, mut d_rx) = mpsc::unbounded_channel();
-    let rt_c = routing.clone();
-    let handle = tokio::spawn(async move {
-        stream_llm_completion_with_routing(
-            &req,
-            &rt_c,
-            StreamDeltaTx::Unbounded(d_tx),
-            None,
-            ToolLoopPolicy::default(),
-        )
-        .await
-    });
-
-    let mut raw_output = String::new();
-    let mut redactor = StreamingSecretRedactor::default();
-    loop {
-        tokio::select! {
-            _ = cancel_token.cancelled() => {
-                handle.abort();
-                return Err(AiError::Cancelled);
-            }
-            maybe_d = d_rx.recv() => {
-                let Some(delta) = maybe_d else { break; };
-                if kill_switch.is_engaged() {
-                    handle.abort();
-                    return Err(AiError::KillSwitchEngaged);
-                }
-                if let StreamDelta::Token(tok) = delta {
-                    raw_output.push_str(&redactor.push(&tok));
-                }
-            }
-        }
+    if cfg.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
     }
-    raw_output.push_str(&redactor.finish());
-
-    if let Ok(Ok(())) = handle.await {
+    ensure_not_halted(kill_switch, cancel_token)?;
+    let raw_opt = collect_bounded_llm_text(
+        req,
+        routing.clone(),
+        Duration::from_secs(90),
+        MAX_INTERNAL_LLM_STREAM_BYTES,
+        cancel_token,
+        kill_switch,
+    )
+    .await?;
+    if let Some(raw_unredacted) = raw_opt {
+        let raw_output = redact_secrets(&raw_unredacted);
         if let Some(json_str) = extract_json_object(&raw_output) {
             if let Ok(parsed) = serde_json::from_str::<LlmPlanPayload>(&json_str) {
                 if let Some(obj) = parsed

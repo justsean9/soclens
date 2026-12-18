@@ -4,7 +4,10 @@ use crate::providers::routing::{
     extract_json_object, is_reasoning_model, load_admin_task_routing, resolve_routing_config,
     resolve_task_model_with_routing, AiTaskKind,
 };
-use crate::providers::{resolve_llm_api_key, stream_llm_completion, LlmStreamRequest, StreamDelta};
+use crate::providers::{
+    resolve_llm_api_key, stream_llm_completion_with_routing, LlmStreamRequest, StreamDelta,
+    ToolLoopPolicy,
+};
 use crate::triage_rules::{build_draft_note, collect_defanged_iocs};
 use crate::AiError;
 use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
@@ -15,11 +18,30 @@ use soclens_core::{
 use soclens_storage::{entity_repo, knowledge_repo, queue_repo, StorageEngine, StorageError};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Default)]
 pub struct TriageLlmConfig {
     pub settings: ConnectorSettings,
     pub secrets: HashMap<String, String>,
+}
+
+fn check_triage_cancelled(
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<(), AiError> {
+    if let Some(tok) = cancel_token {
+        if tok.is_cancelled() {
+            if kill_switch.is_some_and(|ks| ks.is_engaged()) {
+                return Err(AiError::KillSwitchEngaged);
+            }
+            return Err(AiError::Cancelled);
+        }
+        if kill_switch.is_some_and(|ks| ks.is_engaged()) {
+            return Err(AiError::KillSwitchEngaged);
+        }
+    }
+    Ok(())
 }
 
 /// Run structured AI triage on a queue alert (LLM-assisted when configured & kill-switch OFF,
@@ -31,7 +53,7 @@ pub async fn run_alert_triage(
     alert_id: &str,
     force: bool,
 ) -> Result<AlertQueueItem, AiError> {
-    run_alert_triage_with_kill_switch(storage, llm_cfg, ai_policy, alert_id, force, None).await
+    run_alert_triage_with_cancel(storage, llm_cfg, ai_policy, alert_id, force, None, None).await
 }
 
 pub async fn run_alert_triage_with_kill_switch(
@@ -42,6 +64,28 @@ pub async fn run_alert_triage_with_kill_switch(
     force: bool,
     kill_switch: Option<&crate::orchestrator::KillSwitchController>,
 ) -> Result<AlertQueueItem, AiError> {
+    run_alert_triage_with_cancel(
+        storage,
+        llm_cfg,
+        ai_policy,
+        alert_id,
+        force,
+        kill_switch,
+        None,
+    )
+    .await
+}
+
+pub async fn run_alert_triage_with_cancel(
+    storage: &StorageEngine,
+    llm_cfg: &TriageLlmConfig,
+    ai_policy: &AIPolicyConfig,
+    alert_id: &str,
+    force: bool,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<AlertQueueItem, AiError> {
+    check_triage_cancelled(kill_switch, cancel_token)?;
     let alert = queue_repo::get_queue_item(&storage.pool, alert_id)
         .await?
         .ok_or_else(|| StorageError::NotFound(format!("Queue alert `{alert_id}` not found.")))?;
@@ -92,6 +136,7 @@ pub async fn run_alert_triage_with_kill_switch(
         &statics,
         &open_suggestions,
     );
+    check_triage_cancelled(kill_switch, cancel_token)?;
     let ks_engaged = ai_policy.kill_switch_engaged || kill_switch.is_some_and(|ks| ks.is_engaged());
     let assessment = if !ks_engaged {
         match try_llm_triage(
@@ -102,6 +147,8 @@ pub async fn run_alert_triage_with_kill_switch(
             &baseline,
             llm_cfg,
             admin_routing.as_ref(),
+            kill_switch,
+            cancel_token,
         )
         .await
         {
@@ -119,6 +166,7 @@ pub async fn run_alert_triage_with_kill_switch(
     } else {
         baseline
     };
+    check_triage_cancelled(kill_switch, cancel_token)?;
     if !assessment.matched_memory_ids.is_empty() {
         let _ = knowledge_repo::increment_learning_use_count(
             &storage.pool,
@@ -168,6 +216,32 @@ pub async fn refine_closeout_note_with_kill_switch(
     ai_policy: Option<&AIPolicyConfig>,
     kill_switch: Option<&crate::orchestrator::KillSwitchController>,
 ) -> String {
+    refine_closeout_note_with_cancel(
+        alert,
+        current_note,
+        style,
+        disposition,
+        llm_cfg,
+        ai_policy,
+        kill_switch,
+        None,
+    )
+    .await
+    .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn refine_closeout_note_with_cancel(
+    alert: &AlertQueueItem,
+    current_note: &str,
+    style: &str,
+    disposition: &str,
+    llm_cfg: Option<&TriageLlmConfig>,
+    ai_policy: Option<&AIPolicyConfig>,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<String, AiError> {
+    check_triage_cancelled(kill_switch, cancel_token)?;
     let clean_note = redact_secrets(current_note.trim());
     let norm_style = style.trim().to_ascii_lowercase();
     let eff_disp = if disposition.trim().is_empty() {
@@ -180,13 +254,23 @@ pub async fn refine_closeout_note_with_kill_switch(
         let ks_on = ai_policy.is_some_and(|p| p.kill_switch_engaged)
             || kill_switch.is_some_and(|ks| ks.is_engaged());
         if !ks_on {
-            if let Some(refined) =
-                try_llm_refine_note(alert, &clean_note, &norm_style, eff_disp, cfg).await
-            {
-                return redact_secrets(&refined);
+            let maybe_refined = try_llm_refine_note(
+                alert,
+                &clean_note,
+                &norm_style,
+                eff_disp,
+                cfg,
+                kill_switch,
+                cancel_token,
+            )
+            .await;
+            check_triage_cancelled(kill_switch, cancel_token)?;
+            if let Some(refined) = maybe_refined {
+                return Ok(redact_secrets(&refined));
             }
         }
     }
+    check_triage_cancelled(kill_switch, cancel_token)?;
 
     let out = match norm_style.as_str() {
         "shorten" => {
@@ -240,7 +324,7 @@ pub async fn refine_closeout_note_with_kill_switch(
         }
         _ => build_draft_note(alert, eff_disp, ""),
     };
-    redact_secrets(&out)
+    Ok(redact_secrets(&out))
 }
 
 pub fn build_llm_request(
@@ -258,7 +342,7 @@ pub fn build_llm_request_for_task(
     sys: String,
     usr: String,
 ) -> Option<LlmStreamRequest> {
-    let prov = crate::providers::normalize_ai_provider_id(&cfg.settings.llm_provider);
+    let prov = crate::providers::resolve_effective_provider(&cfg.settings, None);
     if prov.is_empty() {
         return None;
     }
@@ -269,11 +353,14 @@ pub fn build_llm_request_for_task(
         None
     };
     let key = resolve_llm_api_key(&prov, &cfg.secrets);
-    if key.is_empty() && prov != "ollama" && !(is_directline && directline_token_endpoint.is_some())
+    let base_url = crate::providers::resolve_provider_base_url(&prov, &cfg.settings);
+    if key.is_empty()
+        && prov != "ollama"
+        && !crate::providers::is_keyless_loopback_openai(&prov, &base_url)
+        && !(is_directline && directline_token_endpoint.is_some())
     {
         return None;
     }
-    let base_url = crate::providers::resolve_provider_base_url(&prov, &cfg.settings);
     let routing = resolve_routing_config(&cfg.settings, admin_routing);
     let model = resolve_task_model_with_routing(&cfg.settings, &routing, task_kind);
 
@@ -310,6 +397,7 @@ pub fn build_llm_request_for_task(
         model,
         system_prompt: redact_secrets(&sys),
         user_prompt: redact_secrets(&usr),
+        history: Vec::new(),
         reasoning_effort,
         response_format: None,
         verify_ssl,
@@ -323,28 +411,98 @@ pub fn build_llm_request_for_task(
 
 const MAX_TRIAGE_LLM_BYTES: usize = 256 * 1024;
 
-async fn run_one_shot_llm(req: LlmStreamRequest) -> Option<String> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(async move { stream_llm_completion(&req, tx).await });
+async fn run_one_shot_llm(
+    req: LlmStreamRequest,
+    routing: AiTaskRoutingConfig,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
+) -> Option<String> {
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    if cancel_token.is_some_and(|t| t.is_cancelled())
+        || kill_switch.is_some_and(|ks| ks.is_engaged())
+    {
+        return None;
+    }
+    let tok_owned = cancel_token.cloned().unwrap_or_default();
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut guard = AbortOnDrop(tokio::spawn(async move {
+        stream_llm_completion_with_routing(
+            &req,
+            &routing,
+            crate::providers::StreamDeltaTx::Bounded(tx),
+            None,
+            ToolLoopPolicy::default(),
+        )
+        .await
+    }));
+    let ks_wait = async {
+        if let Some(ks) = kill_switch {
+            ks.wait_engaged().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(ks_wait);
     let mut redactor = StreamingSecretRedactor::default();
     let mut buf = String::new();
-    while let Some(delta) = rx.recv().await {
+    loop {
+        if tok_owned.is_cancelled() || kill_switch.is_some_and(|ks| ks.is_engaged()) {
+            guard.0.abort();
+            return None;
+        }
+        let maybe_delta = tokio::select! {
+            biased;
+            _ = &mut ks_wait => {
+                guard.0.abort();
+                return None;
+            }
+            _ = tok_owned.cancelled() => {
+                guard.0.abort();
+                return None;
+            }
+            d = rx.recv() => d,
+        };
+        let Some(delta) = maybe_delta else {
+            break;
+        };
         if let StreamDelta::Token(tok) = delta {
             let chunk = redactor.push(&tok);
             if buf.len().saturating_add(chunk.len()) > MAX_TRIAGE_LLM_BYTES {
-                handle.abort();
+                guard.0.abort();
                 return None;
             }
             buf.push_str(&chunk);
         }
     }
+    if tok_owned.is_cancelled() || kill_switch.is_some_and(|ks| ks.is_engaged()) {
+        guard.0.abort();
+        return None;
+    }
     let tail = redactor.finish();
     if buf.len().saturating_add(tail.len()) > MAX_TRIAGE_LLM_BYTES {
-        handle.abort();
+        guard.0.abort();
         return None;
     }
     buf.push_str(&tail);
-    matches!(handle.await, Ok(Ok(())))
+    let join_res = tokio::select! {
+        biased;
+        _ = &mut ks_wait => {
+            guard.0.abort();
+            return None;
+        }
+        _ = tok_owned.cancelled() => {
+            guard.0.abort();
+            return None;
+        }
+        res = &mut guard.0 => res,
+    };
+    matches!(join_res, Ok(Ok(())))
         .then_some(buf)
         .filter(|s| !s.trim().is_empty())
 }
@@ -353,6 +511,8 @@ async fn try_repair_triage_json(
     cfg: &TriageLlmConfig,
     admin_routing: Option<&AiTaskRoutingConfig>,
     broken_raw: &str,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
 ) -> Option<AiTriageAssessment> {
     let sys = "Convert the following malformed triage output into a single valid JSON object matching AiTriageAssessment. Return ONLY JSON.".to_string();
     let truncated: String = redact_secrets(broken_raw).chars().take(6000).collect();
@@ -361,11 +521,18 @@ async fn try_repair_triage_json(
     if !is_reasoning_model(&req.model) {
         req.response_format = Some(serde_json::json!({ "type": "json_object" }));
     }
-    let repaired_raw = run_one_shot_llm(req).await?;
+    let repaired_raw = run_one_shot_llm(
+        req,
+        resolve_routing_config(&cfg.settings, admin_routing),
+        kill_switch,
+        cancel_token,
+    )
+    .await?;
     let json_str = extract_json_object(&repaired_raw)?;
     serde_json::from_str::<AiTriageAssessment>(&json_str).ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn try_llm_triage(
     alert: &AlertQueueItem,
     learnings: &[SocLearningEntry],
@@ -374,18 +541,26 @@ async fn try_llm_triage(
     baseline: &AiTriageAssessment,
     cfg: &TriageLlmConfig,
     admin_routing: Option<&AiTaskRoutingConfig>,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
 ) -> Option<AiTriageAssessment> {
     let (sys, usr) = build_triage_llm_prompts_with_static(alert, learnings, statics, similar);
     let mut req = build_llm_request_for_task(cfg, admin_routing, AiTaskKind::TriageFast, sys, usr)?;
     if !is_reasoning_model(&req.model) {
         req.response_format = Some(serde_json::json!({ "type": "json_object" }));
     }
-    let raw = run_one_shot_llm(req).await?;
+    let raw = run_one_shot_llm(
+        req,
+        resolve_routing_config(&cfg.settings, admin_routing),
+        kill_switch,
+        cancel_token,
+    )
+    .await?;
     let parsed = match extract_json_object(&raw)
         .and_then(|s| serde_json::from_str::<AiTriageAssessment>(&s).ok())
     {
         Some(p) => p,
-        None => try_repair_triage_json(cfg, admin_routing, &raw).await?,
+        None => try_repair_triage_json(cfg, admin_routing, &raw, kill_switch, cancel_token).await?,
     };
     Some(sanitize_llm_triage_assessment(parsed, alert, baseline))
 }
@@ -396,8 +571,11 @@ async fn try_llm_refine_note(
     style: &str,
     disposition: &str,
     cfg: &TriageLlmConfig,
+    kill_switch: Option<&crate::orchestrator::KillSwitchController>,
+    cancel_token: Option<&CancellationToken>,
 ) -> Option<String> {
     let (sys, usr) = build_refine_note_prompts(alert, current_note, style, disposition);
+    let routing = resolve_routing_config(&cfg.settings, None);
     let req = build_llm_request_for_task(cfg, None, AiTaskKind::TriageFast, sys, usr)?;
-    run_one_shot_llm(req).await
+    run_one_shot_llm(req, routing, kill_switch, cancel_token).await
 }

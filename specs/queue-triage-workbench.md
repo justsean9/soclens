@@ -1,8 +1,16 @@
 # Queue Triage Workbench Redesign (Unified Langdock + Linear/Datadog)
 
-**Date:** 2026-12-15
-**Status:** Ready for Approval (Post-Builder-Check & Langdock Shell Sync)
+**Date:** 2026-12-15 (migrated 2026-12-18 from `docs/superpowers/specs/2026-12-14-queue-triage-workbench-design.md`)
+**Status:** Partially Implemented (see Migration Status below)
 **Target Area:** SOCLens v4.0 Desktop UI (`ui/src/components/shell/AppSidebar.tsx`, `ui/src/components/shell/Topbar.tsx`, `ui/src/views/QueueCloseoutView.tsx`, `ui/src/views/queue/**`, `AGENTS.md`)
+
+> [!NOTE]
+> **Migration Status (audited against `a2cfc5f`, 2026-12-18):** Core redesign shipped (`a5c593e`, `31e8f3f`, `3387b8f`, `1716d94`, `76ba254`). Per `AGENTS.md` Code Precedence, the following items in the sections below were either intentionally superseded in live code or remain open:
+> - **Intentionally superseded (do not re-add unless requested):** Floating/docked Queue Copilot modes, Topbar pop-out toggle, `Pop Out`/`Dock`/`Pin`, and `Cmd/Ctrl+Shift+D` were removed in favor of the embedded `AI Chat` tab (`cc52a63`); multi-thread tabs and `+ Tab` creation were removed (`d252581`); sidebar source plain-click was changed to direct multi-toggle with `Alt`-click solo (`76ba254`).
+> - **Remaining open items:**
+>   1. Wire native `popover="auto"` onto `Filters`, `Display`, and `More actions` (`ui/src/index.css` defines the styles, while `QueueCommandBar.tsx` and `QueueInspectorSheet.tsx` still use React conditional `div`s; `More actions` `Escape` handler does not stop propagation).
+>   2. `Display` popover uses up/down move buttons instead of drag-order (drag-and-drop exists on `QueueTable` headers).
+>   3. Minor hardening/hygiene: align `QueueCloseoutModal.tsx` empty-`tenant_id` check with `isSingleTenantSelection` (already enforced by `handleSafeBulkCloseout`/`handleReviewGroupFps`), and trim unused legacy `copilotMode`/`copilotOpen` fields (`ui/src/types/queue.ts`, `ui/src/lib/alertProviders.ts`, `ui/src/hooks/useQueuePinnedCopilot.ts`). `QueueInspectorSheet.tsx` is 677 LOC (under the 1,100 LOC hard cap, above the 500 LOC target).
 
 ---
 

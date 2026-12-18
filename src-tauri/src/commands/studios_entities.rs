@@ -434,11 +434,21 @@ mod tests {
         delete_knowledge_entry_inner(&state, added.id)
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        let after_del =
-            list_knowledge_entities_inner(&state, Some("acme".into()), None, None, None)
-                .await
-                .unwrap();
-        assert!(after_del.is_empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut after_del;
+        loop {
+            after_del =
+                list_knowledge_entities_inner(&state, Some("acme".into()), None, None, None)
+                    .await
+                    .unwrap();
+            if after_del.is_empty() || std::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            after_del.is_empty(),
+            "expected pruned entities, got: {after_del:?}"
+        );
     }
 }

@@ -39,7 +39,7 @@ export interface BuildQueueCopilotPropsArgs {
   showMatchedFindings: boolean;
   onToggleVisibility: (key: "show_thinking" | "show_tools" | "show_matched_findings", val: boolean) => void;
   onOpenInTileWorkspace?: (alertId: string, threadId: string, title: string) => void;
-  onEscalateToSwarm?: (ctx: { scopeType: "queue"; scopeId: string; scopeLabel: string; tenantId?: string }) => void;
+  onEscalateToSwarm?: (ctx: { scopeType: "queue"; scopeId: string; subId?: string; scopeLabel: string; tenantId?: string }) => void;
   onOpenView: (v: ViewId) => void;
   onTeachFromAlert: (entry: { tenantId: string; title: string; lesson: string }) => Promise<void>;
   onRecordSavedCommandUse?: (commandId: string) => void | Promise<void>;
@@ -72,8 +72,8 @@ export function buildQueueCopilotProps(a: BuildQueueCopilotPropsArgs): {
     activeRuns: a.activeRuns, toolConfigRevision: a.toolConfigRevision, inlineError: a.inlineError,
     llmBaseUrl: a.settings.llm_base_url || undefined,
     onOpenInTileWorkspace: a.onOpenInTileWorkspace ? (aid, tid, title) => a.onOpenInTileWorkspace!(aid, tid, title) : undefined,
-    onEscalateToSwarm: (alert) => a.onEscalateToSwarm
-      ? a.onEscalateToSwarm({ scopeType: "queue", scopeId: alert.id, scopeLabel: alert.title || alert.external_id, tenantId: alert.tenant_id })
+    onEscalateToSwarm: (alert, subId) => a.onEscalateToSwarm
+      ? a.onEscalateToSwarm({ scopeType: "queue", scopeId: alert.id, subId: subId || a.activeThreadId || undefined, scopeLabel: alert.title || alert.external_id, tenantId: alert.tenant_id })
       : a.onOpenView("swarm"),
     onTeachKnowledge: (al) => void a.onTeachFromAlert({
       tenantId: al.tenant_id || "global", title: `Triage Pattern: ${al.title}`,

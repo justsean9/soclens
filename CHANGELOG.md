@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-18
+
+### Added
+- **Tenant-Isolated Chat History, Anchored Context Compaction & `/compact` (`crates/soclens-storage/`, `crates/soclens-ai/src/compaction.rs`, `src-tauri/`, `ui/`):**
+  - Added storage migration v6 introducing `tenant_id` on `chat_messages` and tenant-isolated `chat_context_checkpoints` with deterministic `ORDER BY` tie-breakers and cleanup on channel/thread delete or clear.
+  - Added anchored context compaction (automatic at 70% context utilization and manual `/compact [focus]`), preserving IOCs, entities, MITRE IDs, and outer untrusted ledger delimiters.
+- **Multi-Turn AI Provider History, Ollama Native Tools/Embeddings & Fleet Routing (`crates/soclens-ai/src/providers/`):**
+  - Added multi-turn conversation history across OpenAI-compatible, Anthropic, Gemini, Ollama, and Direct Line (via bounded, redacted prior-context digest).
+  - Added Ollama native tool-calling and embedding support, vLLM reasoning/thinking sanitization (`thinking_sanitizer.rs`), keyless loopback OpenAI-compatible support, and `llm_bypass_proxy` fleet routing.
+- **Multi-Wave Pivot Investigation Swarm & Continuity (`crates/soclens-ai/src/swarm/`, `src-tauri/src/commands/swarm.rs`, `ui/`):**
+  - Added Wave 2 coordinator pivot evaluation, domain tool filtering, and `subId` continuity across Swarm kickoff, planning, and launch (alongside canonical `specs/investigation-swarm.md`).
+- **Unified Local LLM Hydration Completion (`src-tauri/src/commands/connectors*.rs`, `studios.rs`, `ui/`):**
+  - Surfaced sanitized resolved base URL and detected dialect in the LLM Provider health card detail, rendered the Local LLM short label on the collapsed `ChatModelPopover` pill, and memoized `aiItems` in settings to prevent keystroke-triggered probes.
+- **Spec-and-Plan Agent Workflow (`AGENTS.md`, `.agents/`, `specs/`):**
+  - Migrated active specs to `specs/`, ignored disposable `.planning/` plans, and added `.agents/skills/` (`plan-feature`, `next-slice`, `parallel-slices`, `finish-plan`) with fail-closed auto-commit guards on non-protected branches.
+
+### Fixed & Security
+- **Lock-Epoch TOCTOU & RBAC Hardening (`src-tauri/src/`):**
+  - Enforced `require_unlocked_epoch` / `ensure_still_unlocked_at_epoch` across `update_auth_preferences_inner` (`resolve_vault_master_key_for_write_at_epoch_async`, `commit_auth_preferences_at_epoch`), `drop_elevated_role_inner`, `sync_role_policy_flags_into_rbac_guarded`, `swap_storage_at_epoch_impl`, `configure_database_backend_inner`, `apply_kill_switch_state`, and `commit_profile_candidate` / `apply_profile_runtime_and_sync` (webhooks, Grafana, Salesforce).
+  - Moved `require_unlocked_epoch` and `require_admin` ahead of DB/snapshot reads and writes in `save_notification_rules_inner`.
+  - Enforced DB-admin `is_sensitive` masking on LLM Provider health cards and `list_ai_models_inner` (scrubbing `configured`, `ok`, `detected_dialect`, and `models` when `rf_llm_provider`/`rf_llm_model` is marked sensitive) and authorized custom base URLs before validation to prevent origin/provider oracles.
+  - Enforced internal queue tenant binding in `compact_scope_context`, `build_swarm_prior_context`, `/learn`, and Swarm commands, and redacted error strings returned from Swarm plan/start IPC handlers.
+- **Global AI Kill Switch, Cancellation & Bounded Streams (`crates/soclens-ai/`, `src-tauri/`):**
+  - Switched `KillSwitchController::set_engaged` to `watch::Sender::send_replace` and gated `wait_engaged()` on `is_engaged()` so disengaging with zero active receivers never leaves the watch channel stuck engaged.
+  - Threaded `cancel_token` and `kill_switch.wait_engaged()` with `AbortOnDrop` guards, bounded `mpsc` channels, and byte caps through compaction, Swarm planner/discovery/workers (2 MiB output/thinking cap), `/learn`, `/ioc`, and triage `run_one_shot_llm`; cancelled `swarm_cancel_tokens` on kill-switch engagement.
+  - Isolated internal compaction, `/learn`, triage, and Swarm planner calls onto ephemeral Direct Line sessions (`session_key = None`), enforced `validate_provider_gateway_base_url` for Gemini/Anthropic, made untrusted delimiter neutralization case-insensitive in compaction and Direct Line digests, and restored the v4.1.0 cross-provider empty `base_url` branch.
+- **UI Redaction Parity, Lock-State Scrubbing & Gate Hygiene (`ui/src/`, `.gitleaks.toml`):**
+  - Extracted `ui/src/lib/promptRedaction.ts` matching `soclens-core` redaction patterns (Salesforce session tokens, short/malformed/protocol-relative/empty-user/percent-encoded URI credentials, 10-char Slack tokens, 8-char JWT segments, `!` auth tokens, `security_token`/`auth-key`, and Unicode evasion normalization), masked `/swarm` kickoff and coordinator prompts, and scrubbed `swarmKickoffContext`, `callerRbac`, `chatSkills`, and `statusBanner` on lock/idle auto-lock.
+  - Replaced fixed sleep in `studios_entities` entity-pruning test with bounded polling, pinned/enabled `Notify::notified()` before spawn in `r7`, and allowlisted gitignored `docs/api_specs/` in `.gitleaks.toml` (tracking/symlinks remain forbidden by `leak_scanner`).
+
 ## [4.1.0] - 2026-12-17
 
 ### Added

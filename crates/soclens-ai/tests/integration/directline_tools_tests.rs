@@ -40,6 +40,7 @@ fn dl_tool_req(base_url: String, tools: Vec<Value>) -> LlmStreamRequest {
         model: "copilot-directline-agent".into(),
         system_prompt: "You are SOCLens Tier-3 Analyst.".into(),
         user_prompt: "Investigate 198.51.100.42".into(),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,

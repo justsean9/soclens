@@ -31,6 +31,7 @@ const FORBIDDEN_SUFFIXES: &[&str] = &[
 ];
 
 const FORBIDDEN_DIR_SEGMENTS: &[&[&str]] = &[
+    &[".planning"],
     &["docs", "api_specs"],
     &["docs", "ignore"],
     &["instructions"],

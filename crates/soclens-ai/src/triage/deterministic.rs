@@ -25,7 +25,7 @@ const CUSTOM_NON_DESTRUCTIVE_ACTIONS: &[&str] = &[
 
 static UNTRUSTED_DELIMITER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)</?\s*(?:untrusted_[a-z0-9_]*|tenant_knowledge|static_soc_reference|approved_manual_lessons|system|similar_alerts_count|triage_constraints)(?:\s[^>]*)?>",
+        r"(?i)</?\s*(?:untrusted_[a-z0-9_]*|tenant_knowledge|static_[a-z0-9_]*|approved_manual_lessons|system|similar_alerts_count|triage_constraints)(?:\s[^>]*)?>",
     )
     .unwrap()
 });

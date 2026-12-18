@@ -572,8 +572,8 @@ async fn channel_and_thread_crud_commands_and_ui_prefs_zoom_clamping() {
         .unwrap()
         .is_none());
 
-    // list_chat_skills (10 core skills + 3 swarm/research/watch skills)
-    assert_eq!(list_chat_skills_inner().len(), 13);
+    // list_chat_skills (11 core skills incl. /compact + 3 swarm/research/watch skills)
+    assert_eq!(list_chat_skills_inner().len(), 14);
 
     // UI prefs zoom & text_scale clamping + preservation + stale nav_layout stripping
     soclens_storage::audit_repo::set_kv_setting(

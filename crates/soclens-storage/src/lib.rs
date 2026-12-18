@@ -40,6 +40,10 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 pub use admin_crypto::AdminSettingsKey;
+pub use channels_repo::{
+    delete_context_checkpoint, get_context_checkpoint, list_chat_messages_for_tenant,
+    upsert_context_checkpoint,
+};
 pub use onboarding_probe::{
     probe_can_write_admin_settings, probe_postgres_onboarding,
     probe_postgres_onboarding_with_options, PostgresOnboardingProbe,
@@ -318,5 +322,24 @@ impl StorageEngine {
 
     pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceProfile>, StorageError> {
         channels_repo::list_workspaces(&self.pool).await
+    }
+
+    #[doc(hidden)]
+    pub fn new_lazy_postgres_for_test(events_tx: broadcast::Sender<WorkspaceSyncEvent>) -> Self {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://soclens_test@127.0.0.1:1/soclens_offline_test")
+            .expect("lazy PgPool options valid");
+        Self {
+            pool: DbPool::Postgres(pool),
+            events_tx,
+            instance_id: uuid::Uuid::new_v4().to_string(),
+            shutdown_token: CancellationToken::new(),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn instance_id_for_test(&self) -> &str {
+        &self.instance_id
     }
 }

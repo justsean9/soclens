@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { soclensApi } from "../../ipc/client";
+import { maskOptimisticPrompt } from "../../lib/promptRedaction";
 import {
   buildInitialSwarmDraft,
   getDraftWorkers,
@@ -55,6 +56,7 @@ export function useSwarmMissionState({
   const effectiveTenant = kickoffContext?.tenantId || tenantId || "acme-corp";
   const effectiveScopeType = kickoffContext?.scopeType ?? "channel";
   const effectiveScopeId = kickoffContext?.scopeId ?? "ch_general_hunt";
+  const effectiveSubId = kickoffContext?.subId;
 
   const [accessibleModels, setAccessibleModels] = useState<AccessibleSwarmModelsReport | null>(null);
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
@@ -223,7 +225,7 @@ export function useSwarmMissionState({
             tenant_id: effectiveTenant,
             scope_type: effectiveScopeType,
             scope_id: effectiveScopeId,
-            sub_id: "default",
+            sub_id: effectiveSubId || "default",
             title: evt.data.title,
             objective: draftRef.current?.objective || evt.data.title,
             status: "running",
@@ -369,6 +371,7 @@ export function useSwarmMissionState({
           workspaceId,
           scopeType: effectiveScopeType,
           scopeId: effectiveScopeId,
+          ...(effectiveSubId ? { subId: effectiveSubId } : {}),
           tenantId: effectiveTenant,
           objective: planToLaunch.objective.trim(),
           maxWorkers: workersList.filter((w) => w.enabled).length || 4,
@@ -397,9 +400,10 @@ export function useSwarmMissionState({
   }
 
   async function handleSendCoordinatorMessage(text: string, overrideDraft?: SwarmDraftPlan | null) {
+    const safeText = maskOptimisticPrompt(text);
     const userMsg: SwarmPlanMessage = {
       role: "user",
-      content: text,
+      content: safeText,
       timestamp: new Date().toISOString(),
     };
     const nextHistory = [...planMessages, userMsg];
@@ -412,11 +416,11 @@ export function useSwarmMissionState({
           effectiveTenant,
           activeMissionId,
           "coordinator",
-          text,
+          safeText,
         );
         setPlanMessages((prev) => [
           ...prev,
-          { role: "assistant", content: `Steering active mission: "${text}"` },
+          { role: "assistant", content: `Steering active mission: "${safeText}"` },
         ]);
         announce("Steered active Swarm mission.");
       } catch (err) {
@@ -434,6 +438,7 @@ export function useSwarmMissionState({
         effectiveScopeId,
         nextHistory,
         overrideDraft !== undefined ? overrideDraft : draft,
+        effectiveSubId,
       );
       let nextDraft: SwarmDraftPlan | null = null;
       let replyText = "";
@@ -483,7 +488,7 @@ export function useSwarmMissionState({
   const lastKickoffKeyRef = useRef<string>("");
   useEffect(() => {
     if (!kickoffContext) return;
-    const key = `${kickoffContext.scopeType}:${kickoffContext.scopeId}:${kickoffContext.initialMessage ?? ""}`;
+    const key = `${kickoffContext.scopeType}:${kickoffContext.scopeId}:${kickoffContext.subId ?? "default"}:${kickoffContext.initialMessage ?? ""}`;
     if (lastKickoffKeyRef.current === key) return;
     lastKickoffKeyRef.current = key;
 
@@ -541,12 +546,13 @@ export function useSwarmMissionState({
   }
 
   async function handleSteer(missionId: string, workerRole: string, instruction: string) {
+    const safeInstruction = maskOptimisticPrompt(instruction);
     await soclensApi.steerSwarmWorker(
       workspaceId,
       effectiveTenant,
       missionId,
       workerRole,
-      instruction,
+      safeInstruction,
     );
     const steerEvt: SwarmBoardEvent = {
       id: `steer_${Date.now()}`,
@@ -556,7 +562,7 @@ export function useSwarmMissionState({
       author: callerRbac.analystId || "analyst",
       role: workerRole as SwarmWorkerState["role"],
       event_kind: "steer",
-      content: instruction,
+      content: safeInstruction,
       evidence: [],
       created_at: new Date().toISOString(),
     };

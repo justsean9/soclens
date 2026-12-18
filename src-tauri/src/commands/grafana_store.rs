@@ -1,7 +1,7 @@
 //! Multi-instance Grafana settings persistence, sanitized listing, and
 //! connection probe helpers backed by the encrypted settings store and RBAC.
 
-use crate::commands::auth::require_unlocked;
+use crate::commands::auth::{require_unlocked, require_unlocked_epoch};
 use crate::commands::connectors::connector_not_disabled;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::grafana::{
@@ -213,7 +213,7 @@ pub async fn save_grafana_instances_inner(
     instance_secrets: Option<HashMap<String, GrafanaInstanceSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
+    let start_epoch = require_unlocked_epoch(state)?;
     let instance_secrets = ZeroizeGrafanaSecretMap(instance_secrets);
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
@@ -247,7 +247,9 @@ pub async fn save_grafana_instances_inner(
     let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
+    state.update_snapshot_if_unlocked_at_epoch(Some(start_epoch), |snap| {
+        snap.db_admin_rows = current_db_rows.clone();
+    })?;
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
@@ -475,6 +477,7 @@ pub async fn save_grafana_instances_inner(
         target_profile != active_profile_name,
         persist_settings_file,
         "Grafana secrets",
+        start_epoch,
     )
     .await?;
 

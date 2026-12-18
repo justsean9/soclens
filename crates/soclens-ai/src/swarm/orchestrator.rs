@@ -3,17 +3,22 @@ use super::models::{
     resolve_swarm_ca_bundle, resolve_swarm_provider_api_key, validate_swarm_assignments,
 };
 use super::roles::{
-    build_worker_chat_params, resolve_role_model, select_worker_roles_for_objective, spec_for_role,
+    build_worker_chat_params, filter_tools_for_swarm_role, resolve_role_model,
+    select_worker_roles_for_objective, spec_for_role,
 };
 pub use super::roles::{SwarmRunConfig, DEFAULT_MAX_CONCURRENT_WORKERS};
 use crate::orchestrator::KillSwitchController;
 use crate::prompt_safety::wrap_untrusted_data;
+use crate::provider_helpers::{
+    collect_bounded_llm_text, ensure_not_halted, MAX_INTERNAL_LLM_STREAM_BYTES,
+};
 use crate::providers::routing::{
-    load_admin_task_routing, resolve_routing_config, supports_native_tools,
+    extract_json_object, load_admin_task_routing, resolve_routing_config, supports_native_tools,
 };
 use crate::providers::{
-    resolve_provider_base_url, stream_llm_completion_with_routing, LlmStreamRequest,
-    NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
+    is_keyless_loopback_openai, resolve_effective_provider, resolve_provider_base_url,
+    stream_llm_completion_with_routing, LlmStreamRequest, NativeToolExecutor, StreamDelta,
+    StreamDeltaTx, ToolLoopPolicy,
 };
 use crate::tool_exec::{build_native_tool_declarations, execute_native_tool};
 use crate::triage::sanitize_untrusted_delimiters;
@@ -31,6 +36,122 @@ use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+type WorkerTaskHandle = tokio::task::JoinHandle<Result<(SwarmWorkerState, String), AiError>>;
+
+struct WorkerHandlesGuard(std::collections::VecDeque<WorkerTaskHandle>);
+
+impl Drop for WorkerHandlesGuard {
+    fn drop(&mut self) {
+        for h in self.0.drain(..) {
+            h.abort();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drain_swarm_wave_handles(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    cancel_token: &CancellationToken,
+    mission: &mut SwarmMission,
+    workspace_id: &str,
+    eff_tenant: &str,
+    event_tx: Option<&mpsc::UnboundedSender<SwarmStreamEvent>>,
+    handles: Vec<WorkerTaskHandle>,
+    wave_tag: Option<&str>,
+    board_lines: &mut Vec<String>,
+) -> Result<(), AiError> {
+    let mut handles_guard = WorkerHandlesGuard(handles.into_iter().collect());
+    let ks_wait = kill_switch.wait_engaged();
+    tokio::pin!(ks_wait);
+    while let Some(mut handle) = handles_guard.0.pop_front() {
+        let joined = if kill_switch.is_engaged() || cancel_token.is_cancelled() {
+            handle.abort();
+            None
+        } else {
+            tokio::select! {
+                biased;
+                _ = &mut ks_wait => {
+                    handle.abort();
+                    None
+                }
+                _ = cancel_token.cancelled() => {
+                    handle.abort();
+                    None
+                }
+                res = &mut handle => Some(res),
+            }
+        };
+        let Some(join_res) = joined else {
+            for rest in handles_guard.0.drain(..) {
+                rest.abort();
+            }
+            mission.status = "aborted".into();
+            mission.updated_at = Utc::now();
+            let _ = swarm_repo::upsert_mission(&storage.pool, mission).await;
+            let err_msg = if kill_switch.is_engaged() {
+                "Swarm aborted by AI Kill Switch.".to_string()
+            } else {
+                "Swarm cancelled.".to_string()
+            };
+            emit_event(
+                event_tx,
+                SwarmStreamEvent::MissionError {
+                    mission_id: mission.id.clone(),
+                    error: err_msg,
+                },
+            );
+            return Err(if kill_switch.is_engaged() {
+                AiError::KillSwitchEngaged
+            } else {
+                AiError::Cancelled
+            });
+        };
+        match join_res {
+            Ok(Ok((worker, summary))) => {
+                ensure_not_halted(kill_switch, cancel_token)?;
+                let author = match wave_tag {
+                    Some(tag) => format!("{} ({tag})", worker.name),
+                    None => worker.name.clone(),
+                };
+                let line_author = match wave_tag {
+                    Some(tag) => format!("{} {tag}", worker.name),
+                    None => worker.name.clone(),
+                };
+                let evt = SwarmBoardEvent {
+                    id: format!("brd_{}", Uuid::new_v4().simple()),
+                    mission_id: mission.id.clone(),
+                    workspace_id: workspace_id.to_string(),
+                    tenant_id: eff_tenant.to_string(),
+                    author,
+                    role: Some(worker.role),
+                    event_kind: "finding".into(),
+                    content: redact_secrets(&summary),
+                    evidence: worker.evidence.clone(),
+                    created_at: Utc::now(),
+                };
+                swarm_repo::append_board_event(&storage.pool, &evt).await?;
+                emit_event(
+                    event_tx,
+                    SwarmStreamEvent::BoardPosted {
+                        mission_id: mission.id.clone(),
+                        event: evt,
+                    },
+                );
+                board_lines.push(format!("[{line_author}]: {summary}"));
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(join_err) => {
+                let label = wave_tag.map(|t| format!(" {t}")).unwrap_or_default();
+                return Err(AiError::Provider(format!(
+                    "Swarm{label} worker task failed: {join_err}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn emit_event(tx: Option<&mpsc::UnboundedSender<SwarmStreamEvent>>, evt: SwarmStreamEvent) {
     if let Some(sender) = tx {
         let _ = sender.send(evt);
@@ -43,12 +164,11 @@ fn resolve_worker_target(
     role: SwarmRole,
 ) -> (String, String, String, Option<String>) {
     let assignment = cfg.worker_overrides.iter().find(|w| w.role == role);
-    let raw_provider = assignment
+    let provider = assignment
         .and_then(|w| w.provider.as_deref())
-        .map(str::trim)
+        .map(crate::providers::normalize_ai_provider_id)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&cfg.settings.llm_provider);
-    let provider = crate::providers::normalize_ai_provider_id(raw_provider);
+        .unwrap_or_else(|| resolve_effective_provider(&cfg.settings, None));
     let model_id = assignment
         .and_then(|w| w.model_id.as_deref())
         .map(str::trim)
@@ -104,6 +224,7 @@ async fn execute_swarm_worker(
     role: SwarmRole,
     worker_id: String,
     board_context: &str,
+    override_instruction: Option<&str>,
     ledger: &Arc<Mutex<EvidenceLedger>>,
 ) -> Result<(SwarmWorkerState, String), AiError> {
     if kill_switch.is_engaged() || cfg.policy.kill_switch_engaged {
@@ -141,13 +262,19 @@ async fn execute_swarm_worker(
     worker_params.model_override = (!model_id.is_empty()).then(|| model_id.clone());
     let allow_tools = spec.allow_tools && supports_native_tools(&model_id, routing);
     let tools = if allow_tools {
-        build_native_tool_declarations(&worker_params, &cfg.effective_cfg)
+        filter_tools_for_swarm_role(
+            role,
+            build_native_tool_declarations(&worker_params, &cfg.effective_cfg),
+        )
     } else {
         Vec::new()
     };
 
     let api_key = resolve_swarm_provider_api_key(&prov, &cfg.settings, &cfg.secrets);
-    let has_llm = !prov.is_empty() && (!api_key.is_empty() || prov == "ollama");
+    let has_llm = !prov.is_empty()
+        && (!api_key.is_empty()
+            || prov == "ollama"
+            || is_keyless_loopback_openai(&prov, &base_url));
 
     let mut raw_output = String::new();
     let mut thinking_buf = String::new();
@@ -167,8 +294,21 @@ async fn execute_swarm_worker(
         let verify_ssl = cfg.settings.effective_verify_ssl();
         let safe_obj = sanitize_untrusted_delimiters(&redact_secrets(&cfg.objective));
         let safe_board = sanitize_untrusted_delimiters(&redact_secrets(board_context));
-        let guidance_block = custom_instruction
+        let prior_block = cfg
+            .prior_context
             .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| {
+                let safe_prior = sanitize_untrusted_delimiters(&redact_secrets(p));
+                format!(
+                    "\n{}",
+                    wrap_untrusted_data("prior_chat_context", &safe_prior)
+                )
+            })
+            .unwrap_or_default();
+        let effective_instr = override_instruction.or(custom_instruction.as_deref());
+        let guidance_block = effective_instr
             .map(|instr| {
                 let safe_instr = sanitize_untrusted_delimiters(&redact_secrets(instr))
                     .replace("</coordinator_guidance>", "<\\/coordinator_guidance>");
@@ -176,10 +316,11 @@ async fn execute_swarm_worker(
             })
             .unwrap_or_default();
         let user_prompt = format!(
-            "Tenant: {eff_tenant}\nRole: {}\n{}\n{}{}",
+            "Tenant: {eff_tenant}\nRole: {}\n{}\n{}{}{}",
             spec.handle,
             wrap_untrusted_data("swarm_objective", &safe_obj),
             wrap_untrusted_data("swarm_board", &safe_board),
+            prior_block,
             guidance_block,
         );
         let req = LlmStreamRequest {
@@ -189,6 +330,7 @@ async fn execute_swarm_worker(
             model: model_id.clone(),
             system_prompt: spec.system_prompt.to_string(),
             user_prompt,
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl,
@@ -204,14 +346,30 @@ async fn execute_swarm_worker(
             let wp_c = worker_params.clone();
             let ec_c = cfg.effective_cfg.clone();
             let ledger_c = Arc::clone(ledger);
+            let ct_c = cancel_token.clone();
             Some(Box::new(move |t_name, args| {
                 let st = st_c.clone();
                 let ks = ks_c.clone();
                 let wp = wp_c.clone();
                 let ec = ec_c.clone();
                 let lg = Arc::clone(&ledger_c);
+                let ct = ct_c.clone();
                 Box::pin(async move {
-                    let out = execute_native_tool(&st, &ks, &wp, &ec, &t_name, &args).await;
+                    let cancelled_out = || crate::tool_exec::ToolExecutionOutput {
+                        summary: "Cancelled on workspace lock".into(),
+                        result_json: serde_json::json!({ "error": "Run cancelled" }),
+                        status: "cancelled".into(),
+                        matched_findings: Vec::new(),
+                        sigma_card: None,
+                    };
+                    if ct.is_cancelled() {
+                        return cancelled_out();
+                    }
+                    let out = tokio::select! {
+                        biased;
+                        _ = ct.cancelled() => return cancelled_out(),
+                        res = execute_native_tool(&st, &ks, &wp, &ec, &t_name, &args) => res,
+                    };
                     let mut guard = lg.lock().await;
                     let _ = guard.record_tool_output(&t_name, &out.result_json.to_string(), 0.8);
                     out
@@ -221,53 +379,120 @@ async fn execute_swarm_worker(
             None
         };
 
-        let (d_tx, mut d_rx) = mpsc::unbounded_channel();
+        ensure_not_halted(kill_switch, cancel_token)?;
+        const MAX_SWARM_WORKER_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+        fn append_capped(buf: &mut String, truncated: &mut bool, chunk: &str, cap: usize) {
+            if *truncated || chunk.is_empty() {
+                return;
+            }
+            if buf.len().saturating_add(chunk.len()) <= cap {
+                buf.push_str(chunk);
+            } else {
+                *truncated = true;
+            }
+        }
+        let (d_tx, mut d_rx) = mpsc::channel(256);
         let routing_c = routing.clone();
-        let handle = tokio::spawn(async move {
+        struct InnerWorkerAbort(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
+        impl Drop for InnerWorkerAbort {
+            fn drop(&mut self) {
+                if let Some(h) = self.0.take() {
+                    h.abort();
+                }
+            }
+        }
+        let mut handle_guard = InnerWorkerAbort(Some(tokio::spawn(async move {
             stream_llm_completion_with_routing(
                 &req,
                 &routing_c,
-                StreamDeltaTx::Unbounded(d_tx),
+                StreamDeltaTx::Bounded(d_tx),
                 tool_exec,
                 ToolLoopPolicy::default(),
             )
             .await
-        });
+        })));
+        let ks_wait = kill_switch.wait_engaged();
+        tokio::pin!(ks_wait);
         let mut redactor = StreamingSecretRedactor::default();
         let mut thinking_redactor = StreamingSecretRedactor::default();
+        let mut output_truncated = false;
+        let mut thinking_truncated = false;
         loop {
             tokio::select! {
+                biased;
+                _ = &mut ks_wait => {
+                    if let Some(h) = handle_guard.0.take() {
+                        h.abort();
+                    }
+                    return Err(AiError::KillSwitchEngaged);
+                }
                 _ = cancel_token.cancelled() => {
-                    handle.abort();
-                    return Err(AiError::Cancelled);
+                    if let Some(h) = handle_guard.0.take() {
+                        h.abort();
+                    }
+                    return Err(if kill_switch.is_engaged() {
+                        AiError::KillSwitchEngaged
+                    } else {
+                        AiError::Cancelled
+                    });
                 }
                 maybe_d = d_rx.recv() => {
                     let Some(delta) = maybe_d else { break; };
-                    if kill_switch.is_engaged() {
-                        handle.abort();
-                        return Err(AiError::KillSwitchEngaged);
-                    }
+                    ensure_not_halted(kill_switch, cancel_token)?;
                     match delta {
                         StreamDelta::Token(tok) => {
-                            raw_output.push_str(&redactor.push(&tok));
+                            let clean = redactor.push(&tok);
+                            append_capped(&mut raw_output, &mut output_truncated, &clean, MAX_SWARM_WORKER_BUFFER_BYTES);
                         }
                         StreamDelta::Thinking(thought) => {
-                            thinking_buf.push_str(&thinking_redactor.push(&thought));
+                            let clean = thinking_redactor.push(&thought);
+                            append_capped(&mut thinking_buf, &mut thinking_truncated, &clean, MAX_SWARM_WORKER_BUFFER_BYTES);
                         }
                         _ => {}
                     }
                 }
             }
         }
-        raw_output.push_str(&redactor.finish());
-        thinking_buf.push_str(&thinking_redactor.finish());
-        if let Ok(Err(e)) = handle.await {
-            worker_status = "error".to_string();
-            raw_output = format!(
-                "Worker `{}` error ({})",
-                spec.handle,
-                redact_secrets(&e.to_string())
-            );
+        append_capped(
+            &mut raw_output,
+            &mut output_truncated,
+            &redactor.finish(),
+            MAX_SWARM_WORKER_BUFFER_BYTES,
+        );
+        append_capped(
+            &mut thinking_buf,
+            &mut thinking_truncated,
+            &thinking_redactor.finish(),
+            MAX_SWARM_WORKER_BUFFER_BYTES,
+        );
+        if let Some(mut h) = handle_guard.0.take() {
+            let join_res = tokio::select! {
+                biased;
+                _ = &mut ks_wait => {
+                    h.abort();
+                    return Err(AiError::KillSwitchEngaged);
+                }
+                _ = cancel_token.cancelled() => {
+                    h.abort();
+                    return Err(if kill_switch.is_engaged() {
+                        AiError::KillSwitchEngaged
+                    } else {
+                        AiError::Cancelled
+                    });
+                }
+                res = &mut h => res,
+            };
+            if let Ok(Err(e)) = join_res {
+                if matches!(e, AiError::KillSwitchEngaged | AiError::Cancelled) {
+                    return Err(e);
+                }
+                worker_status = "error".to_string();
+                raw_output = format!(
+                    "Worker `{}` error ({})",
+                    spec.handle,
+                    redact_secrets(&e.to_string())
+                );
+            }
         }
     } else {
         raw_output = format!(
@@ -309,6 +534,9 @@ async fn execute_swarm_worker(
         latency_ms: Some(elapsed_ms),
         bisection_window: None,
     };
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     swarm_repo::upsert_worker(&storage.pool, &worker).await?;
     Ok((worker, compacted_summary))
 }
@@ -402,6 +630,12 @@ pub async fn run_swarm_mission(
         },
     );
 
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let sem = Arc::new(Semaphore::new(max_workers));
     let ledger = Arc::new(Mutex::new(EvidenceLedger::default()));
 
@@ -431,9 +665,10 @@ pub async fn run_swarm_mission(
         );
         handles.push(tokio::spawn(async move {
             let _guard = permit.acquire().await.map_err(|_| AiError::Cancelled)?;
-            let (worker, summary) =
-                execute_swarm_worker(&st, &ks, &ct, &cfg_c, &rt_c, role, worker_id, "", &lg_c)
-                    .await?;
+            let (worker, summary) = execute_swarm_worker(
+                &st, &ks, &ct, &cfg_c, &rt_c, role, worker_id, "", None, &lg_c,
+            )
+            .await?;
             emit_event(
                 tx_c.as_ref(),
                 SwarmStreamEvent::WorkerProgress {
@@ -452,63 +687,139 @@ pub async fn run_swarm_mission(
     }
 
     let mut board_lines = Vec::new();
-    for handle in handles {
-        if kill_switch.is_engaged() || cancel_token.is_cancelled() {
-            mission.status = "aborted".into();
-            mission.updated_at = Utc::now();
-            let _ = swarm_repo::upsert_mission(&storage.pool, &mission).await;
-            let err_msg = if kill_switch.is_engaged() {
-                "Swarm aborted by AI Kill Switch.".to_string()
-            } else {
-                "Swarm cancelled.".to_string()
+    drain_swarm_wave_handles(
+        storage,
+        kill_switch,
+        cancel_token,
+        &mut mission,
+        &cfg.workspace_id,
+        &eff_tenant,
+        event_tx.as_ref(),
+        handles,
+        None,
+        &mut board_lines,
+    )
+    .await?;
+
+    // Wave 2: @coordinator pivot evaluation when Wave 1 uncovered new leads.
+    if cfg.max_waves.clamp(1, 3) >= 2 && !board_lines.is_empty() {
+        let wave1_board_ctx = board_lines.join("\n\n");
+        if let Some((rationale, followups)) = evaluate_coordinator_wave2_pivot(
+            &cfg,
+            &routing,
+            &wave1_board_ctx,
+            max_workers,
+            cancel_token,
+            kill_switch,
+        )
+        .await?
+        {
+            ensure_not_halted(kill_switch, cancel_token)?;
+            let pivot_evt = SwarmBoardEvent {
+                id: format!("brd_{}", Uuid::new_v4().simple()),
+                mission_id: mission.id.clone(),
+                workspace_id: cfg.workspace_id.clone(),
+                tenant_id: eff_tenant.clone(),
+                author: "@coordinator".to_string(),
+                role: Some(SwarmRole::Coordinator),
+                event_kind: "pivot_plan".into(),
+                content: redact_secrets(&format!(
+                    "Wave 2 Pivot: {} ({} targeted follow-up(s))",
+                    rationale,
+                    followups.len()
+                )),
+                evidence: Vec::new(),
+                created_at: Utc::now(),
             };
+            swarm_repo::append_board_event(&storage.pool, &pivot_evt).await?;
             emit_event(
                 event_tx.as_ref(),
-                SwarmStreamEvent::MissionError {
+                SwarmStreamEvent::BoardPosted {
                     mission_id: mission.id.clone(),
-                    error: err_msg,
+                    event: pivot_evt,
                 },
             );
-            return Err(if kill_switch.is_engaged() {
-                AiError::KillSwitchEngaged
-            } else {
-                AiError::Cancelled
-            });
-        }
-        match handle.await {
-            Ok(Ok((worker, summary))) => {
-                let evt = SwarmBoardEvent {
-                    id: format!("brd_{}", Uuid::new_v4().simple()),
-                    mission_id: mission.id.clone(),
-                    workspace_id: cfg.workspace_id.clone(),
-                    tenant_id: eff_tenant.clone(),
-                    author: worker.name.clone(),
-                    role: Some(worker.role),
-                    event_kind: "finding".into(),
-                    content: redact_secrets(&summary),
-                    evidence: worker.evidence.clone(),
-                    created_at: Utc::now(),
-                };
-                swarm_repo::append_board_event(&storage.pool, &evt).await?;
+            ensure_not_halted(kill_switch, cancel_token)?;
+
+            let mut w2_handles = Vec::with_capacity(followups.len());
+            for (role, instr) in followups {
+                let permit = Arc::clone(&sem);
+                let st = storage.clone();
+                let ks = kill_switch.clone();
+                let ct = cancel_token.clone();
+                let cfg_c = cfg.clone();
+                let rt_c = routing.clone();
+                let lg_c = Arc::clone(&ledger);
+                let tx_c = event_tx.clone();
+                let board_c = wave1_board_ctx.clone();
+                let spec = spec_for_role(role);
+                let (worker_prov, model_id, _, _) = resolve_worker_target(&cfg, &routing, role);
+                let worker_id = format!("wrk_{}_{}", role.as_str(), Uuid::new_v4().simple());
                 emit_event(
                     event_tx.as_ref(),
-                    SwarmStreamEvent::BoardPosted {
+                    SwarmStreamEvent::WorkerSpawned {
                         mission_id: mission.id.clone(),
-                        event: evt,
+                        worker_id: worker_id.clone(),
+                        role,
+                        name: format!("{} (Wave 2)", spec.handle),
+                        provider: (!worker_prov.is_empty()).then_some(worker_prov),
+                        model_id,
                     },
                 );
-                board_lines.push(format!("[{}]: {}", worker.name, summary));
+                w2_handles.push(tokio::spawn(async move {
+                    let _guard = permit.acquire().await.map_err(|_| AiError::Cancelled)?;
+                    let (worker, summary) = execute_swarm_worker(
+                        &st,
+                        &ks,
+                        &ct,
+                        &cfg_c,
+                        &rt_c,
+                        role,
+                        worker_id,
+                        &board_c,
+                        Some(&instr),
+                        &lg_c,
+                    )
+                    .await?;
+                    emit_event(
+                        tx_c.as_ref(),
+                        SwarmStreamEvent::WorkerProgress {
+                            mission_id: cfg_c.mission_id.clone(),
+                            worker_id: worker.id.clone(),
+                            status: worker.status.clone(),
+                            summary: redact_secrets(&summary),
+                            provider: worker.provider.clone(),
+                            model_id: Some(worker.model_id.clone()),
+                            thinking_delta: worker.thinking_text.clone(),
+                            latency_ms: worker.latency_ms,
+                        },
+                    );
+                    Ok::<(SwarmWorkerState, String), AiError>((worker, summary))
+                }));
             }
-            Ok(Err(e)) => return Err(e),
-            Err(join_err) => {
-                return Err(AiError::Provider(format!(
-                    "Swarm worker task failed: {join_err}"
-                )))
-            }
+            drain_swarm_wave_handles(
+                storage,
+                kill_switch,
+                cancel_token,
+                &mut mission,
+                &cfg.workspace_id,
+                &eff_tenant,
+                event_tx.as_ref(),
+                w2_handles,
+                Some("Wave 2"),
+                &mut board_lines,
+            )
+            .await?;
         }
     }
 
     // Run @skeptic-verifier (tools = []) to verify worker findings unless explicitly disabled.
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     let final_summary = if verifier_disabled {
         board_lines.join("\n")
     } else {
@@ -541,6 +852,7 @@ pub async fn run_swarm_mission(
             SwarmRole::SkepticVerifier,
             verifier_id,
             &board_ctx,
+            None,
             &ledger,
         )
         .await?;
@@ -580,6 +892,12 @@ pub async fn run_swarm_mission(
         verifier_summary
     };
 
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
     mission.status = "completed".into();
     mission.updated_at = Utc::now();
     mission.completed_at = Some(Utc::now());
@@ -593,4 +911,146 @@ pub async fn run_swarm_mission(
         },
     );
     Ok(mission)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CoordinatorPivotFollowup {
+    role: String,
+    instruction: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CoordinatorPivotDecision {
+    #[serde(default)]
+    needs_pivot: bool,
+    #[serde(default)]
+    rationale: String,
+    #[serde(default)]
+    followups: Vec<CoordinatorPivotFollowup>,
+}
+
+fn parse_pivot_role(raw: &str) -> Option<SwarmRole> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "siem_hunter" | "@siem-hunter" | "siem-hunter" => Some(SwarmRole::SiemHunter),
+        "edr_forensics" | "@edr-forensics" | "edr-forensics" => Some(SwarmRole::EdrForensics),
+        "ti_osint" | "@ti-osint" | "ti-osint" => Some(SwarmRole::TiOsint),
+        "cloud_saas" | "@cloud-saas" | "cloud-saas" => Some(SwarmRole::CloudSaas),
+        "sigma_engineer" | "@sigma-engineer" | "sigma-engineer" => Some(SwarmRole::SigmaEngineer),
+        _ => None,
+    }
+}
+
+async fn evaluate_coordinator_wave2_pivot(
+    cfg: &SwarmRunConfig,
+    routing: &AiTaskRoutingConfig,
+    wave1_board: &str,
+    max_workers: usize,
+    cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
+) -> Result<Option<(String, Vec<(SwarmRole, String)>)>, AiError> {
+    if kill_switch.is_engaged() || cfg.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
+    let (prov, model_id, base_url, _) = resolve_worker_target(cfg, routing, SwarmRole::Coordinator);
+    let api_key = resolve_swarm_provider_api_key(&prov, &cfg.settings, &cfg.secrets);
+    let has_llm = !prov.is_empty()
+        && (!api_key.is_empty()
+            || prov == "ollama"
+            || is_keyless_loopback_openai(&prov, &base_url));
+    if !has_llm || model_id.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let safe_obj = sanitize_untrusted_delimiters(&redact_secrets(&cfg.objective));
+    let safe_board = sanitize_untrusted_delimiters(&redact_secrets(wave1_board));
+    let prior_block = cfg
+        .prior_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| {
+            format!(
+                "\n{}",
+                wrap_untrusted_data(
+                    "prior_chat_context",
+                    &sanitize_untrusted_delimiters(&redact_secrets(p))
+                )
+            )
+        })
+        .unwrap_or_default();
+    let user_prompt = format!(
+        "Evaluate Wave 1 findings and decide if a targeted Wave 2 specialist pivot is needed.\n\
+         Return ONLY JSON: {{\"needs_pivot\": bool, \"rationale\": \"...\", \"followups\": [{{\"role\": \"edr_forensics|siem_hunter|cloud_saas|ti_osint|sigma_engineer\", \"instruction\": \"...\"}}]}}.\n\
+         {}\n{}{}",
+        wrap_untrusted_data("swarm_objective", &safe_obj),
+        wrap_untrusted_data("swarm_board", &safe_board),
+        prior_block
+    );
+    let req = LlmStreamRequest {
+        provider: prov,
+        base_url,
+        api_key,
+        model: model_id,
+        system_prompt: spec_for_role(SwarmRole::Coordinator)
+            .system_prompt
+            .to_string(),
+        user_prompt,
+        history: Vec::new(),
+        reasoning_effort: None,
+        response_format: None,
+        verify_ssl: cfg.settings.effective_verify_ssl(),
+        ca_bundle: resolve_swarm_ca_bundle(&cfg.settings),
+        https_proxy: if routing.llm_bypass_proxy {
+            None
+        } else {
+            cfg.settings
+                .custom_fields
+                .get("https_proxy")
+                .cloned()
+                .filter(|s| !s.trim().is_empty())
+        },
+        tools: Vec::new(),
+        session_key: None,
+        directline_token_endpoint: None,
+    };
+
+    let Some(raw) = collect_bounded_llm_text(
+        req,
+        routing.clone(),
+        std::time::Duration::from_secs(20),
+        MAX_INTERNAL_LLM_STREAM_BYTES,
+        cancel_token,
+        kill_switch,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let Some(json_str) = extract_json_object(&raw) else {
+        return Ok(None);
+    };
+    let Ok(decision) = serde_json::from_str::<CoordinatorPivotDecision>(&json_str) else {
+        return Ok(None);
+    };
+    if !decision.needs_pivot || decision.followups.is_empty() {
+        return Ok(None);
+    }
+    let followups: Vec<(SwarmRole, String)> = decision
+        .followups
+        .into_iter()
+        .filter_map(|f| {
+            let role = parse_pivot_role(&f.role)?;
+            let instr = sanitize_untrusted_delimiters(&redact_secrets(f.instruction.trim()));
+            (!instr.is_empty()).then_some((role, instr))
+        })
+        .take(max_workers.clamp(1, 8))
+        .collect();
+    if followups.is_empty() {
+        return Ok(None);
+    }
+    let rationale = sanitize_untrusted_delimiters(&redact_secrets(decision.rationale.trim()));
+    Ok(Some((rationale, followups)))
 }

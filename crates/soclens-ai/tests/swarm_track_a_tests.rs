@@ -216,6 +216,7 @@ async fn openai_client_side_failover_ring_retries_429_to_fallback_model() {
         model: "model-a".into(),
         system_prompt: "sys".into(),
         user_prompt: "usr".into(),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,

@@ -171,12 +171,21 @@ async fn finalize_stream_state(
     (st.emitted_vis, redact_secrets(&st.raw_no_think))
 }
 
+fn parse_directline_seq(activity_id: &str) -> Option<(&str, u64)> {
+    let (conv, seq_str) = activity_id.trim().rsplit_once('|')?;
+    if conv.is_empty() || seq_str.is_empty() || !seq_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seq_str.parse::<u64>().ok().map(|seq| (conv, seq))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn poll_single_directline_turn(
     client: &Client,
     base_url: &str,
     secret: &str,
     cache_key: Option<&str>,
+    cache_epoch: u64,
     session: &mut DirectLineSession,
     sent_id: Option<&str>,
     delta_tx: &StreamDeltaTx,
@@ -206,13 +215,15 @@ pub(super) async fn poll_single_directline_turn(
     let mut replies: Vec<String> = Vec::new();
     let mut buffered_transitional: Vec<String> = Vec::new();
     let mut event_tool_calls: Vec<(String, Value)> = Vec::new();
+    let prior_seen_ids: HashSet<String> = session.seen_ids.iter().cloned().collect();
+    let mut current_turn_ids: Vec<String> = Vec::new();
     let mut settle_empty_polls: usize = 0;
 
     for poll_idx in 0..config.max_polls.max(1) {
         let activities =
             fetch_activities_batch(client, base_url, session, secret, cache_key).await?;
         if let Some(ck) = cache_key {
-            cache_put(ck.to_string(), session.clone());
+            cache_put(ck.to_string(), session.clone(), cache_epoch);
         }
         let mut saw_sent_in_batch = false;
         let mut batch_candidates: Vec<(String, Option<String>)> = Vec::new();
@@ -262,23 +273,53 @@ pub(super) async fn poll_single_directline_turn(
             let reply_to = act["replyToId"].as_str().map(str::trim).unwrap_or("");
             let is_direct_reply =
                 sent_id.is_some_and(|sid| !reply_to.is_empty() && reply_to == sid);
-            if is_direct_reply {
-                saw_sent_echo = true;
-            }
-            if !saw_sent_echo && !saw_sent_in_batch && !is_direct_reply {
-                if !act_id.is_empty() {
-                    push_seen_id(&mut session.seen_ids, act_id.to_string());
-                }
-                continue;
-            }
-            if !reply_to.is_empty()
-                && !is_direct_reply
-                && session.prior_user_ids.iter().any(|old| old == reply_to)
+            let seq_cmp_vs_sent = sent_id.and_then(|sid| {
+                let (s_conv, s_seq) = parse_directline_seq(sid)?;
+                let (a_conv, a_seq) = parse_directline_seq(act_id)?;
+                (s_conv == a_conv).then(|| a_seq.cmp(&s_seq))
+            });
+            let is_strictly_before_sent = seq_cmp_vs_sent == Some(std::cmp::Ordering::Less);
+            let is_strictly_after_sent = seq_cmp_vs_sent == Some(std::cmp::Ordering::Greater);
+            if is_strictly_before_sent
+                || (!saw_sent_echo
+                    && !saw_sent_in_batch
+                    && !is_direct_reply
+                    && !is_strictly_after_sent)
             {
                 if !act_id.is_empty() {
                     push_seen_id(&mut session.seen_ids, act_id.to_string());
                 }
                 continue;
+            }
+            if is_direct_reply {
+                saw_sent_echo = true;
+            }
+            if !reply_to.is_empty() {
+                let is_prior_user =
+                    !is_direct_reply && session.prior_user_ids.iter().any(|old| old == reply_to);
+                let reply_allowed = !is_prior_user
+                    && match sent_id {
+                        None => !prior_seen_ids.contains(reply_to),
+                        Some(sid) => {
+                            reply_to == sid
+                                || current_turn_ids.iter().any(|id| id == reply_to)
+                                || (!prior_seen_ids.contains(reply_to)
+                                    && matches!(
+                                        (parse_directline_seq(sid), parse_directline_seq(reply_to)),
+                                        (Some((s_conv, s_seq)), Some((r_conv, r_seq)))
+                                            if s_conv == r_conv && r_seq >= s_seq
+                                    ))
+                        }
+                    };
+                if !reply_allowed {
+                    if !act_id.is_empty() {
+                        push_seen_id(&mut session.seen_ids, act_id.to_string());
+                    }
+                    continue;
+                }
+            }
+            if !act_id.is_empty() && !current_turn_ids.iter().any(|id| id == act_id) {
+                current_turn_ids.push(act_id.to_string());
             }
             if !is_incremental_stream && !act_id.is_empty() {
                 push_seen_id(&mut session.seen_ids, act_id.to_string());

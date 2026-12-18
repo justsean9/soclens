@@ -1,7 +1,8 @@
 use super::openai_sse::{redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder};
 use super::routing::{
-    build_failover_ring, clamp_max_tokens, estimate_prompt_tokens, is_reasoning_model,
-    is_retryable_failover_error, supports_native_tools,
+    build_failover_ring, clamp_max_tokens, compact_tool_result_for_llm,
+    estimate_json_messages_tokens, is_reasoning_model, is_retryable_failover_error,
+    supports_native_tools,
 };
 use super::streams::read_bounded_body;
 use super::{
@@ -459,7 +460,7 @@ async fn dispatch_openai_tool_calls_tx(
             loop_guard.record_outcome(&norm_name, &out.status);
             delta_tx
                 .send(StreamDelta::ToolTrace(ToolTrace {
-                    tool_name: safe_name,
+                    tool_name: safe_name.clone(),
                     summary: redact_secrets(&out.summary),
                     status: out.status.clone(),
                     duration_ms: t0.elapsed().as_millis() as u64,
@@ -473,10 +474,12 @@ async fn dispatch_openai_tool_calls_tx(
             if let Some(card) = out.sigma_card {
                 delta_tx.send(StreamDelta::SigmaCard(card)).await;
             }
+            let raw_tool_json = redact_json_value(&out.result_json).to_string();
+            let tool_content = compact_tool_result_for_llm(&safe_name, &raw_tool_json, 12_288);
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": redact_secrets(&tc.id),
-                "content": redact_json_value(&out.result_json).to_string(),
+                "content": tool_content,
             }));
         } else {
             valid_calls.push(ValidCall {
@@ -506,7 +509,7 @@ async fn dispatch_openai_tool_calls_tx(
             loop_guard.record_outcome(&call.norm_name, &out.status);
             delta_tx
                 .send(StreamDelta::ToolTrace(ToolTrace {
-                    tool_name: call.safe_name,
+                    tool_name: call.safe_name.clone(),
                     summary: redact_secrets(&out.summary),
                     status: out.status.clone(),
                     duration_ms: elapsed_ms,
@@ -520,10 +523,12 @@ async fn dispatch_openai_tool_calls_tx(
             if let Some(card) = out.sigma_card {
                 delta_tx.send(StreamDelta::SigmaCard(card)).await;
             }
+            let raw_tool_json = redact_json_value(&out.result_json).to_string();
+            let tool_content = compact_tool_result_for_llm(&call.safe_name, &raw_tool_json, 12_288);
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": redact_secrets(&call.tc_id),
-                "content": redact_json_value(&out.result_json).to_string(),
+                "content": tool_content,
             }));
         }
     }
@@ -626,10 +631,18 @@ async fn stream_openai_compat_single_model(
     tool_executor: Option<&NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), (AiError, bool)> {
-    let mut messages = vec![
-        serde_json::json!({"role": "system", "content": redact_secrets(&req.system_prompt)}),
-        serde_json::json!({"role": "user", "content": redact_secrets(&req.user_prompt)}),
-    ];
+    let mut messages =
+        vec![serde_json::json!({"role": "system", "content": redact_secrets(&req.system_prompt)})];
+    for h in &req.history {
+        let clean = super::sanitize_compacted_ledger_preserving_outer_tags(&h.content);
+        if !clean.trim().is_empty() {
+            messages.push(serde_json::json!({
+                "role": h.normalized_role(),
+                "content": clean,
+            }));
+        }
+    }
+    messages.push(serde_json::json!({"role": "user", "content": redact_secrets(&req.user_prompt)}));
     let has_configured_tools =
         tool_executor.is_some() && !req.tools.is_empty() && supports_native_tools(model, routing);
     let mut active_tools = if has_configured_tools {
@@ -642,7 +655,7 @@ async fn stream_openai_compat_single_model(
     } else {
         req.response_format.as_ref()
     };
-    let max_turns = loop_policy.max_tool_steps.clamp(1, 8);
+    let max_turns = loop_policy.max_tool_steps.clamp(1, 16);
     let mut loop_guard = ToolLoopGuard::new(loop_policy);
     let mut emitted_text = false;
 
@@ -652,7 +665,7 @@ async fn stream_openai_compat_single_model(
         } else {
             &[]
         };
-        let est_input = estimate_prompt_tokens(&req.system_prompt, &req.user_prompt, turn_tools);
+        let est_input = estimate_json_messages_tokens(&messages, turn_tools);
         let max_tokens = clamp_max_tokens(model, routing, 0, est_input);
         let body = build_openai_chat_request_body_with_max_tokens(
             model,

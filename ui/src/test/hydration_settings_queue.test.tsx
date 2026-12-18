@@ -18,6 +18,11 @@ const NOW_ISO = new Date().toISOString();
 
 describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live Sync & Dual-Chat Probing", () => {
   let configuredSecrets: string[];
+  let llmProvider = "gemini";
+  let llmBaseUrl = "";
+  let llmModel = "gemini-2.5-flash";
+  let llmCustomFields: Record<string, string> = {};
+  let multiAiCatalog = false;
   let adminRows: Array<{
     key: string;
     category: string;
@@ -105,16 +110,16 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
         s1_base_url: "https://s1.example.com",
         s1_verify_ssl: false,
         rf_base_url: "https://rf.example.com",
-        llm_provider: "gemini",
-        llm_base_url: "",
-        llm_model: "gemini-2.5-flash",
+        llm_provider: llmProvider,
+        llm_base_url: llmBaseUrl,
+        llm_model: llmModel,
         copilot_transport: "entra_device_code",
         copilot_tenant_id: "",
         copilot_client_id: "",
         pam_provider: "none",
         pam_url: "",
         pam_mount: "secret",
-        custom_fields: {},
+        custom_fields: { ...llmCustomFields },
       },
       active_runs: [],
       configured_secrets: configuredSecrets,
@@ -136,6 +141,11 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
 
   beforeEach(() => {
     configuredSecrets = ["splunk_token", "s1_api_token", "rf_api_token", "gemini_api_key"];
+    llmProvider = "gemini";
+    llmBaseUrl = "";
+    llmModel = "gemini-2.5-flash";
+    llmCustomFields = {};
+    multiAiCatalog = false;
     syncCalls = 0;
     adminRows = [
       {
@@ -208,6 +218,41 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
       }
       if (cmd === "list_ai_models") {
         const probe = Boolean(args?.probe);
+        if (multiAiCatalog) {
+          return {
+            default_provider: llmProvider,
+            default_model: llmModel,
+            provider_defaults: {
+              ollama: "llama3.1:8b",
+              gemini: "gemini-2.5-flash",
+              openai: "gpt-4.1",
+            },
+            providers: [
+              {
+                provider: "ollama",
+                ok: true,
+                models: ["llama3.1:8b"],
+                base_url: llmBaseUrl || "http://127.0.0.1:11434",
+                detected_dialect: "ollama",
+                error: null,
+              },
+              {
+                provider: "gemini",
+                ok: true,
+                models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+                base_url: "https://generativelanguage.googleapis.com",
+                error: null,
+              },
+              {
+                provider: "openai",
+                ok: true,
+                models: ["gpt-4.1"],
+                base_url: "https://api.openai.com/v1",
+                error: null,
+              },
+            ],
+          };
+        }
         return {
           default_provider: "gemini",
           default_model: "gemini-2.5-flash",
@@ -673,5 +718,131 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
         }),
       );
     });
+  });
+
+  it("never forwards a populated ollama HTTP llm_base_url when refreshing gemini or openai in Threat Hunt or Queue Copilot", async () => {
+    const OLLAMA_LAN_URL = "http://192.0.2.50:11434";
+    llmProvider = "ollama";
+    llmBaseUrl = OLLAMA_LAN_URL;
+    llmModel = "llama3.1:8b";
+    llmCustomFields = { ollama_base_url: OLLAMA_LAN_URL };
+    multiAiCatalog = true;
+
+    expect(makeBootstrap().settings.llm_base_url).toBe(OLLAMA_LAN_URL);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Threat Hunt (scope_type = "channel"): wait for initial catalog load with populated ollama llm_base_url
+    const huntTrigger = await screen.findByRole("button", { name: "Model and reasoning settings" });
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("get_bootstrap_state", undefined);
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "list_ai_models",
+        expect.objectContaining({ probe: false }),
+      );
+    });
+
+    const recordedListAiCalls: Array<Record<string, unknown> | undefined> = [];
+    const collectListAiCalls = () => {
+      for (const [cmd, args] of mockInvoke.mock.calls) {
+        if (cmd === "list_ai_models") {
+          recordedListAiCalls.push(args as Record<string, unknown> | undefined);
+        }
+      }
+    };
+    collectListAiCalls();
+    expect(recordedListAiCalls.length).toBeGreaterThanOrEqual(1);
+
+    // Refresh gemini and openai in Threat Hunt
+    await user.click(huntTrigger);
+    const huntDialog = screen.getByRole("dialog", { name: "Model Configuration" });
+    const huntProviderSelect = within(huntDialog).getByLabelText("Provider");
+
+    mockInvoke.mockClear();
+    await user.selectOptions(huntProviderSelect, "gemini");
+    const huntRefreshBtn = within(huntDialog).getByRole("button", { name: /Refresh Models/i });
+    await user.click(huntRefreshBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_ai_models", {
+        provider: "gemini",
+        baseUrl: undefined,
+        probe: true,
+      });
+      expect(huntRefreshBtn).toBeEnabled();
+    });
+    collectListAiCalls();
+
+    mockInvoke.mockClear();
+    await user.selectOptions(huntProviderSelect, "openai");
+    await user.click(huntRefreshBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_ai_models", {
+        provider: "openai",
+        baseUrl: undefined,
+        probe: true,
+      });
+      expect(huntRefreshBtn).toBeEnabled();
+    });
+    collectListAiCalls();
+
+    await user.click(huntTrigger);
+
+    // Queue Copilot (scope_type = "queue"): switch to Queue, open AI Chat, and refresh gemini + openai
+    await user.click(screen.getByText("Queue & Closeout"));
+    await user.click(await screen.findByText("Suspicious Kerberoasting Burst"));
+    const alertDetails = await screen.findByRole("region", { name: "Alert Details" });
+
+    mockInvoke.mockClear();
+    await user.click(within(alertDetails).getByRole("tab", { name: "AI Chat" }));
+    const queueTrigger = await within(alertDetails).findByRole("button", {
+      name: "Model and reasoning settings",
+    });
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_ai_models", {
+        provider: undefined,
+        baseUrl: undefined,
+        probe: false,
+      });
+    });
+    collectListAiCalls();
+
+    await user.click(queueTrigger);
+    const queueDialog = screen.getByRole("dialog", { name: "Model Configuration" });
+    const queueProviderSelect = within(queueDialog).getByLabelText("Provider");
+    const queueRefreshBtn = within(queueDialog).getByRole("button", { name: /Refresh Models/i });
+
+    mockInvoke.mockClear();
+    await user.selectOptions(queueProviderSelect, "gemini");
+    await user.click(queueRefreshBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_ai_models", {
+        provider: "gemini",
+        baseUrl: undefined,
+        probe: true,
+      });
+      expect(queueRefreshBtn).toBeEnabled();
+    });
+    collectListAiCalls();
+
+    mockInvoke.mockClear();
+    await user.selectOptions(queueProviderSelect, "openai");
+    await user.click(queueRefreshBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("list_ai_models", {
+        provider: "openai",
+        baseUrl: undefined,
+        probe: true,
+      });
+      expect(queueRefreshBtn).toBeEnabled();
+    });
+    collectListAiCalls();
+
+    // Non-vacuous cross-call assertion: initial + gemini + openai on both surfaces, zero baseUrl leakage
+    expect(recordedListAiCalls.length).toBeGreaterThanOrEqual(6);
+    for (const callArgs of recordedListAiCalls) {
+      expect(callArgs?.baseUrl).toBeUndefined();
+      expect(callArgs?.baseUrl).not.toBe(OLLAMA_LAN_URL);
+    }
   });
 });

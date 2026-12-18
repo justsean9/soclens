@@ -21,8 +21,8 @@ use soclens_secrets::settings_store::{
 use soclens_secrets::{inspect_settings_protection_mode, SettingsProtectionMode};
 use soclens_storage::{audit_repo, DbPool, StorageEngine};
 use std::path::PathBuf;
-use std::sync::{atomic::Ordering, Arc};
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tauri::State;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -48,12 +48,16 @@ fn read_idle_auto_lock_minutes(state: &AppState) -> u64 {
         .unwrap_or(DEFAULT_IDLE_AUTO_LOCK_MINUTES)
 }
 
-/// Scrub all in-memory secrets, keys, elevated roles, and active runs, then set `Locked`.
-pub fn perform_lock_workspace_sync(state: &AppState) {
-    if let Ok(mut auth) = state.auth.lock() {
-        state.auth_epoch.fetch_add(1, Ordering::SeqCst);
+fn lock_workspace_sync_with_epoch(state: &AppState) -> u64 {
+    let lock_epoch = if let Ok(mut auth) = state.auth.lock() {
+        let ep = state.auth_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         auth.wipe_secrets_and_lock();
-    }
+        ep
+    } else {
+        state.auth_epoch.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    state.kill_switch.cancel_all_runs();
+    soclens_ai::providers::clear_directline_session_cache();
     if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
         for (_, tok) in tokens.drain() {
             tok.cancel();
@@ -81,51 +85,23 @@ pub fn perform_lock_workspace_sync(state: &AppState) {
         snap.db_admin_rows.clear();
     });
     state.invalidate_splunk_token_identity_cache();
-    if let Ok(mut rbac) = state.rbac.lock() {
-        rbac.elevated_role = None;
-        rbac.elevated_until = None;
-        rbac.elevated_pg_session = false;
-    }
-    if matches!(state.pool(), DbPool::Postgres(_)) {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let storage_cell = Arc::clone(&state.storage_cell);
-            let rbac_arc = Arc::clone(&state.rbac);
-            let workspace_dir = state.workspace_dir.clone();
-            handle.spawn(async move {
-                if let Ok(boot_sqlite) = StorageEngine::connect_sqlite_with_options(
-                    &workspace_dir.join("soclens.db"),
-                    false,
-                )
-                .await
-                {
-                    let old = {
-                        let mut guard = storage_cell.write().unwrap_or_else(|e| e.into_inner());
-                        std::mem::replace(&mut *guard, boot_sqlite)
-                    };
-                    old.shutdown().await;
-                    if let Ok(mut rbac) = rbac_arc.lock() {
-                        rbac.shared_db_mode = false;
-                        rbac.db_session_user = None;
-                        rbac.db_role_is_admin = false;
-                        rbac.db_role_is_tier2 = false;
-                        rbac.can_write_admin_settings = true;
-                        rbac.elevated_role = None;
-                        rbac.elevated_until = None;
-                        rbac.elevated_pg_session = false;
-                    }
-                }
-            });
-        }
+    if let Ok(mut r) = state.rbac.lock() {
+        r.reset_for_workspace_lock();
     }
     state.emit_auth_state_changed();
+    lock_epoch
 }
 
-/// Fail-closed check that workspace is `Unlocked` and has not exceeded `idle_auto_lock_minutes`.
-/// Must be called at the start of all operational, DB, settings, role-elevation, and admin IPC commands.
-pub fn require_unlocked(state: &AppState) -> Result<(), String> {
+/// Scrub all in-memory secrets, keys, elevated roles, and active runs, then set `Locked`.
+pub fn perform_lock_workspace_sync(state: &AppState) {
+    let lock_epoch = lock_workspace_sync_with_epoch(state);
+    crate::commands::role_elevation::spawn_lock_sqlite_revert(state, lock_epoch);
+}
+
+pub fn require_unlocked_epoch(state: &AppState) -> Result<u64, String> {
     let idle_minutes = read_idle_auto_lock_minutes(state);
-    let mut should_auto_lock = false;
-    {
+    let mut epoch = 0u64;
+    let should_auto_lock = {
         let mut auth = state
             .auth
             .lock()
@@ -136,21 +112,41 @@ pub fn require_unlocked(state: &AppState) -> Result<(), String> {
         if idle_minutes > 0
             && auth.last_activity_at.elapsed() >= Duration::from_secs(idle_minutes * 60)
         {
-            should_auto_lock = true;
+            true
         } else {
             auth.touch_activity();
+            epoch = state.auth_epoch.load(Ordering::SeqCst);
+            false
         }
-    }
+    };
     if should_auto_lock {
         perform_lock_workspace_sync(state);
         return Err("Permission denied: workspace locked due to inactivity.".to_string());
     }
     crate::commands::role_elevation::clear_expired_elevation_and_revert_pg_if_needed(state);
+    Ok(epoch)
+}
+
+pub fn ensure_still_unlocked_at_epoch(state: &AppState, expected_epoch: u64) -> Result<(), String> {
+    let auth = state
+        .auth
+        .lock()
+        .map_err(|_| "Permission denied: auth state unavailable.".to_string())?;
+    if auth.phase != AuthPhase::Unlocked
+        || state.auth_epoch.load(Ordering::SeqCst) != expected_epoch
+    {
+        return Err("Permission denied: workspace locked during operation.".to_string());
+    }
     Ok(())
 }
 
+/// Fail-closed check that workspace is `Unlocked` and has not exceeded `idle_auto_lock_minutes`.
+pub fn require_unlocked(state: &AppState) -> Result<(), String> {
+    require_unlocked_epoch(state).map(|_| ())
+}
+
 pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload, String> {
-    let (phase, unlock_mode, db_connection_error) = {
+    let (phase, unlock_mode, db_connection_error, start_epoch) = {
         let auth = state
             .auth
             .lock()
@@ -159,11 +155,17 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
             auth.phase,
             auth.unlock_mode,
             auth.db_connection_error.clone(),
+            state.current_auth_epoch(),
         )
     };
     let pool = state.pool();
     if phase == AuthPhase::Unlocked {
-        crate::commands::role_elevation::sync_role_policy_flags_into_rbac(&state.rbac, &pool).await;
+        crate::commands::role_elevation::sync_role_policy_flags_for_epoch(
+            state,
+            &pool,
+            start_epoch,
+        )
+        .await;
     }
     let os_auth = state.os_authenticator.availability();
     let idle_auto_lock_minutes = read_idle_auto_lock_minutes(state);
@@ -171,32 +173,8 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
         DbPool::Postgres(_) => "postgres".to_string(),
         DbPool::Sqlite(_) => "sqlite".to_string(),
     };
-    let (os_identity, can_write_admin_settings, elevated_until_epoch_ms) = {
-        let rbac = state
-            .rbac
-            .lock()
-            .map_err(|_| "RBAC state unavailable.".to_string())?;
-        let until_ms = rbac.elevated_until.and_then(|u| {
-            let now = Instant::now();
-            (u > now).then(|| {
-                let rem = u.saturating_duration_since(now);
-                (chrono::Utc::now() + chrono::Duration::from_std(rem).unwrap_or_default())
-                    .timestamp_millis()
-            })
-        });
-        (
-            rbac.os_identity.analyst_id.clone(),
-            rbac.can_write_admin_settings,
-            until_ms,
-        )
-    };
-    let base_role = crate::commands::rbac::caller_role_str(
-        crate::commands::rbac::resolve_base_caller_role(state)
-            .unwrap_or(crate::commands::rbac::CallerRole::Analyst),
-    )
-    .to_string();
-    let (_, effective_role) =
-        crate::commands::rbac::resolve_caller_rbac_role(state).unwrap_or((false, "analyst".into()));
+    let (os_identity, role_elevation) =
+        crate::commands::role_elevation::summarize_rbac_for_auth_status(state)?;
     let admin_settings_key_present = state.admin_key_clone().is_some();
 
     Ok(AuthStatusPayload {
@@ -206,12 +184,7 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
         idle_auto_lock_minutes,
         os_identity,
         backend_kind,
-        role_elevation: RoleElevationSummary {
-            base_role,
-            effective_role,
-            elevated_until_epoch_ms,
-            can_write_admin_settings,
-        },
+        role_elevation,
         admin_settings_key_present,
         db_connection_error,
     })
@@ -230,13 +203,17 @@ pub async fn unlock_workspace_inner(
     state: &AppState,
     passphrase: Option<String>,
 ) -> Result<BootstrapState, String> {
-    let (phase, mut unlock_mode) = {
+    let _unlock_guard = state.unlock_gate.lock().await;
+    let mut unlock_mode = {
         let auth = state.auth.lock().map_err(|e| e.to_string())?;
-        (auth.phase, auth.unlock_mode)
+        if auth.phase == AuthPhase::OnboardingRequired {
+            return Err("Onboarding is required before unlocking the workspace.".to_string());
+        }
+        if auth.phase == AuthPhase::Unlocked {
+            return Err("Workspace is already unlocked.".to_string());
+        }
+        auth.unlock_mode
     };
-    if phase == AuthPhase::OnboardingRequired {
-        return Err("Onboarding is required before unlocking the workspace.".to_string());
-    }
     let settings_path = PathBuf::from(&state.settings_path);
     if inspect_settings_protection_mode(&settings_path) == SettingsProtectionMode::Passphrase {
         unlock_mode = UnlockMode::MasterPassphrase;
@@ -335,6 +312,13 @@ pub async fn unlock_workspace_inner(
         }
     };
 
+    let unlock_epoch = {
+        let auth = state.auth.lock().map_err(|e| e.to_string())?;
+        if auth.phase != AuthPhase::Locked {
+            return Err("Workspace state changed during authentication.".to_string());
+        }
+        state.auth_epoch.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let active_prof_map = store
         .profiles
         .get(&store.active_profile)
@@ -347,6 +331,11 @@ pub async fn unlock_workspace_inner(
         || (prof_backend.is_none() && file_backend.as_deref() == Some("postgres"));
 
     let (mut db_conn_err, mut insecure_pg_url) = (None, None);
+    let connect_local_sqlite = || async {
+        StorageEngine::connect_sqlite_with_options(&state.workspace_dir.join("soclens.db"), false)
+            .await
+            .map_err(|e| e.to_string())
+    };
     let next_engine = if wants_postgres {
         let pg_url = match crate::state_persistence::lookup_ci(&active_prof_map, "db_dsn")
             .filter(|s| *s != "********")
@@ -378,47 +367,49 @@ pub async fn unlock_workspace_inner(
                 }
                 Ok(Err(e)) => {
                     db_conn_err = Some(format_postgres_connection_error(&e.to_string()));
-                    StorageEngine::connect_sqlite_with_options(
-                        &state.workspace_dir.join("soclens.db"),
-                        false,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?
+                    connect_local_sqlite().await?
                 }
                 Err(_) => {
                     db_conn_err = Some("PostgreSQL connection timed out after 8s.".to_string());
-                    StorageEngine::connect_sqlite_with_options(
-                        &state.workspace_dir.join("soclens.db"),
-                        false,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?
+                    connect_local_sqlite().await?
                 }
             }
         } else {
             db_conn_err = Some("PostgreSQL DSN is not configured in keyring.".to_string());
-            StorageEngine::connect_sqlite_with_options(
-                &state.workspace_dir.join("soclens.db"),
-                false,
-            )
-            .await
-            .map_err(|e| e.to_string())?
+            connect_local_sqlite().await?
         }
     } else {
-        StorageEngine::connect_sqlite_with_options(&state.workspace_dir.join("soclens.db"), false)
-            .await
-            .map_err(|e| e.to_string())?
+        connect_local_sqlite().await?
     };
 
+    if state.auth_epoch.load(Ordering::SeqCst) != unlock_epoch {
+        next_engine.shutdown().await;
+        return Err("Workspace lock state changed during unlock.".to_string());
+    }
     let is_pg = matches!(next_engine.pool, DbPool::Postgres(_));
     let admin_key = resolve_admin_key_on_unlock(&next_engine.pool, is_pg).await;
+    if state.auth_epoch.load(Ordering::SeqCst) != unlock_epoch {
+        next_engine.shutdown().await;
+        return Err("Workspace lock state changed during unlock.".to_string());
+    }
     state.set_admin_settings_key_in_memory(admin_key);
-
     if let Ok(mut vk) = state.vault_master_key.lock() {
         *vk = vault_key;
     }
-    if let Ok(mut st) = state.settings_store.lock() {
-        *st = store.clone();
+    let st_committed = if let Ok(mut st) = state.settings_store.lock() {
+        if state.auth_epoch.load(Ordering::SeqCst) != unlock_epoch {
+            false
+        } else {
+            *st = store.clone();
+            true
+        }
+    } else {
+        true
+    };
+    if !st_committed {
+        next_engine.shutdown().await;
+        perform_lock_workspace_sync(state);
+        return Err("Workspace lock state changed during unlock.".to_string());
     }
     if let Ok(mut es) = state.encryption_summary.lock() {
         *es = enc_summary;
@@ -426,36 +417,49 @@ pub async fn unlock_workspace_inner(
     if let Ok(mut le) = state.settings_load_error.lock() {
         *le = load_error;
     }
-    state.swap_storage(next_engine).await;
+    if let Err(e) = state
+        .swap_storage_at_epoch(next_engine, unlock_epoch, false)
+        .await
+    {
+        perform_lock_workspace_sync(state);
+        return Err(e);
+    }
     let prof = &store.active_profile;
     let _ = rehydrate_state_from_storage(state, &state.storage(), Some(prof), false).await;
-    reconcile_tls(
-        state,
-        pass_to_cache.as_ref(),
-        insecure_pg_url.as_ref(),
-        prof,
-    )
-    .await?;
-    {
+    if state.auth_epoch.load(Ordering::SeqCst) != unlock_epoch {
+        perform_lock_workspace_sync(state);
+        return Err("Workspace locked during unlock.".to_string());
+    }
+    let pass_ref = pass_to_cache.as_ref();
+    let dsn_ref = insecure_pg_url.as_ref();
+    if let Err(e) = reconcile_tls(state, pass_ref, dsn_ref, prof, unlock_epoch).await {
+        perform_lock_workspace_sync(state);
+        return Err(e);
+    }
+    let committed = {
         let mut auth = state.auth.lock().map_err(|e| e.to_string())?;
-        auth.phase = AuthPhase::Unlocked;
-        auth.unlock_mode = unlock_mode;
-        auth.settings_passphrase = pass_to_cache;
-        auth.db_connection_error = db_conn_err;
-        auth.touch_activity();
+        if state.auth_epoch.load(Ordering::SeqCst) != unlock_epoch {
+            false
+        } else {
+            auth.phase = AuthPhase::Unlocked;
+            auth.unlock_mode = unlock_mode;
+            auth.settings_passphrase = pass_to_cache;
+            auth.db_connection_error = db_conn_err;
+            auth.touch_activity();
+            true
+        }
+    };
+    if !committed {
+        perform_lock_workspace_sync(state);
+        return Err("Workspace locked during unlock.".to_string());
     }
 
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     state.emit_auth_state_changed();
 
     if let Ok(id) = resolve_verified_identity(state) {
-        let log = redacted_audit_log(
-            &id.analyst_id,
-            "workspace_unlocked",
-            "auth",
-            "ok",
-            "Workspace unlocked",
-        );
+        let who = &id.analyst_id;
+        let log = redacted_audit_log(who, "workspace_unlocked", "auth", "ok", "Unlocked");
         let _ = audit_repo::append_audit_log(&state.pool(), &log).await;
     }
 
@@ -476,19 +480,15 @@ pub async fn lock_workspace_inner(state: &AppState) -> Result<(), String> {
     let actor = resolve_verified_identity(state)
         .map(|i| i.analyst_id)
         .unwrap_or_else(|_| "unknown".to_string());
+    let audit_pool = state.pool();
+    let lock_epoch = lock_workspace_sync_with_epoch(state);
     let log = redacted_audit_log(&actor, "workspace_locked", "auth", "ok", "Workspace locked");
-    let _ = audit_repo::append_audit_log(&state.pool(), &log).await;
-    if matches!(state.pool(), DbPool::Postgres(_)) {
-        if let Ok(boot_sqlite) = StorageEngine::connect_sqlite_with_options(
-            &state.workspace_dir.join("soclens.db"),
-            false,
-        )
-        .await
-        {
-            state.swap_storage(boot_sqlite).await;
-        }
-    }
-    perform_lock_workspace_sync(state);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        audit_repo::append_audit_log(&audit_pool, &log),
+    )
+    .await;
+    crate::commands::role_elevation::revert_pg_to_sqlite_for_lock(state, lock_epoch).await;
     Ok(())
 }
 

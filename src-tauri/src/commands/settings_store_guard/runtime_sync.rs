@@ -360,33 +360,33 @@ pub(crate) async fn apply_profile_runtime_and_sync(
     cleared_keys: &[String],
     db_keys_changed: bool,
     clear_pam_first: bool,
+    expected_auth_epoch: u64,
 ) -> Result<(), String> {
-    let eff_opt = state
-        .update_snapshot(|snap| {
-            snap.db_admin_rows = db_rows.to_vec();
-            apply_effective_to_runtime_zeroizing(
-                active_map,
-                db_rows,
-                cleared_keys,
-                &mut snap.settings,
-                &mut snap.secrets,
-                &mut snap.secret_sources,
-                &mut snap.preferences,
-                &mut snap.policy,
-            )
-        })
-        .ok();
-    if let Some(eff) = eff_opt {
-        scrub_stale_pam_secrets_from_effective(state, db_rows, &eff);
-    }
+    let eff = state.update_snapshot_if_unlocked_at_epoch(Some(expected_auth_epoch), |snap| {
+        snap.db_admin_rows = db_rows.to_vec();
+        apply_effective_to_runtime_zeroizing(
+            active_map,
+            db_rows,
+            cleared_keys,
+            &mut snap.settings,
+            &mut snap.secrets,
+            &mut snap.secret_sources,
+            &mut snap.preferences,
+            &mut snap.policy,
+        )
+    })?;
+    scrub_stale_pam_secrets_from_effective(state, db_rows, &eff);
     state.invalidate_es_schema_cache();
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
     persist_runtime_settings_kv(state).await?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
     if db_keys_changed {
         sync_db_backend_file(&state.workspace_dir, active_map)?;
     }
     if clear_pam_first {
         state.clear_pam_secrets();
     }
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     Ok(())
 }
@@ -405,9 +405,12 @@ pub(crate) async fn commit_profile_candidate(
     clear_pam_first: bool,
     persist_settings_file: bool,
     vault_locked_context: &str,
+    expected_auth_epoch: u64,
 ) -> Result<(), String> {
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
     let next_store = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
         let mut next_store = store.clone();
         next_store
             .profiles
@@ -416,31 +419,36 @@ pub(crate) async fn commit_profile_candidate(
         next_store
     };
     let new_summary = if persist_settings_file {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
         Some(crate::commands::auth::save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };
     {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
         *store = next_store;
     }
     if let Some(summary) = new_summary {
-        if let Ok(mut es) = state.encryption_summary.lock() {
-            *es = summary;
-        }
+        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
+        *es = summary;
     }
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
     for cleared in effective_cleared {
         state.remove_pam_secret_key(cleared);
     }
     let has_cleared_secrets = effective_cleared.iter().any(|k| is_secret_store_key(k));
     let vault_path = state.workspace_dir.join("vault.enc.json");
     if has_cleared_secrets && vault_path.is_file() {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
         let pass = state
             .vault_master_key_for_read_async()
             .await
             .ok_or_else(|| {
                 format!("Vault is locked; unlock vault before clearing {vault_locked_context}.")
             })?;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
         let raw_vault = load_encrypted_secrets_async(
             vault_path.clone(),
             pass.clone(),
@@ -467,6 +475,7 @@ pub(crate) async fn commit_profile_candidate(
             rv.zeroize();
         }
         if vault_map.0.len() != before_len {
+            crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
             save_encrypted_secrets_async(
                 vault_path,
                 pass,
@@ -488,6 +497,7 @@ pub(crate) async fn commit_profile_candidate(
         effective_cleared,
         db_changed,
         clear_pam_first,
+        expected_auth_epoch,
     )
     .await
 }

@@ -25,10 +25,22 @@ pub struct ActiveRunInfo {
     pub analyst: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct KillSwitchController {
     engaged: Arc<AtomicBool>,
     runs: Arc<Mutex<HashMap<String, (ActiveRunInfo, CancellationToken)>>>,
+    engaged_tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Default for KillSwitchController {
+    fn default() -> Self {
+        let (engaged_tx, _) = tokio::sync::watch::channel(false);
+        Self {
+            engaged: Arc::new(AtomicBool::new(false)),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            engaged_tx: Arc::new(engaged_tx),
+        }
+    }
 }
 
 impl KillSwitchController {
@@ -36,8 +48,22 @@ impl KillSwitchController {
         self.engaged.load(Ordering::SeqCst)
     }
 
+    /// Wait until the kill switch is engaged (returns immediately if already engaged).
+    pub async fn wait_engaged(&self) {
+        let mut rx = self.engaged_tx.subscribe();
+        loop {
+            if self.is_engaged() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     pub fn set_engaged(&self, val: bool) {
         self.engaged.store(val, Ordering::SeqCst);
+        let _ = self.engaged_tx.send_replace(val);
         if val {
             if let Ok(guard) = self.runs.lock() {
                 for (_, tok) in guard.values() {
@@ -86,6 +112,14 @@ impl KillSwitchController {
         false
     }
 
+    pub fn cancel_all_runs(&self) {
+        if let Ok(guard) = self.runs.lock() {
+            for (_, tok) in guard.values() {
+                tok.cancel();
+            }
+        }
+    }
+
     pub fn list_active_runs(&self) -> Vec<ActiveRunInfo> {
         self.runs
             .lock()
@@ -126,6 +160,8 @@ pub struct ChatTurnParams {
     pub caller_can_operate_swarm: bool,
     /// Verified server-side caller identity for forensic audit attribution.
     pub caller_id: String,
+    /// Optional pre-registered `(run_id, cancel_token)` bound to the caller's auth epoch before async setup.
+    pub pre_registered_run: Option<(String, CancellationToken)>,
 }
 
 /// Fail-closed tenant scope binding for queue alert triage threads:
@@ -185,8 +221,34 @@ pub async fn execute_dual_chat_turn_with_stream(
     on_delta: Option<StreamDeltaCallback>,
 ) -> Result<ChatMessage, AiError> {
     if kill_switch.is_engaged() || params.policy.kill_switch_engaged {
+        if let Some((ref pre_id, _)) = params.pre_registered_run {
+            kill_switch.unregister_run(pre_id);
+        }
         return Err(AiError::KillSwitchEngaged);
     }
+
+    let (run_id, cancel_token) = match params.pre_registered_run.clone() {
+        Some((id, tok)) => (id, tok),
+        None => {
+            let id = format!("run_{}", Uuid::new_v4().simple());
+            let tok = kill_switch.try_register_run(ActiveRunInfo {
+                run_id: id.clone(),
+                scope_type: params.scope_type.clone(),
+                scope_id: params.scope_id.clone(),
+                sub_id: params.sub_id.clone(),
+                analyst: params.analyst.clone(),
+            })?;
+            (id, tok)
+        }
+    };
+    let _run_guard = ActiveRunGuard {
+        kill_switch,
+        run_id: run_id.clone(),
+    };
+    if cancel_token.is_cancelled() {
+        return Err(AiError::Cancelled);
+    }
+
     let params = bind_queue_tenant_scope(storage, &params).await?;
 
     let effective_cfg = match tool_config_override {
@@ -210,12 +272,21 @@ pub async fn execute_dual_chat_turn_with_stream(
     .await?
     .is_empty();
 
+    if cancel_token.is_cancelled() || kill_switch.is_engaged() {
+        return Err(if kill_switch.is_engaged() {
+            AiError::KillSwitchEngaged
+        } else {
+            AiError::Cancelled
+        });
+    }
+
     let redacted_prompt = redact_secrets(&params.prompt);
     let user_msg = ChatMessage {
         id: format!("msg_{}", Uuid::new_v4().simple()),
         scope_type: params.scope_type.clone(),
         scope_id: params.scope_id.clone(),
         sub_id: params.sub_id.clone(),
+        tenant_id: soclens_core::normalize_chat_tenant_id(&params.tenant_id),
         role: "user".into(),
         author: params.analyst.clone(),
         content: redacted_prompt.clone(),
@@ -227,6 +298,13 @@ pub async fn execute_dual_chat_turn_with_stream(
         created_at: Utc::now(),
     };
     channels_repo::append_chat_message(&storage.pool, &user_msg).await?;
+    if cancel_token.is_cancelled() || kill_switch.is_engaged() {
+        return Err(if kill_switch.is_engaged() {
+            AiError::KillSwitchEngaged
+        } else {
+            AiError::Cancelled
+        });
+    }
     storage.emit_sync(
         "chat_message_created",
         &params.scope_type,
@@ -234,22 +312,16 @@ pub async fn execute_dual_chat_turn_with_stream(
         &params.sub_id,
     );
 
-    if is_first_user_message {
+    if is_first_user_message && !cancel_token.is_cancelled() {
         turn_runner::maybe_auto_name_chat(storage, &params, &user_msg.content).await;
     }
-
-    let run_id = format!("run_{}", Uuid::new_v4().simple());
-    let cancel_token = kill_switch.try_register_run(ActiveRunInfo {
-        run_id: run_id.clone(),
-        scope_type: params.scope_type.clone(),
-        scope_id: params.scope_id.clone(),
-        sub_id: params.sub_id.clone(),
-        analyst: params.analyst.clone(),
-    })?;
-    let _run_guard = ActiveRunGuard {
-        kill_switch,
-        run_id: run_id.clone(),
-    };
+    if cancel_token.is_cancelled() || kill_switch.is_engaged() {
+        return Err(if kill_switch.is_engaged() {
+            AiError::KillSwitchEngaged
+        } else {
+            AiError::Cancelled
+        });
+    }
 
     let _ = presence_repo::clear_live_chat_state(
         &storage.pool,
@@ -288,6 +360,7 @@ pub async fn execute_dual_chat_turn_with_stream(
         &params,
         &effective_cfg,
         &redacted_prompt,
+        Some(&user_msg.id),
         &mut live,
         &cancel_token,
         kill_switch,
@@ -422,14 +495,13 @@ pub fn resolve_effective_llm_request_with_tools(
 ) -> LlmStreamRequest {
     let configured_provider =
         crate::providers::normalize_ai_provider_id(&params.settings.llm_provider);
-    let eff_provider = params
-        .provider_override
-        .as_deref()
-        .map(crate::providers::normalize_ai_provider_id)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| configured_provider.clone());
-    let same_provider =
-        !configured_provider.is_empty() && eff_provider.eq_ignore_ascii_case(&configured_provider);
+    let eff_provider = crate::providers::resolve_effective_provider(
+        &params.settings,
+        params.provider_override.as_deref(),
+    );
+    let same_provider = (configured_provider.is_empty() && eff_provider == "ollama")
+        || (!configured_provider.is_empty()
+            && eff_provider.eq_ignore_ascii_case(&configured_provider));
     let eff_model = params
         .model_override
         .as_deref()
@@ -517,14 +589,16 @@ pub fn resolve_effective_llm_request_with_tools(
             .filter(|s| !s.trim().is_empty())
     };
 
-    let local_openai_compat =
-        eff_provider == "ollama" && crate::providers::is_local_openai_compat_target(&eff_base_url);
     let tools = if matches!(
         eff_provider.as_str(),
-        "gemini" | "openai" | "copilot_directline"
-    ) || local_openai_compat
-    {
-        build_native_tool_declarations(params, effective_cfg)
+        "gemini" | "openai" | "ollama" | "copilot_directline"
+    ) {
+        let mut decls = build_native_tool_declarations(params, effective_cfg);
+        let model_max_len = crate::providers::routing::lookup_model_max_len(&eff_model, &routing);
+        if model_max_len < 65_536 && decls.len() > 28 {
+            decls = crate::tool_exec::scope_compact_model_tools(decls, &params.prompt, 28);
+        }
+        decls
     } else {
         Vec::new()
     };
@@ -586,6 +660,7 @@ pub fn resolve_effective_llm_request_with_tools(
         model: eff_model,
         system_prompt: redact_secrets(&system_prompt),
         user_prompt: redact_secrets(&params.prompt),
+        history: Vec::new(),
         reasoning_effort: eff_reasoning,
         response_format: None,
         verify_ssl,

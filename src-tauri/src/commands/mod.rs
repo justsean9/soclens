@@ -1,6 +1,7 @@
 pub mod admin_settings;
 pub mod auth;
 pub mod auth_preferences;
+pub(crate) mod auth_preferences_commit;
 pub mod case_export;
 pub mod chat_collab;
 pub mod chat_core;
@@ -68,6 +69,8 @@ pub(crate) mod webhooks_store;
 
 #[cfg(test)]
 mod ai_pg_hydration_tests;
+#[cfg(test)]
+mod auth_lock_race_tests;
 #[cfg(test)]
 mod auth_security_tests;
 #[cfg(test)]
@@ -142,6 +145,8 @@ mod snow_workflow_tests;
 mod studios_osint_tests;
 #[cfg(test)]
 mod swarm_rbac_tests;
+#[cfg(test)]
+mod swarm_scope_rbac_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

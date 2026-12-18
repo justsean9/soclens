@@ -589,7 +589,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       tenant_id: String(args.tenantId ?? "acme-corp"),
       scope_type: String(args.scopeType ?? "channel"),
       scope_id: String(args.scopeId ?? "ch_general_hunt"),
-      sub_id: "default",
+      sub_id: String(args.subId ?? (String(args.scopeType ?? "channel") === "queue" ? "_primary" : "default")),
       title: objective.slice(0, 64) || "Swarm Mission",
       objective,
       status: "running",

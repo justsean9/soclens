@@ -86,7 +86,7 @@ fn collect_adaptive_card_text(val: &Value, depth: usize, out: &mut Vec<String>) 
                     }
                 }
             }
-            for key in ["body", "items", "columns", "actions", "content"] {
+            for key in ["body", "items", "columns", "actions", "buttons", "content"] {
                 if let Some(child) = map.get(key) {
                     collect_adaptive_card_text(child, depth + 1, out);
                 }

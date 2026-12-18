@@ -640,10 +640,12 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     expect(localUrlInput).toHaveValue("http://127.0.0.1:11434");
     await user.click(screen.getAllByRole("button", { name: /^Clear$/i })[0]);
     expect(await screen.findByText("WILL CLEAR")).toBeInTheDocument();
+    expect(localUrlInput).toHaveAttribute("placeholder", expect.stringMatching(/Will clear on save/i));
 
-    // 2. Typing an unsaved LM Studio URL and clicking inline Test & Hydrate probes draft & hydrates dialect badge
+    // 2. Typing an unsaved LM Studio URL must not probe mid-keystroke; clicking inline Test & Hydrate probes draft & hydrates Default Model + all 7 Task Routing slots
     await user.clear(localUrlInput);
     await user.type(localUrlInput, "http://127.0.0.1:1234/v1");
+    expect(mockInvoke).not.toHaveBeenCalledWith("test_onboarding_ai_connection", expect.anything());
     await user.click(screen.getByRole("button", { name: /Test & Hydrate/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -657,6 +659,53 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
       );
     });
     expect(await screen.findByText(/DETECTED: OPENAI-COMPAT/i)).toBeInTheDocument();
+
+    // Default AI / LLM Model hydrates the draft-probed chat model (replacing prior llama3.1:8b)
+    const defaultModelCombo = screen.getByRole("combobox", { name: "Default AI / LLM Model" });
+    await user.click(defaultModelCombo);
+    const defaultModelListboxId = defaultModelCombo.getAttribute("aria-controls");
+    expect(defaultModelListboxId).toBeTruthy();
+    const defaultModelListbox = document.getElementById(defaultModelListboxId!);
+    expect(defaultModelListbox).not.toBeNull();
+    const defaultModelOption = await within(defaultModelListbox!).findByRole("option", {
+      name: /qwen2\.5-coder-32b/i,
+    });
+    expect(within(defaultModelOption).getByText("Live")).toBeInTheDocument();
+    expect(
+      within(defaultModelListbox!).queryByRole("option", { name: /llama3\.1:8b/i }),
+    ).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(defaultModelCombo).toHaveAttribute("aria-expanded", "false");
+
+    // All 7 AiTaskRoutingPanel slots hydrate from the draft probe with "Local LLM" badge (never raw "ollama")
+    const routingPanel = screen.getByTestId("ai-task-routing-panel");
+    const expectedSlots = [
+      { label: "Queue Triage & Closeout", model: "qwen2.5-coder-32b", excludedModel: "nomic-embed-text" },
+      { label: "Dual-Chat & Tool Dispatch", model: "qwen2.5-coder-32b", excludedModel: "nomic-embed-text" },
+      { label: "Swarm Coordinator & Deep Reasoning", model: "qwen2.5-coder-32b", excludedModel: "nomic-embed-text" },
+      { label: "/learn Knowledge Synthesis", model: "qwen2.5-coder-32b", excludedModel: "nomic-embed-text" },
+      { label: "@skeptic-verifier & /report", model: "qwen2.5-coder-32b", excludedModel: "nomic-embed-text" },
+      { label: "Auto-Naming & Fast JSON Repair", model: "qwen2.5-coder-32b", excludedModel: "nomic-embed-text" },
+      { label: "Embeddings (Semantic Rerank)", model: "nomic-embed-text", excludedModel: "qwen2.5-coder-32b" },
+    ] as const;
+    expect(routingPanel.querySelectorAll('button[role="combobox"][id^="slot-"]')).toHaveLength(7);
+    for (const slot of expectedSlots) {
+      const trigger = within(routingPanel).getByRole("combobox", { name: slot.label });
+      await user.click(trigger);
+      const listboxId = trigger.getAttribute("aria-controls");
+      expect(listboxId).toBeTruthy();
+      const listbox = document.getElementById(listboxId!);
+      expect(listbox).not.toBeNull();
+      const modelRegex = new RegExp(slot.model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      const excludedRegex = new RegExp(slot.excludedModel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      const modelOption = await within(listbox!).findByRole("option", { name: modelRegex });
+      expect(within(modelOption).getByText("Local LLM")).toBeInTheDocument();
+      expect(modelOption.textContent).not.toMatch(/\bollama\b/i);
+      expect(within(listbox!).queryByRole("option", { name: /llama3\.1:8b/i })).not.toBeInTheDocument();
+      expect(within(listbox!).queryByRole("option", { name: excludedRegex })).not.toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    }
 
     // Discard unsaved edits before navigating
     await user.click(screen.getByRole("button", { name: /Discard/i }));
@@ -709,5 +758,174 @@ describe("Unified Settings Usability, Single Save Bar & Inline Error UX", () => 
     expect(
       screen.getByText(/Local LLM API Key \(Optional\)/i),
     ).toBeInTheDocument();
+  });
+
+  it("re-probes models automatically when items reload after saving a rotated secret whose configured flag stays true", async () => {
+    const user = userEvent.setup();
+    let rotated = false;
+    const returnedSettingsRefs: SanitizedSettingItem[][] = [];
+
+    const makeRotationPayload = (): StructuredSettingsPayload => {
+      const base = makeStructured(true);
+      const settings: SanitizedSettingItem[] = [
+        ...base.settings.map((s) =>
+          s.key === "rf_llm_provider"
+            ? { ...s, value: "openai", choices: ["", "ollama", "openai", "anthropic"] }
+            : s,
+        ),
+        {
+          key: "openai_api_key",
+          category: "ai",
+          label: "OpenAI API Key",
+          secret: true,
+          value_type: "secret",
+          value: "********",
+          configured: true,
+          source: "local_vault",
+          description: "OpenAI API key",
+          choices: [],
+          scope: "admin",
+        },
+        {
+          key: "openai_base_url",
+          category: "ai",
+          label: "OpenAI Gateway Base URL (Optional)",
+          secret: false,
+          value_type: "url",
+          value: "",
+          configured: false,
+          source: "unset",
+          description: "Optional HTTPS gateway",
+          choices: [],
+          scope: "admin",
+        },
+      ];
+      returnedSettingsRefs.push(settings);
+      return { ...base, settings };
+    };
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_structured_settings") return makeRotationPayload();
+      if (cmd === "save_structured_settings") {
+        rotated = true;
+        return makeBootstrap(true);
+      }
+      if (cmd === "test_connector_health") return [];
+      if (cmd === "list_available_tools") return FALLBACK_TOOL_CATALOG;
+      if (cmd === "list_known_analysts") return [];
+      if (cmd === "list_swarm_accessible_models") return { models: [] };
+      if (cmd === "list_ai_models") {
+        return rotated
+          ? {
+              default_provider: "openai",
+              default_model: "gpt-4.1",
+              provider_defaults: { openai: "gpt-4.1" },
+              providers: [
+                {
+                  provider: "openai",
+                  configured: true,
+                  ok: true,
+                  models: ["gpt-4.1", "gpt-4.1-mini"],
+                  base_url: "https://api.openai.com/v1",
+                  error: null,
+                },
+              ],
+            }
+          : {
+              default_provider: "openai",
+              default_model: "gpt-4.1",
+              provider_defaults: { openai: "gpt-4.1" },
+              providers: [
+                {
+                  provider: "openai",
+                  configured: true,
+                  ok: false,
+                  models: [],
+                  base_url: "https://api.openai.com/v1",
+                  error: "HTTP 401 Unauthorized",
+                },
+              ],
+            };
+      }
+      return makeBootstrap(true);
+    });
+
+    const boot = makeBootstrap(true);
+    render(
+      <SettingsView
+        bootstrap={boot}
+        activeThemeId="default"
+        preferences={boot.preferences}
+        policy={boot.policy}
+        branding={boot.branding}
+        settings={boot.settings}
+        isAdmin={true}
+        onSelectTheme={vi.fn()}
+        onSaveDesktopPrefs={vi.fn(async () => true)}
+        onSettingsUpdated={vi.fn()}
+        onBootstrapUpdated={vi.fn()}
+        onStatus={vi.fn()}
+      />,
+    );
+
+    const listAiCalls = () =>
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "list_ai_models");
+    const swarmModelCalls = () =>
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "list_swarm_accessible_models");
+
+    await user.click(await screen.findByTestId("settings-nav-ai_policy"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Model probe failed \(openai\):.*HTTP 401 Unauthorized/i,
+    );
+    expect(listAiCalls()).toHaveLength(1);
+    expect(listAiCalls()[0]?.[1]).toEqual({
+      provider: undefined,
+      baseUrl: undefined,
+      probe: true,
+    });
+    expect(swarmModelCalls()).toHaveLength(1);
+    expect(swarmModelCalls()[0]?.[1]).toEqual({ forceRefresh: false });
+
+    // Typing a rotated secret into the draft must not trigger probes before saving
+    const apiKeyInput = screen.getByLabelText(/OpenAI API Key/i);
+    await user.type(apiKeyInput, "demo-openai-key");
+    expect(listAiCalls()).toHaveLength(1);
+    expect(swarmModelCalls()).toHaveLength(1);
+    expect(mockInvoke).not.toHaveBeenCalledWith("test_onboarding_ai_connection", expect.anything());
+
+    // Saving reloads structured settings with a fresh array ref while configured stays true
+    await user.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("save_structured_settings", {
+        profile: "default",
+        updates: { openai_api_key: "demo-openai-key" },
+        clearKeys: [],
+      });
+    });
+    await waitFor(() => {
+      expect(listAiCalls()).toHaveLength(2);
+    });
+    expect(listAiCalls()[1]?.[1]).toEqual({
+      provider: undefined,
+      baseUrl: undefined,
+      probe: true,
+    });
+    expect(swarmModelCalls()).toHaveLength(2);
+    expect(swarmModelCalls()[1]?.[1]).toEqual({ forceRefresh: false });
+    expect(mockInvoke).not.toHaveBeenCalledWith("test_onboarding_ai_connection", expect.anything());
+
+    expect(returnedSettingsRefs).toHaveLength(2);
+    expect(returnedSettingsRefs[1]).not.toBe(returnedSettingsRefs[0]);
+    expect(returnedSettingsRefs[0].find((s) => s.key === "openai_api_key")?.configured).toBe(true);
+    expect(returnedSettingsRefs[1].find((s) => s.key === "openai_api_key")?.configured).toBe(true);
+
+    // Stale 401 alert clears and newly probed models hydrate
+    await waitFor(() => {
+      expect(screen.queryByText(/HTTP 401 Unauthorized/i)).not.toBeInTheDocument();
+    });
+    expect(await screen.findByText("2 model(s)")).toBeInTheDocument();
+    const modelCombo = screen.getByRole("combobox", { name: "Default AI / LLM Model" });
+    await user.click(modelCombo);
+    expect(await screen.findByRole("option", { name: /gpt-4\.1-mini/i })).toBeInTheDocument();
   });
 });

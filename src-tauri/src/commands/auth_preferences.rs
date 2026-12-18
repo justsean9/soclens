@@ -1,8 +1,10 @@
 //! Unlock-mode preferences, `SettingsStore` persistence helper, and `AdminSettingsKey`
 //! import/export IPC commands.
 
-use crate::auth_state::{load_onboarding_state, save_onboarding_state, AuthPhase, UnlockMode};
-use crate::commands::auth::{get_auth_status_inner, require_unlocked};
+use crate::auth_state::{AuthPhase, UnlockMode};
+use crate::commands::auth::{
+    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
+};
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, secret_key_aliases,
 };
@@ -159,8 +161,9 @@ pub async fn update_auth_preferences_inner(
     state: &AppState,
     payload: UpdateAuthPreferencesPayload,
 ) -> Result<AuthStatusPayload, String> {
-    require_unlocked(state)?;
+    let start_epoch = require_unlocked_epoch(state)?;
     let actor = authorize_analyst_or_admin(state, "update_auth_preferences").await?;
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
 
     let current_mode = {
         let auth = state.auth.lock().map_err(|e| e.to_string())?;
@@ -174,6 +177,7 @@ pub async fn update_auth_preferences_inner(
         .await
         .map_err(|e| format!("OS authentication task failed: {e}"))?
         .map_err(|e| format!("Permission denied: {e}"))?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
     } else if current_mode == UnlockMode::MasterPassphrase {
         {
             let mut auth = state.auth.lock().map_err(|e| e.to_string())?;
@@ -267,6 +271,7 @@ pub async fn update_auth_preferences_inner(
             .collect()
     };
 
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let (new_summary, next_vault_key, next_settings_pass) = match payload.unlock_mode {
         UnlockMode::MasterPassphrase => {
             let new_pw = payload
@@ -282,6 +287,7 @@ pub async fn update_auth_preferences_inner(
                 save_settings_with_passphrase_async(store_clone, settings_path, new_pw.clone())
                     .await
                     .map_err(|e| e.to_string())?;
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
             save_encrypted_secrets_zeroizing_async(
                 vault_path,
                 new_pw.clone(),
@@ -301,7 +307,10 @@ pub async fn update_auth_preferences_inner(
             )
             .await
             .map_err(|e| e.to_string())?;
-            let vk = state.resolve_vault_master_key_for_write_async(None).await?;
+            let vk = state
+                .resolve_vault_master_key_for_write_at_epoch_async(None, Some(start_epoch))
+                .await?;
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
             save_encrypted_secrets_zeroizing_async(
                 vault_path,
                 vk.clone(),
@@ -313,36 +322,16 @@ pub async fn update_auth_preferences_inner(
             (summary, vk, None)
         }
     };
-
-    if let Ok(mut es) = state.encryption_summary.lock() {
-        *es = new_summary;
-    }
-    if let Ok(mut vk) = state.vault_master_key.lock() {
-        *vk = Some(next_vault_key);
-    }
-    state.invalidate_splunk_token_identity_cache();
-    if let Some(mut ob) = load_onboarding_state(&state.workspace_dir) {
-        ob.unlock_mode = payload.unlock_mode;
-        let _ = save_onboarding_state(&state.workspace_dir, &ob);
-    }
-    if let Ok(mut auth) = state.auth.lock() {
-        auth.unlock_mode = payload.unlock_mode;
-        auth.settings_passphrase = next_settings_pass;
-    }
-
-    let _ = audit_repo::append_audit_log(
-        &state.pool(),
-        &redacted_audit_log(
-            &actor,
-            "auth_preferences_updated",
-            "auth",
-            "ok",
-            "Updated workspace unlock mode",
-        ),
+    crate::commands::auth_preferences_commit::commit_auth_preferences_at_epoch(
+        state,
+        start_epoch,
+        &actor,
+        payload.unlock_mode,
+        new_summary,
+        next_vault_key,
+        next_settings_pass,
     )
-    .await;
-    state.emit_auth_state_changed();
-    get_auth_status_inner(state).await
+    .await
 }
 
 #[tauri::command]

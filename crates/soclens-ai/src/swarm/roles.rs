@@ -1,4 +1,5 @@
 use crate::orchestrator::ChatTurnParams;
+use serde_json::Value;
 use soclens_core::{
     AIPolicyConfig, AccessibleSwarmModelsReport, AiTaskRoutingConfig, ChatToolConfig,
     ConnectorSettings, SwarmRole, SwarmWorkerAssignment,
@@ -8,6 +9,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub const DEFAULT_MAX_CONCURRENT_WORKERS: usize = 4;
+pub const DEFAULT_SWARM_MAX_WAVES: usize = 2;
 
 #[derive(Clone)]
 pub struct SwarmRunConfig {
@@ -19,6 +21,8 @@ pub struct SwarmRunConfig {
     pub sub_id: String,
     pub title: String,
     pub objective: String,
+    pub prior_context: Option<String>,
+    pub max_waves: usize,
     pub created_by: String,
     pub max_concurrent_workers: usize,
     pub settings: ConnectorSettings,
@@ -40,6 +44,8 @@ impl Default for SwarmRunConfig {
             sub_id: "default".into(),
             title: "Swarm Investigation".into(),
             objective: String::new(),
+            prior_context: None,
+            max_waves: DEFAULT_SWARM_MAX_WAVES,
             created_by: "analyst".into(),
             max_concurrent_workers: DEFAULT_MAX_CONCURRENT_WORKERS,
             settings: ConnectorSettings::default(),
@@ -196,4 +202,77 @@ pub fn select_worker_roles_for_objective(objective: &str, max_workers: usize) ->
     }
     roles.truncate(max_workers.max(1));
     roles
+}
+
+/// Filter tool declarations to the specialist domain of `role` plus core local correlation tools,
+/// sorted alphabetically for vLLM Automatic Prefix Caching.
+pub fn filter_tools_for_swarm_role(role: SwarmRole, mut decls: Vec<Value>) -> Vec<Value> {
+    if matches!(role, SwarmRole::Coordinator | SwarmRole::SkepticVerifier) {
+        return Vec::new();
+    }
+    decls.retain(|decl| {
+        let name = decl
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if name.is_empty() {
+            return false;
+        }
+        let is_core = name.starts_with("local_")
+            || name.starts_with("knowledge_")
+            || name == "ioc_extract"
+            || name == "spl_readonly_guard";
+        if is_core {
+            return true;
+        }
+        match role {
+            SwarmRole::SiemHunter => {
+                name.starts_with("splunk_")
+                    || name.starts_with("grafana_")
+                    || name.starts_with("loki_")
+                    || name.starts_with("promql_")
+                    || name.starts_with("elastic_")
+                    || name.starts_with("siem_")
+            }
+            SwarmRole::EdrForensics => {
+                name.starts_with("s1_")
+                    || name.starts_with("sentinelone_")
+                    || name.starts_with("crowdstrike_")
+                    || name.starts_with("defender_")
+                    || name.starts_with("endpoint_")
+            }
+            SwarmRole::TiOsint => {
+                name.starts_with("osint_")
+                    || name.starts_with("rf_")
+                    || name.starts_with("recorded_future_")
+                    || name == "unified_research_target"
+            }
+            SwarmRole::CloudSaas => {
+                name.starts_with("okta_")
+                    || name.starts_with("entra_")
+                    || name.starts_with("m365_")
+                    || name.starts_with("wiz_")
+                    || name.starts_with("defender_")
+                    || name.starts_with("servicenow_")
+                    || name.starts_with("salesforce_")
+                    || name.starts_with("slack_")
+                    || name.contains("email")
+            }
+            SwarmRole::SigmaEngineer => {
+                name.starts_with("sigma_")
+                    || name == "spl_readonly_guard"
+                    || name.starts_with("logql_")
+                    || name.starts_with("promql_")
+            }
+            SwarmRole::Coordinator | SwarmRole::SkepticVerifier => false,
+        }
+    });
+    decls.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        na.cmp(nb)
+    });
+    decls
 }

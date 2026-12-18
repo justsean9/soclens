@@ -8,8 +8,40 @@ use crate::commands::swarm::{
     steer_swarm_worker_inner, stop_swarm_mission_inner,
 };
 use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
-use soclens_core::{SwarmMission, SwarmPlanMessage, SwarmRole, SwarmWorkerAssignment};
-use soclens_storage::{admin_settings_repo, audit_repo, swarm_repo};
+use chrono::Utc;
+use soclens_core::{
+    Channel, ChannelKind, ChatToolConfig, ShareScope, SwarmMission, SwarmPlanMessage, SwarmRole,
+    SwarmWorkerAssignment,
+};
+use soclens_storage::{admin_settings_repo, audit_repo, channels_repo, swarm_repo};
+
+async fn seed_team_channel(state: &crate::state::AppState, id: &str) {
+    let ch = Channel {
+        id: id.to_string(),
+        workspace_id: "ws_default".into(),
+        slug: id.to_string(),
+        name: "General Hunt".into(),
+        kind: ChannelKind::HuntChannel,
+        is_shared: true,
+        share_scope: ShareScope::Team,
+        shared_with: vec![],
+        group_id: None,
+        sort_order: 0,
+        is_pinned: false,
+        auto_named: false,
+        title_locked: false,
+        tool_config: ChatToolConfig::default(),
+        owner: "system".into(),
+        topic: String::new(),
+        persona_id: None,
+        unread_count: 0,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    channels_repo::upsert_channel(&state.pool(), &ch)
+        .await
+        .unwrap();
+}
 
 #[tokio::test]
 async fn tier1_analyst_denied_swarm_operator_actions_and_audited() {
@@ -130,6 +162,7 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
     let state = ws.state().await;
     set_role(&state, CallerRole::Tier2Analyst);
     set_analyst(&state, "tier2.bob");
+    seed_team_channel(&state, "ch_general_hunt").await;
 
     let role_info = get_caller_rbac_role_inner(&state).await.unwrap();
     assert_eq!(role_info.role, "tier2_analyst");
@@ -141,7 +174,7 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
         &state,
         "ws_default".into(),
         "channel".into(),
-        "ch_2".into(),
+        "ch_general_hunt".into(),
         "global".into(),
         "investigate anomalous powershell".into(),
         Some(2),
@@ -379,12 +412,13 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
     let state = ws.state().await;
     set_role(&state, CallerRole::Tier2Analyst);
     set_analyst(&state, "tier2.owner");
+    seed_team_channel(&state, "ch_general_hunt").await;
 
     let mission = start_swarm_mission_inner(
         &state,
         "ws_alpha".into(),
         "channel".into(),
-        "ch_alpha".into(),
+        "ch_general_hunt".into(),
         "tenant-alpha".into(),
         "investigate alpha host".into(),
         Some(1),
@@ -497,7 +531,7 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
         &state,
         "ws_alpha".into(),
         "channel".into(),
-        "ch_alpha".into(),
+        "ch_general_hunt".into(),
         "tenant-alpha".into(),
         "trigger unreachable provider".into(),
         Some(1),
@@ -522,13 +556,14 @@ async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2()
     let state = ws.state().await;
     set_role(&state, CallerRole::Tier2Analyst);
     set_analyst(&state, "tier2.planner");
+    seed_team_channel(&state, "ch_general_hunt").await;
 
     let draft = plan_swarm_mission_inner(
         &state,
         "ws_default".into(),
         "global".into(),
         "channel".into(),
-        "ch_plan".into(),
+        "ch_general_hunt".into(),
         vec![SwarmPlanMessage {
             role: "user".into(),
             content: "Hunt suspicious Okta logins and Kerberos anomalies".into(),
@@ -545,7 +580,7 @@ async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2()
         "ws_default".into(),
         "global".into(),
         "channel".into(),
-        "ch_plan".into(),
+        "ch_general_hunt".into(),
         vec![SwarmPlanMessage {
             role: "user".into(),
             content: "go".into(),
@@ -580,7 +615,7 @@ async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2()
         &state,
         "ws_default".into(),
         "channel".into(),
-        "ch_plan".into(),
+        "ch_general_hunt".into(),
         "global".into(),
         ready_draft.objective,
         Some(4),
@@ -618,11 +653,12 @@ async fn swarm_accessible_models_and_fail_closed_worker_validation_audited() {
     assert!(empty_report.configured_providers.is_empty());
 
     // Explicitly requesting an unconfigured provider or embedding model must fail closed and audit.
+    seed_team_channel(&state, "ch_general_hunt").await;
     let unconfigured_err = start_swarm_mission_inner(
         &state,
         "ws_default".into(),
         "channel".into(),
-        "ch_sec".into(),
+        "ch_general_hunt".into(),
         "global".into(),
         "Hunt unauthorized provider".into(),
         Some(1),
@@ -640,11 +676,69 @@ async fn swarm_accessible_models_and_fail_closed_worker_validation_audited() {
     .await;
     assert!(unconfigured_err.is_err());
 
+    // Fail-closed scope RBAC: Tier-2 analyst cannot plan or start Swarm on another user's private channel.
+    let priv_ch = Channel {
+        id: "ch_private_other".into(),
+        workspace_id: "ws_default".into(),
+        slug: "ch_private_other".into(),
+        name: "Private".into(),
+        kind: ChannelKind::PersonaDm,
+        is_shared: false,
+        share_scope: ShareScope::Private,
+        shared_with: vec![],
+        group_id: None,
+        sort_order: 0,
+        is_pinned: false,
+        auto_named: false,
+        title_locked: false,
+        tool_config: ChatToolConfig::default(),
+        owner: "someone.else".into(),
+        topic: String::new(),
+        persona_id: None,
+        unread_count: 0,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    channels_repo::upsert_channel(&state.pool(), &priv_ch)
+        .await
+        .unwrap();
+    let denied_plan = plan_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "global".into(),
+        "channel".into(),
+        "ch_private_other".into(),
+        vec![SwarmPlanMessage {
+            role: "user".into(),
+            content: "hunt".into(),
+        }],
+        None,
+    )
+    .await;
+    assert!(denied_plan
+        .unwrap_err()
+        .contains("Permission denied: cannot access channel"));
+    let denied_start = start_swarm_mission_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        "ch_private_other".into(),
+        "global".into(),
+        "hunt".into(),
+        Some(1),
+        None,
+        None,
+    )
+    .await;
+    assert!(denied_start
+        .unwrap_err()
+        .contains("Permission denied: cannot access channel"));
+
     let embed_err = start_swarm_mission_inner(
         &state,
         "ws_default".into(),
         "channel".into(),
-        "ch_sec".into(),
+        "ch_general_hunt".into(),
         "global".into(),
         "Hunt embedding model".into(),
         Some(1),

@@ -7,8 +7,8 @@ pub use deterministic::{
 };
 pub use llm_runner::{
     build_llm_request, build_llm_request_for_task, refine_closeout_note,
-    refine_closeout_note_with_kill_switch, run_alert_triage, run_alert_triage_with_kill_switch,
-    TriageLlmConfig,
+    refine_closeout_note_with_cancel, refine_closeout_note_with_kill_switch, run_alert_triage,
+    run_alert_triage_with_cancel, run_alert_triage_with_kill_switch, TriageLlmConfig,
 };
 pub use prompts::{
     build_queue_alert_context_block, build_refine_note_prompts, build_triage_llm_prompts,

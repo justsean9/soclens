@@ -437,7 +437,36 @@ pub async fn send_chat_message_with_stream_inner(
     tool_config: Option<ChatToolConfig>,
     on_delta: Option<StreamDeltaCallback>,
 ) -> Result<ChatMessage, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let identity = resolve_verified_identity(state)?;
+    let pre_run_id = format!("run_{}", uuid::Uuid::new_v4().simple());
+    let pre_cancel_tok = state
+        .kill_switch
+        .try_register_run(soclens_ai::orchestrator::ActiveRunInfo {
+            run_id: pre_run_id.clone(),
+            scope_type: scope_type.clone(),
+            scope_id: scope_id.clone(),
+            sub_id: sub_id.clone(),
+            analyst: identity.analyst_id.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+    struct PreRunCleanup<'a> {
+        ks: &'a soclens_ai::orchestrator::KillSwitchController,
+        id: Option<String>,
+    }
+    impl Drop for PreRunCleanup<'_> {
+        fn drop(&mut self) {
+            if let Some(ref id) = self.id {
+                self.ks.unregister_run(id);
+            }
+        }
+    }
+    let mut pre_cleanup = PreRunCleanup {
+        ks: &state.kill_switch,
+        id: Some(pre_run_id.clone()),
+    };
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+
     ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
     let _ = refresh_active_db_admin_rows(state).await?;
     let caller_role = resolve_caller_role(state)?;
@@ -448,6 +477,19 @@ pub async fn send_chat_message_with_stream_inner(
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Not found: Queue alert `{}` not found.", scope_id.trim()))?;
+        let trimmed_sub = sub_id.trim();
+        if !trimmed_sub.is_empty() && !trimmed_sub.eq_ignore_ascii_case("default") {
+            if let Some(thr) = queue_repo::get_triage_thread(&state.pool(), trimmed_sub)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                if thr.alert_id.trim() != scope_id.trim() {
+                    return Err(
+                        "Permission denied: triage thread does not belong to target alert.".into(),
+                    );
+                }
+            }
+        }
         let t = alert.tenant_id.trim();
         if t.is_empty() {
             "global".to_string()
@@ -457,10 +499,15 @@ pub async fn send_chat_message_with_stream_inner(
     } else {
         tenant_id
     };
+    if pre_cancel_tok.is_cancelled() {
+        return Err("Run cancelled".to_string());
+    }
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let snap = state.snapshot()?;
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
     let policy = snap.policy.clone();
+    pre_cleanup.id = None;
 
     execute_dual_chat_turn_with_stream(
         &state.storage(),
@@ -483,6 +530,7 @@ pub async fn send_chat_message_with_stream_inner(
             enable_tools: enable_tools.unwrap_or(true),
             caller_can_operate_swarm,
             caller_id,
+            pre_registered_run: Some((pre_run_id, pre_cancel_tok)),
         },
         tool_config,
         on_delta,

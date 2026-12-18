@@ -1,5 +1,5 @@
 use super::{set_or_clear, ZeroizeSalesforceSecretMap, ZeroizeVaultSecretsMap};
-use crate::commands::auth::require_unlocked;
+use crate::commands::auth::{ensure_still_unlocked_at_epoch, require_unlocked_epoch};
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, is_secret_store_key, redacted_audit_log, require_admin,
@@ -63,7 +63,7 @@ pub async fn save_salesforce_instances_inner(
     instance_secrets: Option<HashMap<String, SalesforceInstanceSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
+    let start_epoch = require_unlocked_epoch(state)?;
     let sec_guard = ZeroizeSalesforceSecretMap(instance_secrets);
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
@@ -98,7 +98,9 @@ pub async fn save_salesforce_instances_inner(
     };
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
+    state.update_snapshot_if_unlocked_at_epoch(Some(start_epoch), |snap| {
+        snap.db_admin_rows = current_db_rows.clone();
+    })?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
     let runtime_settings = state.snapshot()?.settings.clone();
@@ -645,6 +647,7 @@ pub async fn save_salesforce_instances_inner(
     }
     let vault_path = state.workspace_dir.join("vault.enc.json");
     if !touched_vault_keys.is_empty() && vault_path.is_file() {
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let Some(pass) = state.vault_master_key_for_read() else {
             let msg = "Encrypted secret vault is locked: unlock the vault before modifying or clearing Salesforce credentials.".to_string();
             emit_sf_audit(
@@ -697,6 +700,7 @@ pub async fn save_salesforce_instances_inner(
             rv.zeroize();
         }
         if vault_map.0.len() != before_len {
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
             if let Err(e) = save_encrypted_secrets_async(
                 vault_path,
                 pass,
@@ -722,8 +726,10 @@ pub async fn save_salesforce_instances_inner(
         }
     }
 
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let next_store = {
         let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let mut next_store = store.clone();
         next_store
             .profiles
@@ -732,20 +738,23 @@ pub async fn save_salesforce_instances_inner(
         next_store
     };
     let new_summary = if persist_settings_file {
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         Some(crate::commands::auth::save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };
     {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         *store = next_store;
     }
     let active_map = candidate;
     if let Some(summary) = new_summary {
-        if let Ok(mut es) = state.encryption_summary.lock() {
-            *es = summary;
-        }
+        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        *es = summary;
     }
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     for cleared in &effective_cleared {
         state.remove_pam_secret_key(cleared);
     }
@@ -756,6 +765,7 @@ pub async fn save_salesforce_instances_inner(
         &effective_cleared,
         db_changed,
         target_profile != active_profile_name,
+        start_epoch,
     )
     .await?;
 

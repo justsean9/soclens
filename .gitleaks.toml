@@ -4,9 +4,10 @@ title = "SOCLens Gitleaks Configuration"
 useDefault = true
 
 [[allowlists]]
-description = "Exclude build artifacts and vendored dependencies"
+description = "Exclude build artifacts, vendored dependencies, and gitignored vendor OpenAPI specs (commit/symlink forbidden by leak_scanner path_guards)"
 paths = [
   '''(^|/)target/''',
   '''(^|/)ui/dist/''',
   '''(^|/)node_modules/''',
+  '''(^|/)docs/api_specs/''',
 ]

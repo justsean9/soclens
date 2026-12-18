@@ -17,6 +17,7 @@ fn base_req(provider: &str, base_url: String, model: &str) -> LlmStreamRequest {
         model: model.into(),
         system_prompt: "You are a SOC analyst.".into(),
         user_prompt: "Analyze 198.51.100.10".into(),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,

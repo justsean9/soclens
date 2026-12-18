@@ -444,6 +444,7 @@ async fn strict_openai_base_url_validation_discovery_isolation_and_debug_redacti
             model: "gemini-3.5-flash-lite".into(),
             system_prompt: format!("sys {prompt_secret}"),
             user_prompt: format!("usr {prompt_secret}"),
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl: true,
@@ -653,6 +654,7 @@ async fn provider_override_isolates_generic_keys_and_stream_rejects_unsupported_
             model: "m365-copilot-chat".into(),
             system_prompt: "sys".into(),
             user_prompt: "usr".into(),
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl: true,
@@ -783,6 +785,7 @@ async fn ollama_supports_saved_http_and_https_while_blocking_unsaved_ssrf_and_ot
             model: "llama3.1".into(),
             system_prompt: "sys".into(),
             user_prompt: "usr".into(),
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl: true,
@@ -808,6 +811,7 @@ async fn ollama_supports_saved_http_and_https_while_blocking_unsaved_ssrf_and_ot
             model: "test-model".into(),
             system_prompt: "sys".into(),
             user_prompt: "usr".into(),
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl: true,
@@ -848,6 +852,7 @@ fn per_provider_base_urls_and_local_api_key_stay_isolated_across_provider_switch
             model: "qwen2.5-coder".into(),
             system_prompt: "sys".into(),
             user_prompt: "usr".into(),
+            history: Vec::new(),
             reasoning_effort: None,
             response_format: None,
             verify_ssl: true,
@@ -1198,6 +1203,7 @@ async fn unified_local_llm_streams_tools_cold_fallback_embeddings_and_redacts_se
             "Check 192.0.2.55 with token {}canary98765432109876543210",
             "sk-ant-"
         ),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,
@@ -1235,7 +1241,9 @@ async fn unified_local_llm_streams_tools_cold_fallback_embeddings_and_redacts_se
         "canary secret must be redacted from outbound wire HTTP body"
     );
 
-    // 2. Dialect-aware tool declarations: /v1 URL enables tools on "ollama", native root disables tools.
+    // 2. Tool declarations on "ollama": both /v1 OpenAI-compat and native /api/chat attach tools
+    //    (native Ollama tool-calling landed via `ollama::stream_ollama_with_tools`); disabling
+    //    tools switches to Ask-Only without declarations.
     let mut compat_turn = sample_openai_turn_params("Investigate 192.0.2.55");
     compat_turn.settings.llm_provider = "ollama".into();
     compat_turn.settings.llm_base_url.clear();
@@ -1261,17 +1269,18 @@ async fn unified_local_llm_streams_tools_cold_fallback_embeddings_and_redacts_se
     let native_req =
         resolve_effective_llm_request_with_tools(&native_turn, &ChatToolConfig::default());
     assert!(
-        native_req.tools.is_empty(),
-        "uncached native /api/chat root must omit tool declarations"
+        !native_req.tools.is_empty(),
+        "native /api/chat root must attach tool declarations for Ollama native tool-calling"
     );
-    assert!(
-        native_req
-            .system_prompt
-            .contains("without emitting function calls")
-            || native_req
-                .system_prompt
-                .contains("Do not emit function calls")
-    );
+    let ask_only_cfg = ChatToolConfig {
+        tools_enabled: false,
+        ..ChatToolConfig::default()
+    };
+    let ask_only_req = resolve_effective_llm_request_with_tools(&native_turn, &ask_only_cfg);
+    assert!(ask_only_req.tools.is_empty());
+    assert!(ask_only_req
+        .system_prompt
+        .contains("Do not emit function calls"));
 
     // 3. Keyless local embeddings work for both /v1/embeddings and /api/embed, and block IMDS.
     Mock::given(method("POST"))

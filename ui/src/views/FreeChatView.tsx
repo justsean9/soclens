@@ -716,6 +716,7 @@ export function FreeChatView({
                   onEscalateToSwarm({
                     scopeType: "channel",
                     scopeId: activeThread?.id ?? (activeThreadId || "ch_general_hunt"),
+                    subId: "default",
                     scopeLabel: activeThread?.name || "Hunt Channel",
                     tenantId: effectiveTenantId || discoveredTenants?.[0]?.tenant_id || "acme-corp",
                   })

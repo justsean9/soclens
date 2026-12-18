@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -225,6 +225,10 @@ export function SettingsSectionRouter({
 }: SettingsSectionRouterProps) {
   const effectiveSearch = searchQuery.trim();
   const enabledIntegrations = resolveEnabledIntegrations(data, draft);
+  const aiItems = useMemo(
+    () => data.settings.filter((s) => s.category === "ai"),
+    [data.settings],
+  );
   const saveNoReturn = async () => {
     await onSaveStructured();
   };
@@ -450,7 +454,7 @@ export function SettingsSectionRouter({
       return isAdmin ? (
         <div className="space-y-4">
           <AiSettingsSection
-            items={data.settings.filter((s) => s.category === "ai")}
+            items={aiItems}
             allSettings={data.settings}
             allowInsecureCerts={resolveGlobalAllowInsecureCerts(draft, data.settings, settings)}
             draft={draft}

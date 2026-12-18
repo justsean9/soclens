@@ -3,7 +3,6 @@
 use crate::commands::auth::{require_unlocked, save_settings_store_for_state};
 use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::settings_store_guard::canonicalize_profile_map;
-use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
     write_db_backend_kind, AppState,
@@ -161,7 +160,7 @@ pub async fn configure_database_backend_inner(
     postgres_url: Option<String>,
     persist_settings_file: bool,
 ) -> Result<String, String> {
-    require_unlocked(state)?;
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = authorize_analyst_or_admin(state, "configure_database_backend").await?;
     if postgres_url.as_deref().map(str::trim) == Some("********") {
         return Err(
@@ -228,30 +227,6 @@ pub async fn configure_database_backend_inner(
         (next_store, next_settings)
     };
 
-    // Persist ONLY non-secret backend metadata to db_backend.json (never plaintext DSN).
-    write_db_backend_kind(&state.workspace_dir, backend_val)?;
-    let new_summary = if persist_settings_file {
-        Some(save_settings_store_for_state(state, next_store.clone()).await?)
-    } else {
-        None
-    };
-    if let Some(url) = &valid_url {
-        crate::state::store_db_dsn_in_keyring_async(url.clone()).await;
-    }
-
-    let active_profile = {
-        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        *store = next_store;
-        if let Some(summary) = new_summary {
-            *es = summary;
-        }
-        store.active_profile.clone()
-    };
-    state.update_snapshot(|snap| {
-        snap.settings = next_settings;
-    })?;
-
     let new_engine = if let Some(ref url) = valid_url {
         StorageEngine::connect_postgres_with_tls_options(
             url,
@@ -268,12 +243,56 @@ pub async fn configure_database_backend_inner(
             .await
             .map_err(|e| e.to_string())?
     };
-    state.swap_storage(new_engine).await;
+
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    state
+        .swap_storage_at_epoch(new_engine, start_epoch, true)
+        .await?;
+
+    // Persist non-secret backend metadata, optional settings file, and keyring DSN only AFTER
+    // `swap_storage_at_epoch` commits so a concurrent lock never creates split-brain persistence.
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    write_db_backend_kind(&state.workspace_dir, backend_val)?;
+    let new_summary = if persist_settings_file {
+        Some(save_settings_store_for_state(state, next_store.clone()).await?)
+    } else {
+        None
+    };
+    if let Some(url) = &valid_url {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        crate::state::store_db_dsn_in_keyring_async(url.clone()).await;
+    }
+
+    let active_profile = {
+        let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
+        *store = next_store;
+        if let Some(summary) = new_summary {
+            *es = summary;
+        }
+        store.active_profile.clone()
+    };
+    state.update_snapshot_if_unlocked_at_epoch(Some(start_epoch), |snap| {
+        snap.settings = next_settings;
+    })?;
     if let Ok(mut auth) = state.auth.lock() {
-        auth.db_connection_error = None;
+        if auth.phase == crate::auth_state::AuthPhase::Unlocked
+            && state.current_auth_epoch() == start_epoch
+        {
+            auth.db_connection_error = None;
+        }
     }
     let storage = state.storage();
-    let _ = rehydrate_state_from_storage(state, &storage, Some(&active_profile), false).await;
+    let _ = crate::hydration_commit::rehydrate_state_from_storage_with_epoch_impl(
+        state,
+        &storage,
+        Some(&active_profile),
+        false,
+        &[],
+        Some(start_epoch),
+    )
+    .await;
     let _ = persist_runtime_settings_kv(state).await;
     if let Err(err) = audit_repo::append_audit_log(
         &state.pool(),

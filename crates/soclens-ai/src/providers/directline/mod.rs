@@ -6,22 +6,24 @@ mod tool_parser;
 pub mod tool_protocol;
 
 pub use session::{
-    probe_directline, validate_directline_base_url, validate_directline_token_endpoint,
-    DirectLinePollConfig, DEFAULT_DIRECTLINE_BASE_URL, MAX_DIRECTLINE_RESPONSE_BYTES,
-    MAX_DIRECTLINE_SESSIONS, MAX_SEEN_ACTIVITY_IDS,
+    clear_directline_session_cache, probe_directline, validate_directline_base_url,
+    validate_directline_token_endpoint, DirectLinePollConfig, DEFAULT_DIRECTLINE_BASE_URL,
+    MAX_DIRECTLINE_RESPONSE_BYTES, MAX_DIRECTLINE_SESSIONS, MAX_SEEN_ACTIVITY_IDS,
 };
+
+pub use tool_protocol::format_directline_activity_text_with_history;
 
 use self::activity_parser::looks_like_incomplete_copilot_response;
 use self::poller::poll_single_directline_turn;
 use self::session::{
-    cache_get, cache_put, cache_remove, compute_session_cache_key, post_user_activity,
-    push_prior_user_id, refresh_session_token, sha256_hex, start_conversation,
+    cache_get, cache_put, cache_remove, compute_session_cache_key, current_cache_epoch,
+    post_user_activity, push_prior_user_id, refresh_session_token, sha256_hex, start_conversation,
 };
 use self::tool_protocol::{
     build_directline_analyst_instructions, clean_directline_base_context,
     compact_copilot_context_text, detect_repeating_cycle, extract_directline_tool_calls,
-    format_directline_turn_outbound_text, format_tool_result_block,
-    sanitize_directline_guardrail_notice, sanitize_directline_tool_name,
+    format_directline_history_digest, format_directline_turn_outbound_text,
+    format_tool_result_block, sanitize_directline_guardrail_notice, sanitize_directline_tool_name,
     summarize_tool_step_result, MAX_COMBINED_TOOL_FEEDBACK_CHARS, MAX_DIRECTLINE_UNTRUSTED_CHARS,
 };
 use super::{
@@ -133,6 +135,7 @@ pub async fn stream_directline_with_tools_and_config(
         ));
     };
 
+    let cache_epoch = current_cache_epoch();
     let cache_key = req
         .session_key
         .as_deref()
@@ -193,8 +196,20 @@ pub async fn stream_directline_with_tools_and_config(
     let instructions = build_directline_analyst_instructions(&req.system_prompt, active_tool_decls);
     let ctx_hash = (!instructions.is_empty()).then(|| sha256_hex(&instructions));
     let context_changed = ctx_hash.is_some() && session.last_context_hash != ctx_hash;
+    let history_digest = if !had_active_conv {
+        format_directline_history_digest(&req.history, 6_000)
+    } else {
+        String::new()
+    };
+    let effective_instructions = if history_digest.is_empty() {
+        instructions.clone()
+    } else if instructions.is_empty() {
+        history_digest
+    } else {
+        format!("{instructions}\n\n{history_digest}")
+    };
     let mut next_outbound_text = format_directline_turn_outbound_text(
-        &instructions,
+        &effective_instructions,
         &req.user_prompt,
         had_active_conv,
         context_changed,
@@ -233,8 +248,16 @@ pub async fn stream_directline_with_tools_and_config(
                         }
                         session = start_conversation(client, &base_url, secret, token_ep).await?;
                         had_active_conv = false;
+                        let retry_digest = format_directline_history_digest(&req.history, 6_000);
+                        let retry_instr = if retry_digest.is_empty() {
+                            instructions.clone()
+                        } else if instructions.is_empty() {
+                            retry_digest
+                        } else {
+                            format!("{instructions}\n\n{retry_digest}")
+                        };
                         let retry_text = format_directline_turn_outbound_text(
-                            &instructions,
+                            &retry_instr,
                             &req.user_prompt,
                             had_active_conv,
                             ctx_hash.is_some(),
@@ -253,7 +276,7 @@ pub async fn stream_directline_with_tools_and_config(
             push_prior_user_id(&mut session.prior_user_ids, sid.clone());
         }
         if let Some(ref ck) = cache_key {
-            cache_put(ck.clone(), session.clone());
+            cache_put(ck.clone(), session.clone(), cache_epoch);
         }
 
         let poll_out = poll_single_directline_turn(
@@ -261,6 +284,7 @@ pub async fn stream_directline_with_tools_and_config(
             &base_url,
             secret,
             cache_key.as_deref(),
+            cache_epoch,
             &mut session,
             sent_id.as_deref(),
             &delta_tx,
@@ -705,7 +729,7 @@ pub async fn stream_directline_with_tools_and_config(
         if ended_conv {
             cache_remove(&ck);
         } else {
-            cache_put(ck, session);
+            cache_put(ck, session, cache_epoch);
         }
     }
 
