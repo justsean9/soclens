@@ -331,7 +331,7 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
     let cfg = SwarmRunConfig {
         workspace_id: clean_ws.to_string(),
         tenant_id: eff_tenant.clone(),
-        scope_type: norm_scope,
+        scope_type: norm_scope.clone(),
         scope_id: clean_scope_id.to_string(),
         sub_id: resolved_sub_id,
         prior_context,
@@ -349,7 +349,7 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
         &state.kill_switch,
         &cancel_token,
         &cfg,
-        clean_scope_type,
+        &norm_scope,
         clean_scope_id,
         &messages,
         current_draft.as_ref(),
@@ -362,7 +362,7 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
                 &redacted_audit_log(
                     &actor,
                     "plan_swarm_mission",
-                    &format!("{clean_scope_type}:{clean_scope_id}"),
+                    &format!("{norm_scope}:{clean_scope_id}"),
                     "ok",
                     &format!(
                         "Planned swarm mission on tenant '{}' (ready_to_launch={})",
@@ -531,7 +531,7 @@ pub async fn start_swarm_mission_with_sub_id_inner(
         mission_id: mission_id.clone(),
         workspace_id: clean_ws.to_string(),
         tenant_id: eff_tenant.clone(),
-        scope_type: norm_scope,
+        scope_type: norm_scope.clone(),
         scope_id: clean_scope_id.to_string(),
         sub_id: resolved_sub_id.clone(),
         title: format!("Swarm: {}", clean_obj.chars().take(48).collect::<String>()),
@@ -564,7 +564,7 @@ pub async fn start_swarm_mission_with_sub_id_inner(
 
     match res {
         Ok(mission) => {
-            if matches!(clean_scope_type, "channel" | "queue") {
+            if matches!(norm_scope.as_str(), "channel" | "queue") {
                 if let Ok(events) = swarm_repo::list_board_events(
                     &state.pool(),
                     &mission.id,
@@ -601,7 +601,7 @@ pub async fn start_swarm_mission_with_sub_id_inner(
                     }
                     let chat_msg = ChatMessage {
                         id: format!("msg_{}", Uuid::new_v4().simple()),
-                        scope_type: clean_scope_type.to_string(),
+                        scope_type: norm_scope.clone(),
                         scope_id: clean_scope_id.to_string(),
                         sub_id: resolved_sub_id.clone(),
                         tenant_id: mission.tenant_id.clone(),
@@ -621,7 +621,7 @@ pub async fn start_swarm_mission_with_sub_id_inner(
                     {
                         state.storage().emit_sync(
                             "chat_message_created",
-                            clean_scope_type,
+                            &norm_scope,
                             clean_scope_id,
                             &resolved_sub_id,
                         );

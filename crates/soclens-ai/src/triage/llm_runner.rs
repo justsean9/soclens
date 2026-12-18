@@ -4,7 +4,10 @@ use crate::providers::routing::{
     extract_json_object, is_reasoning_model, load_admin_task_routing, resolve_routing_config,
     resolve_task_model_with_routing, AiTaskKind,
 };
-use crate::providers::{resolve_llm_api_key, stream_llm_completion, LlmStreamRequest, StreamDelta};
+use crate::providers::{
+    resolve_llm_api_key, stream_llm_completion_with_routing, LlmStreamRequest, StreamDelta,
+    ToolLoopPolicy,
+};
 use crate::triage_rules::{build_draft_note, collect_defanged_iocs};
 use crate::AiError;
 use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
@@ -333,9 +336,18 @@ pub fn build_llm_request_for_task(
 
 const MAX_TRIAGE_LLM_BYTES: usize = 256 * 1024;
 
-async fn run_one_shot_llm(req: LlmStreamRequest) -> Option<String> {
+async fn run_one_shot_llm(req: LlmStreamRequest, routing: AiTaskRoutingConfig) -> Option<String> {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(async move { stream_llm_completion(&req, tx).await });
+    let handle = tokio::spawn(async move {
+        stream_llm_completion_with_routing(
+            &req,
+            &routing,
+            crate::providers::StreamDeltaTx::Unbounded(tx),
+            None,
+            ToolLoopPolicy::default(),
+        )
+        .await
+    });
     let mut redactor = StreamingSecretRedactor::default();
     let mut buf = String::new();
     while let Some(delta) = rx.recv().await {
@@ -371,7 +383,8 @@ async fn try_repair_triage_json(
     if !is_reasoning_model(&req.model) {
         req.response_format = Some(serde_json::json!({ "type": "json_object" }));
     }
-    let repaired_raw = run_one_shot_llm(req).await?;
+    let repaired_raw =
+        run_one_shot_llm(req, resolve_routing_config(&cfg.settings, admin_routing)).await?;
     let json_str = extract_json_object(&repaired_raw)?;
     serde_json::from_str::<AiTriageAssessment>(&json_str).ok()
 }
@@ -390,7 +403,7 @@ async fn try_llm_triage(
     if !is_reasoning_model(&req.model) {
         req.response_format = Some(serde_json::json!({ "type": "json_object" }));
     }
-    let raw = run_one_shot_llm(req).await?;
+    let raw = run_one_shot_llm(req, resolve_routing_config(&cfg.settings, admin_routing)).await?;
     let parsed = match extract_json_object(&raw)
         .and_then(|s| serde_json::from_str::<AiTriageAssessment>(&s).ok())
     {
@@ -408,6 +421,7 @@ async fn try_llm_refine_note(
     cfg: &TriageLlmConfig,
 ) -> Option<String> {
     let (sys, usr) = build_refine_note_prompts(alert, current_note, style, disposition);
+    let routing = resolve_routing_config(&cfg.settings, None);
     let req = build_llm_request_for_task(cfg, None, AiTaskKind::TriageFast, sys, usr)?;
-    run_one_shot_llm(req).await
+    run_one_shot_llm(req, routing).await
 }

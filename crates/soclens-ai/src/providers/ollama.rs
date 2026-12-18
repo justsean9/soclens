@@ -11,7 +11,6 @@ use super::{
 };
 use crate::provider_helpers::extract_provider_error;
 use crate::tool_exec::convert_declarations_to_openai_tools;
-use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use futures::StreamExt;
 use serde_json::Value;
@@ -127,7 +126,7 @@ fn build_ollama_initial_messages(req: &LlmStreamRequest) -> Vec<Value> {
         "content": redact_secrets(&req.system_prompt)
     })];
     for h in &req.history {
-        let clean = sanitize_untrusted_delimiters(&redact_secrets(&h.content));
+        let clean = super::sanitize_compacted_ledger_preserving_outer_tags(&h.content);
         if !clean.trim().is_empty() {
             messages.push(serde_json::json!({
                 "role": h.normalized_role(),

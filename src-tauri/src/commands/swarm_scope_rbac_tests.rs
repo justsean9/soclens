@@ -198,4 +198,32 @@ async fn queue_scoped_swarm_ipc_binds_tenant_and_validates_scope_and_sub_id() {
     .unwrap();
     assert_eq!(mission.tenant_id, "tenant-alpha");
     assert_eq!(mission.sub_id, "thr_alert_alpha_1_primary");
+
+    // 5. Mixed-case scope_type "Queue" normalizes cleanly and persists summary to chat_messages.
+    let mission_mixed = start_swarm_mission_with_sub_id_inner(
+        &state,
+        "ws_default".into(),
+        "Queue".into(),
+        "alert_alpha_1".into(),
+        None,
+        "tenant-alpha".into(),
+        "Verify mixed-case Queue scope".into(),
+        Some(1),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(mission_mixed.scope_type, "queue");
+    let msgs = soclens_storage::channels_repo::list_chat_messages_for_tenant(
+        &state.pool(),
+        "queue",
+        "alert_alpha_1",
+        "thr_alert_alpha_1_primary",
+        "tenant-alpha",
+        20,
+    )
+    .await
+    .unwrap();
+    assert!(msgs.iter().any(|m| m.author == "SOCLens Swarm"));
 }
