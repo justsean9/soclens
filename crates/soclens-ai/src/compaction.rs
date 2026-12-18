@@ -1,13 +1,13 @@
 use crate::orchestrator::KillSwitchController;
 use crate::prompt_safety::contains_prompt_injection;
+use crate::provider_helpers::{
+    collect_bounded_llm_text, ensure_not_halted, MAX_INTERNAL_LLM_STREAM_BYTES,
+};
 use crate::providers::routing::{
     clamp_max_tokens, default_target_max_tokens, estimate_messages_tokens, extract_json_object,
     lookup_model_max_len, resolve_routing_config, resolve_task_model_with_routing, AiTaskKind,
 };
-use crate::providers::{
-    stream_llm_completion_with_routing, LlmHistoryMessage, LlmStreamRequest, StreamDelta,
-    StreamDeltaTx, ToolLoopPolicy,
-};
+use crate::providers::{LlmHistoryMessage, LlmStreamRequest};
 use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use chrono::Utc;
@@ -23,7 +23,7 @@ use soclens_storage::{audit_repo, channels_repo, StorageEngine};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const MAX_EXACT_IOCS: usize = 120;
@@ -231,6 +231,7 @@ struct LlmNarrativePatch {
     next_steps: Option<Vec<String>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn maybe_llm_merge_narrative(
     ledger: &mut AnchoredCaseLedger,
     slice: &[ChatMessage],
@@ -238,12 +239,15 @@ async fn maybe_llm_merge_narrative(
     req_template: Option<&LlmStreamRequest>,
     routing: &AiTaskRoutingConfig,
     settings: &ConnectorSettings,
-) {
+    cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
+) -> Result<(), AiError> {
+    ensure_not_halted(kill_switch, cancel_token)?;
     let Some(base_req) = req_template else {
-        return;
+        return Ok(());
     };
     if !base_req.has_credentials() {
-        return;
+        return Ok(());
     }
     let learn_model = resolve_task_model_with_routing(settings, routing, AiTaskKind::Learn);
     let eff_model = if !learn_model.trim().is_empty() {
@@ -252,7 +256,7 @@ async fn maybe_llm_merge_narrative(
         base_req.model.clone()
     };
     if eff_model.trim().is_empty() {
-        return;
+        return Ok(());
     }
 
     let slice_digest: String = slice
@@ -293,28 +297,18 @@ async fn maybe_llm_merge_narrative(
     req.history = Vec::new();
     req.tools = Vec::new();
     req.response_format = None;
+    req.session_key = None;
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let routing_c = routing.clone();
-    let run_res = tokio::time::timeout(
+    if let Some(raw) = collect_bounded_llm_text(
+        req,
+        routing.clone(),
         Duration::from_secs(20),
-        stream_llm_completion_with_routing(
-            &req,
-            &routing_c,
-            StreamDeltaTx::Unbounded(tx),
-            None,
-            ToolLoopPolicy::default(),
-        ),
+        MAX_INTERNAL_LLM_STREAM_BYTES,
+        cancel_token,
+        kill_switch,
     )
-    .await;
-
-    if let Ok(Ok(())) = run_res {
-        let mut raw = String::new();
-        while let Ok(delta) = rx.try_recv() {
-            if let StreamDelta::Token(tok) = delta {
-                raw.push_str(&tok);
-            }
-        }
+    .await?
+    {
         if let Some(json_str) = extract_json_object(&raw) {
             if let Ok(patch) = serde_json::from_str::<LlmNarrativePatch>(&json_str) {
                 if let Some(summary) = patch.narrative_summary {
@@ -340,6 +334,7 @@ async fn maybe_llm_merge_narrative(
             }
         }
     }
+    Ok(())
 }
 
 /// Render an `AnchoredCaseLedger` as redacted, delimiter-sanitized Markdown.
@@ -603,6 +598,8 @@ async fn persist_checkpoint_and_audit(
 #[allow(clippy::too_many_arguments)]
 pub async fn maybe_auto_compact_context(
     storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    cancel_token: &CancellationToken,
     scope_type: &str,
     scope_id: &str,
     sub_id: &str,
@@ -614,6 +611,7 @@ pub async fn maybe_auto_compact_context(
     routing: &AiTaskRoutingConfig,
     settings: &ConnectorSettings,
 ) -> Result<Option<(ChatContextCheckpoint, CompactionStats)>, AiError> {
+    ensure_not_halted(kill_switch, cancel_token)?;
     if uncompacted_msgs.len() <= MIN_RETAINED_RECENT_MESSAGES {
         return Ok(None);
     }
@@ -660,8 +658,10 @@ pub async fn maybe_auto_compact_context(
         Some(req_template),
         routing,
         settings,
+        cancel_token,
+        kill_switch,
     )
-    .await;
+    .await?;
 
     let prior_count = prior_checkpoint.map_or(0, |c| c.compacted_message_count);
     let total_compacted = prior_count + i64::try_from(to_compact.len()).unwrap_or(0);
@@ -685,6 +685,7 @@ pub async fn maybe_auto_compact_context(
         &req_template.user_prompt,
     );
 
+    ensure_not_halted(kill_switch, cancel_token)?;
     let checkpoint = persist_checkpoint_and_audit(
         storage,
         scope_type,
@@ -717,6 +718,7 @@ pub async fn maybe_auto_compact_context(
 pub async fn compact_scope_context(
     storage: &StorageEngine,
     kill_switch: &KillSwitchController,
+    cancel_token: &CancellationToken,
     scope_type: &str,
     scope_id: &str,
     sub_id: &str,
@@ -726,9 +728,7 @@ pub async fn compact_scope_context(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
 ) -> Result<(ChatContextCheckpoint, CompactionStats), AiError> {
-    if kill_switch.is_engaged() {
-        return Err(AiError::KillSwitchEngaged);
-    }
+    ensure_not_halted(kill_switch, cancel_token)?;
     let eff_tenant = normalize_chat_tenant_id(tenant_id);
     let all_msgs = channels_repo::list_chat_messages_for_tenant(
         &storage.pool,
@@ -739,6 +739,7 @@ pub async fn compact_scope_context(
         500,
     )
     .await?;
+    ensure_not_halted(kill_switch, cancel_token)?;
     let prior_cp = channels_repo::get_context_checkpoint(
         &storage.pool,
         scope_type,
@@ -747,6 +748,7 @@ pub async fn compact_scope_context(
         &eff_tenant,
     )
     .await?;
+    ensure_not_halted(kill_switch, cancel_token)?;
 
     let uncompacted = slice_after_checkpoint(&all_msgs, prior_cp.as_ref());
     let before_history =
@@ -762,6 +764,7 @@ pub async fn compact_scope_context(
                     MAX_HYPOTHESES_OR_STEPS,
                 );
                 cp.updated_at = Utc::now();
+                ensure_not_halted(kill_switch, cancel_token)?;
                 channels_repo::upsert_context_checkpoint(&storage.pool, &cp).await?;
             }
             let stats = CompactionStats {
@@ -789,6 +792,7 @@ pub async fn compact_scope_context(
         merge_messages_into_ledger(prior_cp.as_ref().map(|c| &c.ledger), to_compact, focus);
 
     let admin_routing = crate::providers::routing::load_admin_task_routing(&storage.pool).await;
+    ensure_not_halted(kill_switch, cancel_token)?;
     let routing = resolve_routing_config(settings, admin_routing.as_ref());
     let eff_prov = crate::providers::resolve_effective_provider(settings, None);
     let api_key = crate::providers::resolve_llm_api_key(&eff_prov, secrets);
@@ -826,8 +830,10 @@ pub async fn compact_scope_context(
         Some(&req_template),
         &routing,
         settings,
+        cancel_token,
+        kill_switch,
     )
-    .await;
+    .await?;
 
     let prior_count = prior_cp.as_ref().map_or(0, |c| c.compacted_message_count);
     let total_compacted = prior_count + i64::try_from(to_compact.len()).unwrap_or(0);
@@ -847,6 +853,7 @@ pub async fn compact_scope_context(
     let after_history = build_history_with_checkpoint(Some(&temp_cp), retained, &[], &eff_tenant);
     let est_after = estimate_messages_tokens(&after_history, "", "");
 
+    ensure_not_halted(kill_switch, cancel_token)?;
     let checkpoint = persist_checkpoint_and_audit(
         storage,
         scope_type,
@@ -879,6 +886,8 @@ pub async fn compact_scope_context(
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_turn_history_and_compact(
     storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    cancel_token: &CancellationToken,
     scope_type: &str,
     scope_id: &str,
     sub_id: &str,
@@ -889,6 +898,7 @@ pub async fn prepare_turn_history_and_compact(
     routing: &AiTaskRoutingConfig,
     settings: &ConnectorSettings,
 ) -> Result<(Vec<LlmHistoryMessage>, Option<CompactionStats>), AiError> {
+    ensure_not_halted(kill_switch, cancel_token)?;
     let eff_tenant = normalize_chat_tenant_id(tenant_id);
     let all_msgs = channels_repo::list_chat_messages_for_tenant(
         &storage.pool,
@@ -899,6 +909,7 @@ pub async fn prepare_turn_history_and_compact(
         500,
     )
     .await?;
+    ensure_not_halted(kill_switch, cancel_token)?;
     let prior_cp = channels_repo::get_context_checkpoint(
         &storage.pool,
         scope_type,
@@ -907,6 +918,7 @@ pub async fn prepare_turn_history_and_compact(
         &eff_tenant,
     )
     .await?;
+    ensure_not_halted(kill_switch, cancel_token)?;
 
     let filtered: Vec<ChatMessage> = all_msgs
         .into_iter()
@@ -916,6 +928,8 @@ pub async fn prepare_turn_history_and_compact(
 
     if let Some((new_cp, stats)) = maybe_auto_compact_context(
         storage,
+        kill_switch,
+        cancel_token,
         scope_type,
         scope_id,
         sub_id,

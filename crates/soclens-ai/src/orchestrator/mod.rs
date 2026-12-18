@@ -25,10 +25,22 @@ pub struct ActiveRunInfo {
     pub analyst: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct KillSwitchController {
     engaged: Arc<AtomicBool>,
     runs: Arc<Mutex<HashMap<String, (ActiveRunInfo, CancellationToken)>>>,
+    engaged_tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Default for KillSwitchController {
+    fn default() -> Self {
+        let (engaged_tx, _) = tokio::sync::watch::channel(false);
+        Self {
+            engaged: Arc::new(AtomicBool::new(false)),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            engaged_tx: Arc::new(engaged_tx),
+        }
+    }
 }
 
 impl KillSwitchController {
@@ -36,8 +48,18 @@ impl KillSwitchController {
         self.engaged.load(Ordering::SeqCst)
     }
 
+    /// Wait until the kill switch is engaged (returns immediately if already engaged).
+    pub async fn wait_engaged(&self) {
+        let mut rx = self.engaged_tx.subscribe();
+        if self.is_engaged() || *rx.borrow() {
+            return;
+        }
+        let _ = rx.wait_for(|v| *v).await;
+    }
+
     pub fn set_engaged(&self, val: bool) {
         self.engaged.store(val, Ordering::SeqCst);
+        let _ = self.engaged_tx.send(val);
         if val {
             if let Ok(guard) = self.runs.lock() {
                 for (_, tok) in guard.values() {

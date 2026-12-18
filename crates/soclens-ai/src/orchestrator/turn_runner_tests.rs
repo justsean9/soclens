@@ -254,6 +254,7 @@ async fn cancelled_token_blocks_stage1_stage2_skills_and_swarm_without_http_egre
         "Triage host 198.51.100.42",
         "/learn Scanner runs 02:00 UTC",
         "/ioc 198.51.100.42",
+        "/compact",
     ] {
         let params = ChatTurnParams {
             scope_type: "channel".into(),
@@ -406,6 +407,183 @@ async fn cancelled_token_blocks_stage1_stage2_skills_and_swarm_without_http_egre
         follow_ups.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "aborted swarm workers must never detach and continue executing follow-up tool-loop HTTP requests"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swarm_wave2_pivot_and_worker_cancellation_aborts_cleanly() {
+    use soclens_storage::swarm_repo;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let dir = std::env::temp_dir().join(format!("soclens_w2_cancel_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.join("w2_cancel.db"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let server = MockServer::start().await;
+
+    // (a) Cancel mid-Wave-2 @coordinator pivot: must abort immediately with zero `pivot_plan` rows
+    // and zero Wave 2 worker requests.
+    let pivot_started = Arc::new(tokio::sync::Notify::new());
+    let pivot_started_c = Arc::clone(&pivot_started);
+    let w2_hits = Arc::new(AtomicUsize::new(0));
+    let w2_hits_c = Arc::clone(&w2_hits);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |req: &Request| {
+            let body = String::from_utf8_lossy(&req.body);
+            if body.contains("w2-pivot-cancel-marker") {
+                w2_hits_c.fetch_add(1, Ordering::SeqCst);
+                return ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"w2\"}}]}\n\ndata: [DONE]\n\n");
+            }
+            if body.contains("Evaluate Wave 1 findings and decide if a targeted Wave 2") {
+                pivot_started_c.notify_one();
+                let payload = r#"{"needs_pivot":true,"rationale":"pivot","followups":[{"role":"edr_forensics","instruction":"w2-pivot-cancel-marker-1"},{"role":"siem_hunter","instruction":"w2-pivot-cancel-marker-2"}]}"#;
+                let escaped = serde_json::to_string(payload).unwrap();
+                return ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_delay(Duration::from_millis(250))
+                    .set_body_string(format!("data: {{\"choices\":[{{\"delta\":{{\"content\":{escaped}}}}}]}}\n\ndata: [DONE]\n\n"));
+            }
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"Wave 1 observed 198.51.100.55\"}}]}\n\ndata: [DONE]\n\n")
+        })
+        .mount(&server)
+        .await;
+
+    let base_cfg = SwarmRunConfig {
+        mission_id: "swarm_w2_pivot_cancel".into(),
+        workspace_id: "ws_default".into(),
+        tenant_id: "tenant-w2".into(),
+        scope_type: "channel".into(),
+        scope_id: "ch_general_hunt".into(),
+        sub_id: "default".into(),
+        title: "Wave 2 Pivot Cancel".into(),
+        objective: "Investigate suspicious lateral movement on 198.51.100.55".into(),
+        created_by: "alice".into(),
+        max_waves: 2,
+        max_concurrent_workers: 2,
+        settings: ConnectorSettings {
+            llm_provider: "openai".into(),
+            llm_base_url: format!("{}/v1", server.uri()),
+            llm_model: "gemma-4-26B".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let tok_a = CancellationToken::new();
+    let tok_a_c = tok_a.clone();
+    let cancel_ts = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let cancel_ts_c = Arc::clone(&cancel_ts);
+    tokio::spawn(async move {
+        pivot_started.notified().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        *cancel_ts_c.lock().unwrap() = Some(Instant::now());
+        tok_a_c.cancel();
+    });
+    let res_a = run_swarm_mission(&engine, &ks, &tok_a, base_cfg.clone(), None).await;
+    assert!(matches!(res_a, Err(AiError::Cancelled)), "got: {res_a:?}");
+    let after_cancel_a = cancel_ts
+        .lock()
+        .unwrap()
+        .expect("pivot cancel fired")
+        .elapsed();
+    assert!(
+        after_cancel_a < Duration::from_millis(150),
+        "Wave 2 pivot cancel took {after_cancel_a:?} (expected < 150ms)"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        w2_hits.load(Ordering::SeqCst),
+        0,
+        "no Wave 2 workers may launch after pivot cancel"
+    );
+    let events_a =
+        swarm_repo::list_board_events(&engine.pool, "swarm_w2_pivot_cancel", "tenant-w2", 50)
+            .await
+            .unwrap();
+    assert!(
+        !events_a.iter().any(|e| e.event_kind == "pivot_plan"),
+        "cancelled pivot must persist zero pivot_plan board events"
+    );
+
+    // (b) Cancel mid-Wave-2 multi-worker tool loop: both Wave 2 workers emit a delayed tool call;
+    // cancelling mid-flight MUST abort all Wave 2 `JoinHandle`s via `WorkerHandlesGuard` with zero
+    // follow-up `"role":"tool"` requests.
+    server.reset().await;
+    let w2_started = Arc::new(tokio::sync::Notify::new());
+    let w2_started_c = Arc::clone(&w2_started);
+    let follow_ups = Arc::new(AtomicUsize::new(0));
+    let follow_ups_c = Arc::clone(&follow_ups);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |req: &Request| {
+            let body = String::from_utf8_lossy(&req.body);
+            if body.contains("\"role\":\"tool\"") {
+                follow_ups_c.fetch_add(1, Ordering::SeqCst);
+            }
+            if body.contains("w2-loop-cancel-marker") {
+                w2_started_c.notify_one();
+                return ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_delay(Duration::from_millis(180))
+                    .set_body_string(
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_w2\",\"type\":\"function\",\"function\":{\"name\":\"local_search_soc_knowledge\",\"arguments\":\"{\\\"query\\\":\\\"test\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n",
+                    );
+            }
+            if body.contains("Evaluate Wave 1 findings and decide if a targeted Wave 2") {
+                let payload = r#"{"needs_pivot":true,"rationale":"pivot","followups":[{"role":"edr_forensics","instruction":"w2-loop-cancel-marker-1"},{"role":"siem_hunter","instruction":"w2-loop-cancel-marker-2"}]}"#;
+                let escaped = serde_json::to_string(payload).unwrap();
+                return ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!("data: {{\"choices\":[{{\"delta\":{{\"content\":{escaped}}}}}]}}\n\ndata: [DONE]\n\n"));
+            }
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"Wave 1 observed 198.51.100.55\"}}]}\n\ndata: [DONE]\n\n")
+        })
+        .mount(&server)
+        .await;
+
+    let mut cfg_b = base_cfg;
+    cfg_b.mission_id = "swarm_w2_loop_cancel".into();
+    let tok_b = CancellationToken::new();
+    let tok_b_c = tok_b.clone();
+    let cancel_ts_b = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let cancel_ts_bc = Arc::clone(&cancel_ts_b);
+    tokio::spawn(async move {
+        w2_started.notified().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        *cancel_ts_bc.lock().unwrap() = Some(Instant::now());
+        tok_b_c.cancel();
+    });
+    let res_b = run_swarm_mission(&engine, &ks, &tok_b, cfg_b, None).await;
+    assert!(matches!(res_b, Err(AiError::Cancelled)), "got: {res_b:?}");
+    let after_cancel_b = cancel_ts_b
+        .lock()
+        .unwrap()
+        .expect("w2 cancel fired")
+        .elapsed();
+    assert!(
+        after_cancel_b < Duration::from_millis(150),
+        "Wave 2 worker cancel took {after_cancel_b:?} (expected < 150ms)"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        follow_ups.load(Ordering::SeqCst),
+        0,
+        "aborted Wave 2 swarm workers must never detach and issue follow-up tool-loop HTTP requests"
     );
 
     let _ = std::fs::remove_dir_all(dir);

@@ -990,3 +990,152 @@ async fn r8_complete_onboarding_and_configure_role_password_rollback_cleanly_on_
     assert_eq!(state_rp.auth.lock().unwrap().phase, AuthPhase::Locked);
     assert!(state_rp.rbac.lock().unwrap().elevated_role.is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r9_swarm_lock_before_summary_write_rejects_and_persists_zero_messages() {
+    use crate::commands::swarm::start_swarm_mission_with_sub_id_inner;
+    use crate::commands::test_support::{set_analyst, set_role};
+    use soclens_core::SwarmStreamEvent;
+
+    let pass = "CorrectHorse-BatteryStaple-42!";
+    let ws = TestWorkspace::new("r9_swarm_summary_lock_race");
+    let state = prepare_passphrase_locked_workspace(&ws, pass).await;
+    unlock_workspace_inner(&state, Some(pass.to_string()))
+        .await
+        .expect("unlock");
+    set_role(&state, CallerRole::Tier2Analyst);
+    set_analyst(&state, "tier2.race");
+
+    let ch = create_channel_inner(
+        &state,
+        "Swarm Lock Race".into(),
+        "hunt_channel".into(),
+        String::new(),
+        false,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create channel");
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":[{"id":"gpt-4o"}]})),
+        )
+        .mount(&server)
+        .await;
+
+    let (hit_tx, mut hit_rx) = tokio::sync::mpsc::channel::<()>(1);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_req: &wiremock::Request| {
+            let _ = hit_tx.try_send(());
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(80))
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                )
+        })
+        .mount(&server)
+        .await;
+
+    let fake_key = ["test-", "openai-key-r9"].concat();
+    state
+        .update_snapshot(|snap| {
+            snap.settings.llm_provider = "openai".into();
+            snap.settings.llm_base_url = format!("{}/v1", server.uri());
+            snap.settings.llm_model = "gpt-4o".into();
+            snap.secrets
+                .insert("openai_api_key".into(), fake_key.clone().into());
+            snap.effective_secrets
+                .insert("openai_api_key".into(), fake_key.clone());
+        })
+        .unwrap();
+
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<SwarmStreamEvent>();
+    let st_run = Arc::clone(&state);
+    let ch_id = ch.id.clone();
+    let swarm_task = tokio::spawn(async move {
+        start_swarm_mission_with_sub_id_inner(
+            &st_run,
+            "ws_default".into(),
+            "channel".into(),
+            ch_id,
+            None,
+            "global".into(),
+            "Verify post-mission lock-epoch gate".into(),
+            Some(1),
+            None,
+            Some(ev_tx),
+        )
+        .await
+    });
+
+    // Wait for `run_swarm_mission` to enter its first LLM call (after `state.storage()` cloned the
+    // engine), then acquire a write guard on `storage_cell` so `start_swarm_mission_with_sub_id_inner`
+    // parks deterministically right at `state.pool()` after `run_swarm_mission` returns `Ok(mission)`.
+    tokio::time::timeout(Duration::from_secs(10), hit_rx.recv())
+        .await
+        .expect("LLM hit timeout")
+        .expect("LLM hit channel open");
+
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let st_hold = Arc::clone(&state);
+    let holder = std::thread::spawn(move || {
+        let _wg = st_hold.storage_cell.write().unwrap();
+        let _ = held_tx.send(());
+        let _ = release_rx.blocking_recv();
+    });
+    held_rx.await.unwrap();
+
+    let mut saw_completed = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(200), ev_rx.recv()).await {
+            if matches!(ev, SwarmStreamEvent::MissionCompleted { .. }) {
+                saw_completed = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_completed,
+        "expected run_swarm_mission to emit MissionCompleted before injecting post-run lock"
+    );
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Lock the workspace right after `run_swarm_mission` finishes, before `append_chat_message`.
+    perform_lock_workspace_sync(&state);
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+
+    let res = swarm_task.await.expect("swarm task join");
+    assert!(
+        res.is_err(),
+        "start_swarm_mission_with_sub_id_inner must reject when locked before persisting summary, got: {res:?}"
+    );
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
+
+    let fresh = StorageEngine::connect_sqlite(&ws.path().join("soclens.db"))
+        .await
+        .expect("open fresh sqlite");
+    let msgs = soclens_storage::channels_repo::list_chat_messages_for_tenant(
+        &fresh.pool,
+        "channel",
+        &ch.id,
+        "default",
+        "global",
+        50,
+    )
+    .await
+    .expect("list chat messages");
+    assert!(
+        !msgs.iter().any(|m| m.author == "SOCLens Swarm"),
+        "zero SOCLens Swarm summary messages may persist after workspace lock"
+    );
+}

@@ -428,20 +428,26 @@ pub(super) async fn run_inner_turn(
             return Err(AiError::Cancelled);
         }
         if has_external {
-            match crate::compaction::prepare_turn_history_and_compact(
-                storage,
-                &effective_params.scope_type,
-                &effective_params.scope_id,
-                &effective_params.sub_id,
-                &bound_params.tenant_id,
-                &effective_params.analyst,
-                user_msg_id,
-                &req,
-                &routing,
-                &effective_params.settings,
-            )
-            .await
-            {
+            let prep_res = tokio::select! {
+                biased;
+                _ = kill_switch.wait_engaged() => Err(AiError::KillSwitchEngaged),
+                _ = cancel_token.cancelled() => Err(AiError::Cancelled),
+                res = crate::compaction::prepare_turn_history_and_compact(
+                    storage,
+                    kill_switch,
+                    cancel_token,
+                    &effective_params.scope_type,
+                    &effective_params.scope_id,
+                    &effective_params.sub_id,
+                    &bound_params.tenant_id,
+                    &effective_params.analyst,
+                    user_msg_id,
+                    &req,
+                    &routing,
+                    &effective_params.settings,
+                ) => res,
+            };
+            match prep_res {
                 Ok((history, maybe_stats)) => {
                     req.history = history;
                     if let Some(stats) = maybe_stats {
@@ -458,9 +464,17 @@ pub(super) async fn run_inner_turn(
                         }
                     }
                 }
+                Err(AiError::KillSwitchEngaged) => return Err(AiError::KillSwitchEngaged),
+                Err(AiError::Cancelled) => return Err(AiError::Cancelled),
                 Err(err) => {
                     eprintln!("[soclens-ai] History/compaction prep warning: {err}");
                 }
+            }
+            if kill_switch.is_engaged() {
+                return Err(AiError::KillSwitchEngaged);
+            }
+            if cancel_token.is_cancelled() {
+                return Err(AiError::Cancelled);
             }
             let loop_policy = ToolLoopPolicy {
                 max_tool_steps: (effective_params.policy.max_tool_steps as usize).clamp(1, 16),

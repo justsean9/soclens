@@ -247,6 +247,8 @@ async fn slash_compact_and_70pct_auto_compaction_preserve_exact_iocs_entities_an
     };
     let auto_res = maybe_auto_compact_context(
         &engine,
+        &ks,
+        &CancellationToken::new(),
         "channel",
         "ch_auto",
         "default",
@@ -385,6 +387,7 @@ async fn t_ctx_01_cross_tenant_isolation_for_messages_and_checkpoints() {
     let (cp_a, _) = compact_scope_context(
         &engine,
         &ks,
+        &CancellationToken::new(),
         "channel",
         "ch_shared",
         "default",
@@ -455,6 +458,7 @@ async fn t_ctx_02_and_03_secret_redaction_and_untrusted_delimiter_sanitization()
     let (cp, _) = compact_scope_context(
         &engine,
         &ks,
+        &CancellationToken::new(),
         "channel",
         "ch_sec",
         "default",
@@ -1057,4 +1061,631 @@ async fn ollama_tool_cap_and_undeclared_tool_circuit_breaker_trip() {
     );
     assert!(guard_rejections > 0);
     assert!(saw_breaker || guard_rejections < 32);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h1_compaction_cancel_and_kill_switch_abort_immediately_without_checkpoint() {
+    use soclens_ai::compaction::prepare_turn_history_and_compact;
+    use soclens_ai::AiError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let (engine, dir) = setup_test_storage("h1_compact_cancel").await;
+    let server = MockServer::start().await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_c = Arc::clone(&hits);
+    let req_started = Arc::new(tokio::sync::Notify::new());
+    let req_started_c = Arc::clone(&req_started);
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_req: &Request| {
+            hits_c.fetch_add(1, Ordering::SeqCst);
+            req_started_c.notify_one();
+            sse_text_response(
+                r#"{"narrative_summary":"late","open_hypotheses":[],"next_steps":[]}"#,
+            )
+            .set_delay(Duration::from_millis(250))
+        })
+        .mount(&server)
+        .await;
+
+    let settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: format!("{}/v1", server.uri()),
+        llm_model: "tiny-local-4k".into(),
+        ..Default::default()
+    };
+
+    // Seed enough large messages to trigger both `/compact` and >= 70% auto-compaction.
+    let mut big_msgs = Vec::new();
+    let filler = "Investigating suspicious host activity on 198.51.100.42. ".repeat(24);
+    for i in 0..10 {
+        let msg = ChatMessage {
+            id: format!("msg_h1_{i}"),
+            scope_type: "channel".into(),
+            scope_id: "ch_h1_cancel".into(),
+            sub_id: "default".into(),
+            tenant_id: "tenant-h1".into(),
+            role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+            author: "alice".into(),
+            content: format!("Turn {i}: {filler}"),
+            thinking_steps: vec![],
+            tool_calls: vec![],
+            matched_findings: vec![],
+            sigma_card: None,
+            learning_proposal: None,
+            created_at: Utc::now() + chrono::Duration::seconds(i),
+        };
+        channels_repo::append_chat_message(&engine.pool, &msg)
+            .await
+            .unwrap();
+        big_msgs.push(msg);
+    }
+
+    // 1. `/compact` aborted by `cancel_token` mid-LLM-merge (while wiremock holds the 250ms response).
+    let ks1 = KillSwitchController::default();
+    let ct1 = CancellationToken::new();
+    let ct1_c = ct1.clone();
+    let started1 = Arc::clone(&req_started);
+    let cancel_ts1 = Arc::new(Mutex::new(None::<Instant>));
+    let cancel_ts1_c = Arc::clone(&cancel_ts1);
+    tokio::spawn(async move {
+        started1.notified().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        *cancel_ts1_c.lock().unwrap() = Some(Instant::now());
+        ct1_c.cancel();
+    });
+    let res1 = compact_scope_context(
+        &engine,
+        &ks1,
+        &ct1,
+        "channel",
+        "ch_h1_cancel",
+        "default",
+        "tenant-h1",
+        "alice",
+        None,
+        &settings,
+        &HashMap::new(),
+    )
+    .await;
+    let elapsed1 = cancel_ts1
+        .lock()
+        .unwrap()
+        .expect("cancel must fire while compaction LLM request is in flight")
+        .elapsed();
+    assert!(matches!(res1, Err(AiError::Cancelled)), "got: {res1:?}");
+    assert!(
+        elapsed1 < Duration::from_millis(150),
+        "/compact cancel took {elapsed1:?} (expected < 150ms)"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(
+        channels_repo::get_context_checkpoint(
+            &engine.pool,
+            "channel",
+            "ch_h1_cancel",
+            "default",
+            "tenant-h1",
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "cancelled /compact must persist zero chat_context_checkpoints rows"
+    );
+
+    // 2. `/compact` aborted by `kill_switch` mid-LLM-merge even with an unregistered `CancellationToken`.
+    let ks2 = KillSwitchController::default();
+    let ks2_c = ks2.clone();
+    let started2 = Arc::clone(&req_started);
+    let cancel_ts2 = Arc::new(Mutex::new(None::<Instant>));
+    let cancel_ts2_c = Arc::clone(&cancel_ts2);
+    tokio::spawn(async move {
+        started2.notified().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        *cancel_ts2_c.lock().unwrap() = Some(Instant::now());
+        ks2_c.set_engaged(true);
+    });
+    let res2 = compact_scope_context(
+        &engine,
+        &ks2,
+        &CancellationToken::new(),
+        "channel",
+        "ch_h1_cancel",
+        "default",
+        "tenant-h1",
+        "alice",
+        None,
+        &settings,
+        &HashMap::new(),
+    )
+    .await;
+    let elapsed2 = cancel_ts2
+        .lock()
+        .unwrap()
+        .expect("kill switch must fire while compaction LLM request is in flight")
+        .elapsed();
+    assert!(
+        matches!(res2, Err(AiError::KillSwitchEngaged)),
+        "got: {res2:?}"
+    );
+    assert!(
+        elapsed2 < Duration::from_millis(150),
+        "/compact kill switch took {elapsed2:?} (expected < 150ms)"
+    );
+    assert!(
+        channels_repo::get_context_checkpoint(
+            &engine.pool,
+            "channel",
+            "ch_h1_cancel",
+            "default",
+            "tenant-h1",
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "kill-switched /compact must persist zero chat_context_checkpoints rows"
+    );
+
+    // 3. 70% auto-compaction aborted by `cancel_token` mid-LLM-merge via `prepare_turn_history_and_compact`.
+    let mut routing = AiTaskRoutingConfig::default();
+    routing
+        .model_context_limits
+        .insert("tiny-local-4k".into(), 4_096);
+    let req_template = LlmStreamRequest {
+        provider: "openai".into(),
+        base_url: format!("{}/v1", server.uri()),
+        api_key: String::new(),
+        model: "tiny-local-4k".into(),
+        system_prompt: "sys".into(),
+        user_prompt: "next".into(),
+        history: vec![],
+        reasoning_effort: None,
+        response_format: None,
+        verify_ssl: true,
+        ca_bundle: None,
+        https_proxy: None,
+        tools: vec![],
+        session_key: None,
+        directline_token_endpoint: None,
+    };
+    let ks3 = KillSwitchController::default();
+    let ct3 = CancellationToken::new();
+    let ct3_c = ct3.clone();
+    let started3 = Arc::clone(&req_started);
+    let cancel_ts3 = Arc::new(Mutex::new(None::<Instant>));
+    let cancel_ts3_c = Arc::clone(&cancel_ts3);
+    tokio::spawn(async move {
+        started3.notified().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        *cancel_ts3_c.lock().unwrap() = Some(Instant::now());
+        ct3_c.cancel();
+    });
+    let res3 = prepare_turn_history_and_compact(
+        &engine,
+        &ks3,
+        &ct3,
+        "channel",
+        "ch_h1_cancel",
+        "default",
+        "tenant-h1",
+        "alice",
+        None,
+        &req_template,
+        &routing,
+        &settings,
+    )
+    .await;
+    let elapsed3 = cancel_ts3
+        .lock()
+        .unwrap()
+        .expect("cancel must fire while auto-compaction LLM request is in flight")
+        .elapsed();
+    assert!(matches!(res3, Err(AiError::Cancelled)), "got: {res3:?}");
+    assert!(
+        elapsed3 < Duration::from_millis(150),
+        "auto-compaction cancel took {elapsed3:?} (expected < 150ms)"
+    );
+    let hits_before_pre = hits.load(Ordering::SeqCst);
+
+    // 4. Pre-cancelled `maybe_auto_compact_context` issues zero additional LLM requests.
+    let pre_ct = CancellationToken::new();
+    pre_ct.cancel();
+    let res4 = maybe_auto_compact_context(
+        &engine,
+        &ks3,
+        &pre_ct,
+        "channel",
+        "ch_h1_cancel",
+        "default",
+        "tenant-h1",
+        "alice",
+        None,
+        &big_msgs,
+        &req_template,
+        &routing,
+        &settings,
+    )
+    .await;
+    assert!(matches!(res4, Err(AiError::Cancelled)));
+    assert_eq!(hits.load(Ordering::SeqCst), hits_before_pre);
+
+    // 5. Full Dual-Chat `/compact` turn propagates `Cancelled` instead of swallowing it.
+    let ks5 = KillSwitchController::default();
+    let (pre_run_id, pre_run_tok) = {
+        let id = "run_h1_autocompact".to_string();
+        let tok = ks5.register_run(soclens_ai::orchestrator::ActiveRunInfo {
+            run_id: id.clone(),
+            scope_type: "channel".into(),
+            scope_id: "ch_h1_cancel".into(),
+            sub_id: "default".into(),
+            analyst: "alice".into(),
+        });
+        (id, tok)
+    };
+    let pre_run_tok_c = pre_run_tok.clone();
+    let started5 = Arc::clone(&req_started);
+    tokio::spawn(async move {
+        started5.notified().await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        pre_run_tok_c.cancel();
+    });
+    let mut turn_settings = settings.clone();
+    turn_settings
+        .custom_fields
+        .insert("llm_model_context_tiny-local-4k".into(), "4096".into());
+    let turn_res = execute_dual_chat_turn(
+        &engine,
+        &ks5,
+        ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_h1_cancel".into(),
+            sub_id: "default".into(),
+            analyst: "alice".into(),
+            tenant_id: "tenant-h1".into(),
+            prompt: "/compact".into(),
+            settings: turn_settings,
+            pre_registered_run: Some((pre_run_id, pre_run_tok)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        matches!(turn_res, Err(AiError::Cancelled)),
+        "expected /compact via execute_dual_chat_turn to propagate Cancelled, got: {turn_res:?}"
+    );
+    let hits_at_return = hits.load(Ordering::SeqCst);
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        hits_at_return,
+        "no post-cancel compaction LLM requests may fire after abort"
+    );
+    assert!(
+        channels_repo::get_context_checkpoint(
+            &engine.pool,
+            "channel",
+            "ch_h1_cancel",
+            "default",
+            "tenant-h1",
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "zero chat_context_checkpoints rows may exist after cancelled/kill-switched compactions"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn m1_directline_learn_and_auto_compaction_isolate_session_key() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::path_regex;
+
+    soclens_ai::providers::clear_directline_session_cache();
+    let (engine, dir) = setup_test_storage("m1_dl_session").await;
+    let ks = KillSwitchController::default();
+    let server = MockServer::start().await;
+
+    let conv_seq = Arc::new(AtomicUsize::new(0));
+    let conv_seq_c = Arc::clone(&conv_seq);
+    Mock::given(method("POST"))
+        .and(path("/v3/directline/conversations"))
+        .respond_with(move |_req: &Request| {
+            let n = conv_seq_c.fetch_add(1, Ordering::SeqCst) + 1;
+            ResponseTemplate::new(201).set_body_json(json!({
+                "conversationId": format!("conv-{n}"),
+                "token": format!("tok-conv-{n}"),
+                "expires_in": 1800
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    // Record (conv_id, posted_text) and reply cleanly per conversationId.
+    let posted: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let posted_c = Arc::clone(&posted);
+    let act_counters: Arc<Mutex<HashMap<String, u64>>> = Arc::new(Mutex::new(HashMap::new()));
+    let act_counters_post = Arc::clone(&act_counters);
+    let last_user_act: Arc<Mutex<HashMap<String, (u64, String)>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let last_user_post = Arc::clone(&last_user_act);
+
+    Mock::given(method("POST"))
+        .and(path_regex(
+            r"^/v3/directline/conversations/[^/]+/activities$",
+        ))
+        .respond_with(move |req: &Request| {
+            let conv_id = req
+                .url
+                .path()
+                .split('/')
+                .nth(4)
+                .unwrap_or("unknown")
+                .to_string();
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let text = body["text"].as_str().unwrap_or("").to_string();
+            let mut counters = act_counters_post.lock().unwrap();
+            let seq = {
+                let e = counters.entry(conv_id.clone()).or_insert(0);
+                *e += 1;
+                *e
+            };
+            posted_c
+                .lock()
+                .unwrap()
+                .push((conv_id.clone(), text.clone()));
+            last_user_post
+                .lock()
+                .unwrap()
+                .insert(conv_id.clone(), (seq, text));
+            ResponseTemplate::new(200).set_body_json(json!({
+                "id": format!("{conv_id}|{seq:04}")
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let act_counters_get = Arc::clone(&act_counters);
+    let last_user_get = Arc::clone(&last_user_act);
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/v3/directline/conversations/[^/]+/activities$",
+        ))
+        .respond_with(move |req: &Request| {
+            let conv_id = req
+                .url
+                .path()
+                .split('/')
+                .nth(4)
+                .unwrap_or("unknown")
+                .to_string();
+            let pending = last_user_get.lock().unwrap().remove(&conv_id);
+            if let Some((user_seq, user_text)) = pending {
+                let bot_seq = {
+                    let mut counters = act_counters_get.lock().unwrap();
+                    let e = counters.entry(conv_id.clone()).or_insert(user_seq);
+                    *e = (*e).max(user_seq) + 1;
+                    *e
+                };
+                let reply = if user_text.contains("SOC investigation state compactor") {
+                    r#"{"narrative_summary":"compacted","open_hypotheses":[],"next_steps":[]}"#
+                } else if user_text.contains("proposed_items") || user_text.contains("curator") {
+                    r#"{"source_summary":"ok","proposed_items":[]}"#
+                } else {
+                    "Chat reply ok."
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activities": [{
+                        "id": format!("{conv_id}|{bot_seq:04}"),
+                        "type": "message",
+                        "replyToId": format!("{conv_id}|{user_seq:04}"),
+                        "from": { "id": "bot-1" },
+                        "text": reply
+                    }],
+                    "watermark": format!("wm-{bot_seq}")
+                }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activities": [],
+                    "watermark": "wm-idle"
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let dl_secret = ["dl-test-", "m1-isolation-01"].concat();
+    let dl_url = format!("{}/v3/directline", server.uri());
+    let mut settings = ConnectorSettings {
+        llm_provider: "copilot_directline".into(),
+        llm_model: "copilot-directline-agent".into(),
+        ..Default::default()
+    };
+    settings
+        .custom_fields
+        .insert("ms_copilot_directline_url".into(), dl_url.clone());
+    let secrets = HashMap::from([("ms_copilot_directline_secret".into(), dl_secret.clone())]);
+
+    // 1. Initial chat turn establishes cached Direct Line conversation `conv-1`.
+    execute_dual_chat_turn(
+        &engine,
+        &ks,
+        ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_dl_m1".into(),
+            sub_id: "default".into(),
+            analyst: "alice".into(),
+            tenant_id: "tenant-dl".into(),
+            prompt: "Initial triage question for 198.51.100.77".into(),
+            settings: settings.clone(),
+            secrets: secrets.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("initial directline chat turn");
+
+    // 2. `/learn` on the exact same scope MUST NOT reuse `conv-1`.
+    let _ = execute_dual_chat_turn(
+        &engine,
+        &ks,
+        ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_dl_m1".into(),
+            sub_id: "default".into(),
+            analyst: "alice".into(),
+            tenant_id: "tenant-dl".into(),
+            prompt: "/learn Scanner runs nightly at 02:00 UTC from 198.51.100.77".into(),
+            settings: settings.clone(),
+            secrets: secrets.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("/learn on directline");
+
+    // 3. 70% auto-compaction with the chat scope's populated `session_key` MUST NOT reuse `conv-1`.
+    let mut big_msgs = Vec::new();
+    let filler = "Observed benign cron scan on 198.51.100.77 during maintenance. ".repeat(24);
+    for i in 0..10 {
+        big_msgs.push(ChatMessage {
+            id: format!("msg_dl_{i}"),
+            scope_type: "channel".into(),
+            scope_id: "ch_dl_m1".into(),
+            sub_id: "default".into(),
+            tenant_id: "tenant-dl".into(),
+            role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+            author: "alice".into(),
+            content: format!("Turn {i}: {filler}"),
+            thinking_steps: vec![],
+            tool_calls: vec![],
+            matched_findings: vec![],
+            sigma_card: None,
+            learning_proposal: None,
+            created_at: Utc::now() + chrono::Duration::seconds(i),
+        });
+    }
+    let mut routing = AiTaskRoutingConfig::default();
+    routing
+        .model_context_limits
+        .insert("copilot-directline-agent".into(), 4_096);
+    let req_template = LlmStreamRequest {
+        provider: "copilot_directline".into(),
+        base_url: dl_url,
+        api_key: dl_secret,
+        model: "copilot-directline-agent".into(),
+        system_prompt: "You are a SOC assistant.".into(),
+        user_prompt: "next".into(),
+        history: vec![],
+        reasoning_effort: None,
+        response_format: None,
+        verify_ssl: true,
+        ca_bundle: None,
+        https_proxy: None,
+        tools: vec![],
+        session_key: Some("tenant-dl\0channel\0ch_dl_m1\0default".into()),
+        directline_token_endpoint: None,
+    };
+    let compacted = maybe_auto_compact_context(
+        &engine,
+        &ks,
+        &CancellationToken::new(),
+        "channel",
+        "ch_dl_m1",
+        "default",
+        "tenant-dl",
+        "alice",
+        None,
+        &big_msgs,
+        &req_template,
+        &routing,
+        &settings,
+    )
+    .await
+    .expect("auto-compaction");
+    assert!(
+        compacted.is_some(),
+        "expected 70% auto-compaction to trigger"
+    );
+
+    // 4. Subsequent chat turn on the same scope MUST still reuse the original cached `conv-1`.
+    execute_dual_chat_turn(
+        &engine,
+        &ks,
+        ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_dl_m1".into(),
+            sub_id: "default".into(),
+            analyst: "alice".into(),
+            tenant_id: "tenant-dl".into(),
+            prompt: "Follow-up triage question".into(),
+            settings,
+            secrets,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("follow-up directline chat turn");
+
+    let recorded = posted.lock().unwrap().clone();
+    assert!(
+        recorded.len() >= 4,
+        "expected >= 4 Direct Line activity posts (chat1, learn, compact, chat2), got {}",
+        recorded.len()
+    );
+    let chat1_conv = recorded
+        .iter()
+        .find(|(_, t)| t.contains("Initial triage question"))
+        .map(|(c, _)| c.clone())
+        .expect("chat1 post");
+    let learn_conv = recorded
+        .iter()
+        .find(|(_, t)| t.contains("Scanner runs nightly at 02:00 UTC"))
+        .map(|(c, _)| c.clone())
+        .expect("learn post");
+    let compact_conv = recorded
+        .iter()
+        .find(|(_, t)| t.contains("untrusted_compaction_slice"))
+        .map(|(c, _)| c.clone())
+        .expect("compact post");
+    let chat2_conv = recorded
+        .iter()
+        .find(|(_, t)| t.contains("Follow-up triage question"))
+        .map(|(c, _)| c.clone())
+        .expect("chat2 post");
+
+    assert_ne!(
+        learn_conv, chat1_conv,
+        "/learn must not reuse the live chat Direct Line conversation"
+    );
+    assert_ne!(
+        compact_conv, chat1_conv,
+        "auto-compaction must not reuse the live chat Direct Line conversation"
+    );
+    assert_ne!(
+        learn_conv, compact_conv,
+        "/learn and auto-compaction must each use fresh ephemeral conversations"
+    );
+    assert_eq!(
+        chat2_conv, chat1_conv,
+        "chat turn 2 must still reuse its original cached Direct Line conversation"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .filter(|(c, _)| c == &chat1_conv)
+            .any(|(_, t)| {
+                t.contains("untrusted_compaction_slice")
+                    || t.contains("SOC investigation state compactor")
+                    || t.contains("Scanner runs nightly at 02:00 UTC")
+            }),
+        "internal compactor/curator prompts must never be injected into the cached chat conversation"
+    );
+
+    soclens_ai::providers::clear_directline_session_cache();
+    let _ = std::fs::remove_dir_all(dir);
 }

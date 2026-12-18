@@ -120,6 +120,7 @@ pub async fn run_ai_learn_skill(
 
     let mut req = resolve_effective_llm_request_with_tools(&bound_params, effective_cfg);
     req.tools.clear();
+    req.session_key = None;
     let routed_model =
         resolve_task_model_with_routing(&bound_params.settings, &routing, AiTaskKind::Learn);
     if !routed_model.is_empty() {

@@ -9,6 +9,9 @@ use super::roles::{
 pub use super::roles::{SwarmRunConfig, DEFAULT_MAX_CONCURRENT_WORKERS};
 use crate::orchestrator::KillSwitchController;
 use crate::prompt_safety::wrap_untrusted_data;
+use crate::provider_helpers::{
+    collect_bounded_llm_text, ensure_not_halted, MAX_INTERNAL_LLM_STREAM_BYTES,
+};
 use crate::providers::routing::{
     extract_json_object, load_admin_task_routing, resolve_routing_config, supports_native_tools,
 };
@@ -32,6 +35,122 @@ use std::time::Instant;
 use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+type WorkerTaskHandle = tokio::task::JoinHandle<Result<(SwarmWorkerState, String), AiError>>;
+
+struct WorkerHandlesGuard(std::collections::VecDeque<WorkerTaskHandle>);
+
+impl Drop for WorkerHandlesGuard {
+    fn drop(&mut self) {
+        for h in self.0.drain(..) {
+            h.abort();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drain_swarm_wave_handles(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    cancel_token: &CancellationToken,
+    mission: &mut SwarmMission,
+    workspace_id: &str,
+    eff_tenant: &str,
+    event_tx: Option<&mpsc::UnboundedSender<SwarmStreamEvent>>,
+    handles: Vec<WorkerTaskHandle>,
+    wave_tag: Option<&str>,
+    board_lines: &mut Vec<String>,
+) -> Result<(), AiError> {
+    let mut handles_guard = WorkerHandlesGuard(handles.into_iter().collect());
+    let ks_wait = kill_switch.wait_engaged();
+    tokio::pin!(ks_wait);
+    while let Some(mut handle) = handles_guard.0.pop_front() {
+        let joined = if kill_switch.is_engaged() || cancel_token.is_cancelled() {
+            handle.abort();
+            None
+        } else {
+            tokio::select! {
+                biased;
+                _ = &mut ks_wait => {
+                    handle.abort();
+                    None
+                }
+                _ = cancel_token.cancelled() => {
+                    handle.abort();
+                    None
+                }
+                res = &mut handle => Some(res),
+            }
+        };
+        let Some(join_res) = joined else {
+            for rest in handles_guard.0.drain(..) {
+                rest.abort();
+            }
+            mission.status = "aborted".into();
+            mission.updated_at = Utc::now();
+            let _ = swarm_repo::upsert_mission(&storage.pool, mission).await;
+            let err_msg = if kill_switch.is_engaged() {
+                "Swarm aborted by AI Kill Switch.".to_string()
+            } else {
+                "Swarm cancelled.".to_string()
+            };
+            emit_event(
+                event_tx,
+                SwarmStreamEvent::MissionError {
+                    mission_id: mission.id.clone(),
+                    error: err_msg,
+                },
+            );
+            return Err(if kill_switch.is_engaged() {
+                AiError::KillSwitchEngaged
+            } else {
+                AiError::Cancelled
+            });
+        };
+        match join_res {
+            Ok(Ok((worker, summary))) => {
+                ensure_not_halted(kill_switch, cancel_token)?;
+                let author = match wave_tag {
+                    Some(tag) => format!("{} ({tag})", worker.name),
+                    None => worker.name.clone(),
+                };
+                let line_author = match wave_tag {
+                    Some(tag) => format!("{} {tag}", worker.name),
+                    None => worker.name.clone(),
+                };
+                let evt = SwarmBoardEvent {
+                    id: format!("brd_{}", Uuid::new_v4().simple()),
+                    mission_id: mission.id.clone(),
+                    workspace_id: workspace_id.to_string(),
+                    tenant_id: eff_tenant.to_string(),
+                    author,
+                    role: Some(worker.role),
+                    event_kind: "finding".into(),
+                    content: redact_secrets(&summary),
+                    evidence: worker.evidence.clone(),
+                    created_at: Utc::now(),
+                };
+                swarm_repo::append_board_event(&storage.pool, &evt).await?;
+                emit_event(
+                    event_tx,
+                    SwarmStreamEvent::BoardPosted {
+                        mission_id: mission.id.clone(),
+                        event: evt,
+                    },
+                );
+                board_lines.push(format!("[{line_author}]: {summary}"));
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(join_err) => {
+                let label = wave_tag.map(|t| format!(" {t}")).unwrap_or_default();
+                return Err(AiError::Provider(format!(
+                    "Swarm{label} worker task failed: {join_err}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn emit_event(tx: Option<&mpsc::UnboundedSender<SwarmStreamEvent>>, evt: SwarmStreamEvent) {
     if let Some(sender) = tx {
@@ -521,91 +640,20 @@ pub async fn run_swarm_mission(
         }));
     }
 
-    struct WorkerHandlesGuard(
-        std::collections::VecDeque<
-            tokio::task::JoinHandle<Result<(SwarmWorkerState, String), AiError>>,
-        >,
-    );
-    impl Drop for WorkerHandlesGuard {
-        fn drop(&mut self) {
-            for h in self.0.drain(..) {
-                h.abort();
-            }
-        }
-    }
-    let mut handles_guard = WorkerHandlesGuard(handles.into_iter().collect());
     let mut board_lines = Vec::new();
-    while let Some(mut handle) = handles_guard.0.pop_front() {
-        let joined = if kill_switch.is_engaged() || cancel_token.is_cancelled() {
-            handle.abort();
-            None
-        } else {
-            tokio::select! {
-                biased;
-                _ = cancel_token.cancelled() => {
-                    handle.abort();
-                    None
-                }
-                res = &mut handle => Some(res),
-            }
-        };
-        let Some(join_res) = joined else {
-            for rest in handles_guard.0.drain(..) {
-                rest.abort();
-            }
-            mission.status = "aborted".into();
-            mission.updated_at = Utc::now();
-            let _ = swarm_repo::upsert_mission(&storage.pool, &mission).await;
-            let err_msg = if kill_switch.is_engaged() {
-                "Swarm aborted by AI Kill Switch.".to_string()
-            } else {
-                "Swarm cancelled.".to_string()
-            };
-            emit_event(
-                event_tx.as_ref(),
-                SwarmStreamEvent::MissionError {
-                    mission_id: mission.id.clone(),
-                    error: err_msg,
-                },
-            );
-            return Err(if kill_switch.is_engaged() {
-                AiError::KillSwitchEngaged
-            } else {
-                AiError::Cancelled
-            });
-        };
-        match join_res {
-            Ok(Ok((worker, summary))) => {
-                let evt = SwarmBoardEvent {
-                    id: format!("brd_{}", Uuid::new_v4().simple()),
-                    mission_id: mission.id.clone(),
-                    workspace_id: cfg.workspace_id.clone(),
-                    tenant_id: eff_tenant.clone(),
-                    author: worker.name.clone(),
-                    role: Some(worker.role),
-                    event_kind: "finding".into(),
-                    content: redact_secrets(&summary),
-                    evidence: worker.evidence.clone(),
-                    created_at: Utc::now(),
-                };
-                swarm_repo::append_board_event(&storage.pool, &evt).await?;
-                emit_event(
-                    event_tx.as_ref(),
-                    SwarmStreamEvent::BoardPosted {
-                        mission_id: mission.id.clone(),
-                        event: evt,
-                    },
-                );
-                board_lines.push(format!("[{}]: {}", worker.name, summary));
-            }
-            Ok(Err(e)) => return Err(e),
-            Err(join_err) => {
-                return Err(AiError::Provider(format!(
-                    "Swarm worker task failed: {join_err}"
-                )))
-            }
-        }
-    }
+    drain_swarm_wave_handles(
+        storage,
+        kill_switch,
+        cancel_token,
+        &mut mission,
+        &cfg.workspace_id,
+        &eff_tenant,
+        event_tx.as_ref(),
+        handles,
+        None,
+        &mut board_lines,
+    )
+    .await?;
 
     // Wave 2: @coordinator pivot evaluation when Wave 1 uncovered new leads.
     if cfg.max_waves.clamp(1, 3) >= 2 && !board_lines.is_empty() {
@@ -620,6 +668,7 @@ pub async fn run_swarm_mission(
         )
         .await?
         {
+            ensure_not_halted(kill_switch, cancel_token)?;
             let pivot_evt = SwarmBoardEvent {
                 id: format!("brd_{}", Uuid::new_v4().simple()),
                 mission_id: mission.id.clone(),
@@ -644,6 +693,7 @@ pub async fn run_swarm_mission(
                     event: pivot_evt,
                 },
             );
+            ensure_not_halted(kill_switch, cancel_token)?;
 
             let mut w2_handles = Vec::with_capacity(followups.len());
             for (role, instr) in followups {
@@ -701,39 +751,19 @@ pub async fn run_swarm_mission(
                     Ok::<(SwarmWorkerState, String), AiError>((worker, summary))
                 }));
             }
-            for handle in w2_handles {
-                match handle.await {
-                    Ok(Ok((worker, summary))) => {
-                        let evt = SwarmBoardEvent {
-                            id: format!("brd_{}", Uuid::new_v4().simple()),
-                            mission_id: mission.id.clone(),
-                            workspace_id: cfg.workspace_id.clone(),
-                            tenant_id: eff_tenant.clone(),
-                            author: format!("{} (Wave 2)", worker.name),
-                            role: Some(worker.role),
-                            event_kind: "finding".into(),
-                            content: redact_secrets(&summary),
-                            evidence: worker.evidence.clone(),
-                            created_at: Utc::now(),
-                        };
-                        swarm_repo::append_board_event(&storage.pool, &evt).await?;
-                        emit_event(
-                            event_tx.as_ref(),
-                            SwarmStreamEvent::BoardPosted {
-                                mission_id: mission.id.clone(),
-                                event: evt,
-                            },
-                        );
-                        board_lines.push(format!("[{} Wave 2]: {}", worker.name, summary));
-                    }
-                    Ok(Err(e)) => return Err(e),
-                    Err(join_err) => {
-                        return Err(AiError::Provider(format!(
-                            "Swarm Wave 2 worker task failed: {join_err}"
-                        )))
-                    }
-                }
-            }
+            drain_swarm_wave_handles(
+                storage,
+                kill_switch,
+                cancel_token,
+                &mut mission,
+                &cfg.workspace_id,
+                &eff_tenant,
+                event_tx.as_ref(),
+                w2_handles,
+                Some("Wave 2"),
+                &mut board_lines,
+            )
+            .await?;
         }
     }
 
@@ -941,29 +971,18 @@ async fn evaluate_coordinator_wave2_pivot(
         directline_token_endpoint: None,
     };
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let routing_c = routing.clone();
-    let run_res = tokio::time::timeout(
+    let Some(raw) = collect_bounded_llm_text(
+        req,
+        routing.clone(),
         std::time::Duration::from_secs(20),
-        stream_llm_completion_with_routing(
-            &req,
-            &routing_c,
-            StreamDeltaTx::Unbounded(tx),
-            None,
-            ToolLoopPolicy::default(),
-        ),
+        MAX_INTERNAL_LLM_STREAM_BYTES,
+        cancel_token,
+        kill_switch,
     )
-    .await;
-
-    let Ok(Ok(())) = run_res else {
+    .await?
+    else {
         return Ok(None);
     };
-    let mut raw = String::new();
-    while let Ok(delta) = rx.try_recv() {
-        if let StreamDelta::Token(tok) = delta {
-            raw.push_str(&tok);
-        }
-    }
     let Some(json_str) = extract_json_object(&raw) else {
         return Ok(None);
     };

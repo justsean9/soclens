@@ -364,9 +364,15 @@ pub async fn execute_fast_path_skill(
         .await
         .map(Some),
         "/decode" => Ok(Some(run_decode_skill(body))),
-        "/compact" => crate::skills_compact::run_compact_skill(body, storage, params, kill_switch)
-            .await
-            .map(Some),
+        "/compact" => crate::skills_compact::run_compact_skill(
+            body,
+            storage,
+            params,
+            cancel_token,
+            kill_switch,
+        )
+        .await
+        .map(Some),
         "/help" => Ok(Some(run_help_skill(storage).await)),
         "/swarm" => Ok(Some(
             run_swarm_skill(

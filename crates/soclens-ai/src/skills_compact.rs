@@ -1,35 +1,44 @@
 use crate::compaction::{compact_scope_context, render_anchored_ledger_markdown};
 use crate::orchestrator::{ChatTurnParams, KillSwitchController};
+use crate::provider_helpers::ensure_not_halted;
 use crate::skills::FastPathOutcome;
 use crate::AiError;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ToolTrace;
 use soclens_storage::StorageEngine;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 /// Execute the `/compact [optional focus]` fast-path skill on `(scope_type, scope_id, sub_id, tenant_id)`.
 pub async fn run_compact_skill(
     focus: &str,
     storage: &StorageEngine,
     params: &ChatTurnParams,
+    cancel_token: &CancellationToken,
     kill_switch: &KillSwitchController,
 ) -> Result<FastPathOutcome, AiError> {
+    ensure_not_halted(kill_switch, cancel_token)?;
     let t0 = Instant::now();
     let focus_opt = (!focus.trim().is_empty()).then_some(focus.trim());
-    match compact_scope_context(
-        storage,
-        kill_switch,
-        &params.scope_type,
-        &params.scope_id,
-        &params.sub_id,
-        &params.tenant_id,
-        &params.analyst,
-        focus_opt,
-        &params.settings,
-        &params.secrets,
-    )
-    .await
-    {
+    let compact_res = tokio::select! {
+        biased;
+        _ = kill_switch.wait_engaged() => Err(AiError::KillSwitchEngaged),
+        _ = cancel_token.cancelled() => Err(AiError::Cancelled),
+        res = compact_scope_context(
+            storage,
+            kill_switch,
+            cancel_token,
+            &params.scope_type,
+            &params.scope_id,
+            &params.sub_id,
+            &params.tenant_id,
+            &params.analyst,
+            focus_opt,
+            &params.settings,
+            &params.secrets,
+        ) => res,
+    };
+    match compact_res {
         Ok((checkpoint, stats)) => {
             let ledger_md = render_anchored_ledger_markdown(&checkpoint.ledger);
             let content = format!(
@@ -74,6 +83,7 @@ pub async fn run_compact_skill(
             })
         }
         Err(AiError::KillSwitchEngaged) => Err(AiError::KillSwitchEngaged),
+        Err(AiError::Cancelled) => Err(AiError::Cancelled),
         Err(err) => Ok(FastPathOutcome {
             thinking: "Context compaction skipped.".into(),
             content: format!(
