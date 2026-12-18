@@ -888,6 +888,80 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     expect(maskOptimisticPrompt("https://ok.example/?time=12:30&contact=ops@example.com")).toBe(
       "https://ok.example/?time=12:30&contact=ops@example.com",
     );
+    expect(maskOptimisticPrompt("https://ok.example/?time=12:30&a=1&contact=ops@example.com")).toBe(
+      "https://ok.example/?time=12:30&a=1&contact=ops@example.com",
+    );
+    expect(maskOptimisticPrompt("(https://evil.example.test) ops@example.com")).toBe(
+      "(https://evil.example.test) ops@example.com",
+    );
+    expect(maskOptimisticPrompt("https://u:pw@evil.example,ops@example.com")).toBe(
+      "https://u:[REDACTED]@evil.example,ops@example.com",
+    );
+    expect(
+      maskOptimisticPrompt("https://safe.example.test/?next=https://evil.example.test&a=1&contact=ops@example.com"),
+    ).toBe("https://safe.example.test/?next=https://evil.example.test&a=1&contact=ops@example.com");
+
+    // F-1/F-2/F-3 fail-closed boundary regressions: unseparated closing brackets, soft-delimited
+    // `@host/path`, `?time=12:30` followed by `&u=alice:Pass@...`, multi-`&` chains, and non-query `&`.
+    const boundarySample = [
+      ["(https://tok.example)", "SecretGlueParen99", "@evil.example)"].join(""),
+      ["[https://tok.example]", "SecretGlueBrack99", "@evil.example]"].join(""),
+      ["{https://tok.example}", "SecretGlueBrace99", "@evil.example}"].join(""),
+      ["%28https%3A%2F%2Ftok.example%29", "SecretGluePctParen99", "%40evil.example%29"].join(""),
+      ["(https://tok.example)", "SecretParenSemi99", ";foo@evil.example/login"].join(""),
+      ["(https://tok.example)", "SecretParenComma99", ",foo@evil.example/login"].join(""),
+      ["(https://tok.example)", "SecretParenAmp99", "&foo@evil.example/login"].join(""),
+      ["(https://tok.example)", "SecretParenClose99", ")foo@evil.example/login"].join(""),
+      ["(https://tok.example)&a=1", "SecretParenEq99", "@evil.example/login"].join(""),
+      ["(https://tok.example)", "SecretParenPctAt99", "%40evil.example/login)"].join(""),
+      ["(https://tok.example)", "SecretParenPctSlash99", "%40evil.example%2Flogin)"].join(""),
+      ["https://alice:", "PassOuter99", "@evil.example;", "SecretAfterSemi99", ",foo@attacker.example/login"].join(""),
+      ["https://alice:", "PassOuterSemi2", "@evil.example;", "SecretSemiNoPath99", "@attacker.example"].join(""),
+      ["https://tok.example&a=1&b=2", "SecretNonQueryChain99", "@evil.example/login"].join(""),
+      ["https://ok.example/?next=https://a.example&a=1&b=2", "SecretQueryChain99", "@evil.example/login"].join(""),
+      ["https://ok.example/?next=https://a.example&a=1", "SecretChainPctAt99", "%40evil.example/login"].join(""),
+      ["https://ok.example/?next=https://a.example&a=1", "SecretChainPctSlash99", "@evil.example%2Flogin"].join(""),
+      ["https://tok.example&a=1", "SecretNonQueryPctSlash99", "@evil.example%2Flogin"].join(""),
+      ["https://ok.example/?time=12:30&u=alice:", "TsPassBasic99", "@evil.example"].join(""),
+      ["https://ok.example/?time=12:30&u=alice:", "TsPassSemi99", ";x@evil.example"].join(""),
+      ["https://ok.example/?time=12:30&u=:", "TsPassEmptyUser99", "@evil.example"].join(""),
+      ["https://ok.example/?time=12:30&a=1&u=alice:", "TsPassMidParam99", "@evil.example"].join(""),
+      ["https://ok.example/?time=12:30&u=alice:", "TsPassAmpTail99", "&a=1@evil.example"].join(""),
+      ["https://ok.example/?time=12:30&u=alice:", "TsPassPctAt99", "%40evil.example"].join(""),
+      ["https://ok.example/?time=12:30&contact=alice:", "TsPassContact99", "@example.com"].join(""),
+    ].join(" ");
+    const maskedBoundary = maskOptimisticPrompt(boundarySample);
+    for (const secret of [
+      "SecretGlueParen99",
+      "SecretGlueBrack99",
+      "SecretGlueBrace99",
+      "SecretGluePctParen99",
+      "SecretParenSemi99",
+      "SecretParenComma99",
+      "SecretParenAmp99",
+      "SecretParenClose99",
+      "SecretParenEq99",
+      "SecretParenPctAt99",
+      "SecretParenPctSlash99",
+      "PassOuter99",
+      "SecretAfterSemi99",
+      "PassOuterSemi2",
+      "SecretSemiNoPath99",
+      "SecretNonQueryChain99",
+      "SecretQueryChain99",
+      "SecretChainPctAt99",
+      "SecretChainPctSlash99",
+      "SecretNonQueryPctSlash99",
+      "TsPassBasic99",
+      "TsPassSemi99",
+      "TsPassEmptyUser99",
+      "TsPassMidParam99",
+      "TsPassAmpTail99",
+      "TsPassPctAt99",
+      "TsPassContact99",
+    ]) {
+      expect(maskedBoundary).not.toContain(secret);
+    }
 
     // ReDoS regression: adversarial 40 KB+ inputs must stay strictly linear (< 500ms even under CI load;
     // prior quadratic regexes exceeded 7,000ms).
