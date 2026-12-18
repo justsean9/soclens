@@ -534,8 +534,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     expect(screen.getByTestId("swarm-board-post-2")).toBeInTheDocument();
     await user.clear(screen.getByTestId("swarm-board-search"));
 
+    const steerSecret = ["sk-", "proj-", "steerWorkerSecret999"].join("");
     await user.click(screen.getByTestId("steer-worker-siem_hunter"));
-    await user.type(screen.getByPlaceholderText(/Narrow Splunk lookback/i), "Focus on WS-FIN-042");
+    await user.type(screen.getByPlaceholderText(/Narrow Splunk lookback/i), `Focus on WS-FIN-042 ${steerSecret}`);
     await user.click(screen.getByRole("button", { name: /Send Steer/i }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -544,9 +545,11 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
           workspaceId: "ws_default",
           tenantId: "acme-corp",
           workerRole: "siem_hunter",
+          instruction: "Focus on WS-FIN-042 [REDACTED_API_KEY]",
         }),
       );
     });
+    expect(document.body.textContent ?? "").not.toContain(steerSecret);
 
     await user.click(screen.getByRole("tab", { name: /Members/i }));
     expect(await screen.findByTestId("swarm-worker-grid")).toBeInTheDocument();

@@ -672,6 +672,19 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       "//u:cd@api.example.test/y",
       ":ef@proxy.example.test:8080",
       "https%3A%2F%2Fu%3Apw99%40api.example.test%3Fpassword%3Dxy%26other%3D1",
+      "https%3A%2F%2Fu%3Apw%40inner%40api.example.test%2Fx",
+      "url=https://u:pwPref@api.example.test/v1",
+      `"url":"https://u:pwJson@api.example.test/v1"`,
+      "https://safe.example.test/?next=https://u:pwNest@evil.example.test/x",
+      "https://safe.example.test/?next=https%3A%2F%2Fu%3ApwPctNest%40evil.example.test%2Fx",
+      "https://a.example.test/?next=https://b.example.test/?password=pw12&token=tok9",
+      "https://a.example.test/?foo=1;password=pwSemi",
+      "https%3A%2F%2Fa.example.test%2F%3Fnext%3Dhttps%3A%2F%2Fb.example.test%2F%3Fpassword%3DPctSuper123",
+      "creds=api_key=nestedKv123",
+      "user:password=nestedColon123",
+      `password="my\uFF02FwQuote123"`,
+      ["https://u:p@hooks.", "slack", ".com/services/T00000000/B00000000/HookTokWithUser123"].join(""),
+      ["-----BEGIN ", "PRIVATE KEY----- unclosed -----BEGIN ", "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA999888\n-----END ", "RSA PRIVATE KEY-----"].join(""),
       slackShort,
       jwtShort,
       `Authorization: Bearer ${bangTok}`,
@@ -689,6 +702,20 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       "u:cd@",
       ":ef@",
       "pw99",
+      "pw%40inner",
+      "pwPref",
+      "pwJson",
+      "pwNest",
+      "pwPctNest",
+      "pw12",
+      "tok9",
+      "pwSemi",
+      "PctSuper123",
+      "nestedKv123",
+      "nestedColon123",
+      "FwQuote123",
+      "HookTokWithUser123",
+      "MIIEowIBAAKCAQEA999888",
       "password%3Dxy",
       slackShort,
       jwtShort,
@@ -702,11 +729,26 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     }
     expect(maskedEdge).toContain("%26other%3D1");
 
-    // ReDoS regression: 40 KB adversarial inputs must finish strictly under 100ms on V8.
+    // Invalid PEM label must never silently truncate surrounding text.
+    const invalidPem = ["prefix -----BEGIN ", "bad PRIVATE KEY----- suffix"].join("");
+    expect(maskOptimisticPrompt(invalidPem)).toBe(invalidPem);
+
+    // ReDoS regression: 40 KB+ adversarial inputs hitting every path must finish in < 100ms on V8.
     const tStart = performance.now();
-    maskOptimisticPrompt("\u200B" + "a_".repeat(20000));
-    maskOptimisticPrompt("https://" + "a.".repeat(20000) + "x");
+    maskOptimisticPrompt("\u200B" + "a_".repeat(20000) + ":x");
+    maskOptimisticPrompt("https://" + "a.".repeat(20000) + "@x");
     maskOptimisticPrompt("https%3A%2F%2F" + "a.".repeat(10000) + "%40x");
+    maskOptimisticPrompt(")".repeat(40000) + "a@b.c");
+    maskOptimisticPrompt("x@" + ")".repeat(40000) + "x");
+    const pemBegin = ["-----BEGIN ", "PRIVATE KEY----- "].join("");
+    const pemEnd = ["-----END ", "X PRIVATE KEY-----"].join("");
+    maskOptimisticPrompt(pemBegin.repeat(2000) + pemEnd);
+    maskOptimisticPrompt(
+      Array.from({ length: 1000 }, (_, i) => ["-----BEGIN ", `K${i} PRIVATE KEY----- `].join("")).join("") + pemEnd,
+    );
+    maskOptimisticPrompt("@".repeat(40000));
+    maskOptimisticPrompt("%40a.b".repeat(10000));
+    maskOptimisticPrompt("https://a.example.test/?" + "k=v&".repeat(10000) + "x=1");
     expect(performance.now() - tStart).toBeLessThan(100);
   });
 

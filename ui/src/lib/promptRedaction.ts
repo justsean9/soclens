@@ -2,7 +2,7 @@
  * Optimistic client-side secret redaction mirroring `crates/soclens-core/src/redaction/mod.rs`
  * so raw secrets cannot flash or persist in React preview/chat/swarm state before IPC returns.
  *
- * Uses strictly linear-time token scans / anchored patterns (no polynomial ReDoS on V8) and
+ * Uses strictly linear-time O(n) scans and anchored patterns (no polynomial ReDoS on V8) and
  * ASCII `\uXXXX` / `\u{XXXXX}` escapes exclusively to preserve invisible-Unicode hygiene.
  */
 
@@ -63,18 +63,73 @@ const STRICT_QUERY_PARAMS = new Set([
 
 const SHORT_QUERY_PARAMS = new Set(["token", "sig", "signature", "key", "code", "secret"]);
 
-const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/{1,3}/;
 const HOST_PREFIX_RE =
-  /^(?:localhost(?=$|[:/?#])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+)/i;
-const PCT_SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*%3a%2f%2f/i;
+  /^(?:localhost(?=$|[:/?#\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+)/i;
 const PCT_HOST_PREFIX_RE =
-  /^(?:localhost(?=$|%3a|%2f|%3f|%23|[:/?#])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+)/i;
+  /^(?:localhost(?=$|%3a|%2f|%3f|%23|%26|%3b|[:/?#\s"'<>),;\]}])|\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+)/i;
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isSchemeChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 ||
+    code === 45 ||
+    code === 46
+  );
+}
+
+function isUserChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    (code >= 48 && code <= 57) ||
+    code === 46 ||
+    code === 95 ||
+    code === 37 ||
+    code === 43 ||
+    code === 45
+  );
+}
+
+function isWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
+}
+
+function isAuthorityStop(ch: string): boolean {
+  return (
+    isWhitespace(ch) ||
+    ch === "/" || ch === "?" || ch === "#" || ch === "&" ||
+    ch === '"' || ch === "'" || ch === "<" || ch === ">" ||
+    ch === "," || ch === ";" || ch === ")" || ch === "]" || ch === "}"
+  );
+}
+
+function isProtoRelPrefix(ch: string): boolean {
+  return (
+    isWhitespace(ch) ||
+    ch === '"' || ch === "'" || ch === "(" || ch === "<" ||
+    ch === "[" || ch === "{" || ch === "," || ch === ";" ||
+    ch === "=" || ch === "?" || ch === "&"
+  );
+}
+
+function hasValidSchemeBefore(input: string, colonIdx: number): boolean {
+  let i = colonIdx;
+  while (i > 0 && isSchemeChar(input.charCodeAt(i - 1))) {
+    i -= 1;
+  }
+  return i < colonIdx && isAsciiAlpha(input.charCodeAt(i));
+}
 
 function redactAuthoritySlice(authority: string): string {
   const atIdx = authority.lastIndexOf("@");
   if (atIdx <= 0) return authority;
   const userinfo = authority.slice(0, atIdx);
   const host = authority.slice(atIdx);
+  if (host.length <= 1) return authority;
   const colonIdx = userinfo.indexOf(":");
   if (colonIdx >= 0) {
     const pass = userinfo.slice(colonIdx + 1);
@@ -85,94 +140,196 @@ function redactAuthoritySlice(authority: string): string {
   return `[REDACTED]${host}`;
 }
 
-function redactPctEncodedUserinfo(core: string): string {
-  const lower = core.toLowerCase();
-  const atIdx = lower.indexOf("%40");
-  if (atIdx <= 0) return core;
-  const schemeMatch = PCT_SCHEME_PREFIX_RE.exec(core);
-  if (schemeMatch) {
-    const prefixEnd = schemeMatch[0].length;
-    if (atIdx <= prefixEnd) return core;
-    const afterAt = core.slice(atIdx + 3);
-    if (!PCT_HOST_PREFIX_RE.test(afterAt)) return core;
-    const userinfo = core.slice(prefixEnd, atIdx);
-    const uiLower = userinfo.toLowerCase();
-    const encColon = uiLower.indexOf("%3a");
-    const rawColon = uiLower.indexOf(":");
-    const sep =
-      encColon >= 0 && (rawColon < 0 || encColon < rawColon)
-        ? { idx: encColon, len: 3 }
-        : rawColon >= 0
-          ? { idx: rawColon, len: 1 }
-          : null;
-    if (sep) {
-      const pass = userinfo.slice(sep.idx + sep.len);
-      if (!pass || pass === "[REDACTED]") return core;
-      return `${core.slice(0, prefixEnd + sep.idx + sep.len)}[REDACTED]${core.slice(atIdx)}`;
+function redactRawSchemeAndProtoRel(input: string): string {
+  let out = "";
+  let emit = 0;
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    let authStart = -1;
+    const ch = input[i];
+    if (ch === ":" && i + 1 < len && input[i + 1] === "/" && hasValidSchemeBefore(input, i)) {
+      let s = i + 1;
+      let slashes = 0;
+      while (s < len && input[s] === "/" && slashes < 3) {
+        s += 1;
+        slashes += 1;
+      }
+      authStart = s;
+    } else if (
+      ch === "/" &&
+      i + 1 < len &&
+      input[i + 1] === "/" &&
+      (i === 0 || isProtoRelPrefix(input[i - 1]))
+    ) {
+      authStart = i + 2;
     }
-    return `${core.slice(0, prefixEnd)}[REDACTED]${core.slice(atIdx)}`;
+    if (authStart < 0) {
+      i += 1;
+      continue;
+    }
+    let authEnd = authStart;
+    while (authEnd < len && !isAuthorityStop(input[authEnd])) {
+      authEnd += 1;
+    }
+    const authority = input.slice(authStart, authEnd);
+    const redacted = redactAuthoritySlice(authority);
+    if (redacted !== authority) {
+      out += input.slice(emit, authStart) + redacted;
+      emit = authEnd;
+    }
+    i = authEnd;
   }
-  const afterAt = core.slice(atIdx + 3);
-  if (!PCT_HOST_PREFIX_RE.test(afterAt)) return core;
-  const userinfo = core.slice(0, atIdx);
-  const encColon = userinfo.toLowerCase().indexOf("%3a");
-  if (encColon < 0) return core;
-  if (!/^[A-Za-z0-9._%+-]*$/.test(userinfo.slice(0, encColon))) return core;
-  const pass = userinfo.slice(encColon + 3);
-  if (!pass || pass === "[REDACTED]") return core;
-  return `${userinfo.slice(0, encColon + 3)}[REDACTED]${core.slice(atIdx)}`;
+  return emit === 0 ? input : out + input.slice(emit);
 }
 
-function redactUriUserinfoInToken(token: string): string {
-  const leadMatch = /^["'(<[{]*/.exec(token);
-  const lead = leadMatch ? leadMatch[0] : "";
-  const rest = token.slice(lead.length);
-  const trailMatch = /["')>\]};,]*$/.exec(rest);
-  const trail = trailMatch ? trailMatch[0] : "";
-  const core = rest.slice(0, rest.length - trail.length);
-  if (!core) return token;
+function isPctAuthorityStop(lower: string, idx: number): boolean {
+  const ch = lower[idx];
+  if (isAuthorityStop(ch)) return true;
+  if (ch === "%" && idx + 2 < lower.length) {
+    const code = lower.slice(idx + 1, idx + 3);
+    return code === "2f" || code === "3f" || code === "23" || code === "26" || code === "3b";
+  }
+  return false;
+}
 
-  let out = core;
-  const schemeMatch = SCHEME_PREFIX_RE.exec(out);
-  if (schemeMatch) {
-    const authStart = schemeMatch[0].length;
-    const afterScheme = out.slice(authStart);
-    const authEndRel = afterScheme.search(/[/?#"'<>]/);
-    const authority = authEndRel >= 0 ? afterScheme.slice(0, authEndRel) : afterScheme;
-    const tail = authEndRel >= 0 ? afterScheme.slice(authEndRel) : "";
-    out = out.slice(0, authStart) + redactAuthoritySlice(authority) + tail;
-  } else if (out.startsWith("//")) {
-    const afterSlashes = out.slice(2);
-    const authEndRel = afterSlashes.search(/[/?#"'<>]/);
-    const authority = authEndRel >= 0 ? afterSlashes.slice(0, authEndRel) : afterSlashes;
-    const tail = authEndRel >= 0 ? afterSlashes.slice(authEndRel) : "";
-    out = "//" + redactAuthoritySlice(authority) + tail;
-  } else if (out.includes("@")) {
-    const atIdx = out.lastIndexOf("@");
-    const userinfo = out.slice(0, atIdx);
-    const host = out.slice(atIdx + 1);
+function redactPctAuthoritySlice(authority: string): string {
+  const lower = authority.toLowerCase();
+  const atIdx = lower.lastIndexOf("%40");
+  if (atIdx <= 0) return authority;
+  const afterAt = authority.slice(atIdx + 3);
+  if (!PCT_HOST_PREFIX_RE.test(afterAt)) return authority;
+  const userinfo = authority.slice(0, atIdx);
+  const uiLower = userinfo.toLowerCase();
+  const encColon = uiLower.indexOf("%3a");
+  const rawColon = uiLower.indexOf(":");
+  const sep =
+    encColon >= 0 && (rawColon < 0 || encColon < rawColon)
+      ? { idx: encColon, len: 3 }
+      : rawColon >= 0
+        ? { idx: rawColon, len: 1 }
+        : null;
+  if (sep) {
+    const pass = userinfo.slice(sep.idx + sep.len);
+    if (!pass || pass === "[REDACTED]") return authority;
+    return `${userinfo.slice(0, sep.idx + sep.len)}[REDACTED]${authority.slice(atIdx)}`;
+  }
+  if (userinfo === "[REDACTED]") return authority;
+  return `[REDACTED]${authority.slice(atIdx)}`;
+}
+
+function redactPctSchemeUserinfo(input: string): string {
+  const lower = input.toLowerCase();
+  let out = "";
+  let emit = 0;
+  let scan = 0;
+  while (scan < input.length) {
+    const idx = lower.indexOf("%3a%2f%2f", scan);
+    if (idx < 0) break;
+    if (!hasValidSchemeBefore(input, idx)) {
+      scan = idx + 3;
+      continue;
+    }
+    let authStart = idx + 9;
+    if (lower.startsWith("%2f", authStart)) {
+      authStart += 3;
+    }
+    let authEnd = authStart;
+    while (authEnd < input.length && !isPctAuthorityStop(lower, authEnd)) {
+      authEnd += 1;
+    }
+    const authority = input.slice(authStart, authEnd);
+    const redacted = redactPctAuthoritySlice(authority);
+    if (redacted !== authority) {
+      out += input.slice(emit, authStart) + redacted;
+      emit = authEnd;
+    }
+    scan = authEnd;
+  }
+  return emit === 0 ? input : out + input.slice(emit);
+}
+
+function isSchemelessStop(ch: string): boolean {
+  return (
+    isAuthorityStop(ch) ||
+    ch === "@" || ch === "=" || ch === "(" || ch === "[" || ch === "{"
+  );
+}
+
+function redactSchemelessUserinfo(input: string): string {
+  let out = "";
+  let emit = 0;
+  let scan = 0;
+  while (scan < input.length) {
+    const atIdx = input.indexOf("@", scan);
+    if (atIdx < 0) break;
+    scan = atIdx + 1;
+    if (!HOST_PREFIX_RE.test(input.slice(atIdx + 1, atIdx + 260))) continue;
+    let start = atIdx;
+    while (start > emit && !isSchemelessStop(input[start - 1])) {
+      start -= 1;
+    }
+    if (start >= atIdx) continue;
+    const userinfo = input.slice(start, atIdx);
     const colonIdx = userinfo.indexOf(":");
-    if (
-      colonIdx >= 0 &&
-      HOST_PREFIX_RE.test(host) &&
-      /^[A-Za-z0-9._%+-]*$/.test(userinfo.slice(0, colonIdx))
-    ) {
-      const pass = userinfo.slice(colonIdx + 1);
-      if (pass && pass !== "[REDACTED]" && !pass.startsWith("//") && !/[/?"'<>#]/.test(pass)) {
-        out = `${userinfo.slice(0, colonIdx + 1)}[REDACTED]@${host}`;
+    if (colonIdx < 0) continue;
+    let validUser = true;
+    for (let u = 0; u < colonIdx; u += 1) {
+      if (!isUserChar(userinfo.charCodeAt(u))) {
+        validUser = false;
+        break;
       }
     }
+    if (!validUser) continue;
+    const pass = userinfo.slice(colonIdx + 1);
+    if (!pass || pass === "[REDACTED]" || pass.startsWith("//")) continue;
+    out += input.slice(emit, start + colonIdx + 1) + "[REDACTED]";
+    emit = atIdx;
   }
+  return emit === 0 ? input : out + input.slice(emit);
+}
 
-  if (out.toLowerCase().includes("%40")) {
-    out = redactPctEncodedUserinfo(out);
+function redactPctSchemelessUserinfo(input: string): string {
+  const lower = input.toLowerCase();
+  let out = "";
+  let emit = 0;
+  let scan = 0;
+  while (scan < input.length) {
+    const atIdx = lower.indexOf("%40", scan);
+    if (atIdx < 0) break;
+    scan = atIdx + 3;
+    if (!PCT_HOST_PREFIX_RE.test(input.slice(atIdx + 3, atIdx + 262))) continue;
+    let start = atIdx;
+    while (start > emit && !isSchemelessStop(input[start - 1])) {
+      if (start >= 3 && lower.startsWith("%40", start - 3)) break;
+      start -= 1;
+    }
+    if (start >= atIdx) continue;
+    const uiLower = lower.slice(start, atIdx);
+    const colonIdx = uiLower.indexOf("%3a");
+    if (colonIdx < 0) continue;
+    const pass = input.slice(start + colonIdx + 3, atIdx);
+    if (!pass || pass === "[REDACTED]") continue;
+    out += input.slice(emit, start + colonIdx + 3) + "[REDACTED]";
+    emit = atIdx;
   }
-  return lead + out + trail;
+  return emit === 0 ? input : out + input.slice(emit);
 }
 
 function redactUriUserinfo(input: string): string {
-  if (!input.includes("@") && !/%40/i.test(input)) return input;
-  return input.replace(/\S+/g, redactUriUserinfoInToken);
+  const hasAt = input.includes("@");
+  const hasEncAt = /%40/i.test(input);
+  if (!hasAt && !hasEncAt) return input;
+  let out = input;
+  if (hasAt) {
+    out = redactRawSchemeAndProtoRel(out);
+    out = redactSchemelessUserinfo(out);
+  }
+  if (hasEncAt) {
+    out = redactPctSchemeUserinfo(out);
+    out = redactPctSchemelessUserinfo(out);
+  }
+  return out;
 }
 
 const WEBHOOK_URL_RE = /https?:\/\/[^\s"'<>]+/gi;
@@ -184,10 +341,14 @@ function isSensitiveWebhookUrl(url: string): boolean {
   const rest = lower.slice(schemeEnd + 3);
   const slashIdx = rest.indexOf("/");
   if (slashIdx < 0 || slashIdx === rest.length - 1) return false;
-  const host = rest.slice(0, slashIdx);
+  const rawHost = rest.slice(0, slashIdx);
+  const atIdx = rawHost.lastIndexOf("@");
+  const host = atIdx >= 0 ? rawHost.slice(atIdx + 1) : rawHost;
   const path = rest.slice(slashIdx);
-  if ((host === "hooks.slack.com" || host === "hooks.slack-gov.com") &&
-      (path.startsWith("/services/") || path.startsWith("/workflows/"))) {
+  if (
+    (host === "hooks.slack.com" || host === "hooks.slack-gov.com") &&
+    (path.startsWith("/services/") || path.startsWith("/workflows/"))
+  ) {
     return true;
   }
   if ((host === "discord.com" || host === "discordapp.com") && path.startsWith("/api/webhooks/")) {
@@ -196,8 +357,10 @@ function isSensitiveWebhookUrl(url: string): boolean {
   if (host.endsWith(".webhook.office.com") && path.startsWith("/webhookb2/")) {
     return true;
   }
-  if ((host.endsWith(".logic.azure.com") || host.endsWith(".api.powerplatform.com")) &&
-      path.includes("triggers/")) {
+  if (
+    (host.endsWith(".logic.azure.com") || host.endsWith(".api.powerplatform.com")) &&
+    path.includes("triggers/")
+  ) {
     return true;
   }
   return false;
@@ -208,15 +371,15 @@ function findQueryValueEnd(input: string, start: number): number {
   while (i < input.length) {
     const ch = input[i];
     if (
-      ch === " " || ch === "\t" || ch === "\r" || ch === "\n" ||
+      isWhitespace(ch) ||
       ch === '"' || ch === "'" || ch === "<" || ch === ">" ||
-      ch === "&" || ch === "#"
+      ch === "&" || ch === "#" || ch === ";" || ch === "?"
     ) {
       break;
     }
     if (ch === "%" && i + 2 < input.length) {
       const code = input.slice(i + 1, i + 3).toLowerCase();
-      if (code === "26" || code === "23" || code === "3b") {
+      if (code === "26" || code === "23" || code === "3b" || code === "3f") {
         break;
       }
     }
@@ -231,62 +394,129 @@ function redactQueryParams(input: string): string {
   if (!input.includes("=") && !/%3d/i.test(input)) return input;
   QUERY_PARAM_HEAD_RE.lastIndex = 0;
   let out = "";
-  let cursor = 0;
+  let emit = 0;
   let match: RegExpExecArray | null;
   while ((match = QUERY_PARAM_HEAD_RE.exec(input)) !== null) {
     const param = match[1].toLowerCase();
+    const isStrict = STRICT_QUERY_PARAMS.has(param);
+    const isShort = !isStrict && SHORT_QUERY_PARAMS.has(param);
+    if (!isStrict && !isShort) continue;
     const valStart = QUERY_PARAM_HEAD_RE.lastIndex;
     const valEnd = findQueryValueEnd(input, valStart);
     const valLen = valEnd - valStart;
-    const shouldRedact =
-      (STRICT_QUERY_PARAMS.has(param) && valLen >= 1) ||
-      (SHORT_QUERY_PARAMS.has(param) && valLen >= 4);
-    if (shouldRedact) {
-      out += input.slice(cursor, valStart) + "[REDACTED]";
-      cursor = valEnd;
+    if ((isStrict && valLen >= 1) || (isShort && valLen >= 4)) {
+      out += input.slice(emit, valStart) + "[REDACTED]";
+      emit = valEnd;
+      QUERY_PARAM_HEAD_RE.lastIndex = valEnd;
     }
-    QUERY_PARAM_HEAD_RE.lastIndex = valEnd;
   }
-  return cursor === 0 ? input : out + input.slice(cursor);
+  return emit === 0 ? input : out + input.slice(emit);
 }
 
-const QUOTED_KV_RE =
-  /(?<![A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]+)\1([ \t]*[:=][ \t]*)(['"])([^'"\r\n]{6,})\4/g;
-const UNQUOTED_KV_RE =
-  /(?<![A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]+)\1([ \t]*[:=][ \t]*)([^\s"',;}]{6,})/g;
+const KV_HEAD_RE = /(?<![A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]+)\1[ \t]*[:=][ \t]*/g;
 
 function redactKvPairs(input: string): string {
   if (!input.includes(":") && !input.includes("=")) return input;
-  let out = input.replace(QUOTED_KV_RE, (full, q1: string, key: string, sep: string, q2: string) =>
-    isSensitiveKey(key) ? `${q1}${key}${q1}${sep}${q2}[REDACTED]${q2}` : full,
-  );
-  out = out.replace(UNQUOTED_KV_RE, (full, q1: string, key: string, sep: string) =>
-    isSensitiveKey(key) ? `${q1}${key}${q1}${sep}[REDACTED]` : full,
-  );
-  return out;
+  KV_HEAD_RE.lastIndex = 0;
+  let out = "";
+  let emit = 0;
+  let match: RegExpExecArray | null;
+  while ((match = KV_HEAD_RE.exec(input)) !== null) {
+    const key = match[2];
+    if (!isSensitiveKey(key)) continue;
+    const valStart = KV_HEAD_RE.lastIndex;
+    if (valStart >= input.length) break;
+    const first = input[valStart];
+    if (first === '"' || first === "'") {
+      let end = valStart + 1;
+      while (end < input.length && input[end] !== first && input[end] !== "\r" && input[end] !== "\n") {
+        end += 1;
+      }
+      if (end < input.length && input[end] === first && end - (valStart + 1) >= 6) {
+        out += input.slice(emit, valStart + 1) + "[REDACTED]" + first;
+        emit = end + 1;
+        KV_HEAD_RE.lastIndex = end + 1;
+      }
+    } else {
+      let end = valStart;
+      while (
+        end < input.length &&
+        !isWhitespace(input[end]) &&
+        input[end] !== '"' && input[end] !== "'" &&
+        input[end] !== "," && input[end] !== ";" && input[end] !== "}"
+      ) {
+        end += 1;
+      }
+      if (end - valStart >= 6) {
+        out += input.slice(emit, valStart) + "[REDACTED]";
+        emit = end;
+        KV_HEAD_RE.lastIndex = end;
+      }
+    }
+  }
+  return emit === 0 ? input : out + input.slice(emit);
+}
+
+function isValidPemLabel(label: string): boolean {
+  for (let i = 0; i < label.length; i += 1) {
+    const c = label.charCodeAt(i);
+    const ok = (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 32;
+    if (!ok) return false;
+  }
+  return true;
 }
 
 function redactPrivateKeys(input: string): string {
-  if (!input.includes("-----BEGIN ")) return input;
+  const BEGIN_PREFIX = "-----BEGIN ";
+  const HEADER_SUFFIX = "PRIVATE KEY-----";
+  if (!input.includes(BEGIN_PREFIX) || !input.includes("-----END ")) return input;
   let out = "";
-  let cursor = 0;
-  while (cursor < input.length) {
-    const start = input.indexOf("-----BEGIN ", cursor);
+  let emit = 0;
+  let scan = 0;
+  let cachedHeaderEnd = -1;
+  const cachedEnds = new Map<string, number>();
+
+  while (scan < input.length) {
+    const start = input.indexOf(BEGIN_PREFIX, scan);
     if (start < 0) break;
-    const headerEnd = input.indexOf("PRIVATE KEY-----", start + 11);
-    if (headerEnd < 0) break;
-    const label = input.slice(start + 11, headerEnd);
-    if (!/^[A-Z0-9 ]*$/.test(label)) {
-      cursor = start + 11;
+    const labelStart = start + BEGIN_PREFIX.length;
+    if (cachedHeaderEnd < labelStart) {
+      cachedHeaderEnd = input.indexOf(HEADER_SUFFIX, labelStart);
+    }
+    if (cachedHeaderEnd < 0) break;
+    const nextBegin = input.indexOf(BEGIN_PREFIX, labelStart);
+    if (nextBegin >= 0 && nextBegin < cachedHeaderEnd) {
+      scan = nextBegin;
       continue;
     }
-    const endMarker = `-----END ${label}PRIVATE KEY-----`;
-    const end = input.indexOf(endMarker, headerEnd + 16);
-    if (end < 0) break;
-    out += input.slice(cursor, start) + "[REDACTED_PRIVATE_KEY]";
-    cursor = end + endMarker.length;
+    const label = input.slice(labelStart, cachedHeaderEnd);
+    const bodyStart = cachedHeaderEnd + HEADER_SUFFIX.length;
+    if (!isValidPemLabel(label)) {
+      scan = labelStart;
+      continue;
+    }
+    const endMarker = `-----END ${label}${HEADER_SUFFIX}`;
+    let end: number;
+    if (nextBegin >= 0) {
+      const rel = input.slice(bodyStart, nextBegin).indexOf(endMarker);
+      end = rel >= 0 ? bodyStart + rel : -1;
+    } else {
+      let cached = cachedEnds.get(endMarker);
+      if (cached === undefined || (cached >= 0 && cached < bodyStart)) {
+        cached = input.indexOf(endMarker, bodyStart);
+        cachedEnds.set(endMarker, cached);
+      }
+      end = cached;
+    }
+    if (end < 0) {
+      scan = nextBegin >= 0 ? nextBegin : bodyStart;
+      continue;
+    }
+    out += input.slice(emit, start) + "[REDACTED_PRIVATE_KEY]";
+    emit = end + endMarker.length;
+    scan = emit;
   }
-  return cursor === 0 ? input : out + input.slice(cursor);
+  return emit === 0 ? input : out + input.slice(emit);
 }
 
 function redactDirect(raw: string): string {
@@ -320,10 +550,13 @@ function redactDirect(raw: string): string {
 }
 
 export function maskOptimisticPrompt(raw: string): string {
-  if (UNICODE_EVASION_PROBE_RE.test(raw)) {
-    const normalized = normalizeForSecretProbe(raw);
+  const direct = redactDirect(raw);
+  if (UNICODE_EVASION_PROBE_RE.test(direct)) {
+    const normalized = normalizeForSecretProbe(direct);
     const redactedNorm = redactDirect(normalized);
-    return redactedNorm !== normalized ? redactedNorm : raw;
+    if (redactedNorm !== normalized) {
+      return redactedNorm;
+    }
   }
-  return redactDirect(raw);
+  return direct;
 }
