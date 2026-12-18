@@ -278,6 +278,15 @@ pub(crate) fn redact_sensitive_ai_catalog(
             continue;
         }
         if let Some(obj) = entry.as_object_mut() {
+            let was_ok = obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            if mask_provider {
+                obj.insert("configured".into(), serde_json::json!(false));
+                obj.insert("ok".into(), serde_json::json!(false));
+                obj.insert("detected_dialect".into(), serde_json::Value::Null);
+                obj.insert("models".into(), serde_json::json!([]));
+            } else if mask_model {
+                obj.insert("models".into(), serde_json::json!([]));
+            }
             if mask_url
                 && obj
                     .get("base_url")
@@ -286,7 +295,7 @@ pub(crate) fn redact_sensitive_ai_catalog(
             {
                 obj.insert("base_url".into(), serde_json::json!(SENSITIVE_MASK));
             }
-            if !obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+            if !was_ok
                 && obj
                     .get("error")
                     .and_then(|v| v.as_str())

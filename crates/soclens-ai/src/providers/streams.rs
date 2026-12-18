@@ -4,7 +4,7 @@ use super::{LlmHistoryMessage, LlmStreamRequest, NativeToolExecutor, StreamDelta
 use crate::provider_helpers::{extract_provider_error, parse_gemini_response};
 use crate::AiError;
 use futures::StreamExt;
-use soclens_connectors::http_client::{validate_and_encode_path_segment, validate_outbound_url};
+use soclens_connectors::http_client::validate_and_encode_path_segment;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ToolTrace;
 use std::collections::{HashMap, HashSet};
@@ -117,7 +117,7 @@ pub fn build_gemini_generate_url(base_url: &str, model: &str) -> Result<String, 
     } else {
         base_url.trim_end_matches('/')
     };
-    validate_outbound_url(base).map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+    super::validate_provider_gateway_base_url(base)?;
     let eff_model = if model.trim().is_empty() {
         "gemini-2.5-flash"
     } else {
@@ -232,7 +232,7 @@ pub(super) async fn stream_anthropic(
     } else {
         req.base_url.trim_end_matches('/')
     };
-    validate_outbound_url(base).map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
+    super::validate_provider_gateway_base_url(base)?;
     let model = if req.model.trim().is_empty() {
         "claude-sonnet-4-20250514"
     } else {

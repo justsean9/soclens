@@ -308,12 +308,33 @@ impl AppState {
         &self,
         explicit_passphrase: Option<String>,
     ) -> Result<Zeroizing<String>, String> {
+        self.resolve_vault_master_key_for_write_at_epoch_async(explicit_passphrase, None)
+            .await
+    }
+
+    pub async fn resolve_vault_master_key_for_write_at_epoch_async(
+        &self,
+        explicit_passphrase: Option<String>,
+        expected_epoch: Option<u64>,
+    ) -> Result<Zeroizing<String>, String> {
+        if let Some(epoch) = expected_epoch {
+            if !self.is_unlocked_at_epoch(epoch) {
+                return Err("Permission denied: workspace locked during vault save.".into());
+            }
+        }
         let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
         let resolved =
             resolve_vault_master_key_for_write_async(explicit_passphrase, cached).await?;
-        if let Ok(mut guard) = self.vault_master_key.lock() {
-            *guard = Some(resolved.clone());
+        let mut guard = self
+            .vault_master_key
+            .lock()
+            .map_err(|e| format!("Vault master key lock poisoned: {e}"))?;
+        if let Some(epoch) = expected_epoch {
+            if !self.is_unlocked_at_epoch(epoch) {
+                return Err("Permission denied: workspace locked during vault save.".into());
+            }
         }
+        *guard = Some(resolved.clone());
         Ok(resolved)
     }
 

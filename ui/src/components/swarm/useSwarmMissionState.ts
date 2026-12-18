@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { soclensApi } from "../../ipc/client";
+import { maskOptimisticPrompt } from "../../lib/promptRedaction";
 import {
   buildInitialSwarmDraft,
   getDraftWorkers,
@@ -224,7 +225,7 @@ export function useSwarmMissionState({
             tenant_id: effectiveTenant,
             scope_type: effectiveScopeType,
             scope_id: effectiveScopeId,
-            sub_id: "default",
+            sub_id: effectiveSubId || "default",
             title: evt.data.title,
             objective: draftRef.current?.objective || evt.data.title,
             status: "running",
@@ -399,9 +400,10 @@ export function useSwarmMissionState({
   }
 
   async function handleSendCoordinatorMessage(text: string, overrideDraft?: SwarmDraftPlan | null) {
+    const safeText = maskOptimisticPrompt(text);
     const userMsg: SwarmPlanMessage = {
       role: "user",
-      content: text,
+      content: safeText,
       timestamp: new Date().toISOString(),
     };
     const nextHistory = [...planMessages, userMsg];
@@ -414,11 +416,11 @@ export function useSwarmMissionState({
           effectiveTenant,
           activeMissionId,
           "coordinator",
-          text,
+          safeText,
         );
         setPlanMessages((prev) => [
           ...prev,
-          { role: "assistant", content: `Steering active mission: "${text}"` },
+          { role: "assistant", content: `Steering active mission: "${safeText}"` },
         ]);
         announce("Steered active Swarm mission.");
       } catch (err) {
@@ -486,7 +488,7 @@ export function useSwarmMissionState({
   const lastKickoffKeyRef = useRef<string>("");
   useEffect(() => {
     if (!kickoffContext) return;
-    const key = `${kickoffContext.scopeType}:${kickoffContext.scopeId}:${kickoffContext.initialMessage ?? ""}`;
+    const key = `${kickoffContext.scopeType}:${kickoffContext.scopeId}:${kickoffContext.subId ?? "default"}:${kickoffContext.initialMessage ?? ""}`;
     if (lastKickoffKeyRef.current === key) return;
     lastKickoffKeyRef.current = key;
 

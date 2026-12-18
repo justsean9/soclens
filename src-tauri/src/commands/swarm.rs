@@ -424,7 +424,7 @@ pub async fn plan_swarm_mission_with_sub_id_inner(
                 ),
             )
             .await;
-            Err(err_msg)
+            Err(redact_secrets(&err_msg))
         }
     }
 }
@@ -755,7 +755,7 @@ pub async fn start_swarm_mission_with_sub_id_inner(
                 ),
             )
             .await;
-            Err(err_msg)
+            Err(redact_secrets(&err_msg))
         }
     }
 }

@@ -349,7 +349,15 @@ pub async fn execute_fast_path_skill(
             run_sigma_skill(body, storage, params, effective_cfg, live).await,
         )),
         "/ioc" => Ok(Some(
-            run_ioc_skill(body, storage, params, effective_cfg, cancel_token).await?,
+            run_ioc_skill(
+                body,
+                storage,
+                params,
+                effective_cfg,
+                cancel_token,
+                kill_switch,
+            )
+            .await?,
         )),
         "/spl" => Ok(Some(
             run_spl_skill(body, storage, params, effective_cfg).await,
@@ -360,6 +368,7 @@ pub async fn execute_fast_path_skill(
             params,
             effective_cfg,
             cancel_token,
+            kill_switch,
         )
         .await
         .map(Some),
@@ -661,7 +670,11 @@ async fn run_ioc_skill(
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
     cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
 ) -> Result<FastPathOutcome, AiError> {
+    if kill_switch.is_engaged() {
+        return Err(AiError::KillSwitchEngaged);
+    }
     if cancel_token.is_cancelled() {
         return Err(AiError::Cancelled);
     }
@@ -714,10 +727,10 @@ async fn run_ioc_skill(
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
     let osint_keys = soclens_connectors::osint::filter_osint_16_feed_secrets(&params.secrets);
-    if cancel_token.is_cancelled() {
-        return Err(AiError::Cancelled);
-    }
+    crate::provider_helpers::ensure_not_halted(kill_switch, cancel_token)?;
     let bundle = tokio::select! {
+        biased;
+        _ = kill_switch.wait_engaged() => return Err(AiError::KillSwitchEngaged),
         _ = cancel_token.cancelled() => return Err(AiError::Cancelled),
         b = lookup_ioc_across_16_feeds_with_tls_options(
             target,

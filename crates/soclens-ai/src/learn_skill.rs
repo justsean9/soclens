@@ -1,12 +1,12 @@
 use crate::learning::strip_speculative_recommendations;
-use crate::orchestrator::{resolve_effective_llm_request_with_tools, ChatTurnParams};
+use crate::orchestrator::{
+    resolve_effective_llm_request_with_tools, ChatTurnParams, KillSwitchController,
+};
 use crate::prompt_safety::{contains_prompt_injection, wrap_untrusted_data};
+use crate::provider_helpers::{collect_bounded_llm_text, ensure_not_halted};
 use crate::providers::routing::{
     extract_json_object, is_reasoning_model, load_admin_task_routing, resolve_routing_config,
     resolve_task_model_with_routing, AiTaskKind,
-};
-use crate::providers::{
-    stream_llm_completion_with_routing, StreamDelta, StreamDeltaTx, ToolLoopPolicy,
 };
 use crate::skills::FastPathOutcome;
 use crate::tool_exec::tenant_matches_scope;
@@ -19,8 +19,7 @@ use soclens_core::{
 };
 use soclens_storage::{channels_repo, knowledge_repo, queue_repo, StorageEngine};
 use std::collections::HashSet;
-use std::time::Instant;
-use tokio::sync::mpsc;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -59,7 +58,9 @@ pub async fn run_ai_learn_skill(
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
     cancel_token: &CancellationToken,
+    kill_switch: &KillSwitchController,
 ) -> Result<FastPathOutcome, AiError> {
+    ensure_not_halted(kill_switch, cancel_token)?;
     let t0 = Instant::now();
     let user_input = redact_secrets(body.trim());
 
@@ -146,66 +147,22 @@ pub async fn run_ai_learn_skill(
         } else {
             Some(serde_json::json!({ "type": "json_object" }))
         };
-        if cancel_token.is_cancelled() {
-            return Err(AiError::Cancelled);
-        }
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let req_clone = req.clone();
+        ensure_not_halted(kill_switch, cancel_token)?;
         let mut learn_routing = routing.clone();
         learn_routing
             .model_context_limits
-            .entry(req_clone.model.clone())
+            .entry(req.model.clone())
             .or_insert(131_072);
-        struct LearnAbortGuard(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
-        impl Drop for LearnAbortGuard {
-            fn drop(&mut self) {
-                if let Some(h) = self.0.take() {
-                    h.abort();
-                }
-            }
-        }
-        let mut handle_guard = LearnAbortGuard(Some(tokio::spawn(async move {
-            stream_llm_completion_with_routing(
-                &req_clone,
-                &learn_routing,
-                StreamDeltaTx::Unbounded(tx),
-                None,
-                ToolLoopPolicy::default(),
-            )
-            .await
-        })));
-        let mut raw_buf = String::new();
-        let mut overflowed = false;
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel_token.cancelled() => {
-                    if let Some(h) = handle_guard.0.take() {
-                        h.abort();
-                    }
-                    return Err(AiError::Cancelled);
-                }
-                maybe_delta = rx.recv() => {
-                    let Some(delta) = maybe_delta else { break; };
-                    if let StreamDelta::Token(tok) = delta {
-                        if raw_buf.len().saturating_add(tok.len()) > MAX_LEARN_STREAM_BYTES {
-                            if let Some(h) = handle_guard.0.take() {
-                                h.abort();
-                            }
-                            overflowed = true;
-                            break;
-                        }
-                        raw_buf.push_str(&tok);
-                    }
-                }
-            }
-        }
-        let finished_ok = match handle_guard.0.take() {
-            Some(h) => matches!(h.await, Ok(Ok(()))),
-            None => false,
-        };
-        if !overflowed && finished_ok {
+        if let Some(raw_buf) = collect_bounded_llm_text(
+            req,
+            learn_routing,
+            Duration::from_secs(90),
+            MAX_LEARN_STREAM_BYTES,
+            cancel_token,
+            kill_switch,
+        )
+        .await?
+        {
             let parsed = parse_llm_learning_proposals(&raw_buf, &effective_tenant, &existing);
             if !parsed.1.is_empty() {
                 used_llm = true;

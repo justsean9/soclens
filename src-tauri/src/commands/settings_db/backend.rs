@@ -259,6 +259,7 @@ pub async fn configure_database_backend_inner(
         None
     };
     if let Some(url) = &valid_url {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
         crate::state::store_db_dsn_in_keyring_async(url.clone()).await;
     }
 
@@ -276,7 +277,9 @@ pub async fn configure_database_backend_inner(
         snap.settings = next_settings;
     })?;
     if let Ok(mut auth) = state.auth.lock() {
-        if auth.phase == crate::auth_state::AuthPhase::Unlocked {
+        if auth.phase == crate::auth_state::AuthPhase::Unlocked
+            && state.current_auth_epoch() == start_epoch
+        {
             auth.db_connection_error = None;
         }
     }

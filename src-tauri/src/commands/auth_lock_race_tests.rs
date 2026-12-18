@@ -9,7 +9,7 @@ use crate::commands::auth::{
 use crate::commands::chat_core::{create_channel_inner, send_chat_message_with_stream_inner};
 use crate::commands::rbac::CallerRole;
 use crate::commands::role_elevation::clear_expired_elevation_and_revert_pg_if_needed;
-use crate::commands::test_support::TestWorkspace;
+use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
 use crate::state::AppState;
 use soclens_secrets::settings_store::{save_settings_with_passphrase_async, SettingsStore};
 use soclens_secrets::StaticOsAuthenticator;
@@ -651,6 +651,8 @@ async fn r7_queue_ai_batch_import_triage_and_refine_abort_on_lock_or_kill_switch
     .to_string();
 
     let notified_first = notify.notified();
+    tokio::pin!(notified_first);
+    notified_first.as_mut().enable();
     let state_import = Arc::clone(&state);
     let import_task = tokio::spawn(async move {
         import_alert_payload_inner(
@@ -743,6 +745,8 @@ async fn r7_queue_ai_batch_import_triage_and_refine_abort_on_lock_or_kill_switch
         .unwrap();
 
     let notified_triage = notify.notified();
+    tokio::pin!(notified_triage);
+    notified_triage.as_mut().enable();
     let st_triage = Arc::clone(&state);
     let triage_task = tokio::spawn(async move {
         run_alert_ai_triage_inner(&st_triage, "alert_ks_a".into(), Some(true)).await
@@ -765,6 +769,8 @@ async fn r7_queue_ai_batch_import_triage_and_refine_abort_on_lock_or_kill_switch
     state.kill_switch.set_engaged(false);
 
     let notified_refine = notify.notified();
+    tokio::pin!(notified_refine);
+    notified_refine.as_mut().enable();
     let st_refine = Arc::clone(&state);
     let refine_task = tokio::spawn(async move {
         refine_closeout_note_inner(
@@ -1138,4 +1144,183 @@ async fn r9_swarm_lock_before_summary_write_rejects_and_persists_zero_messages()
         !msgs.iter().any(|m| m.author == "SOCLens Swarm"),
         "zero SOCLens Swarm summary messages may persist after workspace lock"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r10_update_auth_preferences_and_profile_commit_reject_stale_epochs() {
+    use crate::commands::auth_preferences::{
+        update_auth_preferences_inner, UpdateAuthPreferencesPayload,
+    };
+    use crate::commands::role_elevation::{
+        drop_elevated_role_inner, sync_role_policy_flags_into_rbac_guarded,
+    };
+    use crate::commands::settings_db::apply_kill_switch_state;
+    use crate::commands::settings_store_guard::commit_profile_candidate;
+    use crate::commands::webhooks_store::save_notification_rules_inner;
+    use soclens_secrets::{OsAuthAvailability, OsAuthError, OsAuthenticator};
+    use soclens_storage::role_passwords_repo::upsert_role_policy;
+
+    struct BlockingOsAuth {
+        entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+    impl OsAuthenticator for BlockingOsAuth {
+        fn availability(&self) -> OsAuthAvailability {
+            StaticOsAuthenticator::always_ok().availability()
+        }
+        fn verify_local_user(&self, _reason: &str) -> Result<(), OsAuthError> {
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release.lock().unwrap().take() {
+                let _ = rx.blocking_recv();
+            }
+            Ok(())
+        }
+    }
+
+    let ws = TestWorkspace::new("r10_v420_release");
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let auth_double = Arc::new(BlockingOsAuth {
+        entered: std::sync::Mutex::new(Some(entered_tx)),
+        release: std::sync::Mutex::new(Some(release_rx)),
+    });
+    let state = Arc::new(AppState::new_locked_for_test(ws.path_buf(), auth_double).await);
+    {
+        let mut auth = state.auth.lock().unwrap();
+        auth.phase = AuthPhase::Unlocked;
+        auth.unlock_mode = UnlockMode::OsNative;
+        auth.touch_activity();
+    }
+    set_role(&state, CallerRole::Admin);
+    set_analyst(&state, "admin.race");
+    let stale_epoch = state.current_auth_epoch();
+
+    // HIGH-1: pause update_auth_preferences_inner inside verify_local_user, lock, then resume.
+    let st_c = Arc::clone(&state);
+    let new_pw = format!("StrongPass-{}", uuid::Uuid::new_v4().simple());
+    let pref_task = tokio::spawn(async move {
+        update_auth_preferences_inner(
+            &st_c,
+            UpdateAuthPreferencesPayload {
+                unlock_mode: UnlockMode::MasterPassphrase,
+                current_passphrase: None,
+                new_master_passphrase: Some(new_pw),
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("os auth entered")
+        .expect("channel");
+    perform_lock_workspace_sync(&state);
+    let _ = release_tx.send(());
+    let pref_res = pref_task.await.expect("join");
+    assert!(
+        pref_res.as_ref().is_err_and(|e| e.contains("locked")),
+        "expected locked error from update_auth_preferences_inner, got {pref_res:?}"
+    );
+    assert!(state.vault_master_key.lock().unwrap().is_none());
+    assert!(state.auth.lock().unwrap().settings_passphrase.is_none());
+
+    // HIGH-1: resolve_vault_master_key_for_write_at_epoch_async rejects stale epoch without caching.
+    let vk_res = state
+        .resolve_vault_master_key_for_write_at_epoch_async(
+            Some(format!("Vk-{}", uuid::Uuid::new_v4().simple())),
+            Some(stale_epoch),
+        )
+        .await;
+    assert!(vk_res.is_err());
+    assert!(state.vault_master_key.lock().unwrap().is_none());
+
+    // HIGH-2: save_notification_rules_inner rejects while Locked without mutating snapshot.
+    assert!(state.snapshot().unwrap().db_admin_rows.is_empty());
+    let locked_rules = save_notification_rules_inner(&state, "default".into(), vec![], false).await;
+    assert!(locked_rules.as_ref().is_err_and(|e| e.contains("locked")));
+    assert!(state.snapshot().unwrap().db_admin_rows.is_empty());
+
+    // HIGH-2: commit_profile_candidate rejects stale epoch and never resurrects secrets/settings_store.
+    let mut candidate = std::collections::HashMap::new();
+    candidate.insert(
+        "openai_api_key".into(),
+        ["sk-", "test", "0123456789abcdef0123"].concat(),
+    );
+    let commit_res = commit_profile_candidate(
+        &state,
+        "default",
+        candidate,
+        &[],
+        &[],
+        false,
+        false,
+        false,
+        "webhook secrets",
+        stale_epoch,
+    )
+    .await;
+    assert!(commit_res.is_err());
+    assert!(state.snapshot().unwrap().secrets.is_empty());
+    assert!(state
+        .settings_store
+        .lock()
+        .unwrap()
+        .profiles
+        .values()
+        .all(|m| m.is_empty()));
+
+    // MEDIUM-2: guarded policy sync never overwrites scrubbed RBAC flags when should_commit is false.
+    let _ = upsert_role_policy(
+        &state.pool(),
+        "tier2",
+        "argon2id-test-placeholder-hash",
+        true,
+        30,
+        "admin.race",
+    )
+    .await;
+    sync_role_policy_flags_into_rbac_guarded(&state.rbac, &state.pool(), || false).await;
+    assert!(!state.rbac.lock().unwrap().tier2_password_policy_enabled);
+
+    // MEDIUM-1: drop_elevated_role_inner rejects while locked.
+    assert!(drop_elevated_role_inner(&state)
+        .await
+        .is_err_and(|e| e.contains("locked")));
+
+    // Crates MEDIUM-1 coupled: apply_kill_switch_state rejects stale epoch, and when valid cancels swarm_cancel_tokens.
+    assert!(
+        apply_kill_switch_state(&state, true, "admin.race", "ipc", Some(stale_epoch))
+            .await
+            .is_err()
+    );
+    assert!(!state.kill_switch.is_engaged());
+
+    {
+        let mut auth = state.auth.lock().unwrap();
+        auth.phase = AuthPhase::Unlocked;
+        auth.touch_activity();
+    }
+    let live_epoch = state.current_auth_epoch();
+    // HIGH-2: non-admin analyst rejected by save_notification_rules_inner.
+    set_role(&state, CallerRole::Analyst);
+    let analyst_rules =
+        save_notification_rules_inner(&state, "default".into(), vec![], false).await;
+    assert!(analyst_rules
+        .as_ref()
+        .is_err_and(|e| e.to_ascii_lowercase().contains("permission denied")
+            || e.to_ascii_lowercase().contains("admin")));
+
+    set_role(&state, CallerRole::Admin);
+    let swarm_tok = tokio_util::sync::CancellationToken::new();
+    state
+        .swarm_cancel_tokens
+        .lock()
+        .unwrap()
+        .insert("plan_test".into(), swarm_tok.clone());
+    apply_kill_switch_state(&state, true, "admin.race", "ipc", Some(live_epoch))
+        .await
+        .expect("engage kill switch");
+    assert!(swarm_tok.is_cancelled());
+    assert!(state.kill_switch.is_engaged());
 }

@@ -19,7 +19,7 @@ use soclens_core::{
     normalize_chat_tenant_id, AiTaskRoutingConfig, AnchoredCaseLedger, ChatContextCheckpoint,
     ChatMessage, CompactionStats, ConnectorSettings, ForensicAuditLog,
 };
-use soclens_storage::{audit_repo, channels_repo, StorageEngine};
+use soclens_storage::{audit_repo, channels_repo, queue_repo, StorageEngine, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -48,12 +48,17 @@ static HOST_OR_SVC_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid host/svc regex")
 });
 
+static UNCLOSED_DELIMITER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<(\s*/\s*(?:untrusted_|static_))").expect("valid delimiter prefix regex")
+});
+
 /// Scrub secrets, invisible Unicode, untrusted closing delimiters, and prompt-injection lines.
 pub fn scrub_compaction_text(raw: &str) -> String {
     let redacted = redact_secrets(raw);
-    let sanitized = sanitize_untrusted_delimiters(&redacted)
-        .replace("</untrusted_", "&lt;/untrusted_")
-        .replace("</static_", "&lt;/static_");
+    let sanitized_tags = sanitize_untrusted_delimiters(&redacted);
+    let sanitized = UNCLOSED_DELIMITER_PREFIX_RE
+        .replace_all(&sanitized_tags, "&lt;$1")
+        .into_owned();
     let mut kept = Vec::new();
     for line in sanitized.lines() {
         if contains_prompt_injection(line) {
@@ -713,6 +718,24 @@ pub async fn maybe_auto_compact_context(
     Ok(Some((checkpoint, stats)))
 }
 
+async fn resolve_bound_scope_tenant(
+    storage: &StorageEngine,
+    scope_type: &str,
+    scope_id: &str,
+    tenant_id: &str,
+) -> Result<String, AiError> {
+    if scope_type.trim().eq_ignore_ascii_case("queue") {
+        let clean_id = scope_id.trim();
+        let alert = queue_repo::get_queue_item(&storage.pool, clean_id)
+            .await?
+            .ok_or_else(|| {
+                StorageError::NotFound(format!("Queue alert `{clean_id}` not found."))
+            })?;
+        return Ok(normalize_chat_tenant_id(&alert.tenant_id));
+    }
+    Ok(normalize_chat_tenant_id(tenant_id))
+}
+
 /// Explicitly compact `(scope_type, scope_id, sub_id, tenant_id)` for `/compact [focus]`.
 #[allow(clippy::too_many_arguments)]
 pub async fn compact_scope_context(
@@ -729,7 +752,7 @@ pub async fn compact_scope_context(
     secrets: &HashMap<String, String>,
 ) -> Result<(ChatContextCheckpoint, CompactionStats), AiError> {
     ensure_not_halted(kill_switch, cancel_token)?;
-    let eff_tenant = normalize_chat_tenant_id(tenant_id);
+    let eff_tenant = resolve_bound_scope_tenant(storage, scope_type, scope_id, tenant_id).await?;
     let all_msgs = channels_repo::list_chat_messages_for_tenant(
         &storage.pool,
         scope_type,
@@ -961,7 +984,9 @@ pub async fn build_swarm_prior_context(
     sub_id: &str,
     tenant_id: &str,
 ) -> Option<String> {
-    let eff_tenant = normalize_chat_tenant_id(tenant_id);
+    let eff_tenant = resolve_bound_scope_tenant(storage, scope_type, scope_id, tenant_id)
+        .await
+        .ok()?;
     let cp = channels_repo::get_context_checkpoint(
         &storage.pool,
         scope_type,

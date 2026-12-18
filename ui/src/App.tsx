@@ -10,7 +10,7 @@ import { ShellProvider } from "./contexts/ShellContext";
 import { useAppChannelActions } from "./hooks/useAppChannelActions";
 import { useAppKeyboardShortcuts } from "./hooks/useAppKeyboardShortcuts";
 import { useAvailableTools } from "./hooks/useAvailableTools";
-import { useChatMessaging } from "./hooks/useChatMessaging";
+import { maskOptimisticPrompt, useChatMessaging } from "./hooks/useChatMessaging";
 import { useDisplayPrefs } from "./hooks/useDisplayPrefs";
 import { useAppAuthLifecycle } from "./hooks/useIdleAutoLock";
 import { useKillSwitchDialog } from "./hooks/useKillSwitchDialog";
@@ -320,12 +320,8 @@ export function App() {
     setStatusBanner, setSyncRevision, loadBootstrap, refreshActiveRuns,
   });
 
-  const {
-    callerRbac,
-    setCallerRbac,
-    swarmKickoffContext,
-    handleEscalateToSwarm,
-  } = useAppSwarmState(bootstrap, setActiveView);
+  const { callerRbac, setCallerRbac, swarmKickoffContext, setSwarmKickoffContext, handleEscalateToSwarm } =
+    useAppSwarmState(bootstrap, setActiveView);
 
   const handleSendScopedMessage = useCallback(
     async (
@@ -345,7 +341,7 @@ export function App() {
           subId: subId || undefined,
           scopeLabel: scopeType === "queue" ? al?.title || al?.external_id || scopeId : ch?.name || scopeId,
           tenantId: scopeType === "queue" ? al?.tenant_id : bootstrap?.discovered_tenants?.[0]?.tenant_id,
-          initialMessage: swarmArg || undefined,
+          initialMessage: swarmArg ? maskOptimisticPrompt(swarmArg) : undefined,
         });
         return;
       }
@@ -384,7 +380,11 @@ export function App() {
     setPersonas([]);
     setSavedCommands([]);
     setActiveRuns([]);
-  }, [resetChatMessagingState]);
+    setSwarmKickoffContext(null);
+    setCallerRbac(undefined);
+    setChatSkills([]);
+    setStatusBanner("");
+  }, [resetChatMessagingState, setCallerRbac, setSwarmKickoffContext]);
 
   const loadUnlockedWorkspace = useCallback(async () => {
     await loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));

@@ -7,6 +7,9 @@ import {
   type SetStateAction,
 } from "react";
 import { createIpcChannel, formatIpcError, soclensApi } from "../ipc/client";
+import { maskOptimisticPrompt } from "../lib/promptRedaction";
+
+export { maskOptimisticPrompt };
 import type {
   BootstrapState,
   ChatMessage,
@@ -96,39 +99,7 @@ interface InFlightTurnMeta {
   baselineCount: number;
 }
 
-export function maskOptimisticPrompt(raw: string): string {
-  return raw
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(?:[^/\s:@]+:)?)(?!\/\/)([^@\s/]{4,})(@)/g, "$1[REDACTED]$3")
-    .replace(
-      /(\b[A-Za-z0-9._%+-]+:)(?!\/\/|\[REDACTED\])([^\s"'<>/?#@&]{4,})(@(?:localhost\b|\[[0-9a-fA-F:.]+\]|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_.-]+)+))/g,
-      "$1[REDACTED]$3",
-    )
-    .replace(
-      /\bhttps?:\/\/(?:hooks\.slack(?:-gov)?\.com\/(?:services|workflows)|discord(?:app)?\.com\/api\/webhooks|[a-z0-9.-]+\.webhook\.office\.com\/webhookb2|[a-z0-9.-]+\.logic\.azure\.com\/[^\s"'<>]*triggers|[a-z0-9.-]+\.api\.powerplatform\.com\/[^\s"'<>]*triggers)\/[^\s"'<>]+/gi,
-      "[REDACTED_WEBHOOK_URL]",
-    )
-    .replace(/\b(sk-(?:proj-|svcacct-|ant-)?[A-Za-z0-9_-]{16,})\b/g, "[REDACTED_API_KEY]")
-    .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[REDACTED_GITHUB_TOKEN]")
-    .replace(
-      /\b(xox[baprs]-[A-Za-z0-9-]{16,}|glpat-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|AQ\.[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|hv[sb]\.[A-Za-z0-9_-]{16,})\b/g,
-      "[REDACTED_SECRET]",
-    )
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]")
-    .replace(/\b((?:Bearer|Basic|ApiKey|Splunk|SSWS|ApiToken)\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED_TOKEN]")
-    .replace(
-      /([?&](?:token|sig|signature|api_key|apikey|access_token|refresh_token|id_token|auth_token|passwd|key|code|secret)=)([^&\s"'#]{6,})/gi,
-      "$1[REDACTED]",
-    )
-    .replace(
-      /((?:['"]?)(?:x-api-key|x-apikey|x-rftoken|x-vault-token|x-auth-token|x-goog-api-key|(?:[A-Za-z0-9_]*[_-])?(?:api[_-]?key|private[_-]?key|secret(?:[_-]?access)?[_-]?key|secret|access[_-]?key|password|passwd|session[_-]?token|access[_-]?token|refresh[_-]?token|bearer[_-]?token|vault[_-]?token|auth[_-]?token|client[_-]?secret))(?:['"]?)\s*[:=]\s*)(['"])([^'"]{6,})\2/gi,
-      "$1$2[REDACTED]$2",
-    )
-    .replace(
-      /((?:['"]?)(?:x-api-key|x-apikey|x-rftoken|x-vault-token|x-auth-token|x-goog-api-key|(?:[A-Za-z0-9_]*[_-])?(?:api[_-]?key|private[_-]?key|secret(?:[_-]?access)?[_-]?key|secret|access[_-]?key|password|passwd|session[_-]?token|access[_-]?token|refresh[_-]?token|bearer[_-]?token|vault[_-]?token|auth[_-]?token|client[_-]?secret))(?:['"]?)\s*[:=]\s*)([^\s"',;}]{6,})/gi,
-      "$1[REDACTED]",
-    );
-}
+
 
 function appendMessageDeduped(prev: ChatMessage[], msg: ChatMessage): ChatMessage[] {
   if (prev.some((m) => m.id === msg.id)) return prev;

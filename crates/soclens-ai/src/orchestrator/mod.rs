@@ -51,15 +51,19 @@ impl KillSwitchController {
     /// Wait until the kill switch is engaged (returns immediately if already engaged).
     pub async fn wait_engaged(&self) {
         let mut rx = self.engaged_tx.subscribe();
-        if self.is_engaged() || *rx.borrow() {
-            return;
+        loop {
+            if self.is_engaged() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
         }
-        let _ = rx.wait_for(|v| *v).await;
     }
 
     pub fn set_engaged(&self, val: bool) {
         self.engaged.store(val, Ordering::SeqCst);
-        let _ = self.engaged_tx.send(val);
+        let _ = self.engaged_tx.send_replace(val);
         if val {
             if let Ok(guard) = self.runs.lock() {
                 for (_, tok) in guard.values() {

@@ -655,6 +655,48 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     ]) {
       expect(masked).not.toContain(secret);
     }
+
+    // v4.2.0 parity edge cases: Salesforce session, short/malformed/protocol-relative/empty-user/percent-encoded URIs,
+    // 10-char Slack token, 8-char JWT segments, '!' in auth token, security_token/auth-key, and Unicode evasion.
+    const sfTok = ["00D", "000000000123", "!", "AQcAQAbCdEfGhIjKl"].join("");
+    const slackShort = ["xox", "b-", "1234567890"].join("");
+    const jwtShort = ["eyJ", "hbGciOiJ", ".", "eyJzdWIi", ".", "c2lnbmF0"].join("");
+    const bangTok = ["tok", "en!", "abcDEF123456"].join("");
+    const secTokVal = "sfSecTokValue999";
+    const authKeyVal = "hdrAuthKeyVal999";
+    const edgeSample = [
+      sfTok,
+      "https:/u:ab@api.example.test/x",
+      "//u:cd@api.example.test/y",
+      ":ef@proxy.example.test:8080",
+      "https%3A%2F%2Fu%3Apw99%40api.example.test%3Fpassword%3Dxy%26other%3D1",
+      slackShort,
+      jwtShort,
+      `Authorization: Bearer ${bangTok}`,
+      `{"security_token": "${secTokVal}"}`,
+      `auth-key: ${authKeyVal}`,
+      ["sk", "\u200B", "-proj-abcdefghijklmno123"].join(""),
+      `https://u\uFF1AfullwPw123\uFF20api.example.test/z`,
+    ].join(" ");
+    const maskedEdge = maskOptimisticPrompt(edgeSample);
+    for (const secret of [
+      sfTok,
+      "u:ab@",
+      "u:cd@",
+      ":ef@",
+      "pw99",
+      "password%3Dxy",
+      slackShort,
+      jwtShort,
+      bangTok,
+      secTokVal,
+      authKeyVal,
+      "abcdefghijklmno123",
+      "fullwPw123",
+    ]) {
+      expect(maskedEdge).not.toContain(secret);
+    }
+    expect(maskedEdge).toContain("%26other%3D1");
   });
 
   it("scrubs active optimistic and streaming chat state immediately when auth:state_changed locks mid-stream", async () => {
@@ -736,6 +778,108 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
         finishSend?.();
       });
       expect(document.body.textContent ?? "").not.toContain("LatePostLockLeakChunk");
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("masks /swarm kickoff secrets and scrubs swarmKickoffContext & statusBanner on lock", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    const canary = ["sk-", "proj-", "swarmSecretCanary999"].join("");
+
+    try {
+      const boot = createMinimalBootstrap();
+      let locked = false;
+      const planCalls: unknown[] = [];
+      let rbacCalls = 0;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string, rawArgs?: unknown) => {
+        if (cmd === "get_auth_status") {
+          return locked ? { ...makeUnlockedAuthStatus(), phase: "locked" } : makeUnlockedAuthStatus();
+        }
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (cmd === "get_caller_rbac_role") {
+          rbacCalls += 1;
+          return {
+            role: "admin",
+            analystId: rbacCalls === 1 ? "admin1" : "admin2",
+            canLaunchSwarm: true,
+            canManageStandingCron: true,
+            canManageAdminPolicy: true,
+          };
+        }
+        if (cmd === "list_chat_skills") return [];
+        if (cmd === "plan_swarm_mission") {
+          planCalls.push(rawArgs);
+          return {
+            draft_id: "d1",
+            title: "Swarm Plan",
+            objective: "Masked objective",
+            summary: "Ready",
+            coordinator_provider: "openai",
+            coordinator_model: "gpt-4o",
+            worker_assignments: [],
+            ready_to_launch: false,
+          };
+        }
+        if (
+          cmd === "get_chat_messages" ||
+          cmd === "get_live_chat_states" ||
+          cmd === "list_available_tools" ||
+          cmd === "list_chat_groups" ||
+          cmd === "list_known_analysts" ||
+          cmd === "list_alert_providers" ||
+          cmd === "list_knowledge" ||
+          cmd === "list_active_runs" ||
+          cmd === "list_swarm_missions" ||
+          cmd === "list_swarm_schedules"
+        ) {
+          return [];
+        }
+        return null;
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findAllByText(/general-hunt/i);
+      await user.click(screen.getByTestId("nav-tab-free-chat"));
+
+      const composer = await screen.findByLabelText(/Message composer/i);
+      fireEvent.change(composer, { target: { value: `/swarm investigate ${canary} marker-v420` } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(planCalls.length).toBeGreaterThanOrEqual(1);
+      });
+      expect(JSON.stringify(planCalls)).not.toContain(canary);
+      expect(document.body.textContent ?? "").not.toContain(canary);
+
+      // Lock workspace and re-unlock: previous kickoff context must be scrubbed and not re-plan.
+      const beforeLockPlans = planCalls.length;
+      locked = true;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "locked" });
+      });
+      expect(document.body.textContent ?? "").not.toContain("marker-v420");
+
+      locked = false;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "unlocked" });
+      });
+      await screen.findByTestId("sidebar-new-hunt");
+      await waitFor(() => expect(rbacCalls).toBeGreaterThanOrEqual(2));
+      expect(document.body.textContent ?? "").not.toContain("marker-v420");
+      expect(document.body.textContent ?? "").not.toContain(canary);
+      expect(planCalls.length).toBe(beforeLockPlans);
     } finally {
       if (hadTauriInternals) {
         win.__TAURI_INTERNALS__ = prevTauriInternals;

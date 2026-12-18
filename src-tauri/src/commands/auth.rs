@@ -146,7 +146,7 @@ pub fn require_unlocked(state: &AppState) -> Result<(), String> {
 }
 
 pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload, String> {
-    let (phase, unlock_mode, db_connection_error) = {
+    let (phase, unlock_mode, db_connection_error, start_epoch) = {
         let auth = state
             .auth
             .lock()
@@ -155,11 +155,17 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
             auth.phase,
             auth.unlock_mode,
             auth.db_connection_error.clone(),
+            state.current_auth_epoch(),
         )
     };
     let pool = state.pool();
     if phase == AuthPhase::Unlocked {
-        crate::commands::role_elevation::sync_role_policy_flags_into_rbac(&state.rbac, &pool).await;
+        crate::commands::role_elevation::sync_role_policy_flags_for_epoch(
+            state,
+            &pool,
+            start_epoch,
+        )
+        .await;
     }
     let os_auth = state.os_authenticator.availability();
     let idle_auto_lock_minutes = read_idle_auto_lock_minutes(state);

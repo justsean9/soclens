@@ -379,13 +379,19 @@ async fn execute_swarm_worker(
             None
         };
 
-        if kill_switch.is_engaged() {
-            return Err(AiError::KillSwitchEngaged);
+        ensure_not_halted(kill_switch, cancel_token)?;
+        const MAX_SWARM_WORKER_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+        fn append_capped(buf: &mut String, truncated: &mut bool, chunk: &str, cap: usize) {
+            if *truncated || chunk.is_empty() {
+                return;
+            }
+            if buf.len().saturating_add(chunk.len()) <= cap {
+                buf.push_str(chunk);
+            } else {
+                *truncated = true;
+            }
         }
-        if cancel_token.is_cancelled() {
-            return Err(AiError::Cancelled);
-        }
-        let (d_tx, mut d_rx) = mpsc::unbounded_channel();
+        let (d_tx, mut d_rx) = mpsc::channel(256);
         let routing_c = routing.clone();
         struct InnerWorkerAbort(Option<tokio::task::JoinHandle<Result<(), AiError>>>);
         impl Drop for InnerWorkerAbort {
@@ -399,47 +405,87 @@ async fn execute_swarm_worker(
             stream_llm_completion_with_routing(
                 &req,
                 &routing_c,
-                StreamDeltaTx::Unbounded(d_tx),
+                StreamDeltaTx::Bounded(d_tx),
                 tool_exec,
                 ToolLoopPolicy::default(),
             )
             .await
         })));
+        let ks_wait = kill_switch.wait_engaged();
+        tokio::pin!(ks_wait);
         let mut redactor = StreamingSecretRedactor::default();
         let mut thinking_redactor = StreamingSecretRedactor::default();
+        let mut output_truncated = false;
+        let mut thinking_truncated = false;
         loop {
             tokio::select! {
                 biased;
+                _ = &mut ks_wait => {
+                    if let Some(h) = handle_guard.0.take() {
+                        h.abort();
+                    }
+                    return Err(AiError::KillSwitchEngaged);
+                }
                 _ = cancel_token.cancelled() => {
                     if let Some(h) = handle_guard.0.take() {
                         h.abort();
                     }
-                    return Err(AiError::Cancelled);
+                    return Err(if kill_switch.is_engaged() {
+                        AiError::KillSwitchEngaged
+                    } else {
+                        AiError::Cancelled
+                    });
                 }
                 maybe_d = d_rx.recv() => {
                     let Some(delta) = maybe_d else { break; };
-                    if kill_switch.is_engaged() {
-                        if let Some(h) = handle_guard.0.take() {
-                            h.abort();
-                        }
-                        return Err(AiError::KillSwitchEngaged);
-                    }
+                    ensure_not_halted(kill_switch, cancel_token)?;
                     match delta {
                         StreamDelta::Token(tok) => {
-                            raw_output.push_str(&redactor.push(&tok));
+                            let clean = redactor.push(&tok);
+                            append_capped(&mut raw_output, &mut output_truncated, &clean, MAX_SWARM_WORKER_BUFFER_BYTES);
                         }
                         StreamDelta::Thinking(thought) => {
-                            thinking_buf.push_str(&thinking_redactor.push(&thought));
+                            let clean = thinking_redactor.push(&thought);
+                            append_capped(&mut thinking_buf, &mut thinking_truncated, &clean, MAX_SWARM_WORKER_BUFFER_BYTES);
                         }
                         _ => {}
                     }
                 }
             }
         }
-        raw_output.push_str(&redactor.finish());
-        thinking_buf.push_str(&thinking_redactor.finish());
-        if let Some(h) = handle_guard.0.take() {
-            if let Ok(Err(e)) = h.await {
+        append_capped(
+            &mut raw_output,
+            &mut output_truncated,
+            &redactor.finish(),
+            MAX_SWARM_WORKER_BUFFER_BYTES,
+        );
+        append_capped(
+            &mut thinking_buf,
+            &mut thinking_truncated,
+            &thinking_redactor.finish(),
+            MAX_SWARM_WORKER_BUFFER_BYTES,
+        );
+        if let Some(mut h) = handle_guard.0.take() {
+            let join_res = tokio::select! {
+                biased;
+                _ = &mut ks_wait => {
+                    h.abort();
+                    return Err(AiError::KillSwitchEngaged);
+                }
+                _ = cancel_token.cancelled() => {
+                    h.abort();
+                    return Err(if kill_switch.is_engaged() {
+                        AiError::KillSwitchEngaged
+                    } else {
+                        AiError::Cancelled
+                    });
+                }
+                res = &mut h => res,
+            };
+            if let Ok(Err(e)) = join_res {
+                if matches!(e, AiError::KillSwitchEngaged | AiError::Cancelled) {
+                    return Err(e);
+                }
                 worker_status = "error".to_string();
                 raw_output = format!(
                     "Worker `{}` error ({})",

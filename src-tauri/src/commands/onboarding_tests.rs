@@ -1532,4 +1532,47 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
             "expected locked-workspace rejection, got: {locked_err}"
         );
     }
+
+    // LOW-2: redact_sensitive_ai_catalog scrubs configured/ok/detected_dialect/models when
+    // rf_llm_provider or rf_llm_model is marked is_sensitive.
+    use crate::commands::connectors_extra::redact_sensitive_ai_catalog;
+    use std::collections::HashSet;
+    let mut cat_prov = serde_json::json!({
+        "default_provider": "ollama",
+        "default_model": "secret-model",
+        "provider_defaults": { "ollama": "secret-model" },
+        "providers": [{
+            "provider": "ollama",
+            "configured": true,
+            "ok": false,
+            "detected_dialect": "ollama",
+            "base_url": "http://127.0.0.1:11434",
+            "models": ["secret-model"],
+            "error": "connection refused at 127.0.0.1:11434"
+        }]
+    });
+    let prov_keys: HashSet<String> = ["rf_llm_provider".into()].into_iter().collect();
+    redact_sensitive_ai_catalog(&mut cat_prov, &prov_keys);
+    assert_eq!(
+        cat_prov["providers"][0]["configured"],
+        serde_json::json!(false)
+    );
+    assert_eq!(cat_prov["providers"][0]["ok"], serde_json::json!(false));
+    assert_eq!(
+        cat_prov["providers"][0]["detected_dialect"],
+        serde_json::Value::Null
+    );
+    assert_eq!(cat_prov["providers"][0]["models"], serde_json::json!([]));
+    assert!(!cat_prov["providers"][0]["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("127.0.0.1"));
+
+    let mut cat_model = serde_json::json!({
+        "default_model": "secret-model",
+        "providers": [{ "provider": "ollama", "ok": true, "models": ["secret-model"] }]
+    });
+    let model_keys: HashSet<String> = ["rf_llm_model".into()].into_iter().collect();
+    redact_sensitive_ai_catalog(&mut cat_model, &model_keys);
+    assert_eq!(cat_model["providers"][0]["models"], serde_json::json!([]));
 }

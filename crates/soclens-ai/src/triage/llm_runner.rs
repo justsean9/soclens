@@ -430,17 +430,25 @@ async fn run_one_shot_llm(
         return None;
     }
     let tok_owned = cancel_token.cloned().unwrap_or_default();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(256);
     let mut guard = AbortOnDrop(tokio::spawn(async move {
         stream_llm_completion_with_routing(
             &req,
             &routing,
-            crate::providers::StreamDeltaTx::Unbounded(tx),
+            crate::providers::StreamDeltaTx::Bounded(tx),
             None,
             ToolLoopPolicy::default(),
         )
         .await
     }));
+    let ks_wait = async {
+        if let Some(ks) = kill_switch {
+            ks.wait_engaged().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(ks_wait);
     let mut redactor = StreamingSecretRedactor::default();
     let mut buf = String::new();
     loop {
@@ -450,6 +458,10 @@ async fn run_one_shot_llm(
         }
         let maybe_delta = tokio::select! {
             biased;
+            _ = &mut ks_wait => {
+                guard.0.abort();
+                return None;
+            }
             _ = tok_owned.cancelled() => {
                 guard.0.abort();
                 return None;
@@ -480,6 +492,10 @@ async fn run_one_shot_llm(
     buf.push_str(&tail);
     let join_res = tokio::select! {
         biased;
+        _ = &mut ks_wait => {
+            guard.0.abort();
+            return None;
+        }
         _ = tok_owned.cancelled() => {
             guard.0.abort();
             return None;

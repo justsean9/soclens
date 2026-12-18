@@ -966,6 +966,7 @@ async fn direct_run_ai_learn_skill_on_queue_binds_alert_tenant_against_spoof() {
         &params,
         &soclens_core::ChatToolConfig::default(),
         &CancellationToken::new(),
+        &KillSwitchController::default(),
     )
     .await
     .unwrap();
@@ -1687,5 +1688,265 @@ async fn m1_directline_learn_and_auto_compaction_isolate_session_key() {
     );
 
     soclens_ai::providers::clear_directline_session_cache();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions() {
+    use soclens_ai::compaction::scrub_compaction_text;
+    use soclens_ai::learn_skill::run_ai_learn_skill;
+    use soclens_ai::providers::build_gemini_generate_url;
+    use soclens_ai::swarm::plan_swarm_conversation;
+    use soclens_ai::triage::{run_alert_triage_with_kill_switch, TriageLlmConfig};
+    use soclens_ai::AiError;
+    use soclens_core::{ChatToolConfig, SwarmPlanMessage};
+    use std::time::{Duration, Instant};
+
+    let (engine, dir) = setup_test_storage("v420_sec").await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "gpt-4o"}]})))
+        .mount(&server)
+        .await;
+    let (hit_tx, mut hit_rx) = tokio::sync::mpsc::channel::<()>(8);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_req: &Request| {
+            let _ = hit_tx.try_send(());
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(900))
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        })
+        .mount(&server)
+        .await;
+
+    let settings = ConnectorSettings {
+        llm_provider: "openai".into(),
+        llm_base_url: format!("{}/v1", server.uri()),
+        llm_model: "gpt-4o".into(),
+        ..Default::default()
+    };
+
+    // KillSwitchController::set_engaged(false) with zero active receivers must reset watch state
+    // so subsequent wait_engaged() stays pending until re-engaged.
+    let ks_toggle = KillSwitchController::default();
+    let w1 = ks_toggle.wait_engaged();
+    ks_toggle.set_engaged(true);
+    tokio::time::timeout(Duration::from_millis(100), w1)
+        .await
+        .expect("w1 wakes on engage");
+    ks_toggle.set_engaged(false);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), ks_toggle.wait_engaged())
+            .await
+            .is_err(),
+        "wait_engaged must remain pending after disengage with zero active receivers"
+    );
+
+    // MEDIUM-1: plan_swarm_conversation with unregistered CancellationToken aborts on kill_switch.
+    let ks_plan = Arc::new(KillSwitchController::default());
+    let ks_plan_c = Arc::clone(&ks_plan);
+    let cfg = SwarmRunConfig {
+        settings: settings.clone(),
+        accessible_models: Some(soclens_core::AccessibleSwarmModelsReport {
+            models: vec![],
+            configured_providers: vec!["openai".into()],
+            probed: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let msgs = vec![SwarmPlanMessage {
+        role: "user".into(),
+        content: "Investigate suspicious login".into(),
+    }];
+    let t0 = Instant::now();
+    let plan_ct = CancellationToken::new();
+    let plan_fut = plan_swarm_conversation(
+        &engine, &ks_plan, &plan_ct, &cfg, "channel", "ch_plan", &msgs, None,
+    );
+    let trigger = async move {
+        let _ = tokio::time::timeout(Duration::from_secs(3), hit_rx.recv()).await;
+        ks_plan_c.set_engaged(true);
+        hit_rx
+    };
+    let (plan_res, mut hit_rx) = tokio::join!(plan_fut, trigger);
+    assert!(
+        matches!(plan_res, Err(AiError::KillSwitchEngaged)),
+        "expected KillSwitchEngaged from plan_swarm_conversation, got {plan_res:?}"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_millis(600),
+        "plan_swarm_conversation failed to abort promptly: {:?}",
+        t0.elapsed()
+    );
+
+    // MEDIUM-2: run_alert_triage_with_kill_switch (cancel_token = None) aborts stalled LLM promptly.
+    let alert = AlertQueueItem {
+        id: "alert_v420_ks".into(),
+        source: AlertSource::SplunkEs,
+        external_id: "EXT-V420".into(),
+        title: "Stalled triage alert".into(),
+        severity: "high".into(),
+        status: "new".into(),
+        tenant_id: "tenant-alpha".into(),
+        ..Default::default()
+    };
+    queue_repo::upsert_queue_item(&engine.pool, &alert)
+        .await
+        .unwrap();
+    let ks_tri = Arc::new(KillSwitchController::default());
+    let ks_tri_c = Arc::clone(&ks_tri);
+    let tcfg = TriageLlmConfig {
+        settings: settings.clone(),
+        secrets: HashMap::new(),
+    };
+    let policy = AIPolicyConfig::default();
+    let t1 = Instant::now();
+    let tri_fut = run_alert_triage_with_kill_switch(
+        &engine,
+        &tcfg,
+        &policy,
+        "alert_v420_ks",
+        true,
+        Some(&ks_tri),
+    );
+    let trigger_tri = async move {
+        let _ = tokio::time::timeout(Duration::from_secs(3), hit_rx.recv()).await;
+        ks_tri_c.set_engaged(true);
+        hit_rx
+    };
+    let (tri_res, mut hit_rx) = tokio::join!(tri_fut, trigger_tri);
+    assert!(
+        tri_res.is_ok(),
+        "triage should fall back cleanly: {tri_res:?}"
+    );
+    assert!(
+        t1.elapsed() < Duration::from_millis(600),
+        "run_alert_triage_with_kill_switch failed to abort stalled LLM promptly: {:?}",
+        t1.elapsed()
+    );
+
+    // MEDIUM-3: run_ai_learn_skill with unregistered CancellationToken aborts on kill_switch.
+    let ks_learn = Arc::new(KillSwitchController::default());
+    let ks_learn_c = Arc::clone(&ks_learn);
+    let learn_params = ChatTurnParams {
+        scope_type: "channel".into(),
+        scope_id: "ch_learn_ks".into(),
+        sub_id: "default".into(),
+        analyst: "analyst".into(),
+        tenant_id: "global".into(),
+        prompt: "/learn Remember nightly scanner".into(),
+        settings: settings.clone(),
+        ..Default::default()
+    };
+    let t2 = Instant::now();
+    let learn_cfg = ChatToolConfig::default();
+    let learn_ct = CancellationToken::new();
+    let learn_fut = run_ai_learn_skill(
+        "Remember nightly scanner",
+        &engine,
+        &learn_params,
+        &learn_cfg,
+        &learn_ct,
+        &ks_learn,
+    );
+    let trigger_learn = async move {
+        let _ = tokio::time::timeout(Duration::from_secs(3), hit_rx.recv()).await;
+        ks_learn_c.set_engaged(true);
+    };
+    let (learn_res, _) = tokio::join!(learn_fut, trigger_learn);
+    assert!(
+        matches!(learn_res, Err(AiError::KillSwitchEngaged)),
+        "expected KillSwitchEngaged from run_ai_learn_skill, got {learn_res:?}"
+    );
+    assert!(
+        t2.elapsed() < Duration::from_millis(600),
+        "run_ai_learn_skill failed to abort promptly: {:?}",
+        t2.elapsed()
+    );
+
+    // LOW-2: build_gemini_generate_url rejects query and fragment.
+    assert!(build_gemini_generate_url(
+        "https://generativelanguage.googleapis.com/v1beta?x=1",
+        "gemini-2.5-flash"
+    )
+    .is_err());
+    assert!(build_gemini_generate_url(
+        "https://generativelanguage.googleapis.com/v1beta#frag",
+        "gemini-2.5-flash"
+    )
+    .is_err());
+
+    // LOW-3: case-insensitive delimiter scrubbing.
+    let scrubbed = scrub_compaction_text("a </Static_Context> b </ STATIC_FOO c");
+    assert!(!scrubbed.to_ascii_lowercase().contains("</static_"));
+    assert!(!scrubbed.to_ascii_lowercase().contains("</ static_"));
+
+    // LOW-4: internal queue tenant binding on compact_scope_context & build_swarm_prior_context,
+    // plus deterministic tie-breaker on identical created_at timestamps.
+    let ks_ok = KillSwitchController::default();
+    assert!(compact_scope_context(
+        &engine,
+        &ks_ok,
+        &CancellationToken::new(),
+        "queue",
+        "missing_alert_v420",
+        "default",
+        "tenant-beta",
+        "analyst",
+        None,
+        &ConnectorSettings::default(),
+        &HashMap::new(),
+    )
+    .await
+    .is_err());
+    assert!(build_swarm_prior_context(
+        &engine,
+        "queue",
+        "missing_alert_v420",
+        "default",
+        "tenant-beta",
+    )
+    .await
+    .is_none());
+
+    let fixed_ts = Utc::now();
+    for (idx, body) in ["first", "second", "third"].iter().enumerate() {
+        let msg = ChatMessage {
+            id: format!("m_tie_{idx}"),
+            scope_type: "channel".into(),
+            scope_id: "ch_tie".into(),
+            sub_id: "default".into(),
+            tenant_id: "global".into(),
+            role: if idx == 1 { "assistant" } else { "user" }.into(),
+            author: "analyst".into(),
+            content: (*body).into(),
+            thinking_steps: vec![],
+            tool_calls: vec![],
+            matched_findings: vec![],
+            sigma_card: None,
+            learning_proposal: None,
+            created_at: fixed_ts,
+        };
+        channels_repo::append_chat_message(&engine.pool, &msg)
+            .await
+            .unwrap();
+    }
+    let ordered = channels_repo::list_chat_messages_for_tenant(
+        &engine.pool,
+        "channel",
+        "ch_tie",
+        "default",
+        "global",
+        10,
+    )
+    .await
+    .unwrap();
+    let contents: Vec<&str> = ordered.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents, vec!["first", "second", "third"]);
+
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,7 +1,9 @@
 //! Multi-target Webhook & xMatters settings persistence, sanitized listing,
 //! RBAC guards, and admin-only policy-gated notification rule storage.
 
-use crate::commands::auth::require_unlocked;
+use crate::commands::auth::{
+    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
+};
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     is_caller_admin, locked_webhook_target_ids, redacted_audit_log, require_admin,
@@ -164,7 +166,7 @@ pub async fn save_webhook_targets_inner(
     target_secrets: Option<HashMap<String, WebhookTargetSecretInput>>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
+    let start_epoch = require_unlocked_epoch(state)?;
     let targets = ZeroizeWebhookTargets(targets);
     let target_secrets = ZeroizeWebhookSecretMap(target_secrets);
     let target_profile = if profile.trim().is_empty() {
@@ -199,7 +201,9 @@ pub async fn save_webhook_targets_inner(
     let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
+    state.update_snapshot_if_unlocked_at_epoch(Some(start_epoch), |snap| {
+        snap.db_admin_rows = current_db_rows.clone();
+    })?;
     let is_admin = is_caller_admin(state)?;
     let locked_policy = build_locked_value_map(&db_rows);
     let locked_db_keys: HashSet<String> = locked_policy.values.keys().cloned().collect();
@@ -513,6 +517,7 @@ pub async fn save_webhook_targets_inner(
         target_profile != active_profile_name,
         persist_settings_file,
         "webhook secrets",
+        start_epoch,
     )
     .await?;
 
@@ -555,6 +560,9 @@ pub async fn save_notification_rules_inner(
     rules: Vec<NotificationRule>,
     persist_settings_file: bool,
 ) -> Result<Vec<NotificationRule>, String> {
+    let start_epoch = require_unlocked_epoch(state)?;
+    let actor = require_admin(state, "save_notification_rules").await?;
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
     } else {
@@ -585,8 +593,9 @@ pub async fn save_notification_rules_inner(
     };
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, &target_profile).await?;
-    let _ = state.update_snapshot(|snap| snap.db_admin_rows = current_db_rows.clone());
-    let actor = require_admin(state, "save_notification_rules").await?;
+    state.update_snapshot_if_unlocked_at_epoch(Some(start_epoch), |snap| {
+        snap.db_admin_rows = current_db_rows.clone();
+    })?;
     let raw = if rules.is_empty() {
         String::new()
     } else {
@@ -646,6 +655,7 @@ pub async fn save_notification_rules_inner(
         target_profile != active_profile_name,
         persist_settings_file,
         "webhook secrets",
+        start_epoch,
     )
     .await?;
 
