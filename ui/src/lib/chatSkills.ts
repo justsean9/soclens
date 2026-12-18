@@ -110,6 +110,15 @@ export const DEFAULT_CHAT_SKILLS: ChatSkillDefinition[] = [
     kind: "prompt_skill",
   },
   {
+    command: "/compact",
+    aliases: [],
+    label: "Compact Context",
+    category: "knowledge_actions",
+    arg_hint: "[optional focus note]",
+    description: "Compact older turns into an anchored investigation ledger",
+    kind: "fast_path",
+  },
+  {
     command: "/help",
     aliases: [],
     label: "Skills Help",
@@ -201,6 +210,19 @@ export function filterChatSkills(
     if (s.label.toLowerCase().includes(q)) return true;
     return s.description.toLowerCase().includes(q);
   });
+}
+
+export function parseCompactSlashPrompt(rawPrompt: string): string | null {
+  const trimmed = rawPrompt.trim();
+  if (trimmed === "/compact") return "";
+  if (
+    trimmed.startsWith("/compact ") ||
+    trimmed.startsWith("/compact\t") ||
+    trimmed.startsWith("/compact\n")
+  ) {
+    return trimmed.slice("/compact".length).trim();
+  }
+  return null;
 }
 
 export function filterPersonas(personas: Persona[], query: string): Persona[] {

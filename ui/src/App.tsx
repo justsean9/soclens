@@ -342,6 +342,7 @@ export function App() {
         handleEscalateToSwarm({
           scopeType,
           scopeId,
+          subId: subId || undefined,
           scopeLabel: scopeType === "queue" ? al?.title || al?.external_id || scopeId : ch?.name || scopeId,
           tenantId: scopeType === "queue" ? al?.tenant_id : bootstrap?.discovered_tenants?.[0]?.tenant_id,
           initialMessage: swarmArg || undefined,

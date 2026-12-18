@@ -137,6 +137,7 @@ export interface SwarmPlanResponse {
 export interface SwarmKickoffContext {
   scopeType: "channel" | "queue";
   scopeId: string;
+  subId?: string;
   scopeLabel?: string;
   tenantId?: string;
   initialMessage?: string;

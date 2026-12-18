@@ -37,6 +37,7 @@ fn dl_req(base_url: String, session_key: Option<&str>) -> LlmStreamRequest {
         model: "copilot-directline-agent".into(),
         system_prompt: "SOC Analyst".into(),
         user_prompt: "Check host".into(),
+        history: Vec::new(),
         reasoning_effort: None,
         response_format: None,
         verify_ssl: true,

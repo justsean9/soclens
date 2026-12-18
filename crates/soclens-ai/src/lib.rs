@@ -1,6 +1,7 @@
 //! Multi-provider streaming AI orchestrator, Microsoft Enterprise Copilot
 //! transports, Global AI Kill Switch, Dual-Chat Parity, and SOC Knowledge learning.
 
+pub mod compaction;
 pub mod copilot;
 pub mod embeddings;
 pub mod learn_skill;
@@ -11,6 +12,7 @@ pub mod prompt_safety;
 pub mod provider_helpers;
 pub mod providers;
 pub mod skills;
+mod skills_compact;
 pub mod swarm;
 pub mod tool_exec;
 pub mod triage;

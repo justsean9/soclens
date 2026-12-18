@@ -140,6 +140,7 @@ export interface ChatMessage {
   scope_type: string;
   scope_id: string;
   sub_id: string;
+  tenant_id?: string;
   role: string;
   author: string;
   content: string;

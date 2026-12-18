@@ -63,17 +63,20 @@ pub async fn run_ai_learn_skill(
     let t0 = Instant::now();
     let user_input = redact_secrets(body.trim());
 
-    let all_msgs = channels_repo::list_chat_messages(
+    let bound_params = crate::orchestrator::bind_queue_tenant_scope(storage, params).await?;
+    let all_msgs = channels_repo::list_chat_messages_for_tenant(
         &storage.pool,
-        &params.scope_type,
-        &params.scope_id,
-        &params.sub_id,
+        &bound_params.scope_type,
+        &bound_params.scope_id,
+        &bound_params.sub_id,
+        &bound_params.tenant_id,
+        200,
     )
     .await?;
 
     let transcript = filter_transcript(&all_msgs);
-    let alert_ctx = if params.scope_type.eq_ignore_ascii_case("queue") {
-        let param_t = params.tenant_id.trim();
+    let alert_ctx = if bound_params.scope_type.eq_ignore_ascii_case("queue") {
+        let param_t = bound_params.tenant_id.trim();
         let enforce_explicit_tenant =
             !param_t.is_empty() && !param_t.eq_ignore_ascii_case("global");
         queue_repo::list_queue_items(&storage.pool, "ws_default")
@@ -81,7 +84,7 @@ pub async fn run_ai_learn_skill(
             .unwrap_or_default()
             .into_iter()
             .find(|a| {
-                a.id == params.scope_id
+                a.id == bound_params.scope_id
                     && (!enforce_explicit_tenant || tenant_matches_scope(&a.tenant_id, param_t))
             })
     } else {
@@ -100,7 +103,7 @@ pub async fn run_ai_learn_skill(
         .await
         .unwrap_or_default();
     let effective_tenant = resolve_effective_tenant(
-        &params.tenant_id,
+        &bound_params.tenant_id,
         alert_ctx.as_ref(),
         &discovered,
         &user_input,
@@ -113,12 +116,12 @@ pub async fn run_ai_learn_skill(
             .unwrap_or_default();
 
     let admin_routing = load_admin_task_routing(&storage.pool).await;
-    let routing = resolve_routing_config(&params.settings, admin_routing.as_ref());
+    let routing = resolve_routing_config(&bound_params.settings, admin_routing.as_ref());
 
-    let mut req = resolve_effective_llm_request_with_tools(params, effective_cfg);
+    let mut req = resolve_effective_llm_request_with_tools(&bound_params, effective_cfg);
     req.tools.clear();
     let routed_model =
-        resolve_task_model_with_routing(&params.settings, &routing, AiTaskKind::Learn);
+        resolve_task_model_with_routing(&bound_params.settings, &routing, AiTaskKind::Learn);
     if !routed_model.is_empty() {
         req.model = routed_model;
     }

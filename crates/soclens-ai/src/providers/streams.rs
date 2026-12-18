@@ -1,11 +1,10 @@
 use super::openai_sse::MAX_SSE_STREAM_BYTES;
-use super::{LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx};
+use super::routing::{compact_tool_result_for_llm, default_target_max_tokens};
+use super::{LlmHistoryMessage, LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx};
 use crate::provider_helpers::{extract_provider_error, parse_gemini_response};
 use crate::AiError;
 use futures::StreamExt;
-use soclens_connectors::http_client::{
-    validate_and_encode_path_segment, validate_ollama_base_url, validate_outbound_url,
-};
+use soclens_connectors::http_client::{validate_and_encode_path_segment, validate_outbound_url};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::ToolTrace;
 use std::collections::{HashMap, HashSet};
@@ -47,7 +46,7 @@ impl ToolLoopGuard {
     pub fn new(policy: ToolLoopPolicy) -> Self {
         Self {
             policy: ToolLoopPolicy {
-                max_tool_steps: policy.max_tool_steps.clamp(1, 8),
+                max_tool_steps: policy.max_tool_steps.clamp(1, 16),
                 max_identical_tool_calls: policy.max_identical_tool_calls.max(1),
                 max_same_tool_failures: policy.max_same_tool_failures.max(1),
             },
@@ -179,6 +178,50 @@ async fn process_anthropic_sse_payload(
     Ok(())
 }
 
+/// Build strictly alternating `(role, content)` message pairs for Anthropic (`"user"`/`"assistant"`)
+/// and Gemini (`"user"`/`"model"`), omitting thinking blocks and merging consecutive same-role entries.
+pub(super) fn build_alternating_messages(
+    history: &[LlmHistoryMessage],
+    user_prompt: &str,
+    assistant_role: &str,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for h in history {
+        let clean = super::sanitize_compacted_ledger_preserving_outer_tags(&h.content);
+        if clean.trim().is_empty() {
+            continue;
+        }
+        let role = match h.normalized_role() {
+            "assistant" => assistant_role.to_string(),
+            _ => "user".to_string(),
+        };
+        if out.is_empty() && role != "user" {
+            continue;
+        }
+        if let Some((last_role, last_content)) = out.last_mut() {
+            if last_role == &role {
+                last_content.push_str("\n\n---\n\n");
+                last_content.push_str(&clean);
+                continue;
+            }
+        }
+        out.push((role, clean));
+    }
+
+    let clean_user = redact_secrets(user_prompt);
+    if let Some((last_role, last_content)) = out.last_mut() {
+        if last_role == "user" {
+            if !clean_user.trim().is_empty() {
+                last_content.push_str("\n\n---\n\n");
+                last_content.push_str(&clean_user);
+            }
+            return out;
+        }
+    }
+    out.push(("user".to_string(), clean_user));
+    out
+}
+
 pub(super) async fn stream_anthropic(
     client: &reqwest::Client,
     req: &LlmStreamRequest,
@@ -195,16 +238,22 @@ pub(super) async fn stream_anthropic(
     } else {
         req.model.trim()
     };
+    let messages: Vec<serde_json::Value> =
+        build_alternating_messages(&req.history, &req.user_prompt, "assistant")
+            .into_iter()
+            .map(|(role, content)| serde_json::json!({ "role": role, "content": content }))
+            .collect();
+    let max_tokens = default_target_max_tokens(model);
     let resp = client
         .post(format!("{base}/messages"))
         .header("x-api-key", &req.api_key)
         .header("anthropic-version", "2023-06-01")
         .json(&serde_json::json!({
             "model": model,
-            "max_tokens": 2048,
+            "max_tokens": max_tokens,
             "stream": true,
             "system": redact_secrets(&req.system_prompt),
-            "messages": [{"role": "user", "content": redact_secrets(&req.user_prompt)}]
+            "messages": messages
         }))
         .send()
         .await
@@ -332,17 +381,23 @@ pub(super) async fn stream_gemini_with_tools(
     let url = build_gemini_generate_url(&req.base_url, &req.model)?;
     let api_key = req.api_key.trim();
 
-    let mut contents = vec![serde_json::json!({
-        "role": "user",
-        "parts": [{"text": redact_secrets(&req.user_prompt)}]
-    })];
+    let mut contents: Vec<serde_json::Value> =
+        build_alternating_messages(&req.history, &req.user_prompt, "model")
+            .into_iter()
+            .map(|(role, content)| {
+                serde_json::json!({
+                    "role": role,
+                    "parts": [{"text": content}]
+                })
+            })
+            .collect();
     let mut active_tools = if tool_executor.is_some() {
         req.tools.clone()
     } else {
         Vec::new()
     };
     let mut sys_prompt = redact_secrets(&req.system_prompt);
-    let max_turns = loop_policy.max_tool_steps.clamp(1, 8);
+    let max_turns = loop_policy.max_tool_steps.clamp(1, 16);
     let mut loop_guard = ToolLoopGuard::new(loop_policy);
     let mut emitted_text = false;
     let mut retried_without_tools = false;
@@ -527,10 +582,21 @@ pub(super) async fn stream_gemini_with_tools(
             if let Some(card) = out.sigma_card {
                 delta_tx.send(StreamDelta::SigmaCard(card)).await;
             }
+            let redacted_json = super::redact_json_value(&out.result_json);
+            let raw_str = redacted_json.to_string();
+            let result_val = if raw_str.chars().count() > 12_288 {
+                serde_json::Value::String(compact_tool_result_for_llm(
+                    &clean_fc_name,
+                    &raw_str,
+                    12_288,
+                ))
+            } else {
+                redacted_json
+            };
             response_parts.push(serde_json::json!({
                 "functionResponse": {
                     "name": clean_fc_name,
-                    "response": { "result": super::redact_json_value(&out.result_json) }
+                    "response": { "result": result_val }
                 }
             }));
         }
@@ -547,132 +613,6 @@ pub(super) async fn stream_gemini_with_tools(
     if !emitted_text {
         return Err(AiError::Provider(
             "Gemini returned an empty response (no text candidates).".into(),
-        ));
-    }
-    Ok(())
-}
-
-async fn process_ollama_ndjson_line(
-    line: &str,
-    delta_tx: &StreamDeltaTx,
-    emitted_text: &mut bool,
-) -> Result<(), AiError> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(err_msg) = json
-            .get("error")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Err(AiError::Provider(redact_secrets(err_msg)));
-        }
-        if let Some(thinking) = json.pointer("/message/thinking").and_then(|v| v.as_str()) {
-            if !thinking.is_empty() {
-                delta_tx
-                    .send(StreamDelta::Thinking(thinking.to_string()))
-                    .await;
-            }
-        }
-        if let Some(tok) = json.pointer("/message/content").and_then(|v| v.as_str()) {
-            if !tok.is_empty() {
-                *emitted_text = true;
-            }
-            delta_tx.send(StreamDelta::Token(tok.to_string())).await;
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn stream_ollama(
-    client: &reqwest::Client,
-    req: &LlmStreamRequest,
-    delta_tx: StreamDeltaTx,
-) -> Result<(), AiError> {
-    let base = if req.base_url.trim().is_empty() {
-        "http://127.0.0.1:11434"
-    } else {
-        req.base_url.trim_end_matches('/')
-    };
-    validate_ollama_base_url(base)
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    let model = if req.model.trim().is_empty() {
-        "llama3.1"
-    } else {
-        req.model.trim()
-    };
-    let mut builder = client
-        .post(format!("{base}/api/chat"))
-        .json(&serde_json::json!({
-            "model": model,
-            "stream": true,
-            "messages": [
-                {"role": "system", "content": redact_secrets(&req.system_prompt)},
-                {"role": "user", "content": redact_secrets(&req.user_prompt)}
-            ]
-        }));
-    if !req.api_key.trim().is_empty() {
-        builder = builder.bearer_auth(req.api_key.trim());
-    }
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
-        return Err(AiError::Provider(extract_provider_error(status, &text)));
-    }
-    consume_ollama_ndjson_response(resp, delta_tx).await
-}
-
-pub(super) async fn consume_ollama_ndjson_response(
-    resp: reqwest::Response,
-    delta_tx: StreamDeltaTx,
-) -> Result<(), AiError> {
-    let mut stream = resp.bytes_stream();
-    let mut raw_buf: Vec<u8> = Vec::new();
-    let mut total_stream_bytes: usize = 0;
-    let mut emitted_text = false;
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-        total_stream_bytes = total_stream_bytes.saturating_add(bytes.len());
-        if total_stream_bytes > MAX_SSE_STREAM_BYTES {
-            return Err(AiError::Provider(format!(
-                "Streaming response exceeded maximum total size ({MAX_SSE_STREAM_BYTES} bytes)."
-            )));
-        }
-        let mut rest = &bytes[..];
-        while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
-            let segment = &rest[..pos];
-            if raw_buf.len().saturating_add(segment.len()) > MAX_SSE_BUFFER_BYTES {
-                return Err(AiError::Provider(format!(
-                    "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
-                )));
-            }
-            raw_buf.extend_from_slice(segment);
-            let line = String::from_utf8_lossy(&raw_buf).into_owned();
-            raw_buf.clear();
-            rest = &rest[pos + 1..];
-            process_ollama_ndjson_line(&line, &delta_tx, &mut emitted_text).await?;
-        }
-        if raw_buf.len().saturating_add(rest.len()) > MAX_SSE_BUFFER_BYTES {
-            return Err(AiError::Provider(format!(
-                "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
-            )));
-        }
-        raw_buf.extend_from_slice(rest);
-    }
-    if !raw_buf.is_empty() {
-        let trailing = String::from_utf8_lossy(&raw_buf);
-        process_ollama_ndjson_line(&trailing, &delta_tx, &mut emitted_text).await?;
-    }
-    if !emitted_text {
-        return Err(AiError::Provider(
-            "Ollama returned an empty response.".into(),
         ));
     }
     Ok(())

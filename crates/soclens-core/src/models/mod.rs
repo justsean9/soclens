@@ -1,8 +1,10 @@
 mod alert_source;
+pub mod compaction;
 mod policy_state;
 pub mod swarm;
 
 pub use alert_source::*;
+pub use compaction::*;
 pub use policy_state::*;
 pub use swarm::*;
 
@@ -51,6 +53,10 @@ fn default_true() -> bool {
 
 fn default_tool_mode_all() -> String {
     "all".to_string()
+}
+
+fn default_global_tenant_id() -> String {
+    "global".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +185,8 @@ pub struct ChatMessage {
     pub scope_type: String,
     pub scope_id: String,
     pub sub_id: String,
+    #[serde(default = "default_global_tenant_id")]
+    pub tenant_id: String,
     pub role: String,
     pub author: String,
     pub content: String,

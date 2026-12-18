@@ -1,6 +1,7 @@
 //! Swarm IPC commands with fail-closed Tier-2 / Admin RBAC, Kill Switch enforcement,
 //! local-provider cron gating, cancellation tracking, and forensic audit logging.
 
+use crate::commands::ensure_scope_access;
 use crate::commands::rbac::{
     authorize_analyst_or_admin, caller_role_str, redacted_audit_log, refresh_active_db_admin_rows,
     require_swarm_operator, resolve_caller_role, resolve_verified_identity, CallerRole,
@@ -11,19 +12,22 @@ pub use crate::commands::swarm_ops::{
     request_tier2_swarm_escalation_inner, steer_swarm_worker_inner, stop_swarm_mission_inner,
 };
 use crate::state::AppState;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use soclens_ai::compaction::build_swarm_prior_context;
 use soclens_ai::swarm::{
     plan_swarm_conversation, run_swarm_mission, validate_swarm_assignments, SwarmRunConfig,
     DEFAULT_MAX_CONCURRENT_WORKERS,
 };
 use soclens_core::integrations::list_enabled_integration_ids;
+use soclens_core::ioc::extract_iocs;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AIPolicyConfig, AccessibleSwarmModelsReport, ChatToolConfig, SwarmBoardEvent, SwarmDraftPlan,
-    SwarmEscalationRequest, SwarmEvidenceItem, SwarmMission, SwarmPlanMessage, SwarmSchedule,
-    SwarmStreamEvent, SwarmWorkerAssignment, SwarmWorkerState,
+    AIPolicyConfig, AccessibleSwarmModelsReport, ChatMessage, ChatToolConfig, SwarmBoardEvent,
+    SwarmDraftPlan, SwarmEscalationRequest, SwarmEvidenceItem, SwarmMission, SwarmPlanMessage,
+    SwarmSchedule, SwarmStreamEvent, SwarmWorkerAssignment, SwarmWorkerState,
 };
-use soclens_storage::{audit_repo, swarm_repo};
+use soclens_storage::{audit_repo, channels_repo, queue_repo, swarm_repo};
 use tauri::ipc::Channel;
 use tauri::State;
 use tokio::sync::mpsc;
@@ -176,6 +180,83 @@ pub async fn list_swarm_escalations(
     list_swarm_escalations_inner(&state, workspace_id, tenant_id).await
 }
 
+async fn resolve_swarm_sub_id(
+    state: &AppState,
+    scope_type: &str,
+    scope_id: &str,
+    sub_id: Option<&str>,
+) -> Result<String, String> {
+    if let Some(s) = sub_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if scope_type.eq_ignore_ascii_case("queue") {
+            let primary_id = format!("thr_{scope_id}_primary");
+            if s != primary_id {
+                let thr = queue_repo::get_triage_thread(&state.pool(), s)
+                    .await
+                    .map_err(|e| format!("Storage error: {e}"))?;
+                match thr {
+                    Some(t) if t.alert_id == scope_id => {}
+                    _ => {
+                        return Err(format!(
+                            "Triage thread '{s}' does not belong to queue alert '{scope_id}'."
+                        ));
+                    }
+                }
+            }
+        }
+        return Ok(s.to_string());
+    }
+    if scope_type.eq_ignore_ascii_case("queue") {
+        if let Ok(threads) = queue_repo::list_triage_threads(&state.pool(), scope_id).await {
+            if let Some(primary) = threads
+                .iter()
+                .find(|t| t.id.ends_with("_primary"))
+                .or_else(|| threads.first())
+            {
+                return Ok(primary.id.clone());
+            }
+        }
+        return Ok(format!("thr_{scope_id}_primary"));
+    }
+    Ok("default".to_string())
+}
+
+async fn bind_swarm_scope_and_tenant(
+    state: &AppState,
+    clean_ws: &str,
+    clean_scope_type: &str,
+    clean_scope_id: &str,
+    caller_tenant_id: &str,
+    actor: &str,
+) -> Result<(String, String), String> {
+    if clean_ws.is_empty() || clean_scope_type.is_empty() || clean_scope_id.is_empty() {
+        return Err("Workspace ID, scope type, and scope ID are required.".into());
+    }
+    let norm_scope = clean_scope_type.to_ascii_lowercase();
+    if norm_scope != "channel" && norm_scope != "queue" {
+        return Err(format!(
+            "Unsupported Swarm scope_type '{clean_scope_type}'."
+        ));
+    }
+    ensure_scope_access(state, &norm_scope, clean_scope_id, actor).await?;
+    let eff_tenant = if norm_scope == "queue" {
+        let alert = queue_repo::get_queue_item(&state.pool(), clean_scope_id)
+            .await
+            .map_err(|e| format!("Storage error: {e}"))?
+            .ok_or_else(|| format!("Queue alert '{clean_scope_id}' not found."))?;
+        let at = alert.tenant_id.trim();
+        if at.is_empty() {
+            "global".to_string()
+        } else {
+            at.to_string()
+        }
+    } else if caller_tenant_id.trim().is_empty() {
+        "global".to_string()
+    } else {
+        caller_tenant_id.trim().to_string()
+    };
+    Ok((norm_scope, eff_tenant))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn plan_swarm_mission_inner(
     state: &AppState,
@@ -183,6 +264,30 @@ pub async fn plan_swarm_mission_inner(
     tenant_id: String,
     scope_type: String,
     scope_id: String,
+    messages: Vec<SwarmPlanMessage>,
+    current_draft: Option<SwarmDraftPlan>,
+) -> Result<SwarmDraftPlan, String> {
+    plan_swarm_mission_with_sub_id_inner(
+        state,
+        workspace_id,
+        tenant_id,
+        scope_type,
+        scope_id,
+        None,
+        messages,
+        current_draft,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_swarm_mission_with_sub_id_inner(
+    state: &AppState,
+    workspace_id: String,
+    tenant_id: String,
+    scope_type: String,
+    scope_id: String,
+    sub_id: Option<String>,
     messages: Vec<SwarmPlanMessage>,
     current_draft: Option<SwarmDraftPlan>,
 ) -> Result<SwarmDraftPlan, String> {
@@ -195,14 +300,27 @@ pub async fn plan_swarm_mission_inner(
     let clean_ws = workspace_id.trim();
     let clean_scope_type = scope_type.trim();
     let clean_scope_id = scope_id.trim();
-    if clean_ws.is_empty() || clean_scope_type.is_empty() || clean_scope_id.is_empty() {
-        return Err("Workspace ID, scope type, and scope ID are required.".into());
-    }
-    let eff_tenant = if tenant_id.trim().is_empty() {
-        "global".to_string()
-    } else {
-        tenant_id.trim().to_string()
-    };
+    let (norm_scope, eff_tenant) = bind_swarm_scope_and_tenant(
+        state,
+        clean_ws,
+        clean_scope_type,
+        clean_scope_id,
+        &tenant_id,
+        &actor,
+    )
+    .await?;
+    let resolved_sub_id =
+        resolve_swarm_sub_id(state, &norm_scope, clean_scope_id, sub_id.as_deref()).await?;
+    let prior_context = build_swarm_prior_context(
+        &state.storage(),
+        &norm_scope,
+        clean_scope_id,
+        &resolved_sub_id,
+        &eff_tenant,
+    )
+    .await;
+    let snap_settings = snap.settings.clone();
+    let _ = &snap_settings;
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
     let accessible = resolve_cached_or_probe_swarm_models(state, &settings, &secrets, false).await;
@@ -213,8 +331,10 @@ pub async fn plan_swarm_mission_inner(
     let cfg = SwarmRunConfig {
         workspace_id: clean_ws.to_string(),
         tenant_id: eff_tenant.clone(),
-        scope_type: clean_scope_type.to_string(),
+        scope_type: norm_scope.clone(),
         scope_id: clean_scope_id.to_string(),
+        sub_id: resolved_sub_id,
+        prior_context,
         created_by: actor.clone(),
         settings,
         secrets,
@@ -229,7 +349,7 @@ pub async fn plan_swarm_mission_inner(
         &state.kill_switch,
         &cancel_token,
         &cfg,
-        clean_scope_type,
+        &norm_scope,
         clean_scope_id,
         &messages,
         current_draft.as_ref(),
@@ -242,7 +362,7 @@ pub async fn plan_swarm_mission_inner(
                 &redacted_audit_log(
                     &actor,
                     "plan_swarm_mission",
-                    &format!("{clean_scope_type}:{clean_scope_id}"),
+                    &format!("{norm_scope}:{clean_scope_id}"),
                     "ok",
                     &format!(
                         "Planned swarm mission on tenant '{}' (ready_to_launch={})",
@@ -279,15 +399,17 @@ pub async fn plan_swarm_mission(
     tenant_id: String,
     scope_type: String,
     scope_id: String,
+    sub_id: Option<String>,
     messages: Vec<SwarmPlanMessage>,
     current_draft: Option<SwarmDraftPlan>,
 ) -> Result<SwarmDraftPlan, String> {
-    plan_swarm_mission_inner(
+    plan_swarm_mission_with_sub_id_inner(
         &state,
         workspace_id,
         tenant_id,
         scope_type,
         scope_id,
+        sub_id,
         messages,
         current_draft,
     )
@@ -306,12 +428,54 @@ pub async fn start_swarm_mission_inner(
     worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
     event_tx: Option<mpsc::UnboundedSender<SwarmStreamEvent>>,
 ) -> Result<SwarmMission, String> {
+    start_swarm_mission_with_sub_id_inner(
+        state,
+        workspace_id,
+        scope_type,
+        scope_id,
+        None,
+        tenant_id,
+        objective,
+        max_workers,
+        worker_overrides,
+        event_tx,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_swarm_mission_with_sub_id_inner(
+    state: &AppState,
+    workspace_id: String,
+    scope_type: String,
+    scope_id: String,
+    sub_id: Option<String>,
+    tenant_id: String,
+    objective: String,
+    max_workers: Option<usize>,
+    worker_overrides: Option<Vec<SwarmWorkerAssignment>>,
+    event_tx: Option<mpsc::UnboundedSender<SwarmStreamEvent>>,
+) -> Result<SwarmMission, String> {
     let (actor, _role) = require_swarm_operator(state, "start_swarm_mission").await?;
     let snap = state.snapshot()?;
     let policy: AIPolicyConfig = snap.policy.clone();
     if state.kill_switch.is_engaged() || policy.kill_switch_engaged {
         return Err("Global AI Kill Switch is engaged.".into());
     }
+    let clean_ws = workspace_id.trim();
+    let clean_scope_type = scope_type.trim();
+    let clean_scope_id = scope_id.trim();
+    let (norm_scope, eff_tenant) = bind_swarm_scope_and_tenant(
+        state,
+        clean_ws,
+        clean_scope_type,
+        clean_scope_id,
+        &tenant_id,
+        &actor,
+    )
+    .await?;
+    let resolved_sub_id =
+        resolve_swarm_sub_id(state, &norm_scope, clean_scope_id, sub_id.as_deref()).await?;
     let clean_obj = redact_secrets(objective.trim());
     if clean_obj.is_empty() {
         return Err("Swarm objective cannot be empty.".into());
@@ -354,19 +518,25 @@ pub async fn start_swarm_mission_inner(
         tokens.insert(mission_id.clone(), cancel_token.clone());
     }
 
+    let prior_context = build_swarm_prior_context(
+        &state.storage(),
+        &norm_scope,
+        clean_scope_id,
+        &resolved_sub_id,
+        &eff_tenant,
+    )
+    .await;
+
     let cfg = SwarmRunConfig {
         mission_id: mission_id.clone(),
-        workspace_id: workspace_id.trim().to_string(),
-        tenant_id: if tenant_id.trim().is_empty() {
-            "global".to_string()
-        } else {
-            tenant_id.trim().to_string()
-        },
-        scope_type: scope_type.trim().to_string(),
-        scope_id: scope_id.trim().to_string(),
-        sub_id: "default".to_string(),
+        workspace_id: clean_ws.to_string(),
+        tenant_id: eff_tenant.clone(),
+        scope_type: norm_scope.clone(),
+        scope_id: clean_scope_id.to_string(),
+        sub_id: resolved_sub_id.clone(),
         title: format!("Swarm: {}", clean_obj.chars().take(48).collect::<String>()),
         objective: clean_obj,
+        prior_context,
         created_by: actor.clone(),
         max_concurrent_workers: max_workers
             .unwrap_or(DEFAULT_MAX_CONCURRENT_WORKERS)
@@ -377,9 +547,8 @@ pub async fn start_swarm_mission_inner(
         effective_cfg,
         worker_overrides: worker_overrides.unwrap_or_default(),
         accessible_models: Some(accessible),
+        ..Default::default()
     };
-
-    let eff_tenant = cfg.tenant_id.clone();
     let res = run_swarm_mission(
         &state.storage(),
         &state.kill_switch,
@@ -395,6 +564,70 @@ pub async fn start_swarm_mission_inner(
 
     match res {
         Ok(mission) => {
+            if matches!(norm_scope.as_str(), "channel" | "queue") {
+                if let Ok(events) = swarm_repo::list_board_events(
+                    &state.pool(),
+                    &mission.id,
+                    &mission.tenant_id,
+                    50,
+                )
+                .await
+                {
+                    let mut findings = Vec::new();
+                    let mut summary_lines = vec![format!(
+                        "### Swarm Mission `{}` ({}) — `{}`",
+                        mission.id, mission.status, mission.title
+                    )];
+                    for ev in &events {
+                        let clean_ev = redact_secrets(&ev.content);
+                        summary_lines.push(format!(
+                            "- **{}** ({}): {}",
+                            ev.author, ev.event_kind, clean_ev
+                        ));
+                        for ioc in extract_iocs(&clean_ev) {
+                            let val = redact_secrets(&ioc.value);
+                            if !val.is_empty() && !findings.contains(&val) {
+                                findings.push(val);
+                            }
+                        }
+                        for item in &ev.evidence {
+                            for entity in &item.entities {
+                                let val = redact_secrets(entity);
+                                if !val.is_empty() && !findings.contains(&val) {
+                                    findings.push(val);
+                                }
+                            }
+                        }
+                    }
+                    let chat_msg = ChatMessage {
+                        id: format!("msg_{}", Uuid::new_v4().simple()),
+                        scope_type: norm_scope.clone(),
+                        scope_id: clean_scope_id.to_string(),
+                        sub_id: resolved_sub_id.clone(),
+                        tenant_id: mission.tenant_id.clone(),
+                        role: "assistant".into(),
+                        author: "SOCLens Swarm".into(),
+                        content: redact_secrets(&summary_lines.join("\n")),
+                        thinking_steps: vec![],
+                        tool_calls: vec![],
+                        matched_findings: findings,
+                        sigma_card: None,
+                        learning_proposal: None,
+                        created_at: Utc::now(),
+                    };
+                    if channels_repo::append_chat_message(&state.pool(), &chat_msg)
+                        .await
+                        .is_ok()
+                    {
+                        state.storage().emit_sync(
+                            "chat_message_created",
+                            &norm_scope,
+                            clean_scope_id,
+                            &resolved_sub_id,
+                        );
+                    }
+                }
+            }
             let audit_status = match mission.status.as_str() {
                 "cancelled" => "cancelled",
                 "failed" => "failed",
@@ -453,6 +686,7 @@ pub async fn start_swarm_mission(
     workspace_id: String,
     scope_type: String,
     scope_id: String,
+    sub_id: Option<String>,
     tenant_id: String,
     objective: String,
     max_workers: Option<usize>,
@@ -465,11 +699,12 @@ pub async fn start_swarm_mission(
             let _ = on_event.send(evt);
         }
     });
-    let res = start_swarm_mission_inner(
+    let res = start_swarm_mission_with_sub_id_inner(
         &state,
         workspace_id,
         scope_type,
         scope_id,
+        sub_id,
         tenant_id,
         objective,
         max_workers,

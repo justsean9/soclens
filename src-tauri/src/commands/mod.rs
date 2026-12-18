@@ -143,6 +143,8 @@ mod studios_osint_tests;
 #[cfg(test)]
 mod swarm_rbac_tests;
 #[cfg(test)]
+mod swarm_scope_rbac_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod top25_contract_tests;

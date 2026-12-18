@@ -2,6 +2,8 @@ pub use super::tool_parser::{
     extract_directline_tool_calls, ExtractedToolCalls, ParsedDirectLineToolCall,
 };
 
+use super::super::LlmHistoryMessage;
+use crate::triage::sanitize_untrusted_delimiters;
 use regex::Regex;
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
@@ -128,6 +130,80 @@ pub fn build_directline_analyst_instructions(system_prompt: &str, tools: &[Value
     }
 
     redact_secrets(&clean_ctx)
+}
+
+/// Format a bounded, redacted, delimiter-sanitized `[Prior Conversation Context]` digest
+/// injected on fresh or recovered Direct Line sessions when multi-turn history exists.
+pub fn format_directline_history_digest(history: &[LlmHistoryMessage], max_chars: usize) -> String {
+    if history.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    for msg in history.iter().rev() {
+        let clean = sanitize_untrusted_delimiters(&redact_secrets(&msg.content))
+            .replace("[Prior Conversation Context]", "[prior-context-tag]")
+            .replace("[/Prior Conversation Context]", "[/prior-context-tag]");
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let role = msg.normalized_role();
+        let entry = format!("- {role}: {trimmed}");
+        let entry_chars = entry.chars().count().saturating_add(1);
+        if used_chars.saturating_add(entry_chars) > max_chars {
+            if lines.is_empty() {
+                let budget = max_chars.saturating_sub(role.len() + 6);
+                let snippet: String = trimmed.chars().take(budget).collect();
+                lines.push(format!("- {role}: {snippet}"));
+            }
+            break;
+        }
+        used_chars = used_chars.saturating_add(entry_chars);
+        lines.push(entry);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!(
+        "[Prior Conversation Context]\n{}\n[/Prior Conversation Context]",
+        lines.join("\n")
+    )
+}
+
+/// Format outbound Direct Line activity text with optional system context and prior history digest.
+pub fn format_directline_activity_text_with_history(
+    system_prompt: &str,
+    history: &[LlmHistoryMessage],
+    user_prompt: &str,
+    include_system: bool,
+    include_history: bool,
+) -> String {
+    let clean_user = redact_secrets(user_prompt.trim());
+    let clean_ctx = if include_system {
+        redact_secrets(&clean_directline_base_context(system_prompt).0)
+    } else {
+        String::new()
+    };
+    let history_digest = if include_history {
+        format_directline_history_digest(history, 6_000)
+    } else {
+        String::new()
+    };
+
+    let mut sections = Vec::new();
+    if !clean_ctx.is_empty() {
+        sections.push(clean_ctx);
+    }
+    if !history_digest.is_empty() {
+        sections.push(history_digest);
+    }
+    if sections.is_empty() {
+        clean_user
+    } else {
+        format!("{}\n\nUser request:\n{clean_user}", sections.join("\n\n"))
+    }
 }
 
 /// Format the outbound Direct Line `message` activity text for the start of a user turn.

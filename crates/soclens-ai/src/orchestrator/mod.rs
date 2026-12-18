@@ -216,6 +216,7 @@ pub async fn execute_dual_chat_turn_with_stream(
         scope_type: params.scope_type.clone(),
         scope_id: params.scope_id.clone(),
         sub_id: params.sub_id.clone(),
+        tenant_id: soclens_core::normalize_chat_tenant_id(&params.tenant_id),
         role: "user".into(),
         author: params.analyst.clone(),
         content: redacted_prompt.clone(),
@@ -288,6 +289,7 @@ pub async fn execute_dual_chat_turn_with_stream(
         &params,
         &effective_cfg,
         &redacted_prompt,
+        Some(&user_msg.id),
         &mut live,
         &cancel_token,
         kill_switch,
@@ -422,14 +424,13 @@ pub fn resolve_effective_llm_request_with_tools(
 ) -> LlmStreamRequest {
     let configured_provider =
         crate::providers::normalize_ai_provider_id(&params.settings.llm_provider);
-    let eff_provider = params
-        .provider_override
-        .as_deref()
-        .map(crate::providers::normalize_ai_provider_id)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| configured_provider.clone());
-    let same_provider =
-        !configured_provider.is_empty() && eff_provider.eq_ignore_ascii_case(&configured_provider);
+    let eff_provider = crate::providers::resolve_effective_provider(
+        &params.settings,
+        params.provider_override.as_deref(),
+    );
+    let same_provider = (configured_provider.is_empty() && eff_provider == "ollama")
+        || (!configured_provider.is_empty()
+            && eff_provider.eq_ignore_ascii_case(&configured_provider));
     let eff_model = params
         .model_override
         .as_deref()
@@ -456,7 +457,7 @@ pub fn resolve_effective_llm_request_with_tools(
     {
         crate::providers::resolve_provider_base_url(&eff_provider, &params.settings)
     } else {
-        String::new()
+        crate::providers::resolve_provider_base_url(&eff_provider, &params.settings)
     };
     let directline_token_endpoint = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
         crate::providers::resolve_directline_token_endpoint(&params.secrets)
@@ -517,14 +518,16 @@ pub fn resolve_effective_llm_request_with_tools(
             .filter(|s| !s.trim().is_empty())
     };
 
-    let local_openai_compat =
-        eff_provider == "ollama" && crate::providers::is_local_openai_compat_target(&eff_base_url);
     let tools = if matches!(
         eff_provider.as_str(),
-        "gemini" | "openai" | "copilot_directline"
-    ) || local_openai_compat
-    {
-        build_native_tool_declarations(params, effective_cfg)
+        "gemini" | "openai" | "ollama" | "copilot_directline"
+    ) {
+        let mut decls = build_native_tool_declarations(params, effective_cfg);
+        let model_max_len = crate::providers::routing::lookup_model_max_len(&eff_model, &routing);
+        if model_max_len < 65_536 && decls.len() > 28 {
+            decls = crate::tool_exec::scope_compact_model_tools(decls, &params.prompt, 28);
+        }
+        decls
     } else {
         Vec::new()
     };
@@ -586,6 +589,7 @@ pub fn resolve_effective_llm_request_with_tools(
         model: eff_model,
         system_prompt: redact_secrets(&system_prompt),
         user_prompt: redact_secrets(&params.prompt),
+        history: Vec::new(),
         reasoning_effort: eff_reasoning,
         response_format: None,
         verify_ssl,

@@ -2,9 +2,9 @@ use crate::providers::routing::{
     resolve_routing_config, resolve_task_model_with_routing, AiTaskKind,
 };
 use crate::providers::{
-    is_local_openai_compat_target, normalize_ai_provider_id, normalize_openai_compat_base_url,
-    resolve_llm_api_key, resolve_local_probe_plan, resolve_provider_base_url,
-    validate_openai_compat_base_url,
+    is_keyless_loopback_openai, is_local_openai_compat_target, normalize_openai_compat_base_url,
+    resolve_effective_provider, resolve_llm_api_key, resolve_local_probe_plan,
+    resolve_provider_base_url, validate_openai_compat_base_url,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -65,8 +65,9 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// Call OpenAI-compatible `POST /v1/embeddings` (`nomic-embed-text` default) with secret redaction
-/// and `llm_bypass_proxy` / `verify_ssl` enforcement. Returns `None` if unconfigured or offline.
+/// Call OpenAI-compatible `POST /v1/embeddings` (including keyless loopback) or Ollama
+/// `POST /api/embed` (`nomic-embed-text` default) with secret redaction and `llm_bypass_proxy` /
+/// `verify_ssl` enforcement. Returns `None` if unconfigured or offline.
 pub async fn embed_texts_with_config(
     settings: &ConnectorSettings,
     secrets: &HashMap<String, String>,
@@ -76,17 +77,19 @@ pub async fn embed_texts_with_config(
     if texts.is_empty() {
         return Some(Vec::new());
     }
-    let prov = normalize_ai_provider_id(&settings.llm_provider);
+    let prov = resolve_effective_provider(settings, None);
     if prov != "openai" && prov != "ollama" {
         return None;
     }
+
     let key = resolve_llm_api_key(&prov, secrets);
-    if prov == "openai" && key.is_empty() {
+    let raw_base = resolve_provider_base_url(&prov, settings);
+    if prov == "openai" && key.is_empty() && !is_keyless_loopback_openai(&prov, &raw_base) {
         return None;
     }
+
     let routing = resolve_routing_config(settings, admin_routing);
     let model = resolve_task_model_with_routing(settings, &routing, AiTaskKind::Embedding);
-    let raw_base = resolve_provider_base_url(&prov, settings);
     let verify_ssl = settings.effective_verify_ssl();
     let ca_bundle = settings
         .custom_fields
@@ -186,13 +189,11 @@ pub async fn embed_texts_with_config(
         "model": model,
         "input": clean_inputs,
     });
-    let resp = client
-        .post(&endpoint)
-        .bearer_auth(key.trim())
-        .json(&body)
-        .send()
-        .await
-        .ok()?;
+    let mut req_builder = client.post(&endpoint);
+    if !key.trim().is_empty() {
+        req_builder = req_builder.bearer_auth(key.trim());
+    }
+    let resp = req_builder.json(&body).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }

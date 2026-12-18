@@ -326,21 +326,45 @@ pub fn build_streaming_http_client(
     read_timeout_secs: u64,
     connect_timeout_secs: u64,
 ) -> Result<Client, ConnectorError> {
+    build_streaming_http_client_with_bypass_proxy(
+        verify_ssl,
+        ca_bundle_path,
+        https_proxy,
+        read_timeout_secs,
+        connect_timeout_secs,
+        false,
+    )
+}
+
+/// Build a cached pooled `reqwest::Client` for SSE/NDJSON streaming with optional
+/// ambient proxy bypass (`no_proxy = true` disables env `HTTP_PROXY`/`HTTPS_PROXY`).
+pub fn build_streaming_http_client_with_bypass_proxy(
+    verify_ssl: bool,
+    ca_bundle_path: Option<&str>,
+    https_proxy: Option<&str>,
+    read_timeout_secs: u64,
+    connect_timeout_secs: u64,
+    no_proxy: bool,
+) -> Result<Client, ConnectorError> {
     let clean_ca = ca_bundle_path
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let clean_proxy = https_proxy
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let clean_proxy = if no_proxy {
+        None
+    } else {
+        https_proxy
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let key = ClientCacheKey {
         verify_ssl,
         ca_bundle_path: clean_ca,
         https_proxy: clean_proxy,
         timeout_secs: read_timeout_secs.max(1),
         connect_timeout_secs: connect_timeout_secs.max(1),
-        no_proxy: false,
+        no_proxy,
         require_public_ip: false,
         allow_loopback_dns: true,
         streaming_read_timeout: true,
@@ -383,7 +407,9 @@ pub fn build_streaming_http_client(
         }
     }
 
-    if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+    if no_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(proxy_raw) = https_proxy.map(str::trim).filter(|s| !s.is_empty()) {
         let parsed = validate_https_proxy_url(proxy_raw)?;
         let proxy = reqwest::Proxy::all(parsed.as_str())
             .map_err(|e| ConnectorError::Http(redact_secrets(&format!("Invalid proxy URL: {e}"))))?

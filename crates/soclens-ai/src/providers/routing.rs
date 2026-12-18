@@ -1,9 +1,50 @@
 use crate::AiError;
 use serde_json::Value;
+use soclens_core::ioc::extract_iocs;
+use soclens_core::redaction::redact_secrets;
 use soclens_core::{AiTaskRoutingConfig, ConnectorSettings};
 use soclens_storage::{admin_settings_repo, DbPool};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 const MAX_AI_TASK_ROUTING_JSON_BYTES: usize = 16_384;
+const MAX_DISCOVERED_CTX_ENTRIES: usize = 128;
+
+static DISCOVERED_MODEL_CTX: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+fn discovered_ctx_cache() -> &'static Mutex<HashMap<String, usize>> {
+    DISCOVERED_MODEL_CTX.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record a dynamically discovered context length (e.g. from Ollama `/api/show`)
+/// bounded to `[4_096, 262_144]` and `<= 128` cached entries.
+pub fn record_discovered_model_context_len(model: &str, num_ctx: usize) {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() || num_ctx == 0 {
+        return;
+    }
+    let clamped = num_ctx.clamp(4_096, 262_144);
+    if let Ok(mut guard) = discovered_ctx_cache().lock() {
+        if guard.len() >= MAX_DISCOVERED_CTX_ENTRIES && !guard.contains_key(&key) {
+            if let Some(evict_key) = guard.keys().next().cloned() {
+                guard.remove(&evict_key);
+            }
+        }
+        guard.insert(key, clamped);
+    }
+}
+
+/// Look up a previously discovered context length from `/api/show`.
+pub fn lookup_discovered_model_context_len(model: &str) -> Option<usize> {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    discovered_ctx_cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(&key).copied())
+}
 
 /// Validate an `ai_task_routing` JSON payload (size cap <= 16 KiB, valid JSON object,
 /// and no embedding or non-chat modality models assigned to chat/triage/reasoning/naming slots).
@@ -183,14 +224,23 @@ pub fn resolve_task_model_with_routing(
     settings.llm_model.trim().to_string()
 }
 
-/// Returns `true` for reasoning models (`o1`, `o3`, `o4`, `deepseek-r1`, `*reasoning*`, `*thinking*`)
-/// that emit `<think>`/`reasoning_content` and should not receive `response_format: json_object`.
+/// Returns `true` for reasoning models (`o1`, `o3`, `o4`, `deepseek-r1`, `qwq`, `qwen3`, `qwen4`,
+/// `inkling`, `muse`, `glimmer`, `gemma-4`/`gemma4`, `*reasoning*`, `*thinking*`)
+/// that emit `<think>`/`reasoning_content`/`reasoning` and should not receive `response_format: json_object`.
 pub fn is_reasoning_model(model: &str) -> bool {
     let low = model.trim().to_ascii_lowercase();
     if low.is_empty() {
         return false;
     }
     low.contains("deepseek-r1")
+        || low.contains("qwq")
+        || low.contains("qwen3")
+        || low.contains("qwen4")
+        || low.contains("inkling")
+        || low.contains("muse")
+        || low.contains("glimmer")
+        || low.contains("gemma-4")
+        || low.contains("gemma4")
         || low.contains("reasoning")
         || low.contains("thinking")
         || low.starts_with("o1")
@@ -198,11 +248,15 @@ pub fn is_reasoning_model(model: &str) -> bool {
         || low.starts_with("o4")
 }
 
-/// Returns `false` when `model` is explicitly listed in `routing.non_tool_models`.
+/// Returns `false` when `model` is explicitly listed in `routing.non_tool_models`
+/// or is a known non-tool reasoning model such as `muse-glimmer`.
 pub fn supports_native_tools(model: &str, routing: &AiTaskRoutingConfig) -> bool {
     let low = model.trim().to_ascii_lowercase();
     if low.is_empty() {
         return true;
+    }
+    if low.contains("muse-glimmer") {
+        return false;
     }
     !routing
         .non_tool_models
@@ -217,6 +271,77 @@ pub fn estimate_prompt_tokens(system_prompt: &str, user_prompt: &str, tools: &[V
     (total_chars / 3).saturating_add(64)
 }
 
+/// Conservative character-to-token estimator across multi-turn `history`, `system_prompt`, and `user_prompt`.
+pub fn estimate_messages_tokens(
+    history: &[super::LlmHistoryMessage],
+    system_prompt: &str,
+    user_prompt: &str,
+) -> usize {
+    let history_bytes: usize = history
+        .iter()
+        .map(|m| {
+            m.role
+                .len()
+                .saturating_add(m.content.len())
+                .saturating_add(16)
+        })
+        .sum();
+    let total_chars = system_prompt
+        .len()
+        .saturating_add(user_prompt.len())
+        .saturating_add(history_bytes);
+    (total_chars / 3).saturating_add(64)
+}
+
+/// Conservative character-to-token estimator over serialized provider `messages` and `tools`
+/// on every tool-loop iteration before `clamp_max_tokens`.
+pub fn estimate_json_messages_tokens(messages: &[Value], tools: &[Value]) -> usize {
+    let msg_bytes: usize = messages.iter().map(|m| m.to_string().len()).sum();
+    let tools_bytes: usize = tools.iter().map(|t| t.to_string().len()).sum();
+    (msg_bytes.saturating_add(tools_bytes) / 3).saturating_add(64)
+}
+
+/// Compact a large tool result payload for LLM consumption while preserving extracted IOCs
+/// and keeping output strictly within `max_chars` (UTF-8 safe).
+pub fn compact_tool_result_for_llm(tool_name: &str, raw_output: &str, max_chars: usize) -> String {
+    if max_chars == 0 || raw_output.chars().count() <= max_chars {
+        return raw_output.to_string();
+    }
+    let clean_tool = redact_secrets(tool_name.trim());
+    let clean_raw = redact_secrets(raw_output);
+    let orig_chars = clean_raw.chars().count();
+
+    let mut seen_iocs = HashSet::new();
+    let mut iocs = Vec::new();
+    for ioc in extract_iocs(&clean_raw) {
+        let val = redact_secrets(&ioc.value);
+        if !val.is_empty() && seen_iocs.insert(val.clone()) {
+            iocs.push(val);
+            if iocs.len() >= 12 {
+                break;
+            }
+        }
+    }
+
+    let ioc_line = if iocs.is_empty() {
+        String::new()
+    } else {
+        format!("Pinned IOCs: {}\n", iocs.join(", "))
+    };
+    let header = format!(
+        "[Compacted tool output for `{clean_tool}` ({orig_chars} chars -> <= {max_chars} chars)]\n{ioc_line}"
+    );
+    let header_chars = header.chars().count();
+    if header_chars >= max_chars {
+        return header.chars().take(max_chars).collect();
+    }
+    let suffix = "\n...[truncated]";
+    let suffix_chars = suffix.chars().count();
+    let preview_budget = max_chars.saturating_sub(header_chars + suffix_chars);
+    let preview: String = clean_raw.chars().take(preview_budget).collect();
+    format!("{header}{preview}{suffix}")
+}
+
 /// Default target completion budget for a model (reserving 8192 tokens for reasoning models).
 pub fn default_target_max_tokens(model: &str) -> usize {
     if is_reasoning_model(model) {
@@ -226,7 +351,8 @@ pub fn default_target_max_tokens(model: &str) -> usize {
     }
 }
 
-/// Look up the context window length for `model` from `routing.model_context_limits`.
+/// Look up the context window length for `model` from `routing.model_context_limits`,
+/// dynamic `/api/show` discovery cache, or built-in fleet defaults.
 pub fn lookup_model_max_len(model: &str, routing: &AiTaskRoutingConfig) -> usize {
     let trimmed = model.trim();
     if let Some(&limit) = routing.model_context_limits.get(trimmed) {
@@ -237,6 +363,29 @@ pub fn lookup_model_max_len(model: &str, routing: &AiTaskRoutingConfig) -> usize
         if k.trim().eq_ignore_ascii_case(&low) {
             return v;
         }
+    }
+    if let Some(discovered) = lookup_discovered_model_context_len(trimmed) {
+        return discovered;
+    }
+    let is_gemma4_edge = low.contains("e2b") || low.contains("e4b");
+    if ((low.contains("gemma-4") || low.contains("gemma4")) && !is_gemma4_edge)
+        || low.contains("inkling")
+        || low.contains("gemini-2.5")
+        || low.contains("gemini-2.0")
+    {
+        return 262_144;
+    }
+    if low.contains("claude-")
+        || low.contains("gpt-4.1")
+        || low.contains("gpt-4o")
+        || low.starts_with("o3")
+        || low.starts_with("o4")
+        || low.contains("muse")
+        || low.contains("glimmer")
+        || low.contains("deepseek")
+        || low.contains("qwen")
+    {
+        return 131_072;
     }
     131_072
 }
@@ -298,16 +447,8 @@ pub fn is_retryable_failover_error(err: &AiError) -> bool {
 /// Extract the first balanced JSON object `{...}` from a model response, stripping `<think>...</think>`
 /// blocks and markdown code fences (````json ... ````).
 pub fn extract_json_object(raw: &str) -> Option<String> {
-    let mut cleaned = raw.trim().to_string();
-    // Strip <think>...</think> blocks emitted by reasoning models.
-    while let Some(start) = cleaned.to_ascii_lowercase().find("<think>") {
-        if let Some(rel_end) = cleaned[start..].to_ascii_lowercase().find("</think>") {
-            let end = start + rel_end + "</think>".len();
-            cleaned.replace_range(start..end, "");
-        } else {
-            break;
-        }
-    }
+    let (_, stripped) = super::thinking_sanitizer::split_thinking_tags(raw);
+    let cleaned = stripped.trim().to_string();
     // Strip markdown code fences if present.
     let trimmed = cleaned.trim();
     let candidate = if let Some(after_fence) = trimmed.strip_prefix("```") {
@@ -388,5 +529,40 @@ mod tests {
         // Without admin routing, custom_fields override applies over ConnectorSettings.
         settings.llm_bypass_proxy = true;
         assert!(!resolve_routing_config(&settings, None).llm_bypass_proxy);
+    }
+
+    #[test]
+    fn fleet_model_capabilities_context_windows_and_compaction_helpers() {
+        let routing = AiTaskRoutingConfig::default();
+        assert_eq!(lookup_model_max_len("gemma-4-26B", &routing), 262_144);
+        assert_eq!(lookup_model_max_len("gemma-4-31B-w4a16", &routing), 262_144);
+        assert_eq!(lookup_model_max_len("inkling2-mini", &routing), 262_144);
+        assert_eq!(lookup_model_max_len("muse-glimmer-30b", &routing), 131_072);
+
+        assert!(is_reasoning_model("gemma-4-26B"));
+        assert!(is_reasoning_model("inkling2-mini"));
+        assert!(is_reasoning_model("muse-glimmer-30b"));
+        assert!(supports_native_tools("gemma-4-26B", &routing));
+        assert!(supports_native_tools("inkling2-mini", &routing));
+        assert!(!supports_native_tools("muse-glimmer-30b", &routing));
+
+        record_discovered_model_context_len("custom-ollama-show-model", 65_536);
+        assert_eq!(
+            lookup_model_max_len("custom-ollama-show-model", &routing),
+            65_536
+        );
+
+        let hist = vec![super::super::LlmHistoryMessage::new(
+            "user",
+            "Investigate host 198.51.100.10",
+        )];
+        let est_with_hist = estimate_messages_tokens(&hist, "sys", "usr");
+        let est_empty = estimate_messages_tokens(&[], "sys", "usr");
+        assert!(est_with_hist > est_empty);
+
+        let huge = format!("event ip 198.51.100.42 {}", "x".repeat(500));
+        let compacted = compact_tool_result_for_llm("splunk_search", &huge, 180);
+        assert!(compacted.chars().count() <= 180);
+        assert!(compacted.contains("198.51.100.42"));
     }
 }

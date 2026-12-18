@@ -102,6 +102,7 @@ pub async fn delete_channel_as(
             let mut tx = sq.begin().await?;
             for sql in [
                 "DELETE FROM chat_messages WHERE scope_type = 'channel' AND scope_id = ?1",
+                "DELETE FROM chat_context_checkpoints WHERE scope_type = 'channel' AND scope_id = ?1",
                 "DELETE FROM chat_live_states WHERE scope_type = 'channel' AND scope_id = ?1",
                 "DELETE FROM chat_tool_configs WHERE scope_type = 'channel' AND scope_id = ?1",
                 "DELETE FROM channel_shares WHERE channel_id = ?1",
@@ -115,6 +116,7 @@ pub async fn delete_channel_as(
             let mut tx = pg.begin().await?;
             for sql in [
                 "DELETE FROM chat_messages WHERE scope_type = 'channel' AND scope_id = $1",
+                "DELETE FROM chat_context_checkpoints WHERE scope_type = 'channel' AND scope_id = $1",
                 "DELETE FROM chat_live_states WHERE scope_type = 'channel' AND scope_id = $1",
                 "DELETE FROM chat_tool_configs WHERE scope_type = 'channel' AND scope_id = $1",
                 "DELETE FROM channel_shares WHERE channel_id = $1",
@@ -160,6 +162,12 @@ pub async fn clear_channel_messages_as(
                 .execute(&mut *tx)
                 .await?;
             sqlx::query(
+                "DELETE FROM chat_context_checkpoints WHERE scope_type = 'channel' AND scope_id = ?1",
+            )
+            .bind(channel_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
                 "DELETE FROM chat_live_states WHERE scope_type = 'channel' AND scope_id = ?1",
             )
             .bind(channel_id)
@@ -173,6 +181,12 @@ pub async fn clear_channel_messages_as(
                 .bind(channel_id)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query(
+                "DELETE FROM chat_context_checkpoints WHERE scope_type = 'channel' AND scope_id = $1",
+            )
+            .bind(channel_id)
+            .execute(&mut *tx)
+            .await?;
             sqlx::query(
                 "DELETE FROM chat_live_states WHERE scope_type = 'channel' AND scope_id = $1",
             )
@@ -307,13 +321,14 @@ pub async fn duplicate_channel(
                     .transpose()?;
                 let msg_created = msg.created_at.to_rfc3339();
                 sqlx::query(
-                    "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 )
                 .bind(&msg.id)
                 .bind(&msg.scope_type)
                 .bind(&msg.scope_id)
                 .bind(&msg.sub_id)
+                .bind(soclens_core::normalize_chat_tenant_id(&msg.tenant_id))
                 .bind(&msg.role)
                 .bind(&msg.author)
                 .bind(&msg.content)
@@ -387,13 +402,14 @@ pub async fn duplicate_channel(
                     .transpose()?;
                 let msg_created = msg.created_at.to_rfc3339();
                 sqlx::query(
-                    "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                    "INSERT INTO chat_messages (id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                 )
                 .bind(&msg.id)
                 .bind(&msg.scope_type)
                 .bind(&msg.scope_id)
                 .bind(&msg.sub_id)
+                .bind(soclens_core::normalize_chat_tenant_id(&msg.tenant_id))
                 .bind(&msg.role)
                 .bind(&msg.author)
                 .bind(&msg.content)

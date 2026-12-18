@@ -1,3 +1,4 @@
+use super::thinking_sanitizer::{SanitizedSegment, ThinkingSanitizer};
 use super::{StreamDelta, StreamDeltaTx, MAX_SSE_BUFFER_BYTES};
 use crate::AiError;
 use soclens_core::redaction::redact_secrets;
@@ -260,6 +261,7 @@ pub struct OpenAiSseStreamDecoder {
     total_stream_bytes: usize,
     saw_done: bool,
     turn_text_truncated: bool,
+    sanitizer: ThinkingSanitizer,
     pub assembler: OpenAiToolCallAssembler,
     pub turn_text: String,
     pub emitted_text: bool,
@@ -301,6 +303,9 @@ impl OpenAiSseStreamDecoder {
                 break;
             }
         }
+        for seg in self.sanitizer.finish() {
+            self.emit_sanitized_sync(seg, delta_tx);
+        }
         Ok(())
     }
 
@@ -311,7 +316,60 @@ impl OpenAiSseStreamDecoder {
                 break;
             }
         }
+        let trailing = self.sanitizer.finish();
+        for seg in trailing {
+            self.emit_sanitized_async(seg, delta_tx).await;
+        }
         Ok(())
+    }
+
+    fn record_turn_text(&mut self, tok: &str) {
+        if !tok.trim().is_empty() {
+            self.emitted_text = true;
+        }
+        if !self.turn_text_truncated {
+            if self.turn_text.len().saturating_add(tok.len()) <= MAX_SSE_BUFFER_BYTES {
+                self.turn_text.push_str(tok);
+            } else {
+                self.turn_text_truncated = true;
+            }
+        }
+    }
+
+    fn emit_sanitized_sync(
+        &mut self,
+        seg: SanitizedSegment,
+        delta_tx: &mpsc::UnboundedSender<StreamDelta>,
+    ) {
+        match seg {
+            SanitizedSegment::Thinking(t) => {
+                if !t.is_empty() {
+                    let _ = delta_tx.send(StreamDelta::Thinking(t));
+                }
+            }
+            SanitizedSegment::Content(c) => {
+                if !c.is_empty() {
+                    self.record_turn_text(&c);
+                    let _ = delta_tx.send(StreamDelta::Token(c));
+                }
+            }
+        }
+    }
+
+    async fn emit_sanitized_async(&mut self, seg: SanitizedSegment, delta_tx: &StreamDeltaTx) {
+        match seg {
+            SanitizedSegment::Thinking(t) => {
+                if !t.is_empty() {
+                    delta_tx.send(StreamDelta::Thinking(t)).await;
+                }
+            }
+            SanitizedSegment::Content(c) => {
+                if !c.is_empty() {
+                    self.record_turn_text(&c);
+                    delta_tx.send(StreamDelta::Token(c)).await;
+                }
+            }
+        }
     }
 
     fn decode_chunk_events(&mut self, bytes: &[u8]) -> Result<Vec<OpenAiSseEvent>, AiError> {
@@ -421,17 +479,9 @@ impl OpenAiSseStreamDecoder {
                     let _ = delta_tx.send(StreamDelta::Thinking(reason));
                 }
                 if let Some(tok) = delta.content {
-                    if !tok.trim().is_empty() {
-                        self.emitted_text = true;
+                    for seg in self.sanitizer.push_chunk(&tok) {
+                        self.emit_sanitized_sync(seg, delta_tx);
                     }
-                    if !self.turn_text_truncated {
-                        if self.turn_text.len().saturating_add(tok.len()) <= MAX_SSE_BUFFER_BYTES {
-                            self.turn_text.push_str(&tok);
-                        } else {
-                            self.turn_text_truncated = true;
-                        }
-                    }
-                    let _ = delta_tx.send(StreamDelta::Token(tok));
                 }
                 for tc in &delta.tool_calls {
                     self.assembler.apply_delta(tc)?;
@@ -455,17 +505,10 @@ impl OpenAiSseStreamDecoder {
                     delta_tx.send(StreamDelta::Thinking(reason)).await;
                 }
                 if let Some(tok) = delta.content {
-                    if !tok.trim().is_empty() {
-                        self.emitted_text = true;
+                    let segments = self.sanitizer.push_chunk(&tok);
+                    for seg in segments {
+                        self.emit_sanitized_async(seg, delta_tx).await;
                     }
-                    if !self.turn_text_truncated {
-                        if self.turn_text.len().saturating_add(tok.len()) <= MAX_SSE_BUFFER_BYTES {
-                            self.turn_text.push_str(&tok);
-                        } else {
-                            self.turn_text_truncated = true;
-                        }
-                    }
-                    delta_tx.send(StreamDelta::Token(tok)).await;
                 }
                 for tc in &delta.tool_calls {
                     self.assembler.apply_delta(tc)?;
@@ -524,6 +567,7 @@ fn parse_openai_sse_data(data_raw: &str) -> OpenAiSseEvent {
 
     let reasoning_content = json
         .pointer("/choices/0/delta/reasoning_content")
+        .or_else(|| json.pointer("/choices/0/delta/reasoning"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string);
