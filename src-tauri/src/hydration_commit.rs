@@ -43,6 +43,12 @@ pub(crate) struct RuntimeCommitInputs<'a> {
 pub(crate) async fn resolve_vault_baseline_async(
     state: &AppState,
 ) -> Result<Option<HashMap<String, String>>, String> {
+    #[cfg(test)]
+    crate::commands::test_support::maybe_hit_pause_gate(&format!(
+        "vault_baseline:{}",
+        state.workspace_dir.display()
+    ))
+    .await;
     let Some(pass) = state.vault_master_key_for_read_async().await else {
         return Ok(None);
     };

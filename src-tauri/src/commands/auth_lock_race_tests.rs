@@ -1501,53 +1501,10 @@ async fn r_wave3_async_epoch_guards_reject_stale_and_locked_settings_without_per
             .expect("re-unlock");
     }
 
-    // 4. Deterministic post-`refresh_active_db_admin_rows` stepping via manual `Future::poll`
-    // watching `AppState::snapshot()` `Arc` pointer swaps (each `update_snapshot_if_unlocked_at_epoch`
-    // installs a new `Arc::new`, so swap #1 proves `refresh_active_db_admin_rows` finished).
-    // Uses `Notify::notify_one()` (stores a permit) to avoid lost wakeups and uses zero sleeps.
-    struct NotifyWaker(tokio::sync::Notify);
-    impl std::task::Wake for NotifyWaker {
-        fn wake(self: Arc<Self>) {
-            self.0.notify_one();
-        }
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.0.notify_one();
-        }
-    }
-    async fn poll_until_snapshot_swaps<F, T>(
-        state: &AppState,
-        fut: &mut std::pin::Pin<Box<F>>,
-        target_swaps: usize,
-        label: &str,
-    ) where
-        F: std::future::Future<Output = T>,
-    {
-        let nw = Arc::new(NotifyWaker(tokio::sync::Notify::new()));
-        let waker = std::task::Waker::from(Arc::clone(&nw));
-        let mut cx = std::task::Context::from_waker(&waker);
-        let mut last_snap = state.snapshot().expect("initial snapshot");
-        let mut swaps = 0usize;
-        loop {
-            match fut.as_mut().poll(&mut cx) {
-                std::task::Poll::Ready(_) => {
-                    panic!("{label}: future completed after {swaps}/{target_swaps} snapshot swaps");
-                }
-                std::task::Poll::Pending => {
-                    let cur = state.snapshot().expect("snapshot while unlocked");
-                    if !Arc::ptr_eq(&cur, &last_snap) {
-                        swaps += 1;
-                        last_snap = cur;
-                        if swaps >= target_swaps {
-                            return;
-                        }
-                    }
-                    tokio::time::timeout(Duration::from_secs(60), nw.0.notified())
-                        .await
-                        .unwrap_or_else(|_| panic!("{label}: timed out waiting for waker"));
-                }
-            }
-        }
-    }
+    // 4. Deterministic post-`refresh_active_db_admin_rows` stepping via `#[cfg(test)]` one-shot
+    // pause gates keyed by this test's unique `workspace_dir` (immune to CPU preemption / `sqlx`
+    // worker scheduling under heavy CI load, and using zero sleeps).
+    use crate::commands::test_support::arm_pause_gate;
     async fn clear_app_kv_rows(ws_path: &std::path::Path) {
         let fresh = StorageEngine::connect_sqlite(&ws_path.join("soclens.db"))
             .await
@@ -1569,14 +1526,21 @@ async fn r_wave3_async_epoch_guards_reject_stale_and_locked_settings_without_per
         .await
         .expect("unlocked get_structured_settings_inner baseline");
     {
-        let mut fut = Box::pin(get_structured_settings_inner(
-            &state,
-            Some("secondary".into()),
-        ));
-        poll_until_snapshot_swaps(&state, &mut fut, 1, "get_structured_settings_aba").await;
-        state.auth_epoch.fetch_add(2, Ordering::SeqCst);
-        let aba_err = fut
+        let (entered_rx, release_tx) =
+            arm_pause_gate(format!("vault_baseline:{}", ws.path().display()));
+        let st_c = Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            get_structured_settings_inner(&st_c, Some("secondary".into())).await
+        });
+        tokio::time::timeout(Duration::from_secs(60), entered_rx)
             .await
+            .expect("get_structured_settings_aba entered vault_baseline")
+            .expect("pause gate channel");
+        state.auth_epoch.fetch_add(2, Ordering::SeqCst);
+        let _ = release_tx.send(());
+        let aba_err = task
+            .await
+            .expect("join")
             .expect_err("ABA epoch bump after refresh_active_db_admin_rows must reject");
         assert!(
             aba_err.to_ascii_lowercase().contains("locked"),
@@ -1605,21 +1569,34 @@ async fn r_wave3_async_epoch_guards_reject_stale_and_locked_settings_without_per
     {
         let mut next_secrets = HashMap::new();
         next_secrets.insert("splunk_token".into(), "rotated-must-not-persist".into());
-        let mut fut = Box::pin(save_settings_inner(
-            &state,
-            SaveSettingsPayload {
-                settings: ConnectorSettings::default(),
-                policy: AIPolicyConfig::default(),
-                preferences: dirty_prefs.clone(),
-                branding: UiBranding::default(),
-                secrets: Some(next_secrets),
-                vault_passphrase: Some(pass.to_string()),
-            },
-        ));
-        poll_until_snapshot_swaps(&state, &mut fut, 1, "save_settings_vault_lock").await;
-        perform_lock_workspace_sync(&state);
-        let err = fut
+        let (entered_rx, release_tx) =
+            arm_pause_gate(format!("save_vault:{}", ws.path().display()));
+        let st_c = Arc::clone(&state);
+        let prefs_c = dirty_prefs.clone();
+        let pass_s = pass.to_string();
+        let task = tokio::spawn(async move {
+            save_settings_inner(
+                &st_c,
+                SaveSettingsPayload {
+                    settings: ConnectorSettings::default(),
+                    policy: AIPolicyConfig::default(),
+                    preferences: prefs_c,
+                    branding: UiBranding::default(),
+                    secrets: Some(next_secrets),
+                    vault_passphrase: Some(pass_s),
+                },
+            )
             .await
+        });
+        tokio::time::timeout(Duration::from_secs(60), entered_rx)
+            .await
+            .expect("save_settings_vault_lock entered save_vault")
+            .expect("pause gate channel");
+        perform_lock_workspace_sync(&state);
+        let _ = release_tx.send(());
+        let err = task
+            .await
+            .expect("join")
             .expect_err("mid-flight lock during vault load must reject before vault write");
         assert!(
             err.to_ascii_lowercase().contains("locked"),
@@ -1659,21 +1636,33 @@ async fn r_wave3_async_epoch_guards_reject_stale_and_locked_settings_without_per
         .expect("re-unlock for 4c");
     clear_app_kv_rows(ws.path()).await;
     {
-        let mut fut = Box::pin(save_settings_inner(
-            &state,
-            SaveSettingsPayload {
-                settings: ConnectorSettings::default(),
-                policy: AIPolicyConfig::default(),
-                preferences: dirty_prefs.clone(),
-                branding: UiBranding::default(),
-                secrets: None,
-                vault_passphrase: None,
-            },
-        ));
-        poll_until_snapshot_swaps(&state, &mut fut, 2, "save_settings_post_prefs_lock").await;
-        perform_lock_workspace_sync(&state);
-        let err = fut
+        let (entered_rx, release_tx) =
+            arm_pause_gate(format!("save_prefs:{}", ws.path().display()));
+        let st_c = Arc::clone(&state);
+        let prefs_c = dirty_prefs.clone();
+        let task = tokio::spawn(async move {
+            save_settings_inner(
+                &st_c,
+                SaveSettingsPayload {
+                    settings: ConnectorSettings::default(),
+                    policy: AIPolicyConfig::default(),
+                    preferences: prefs_c,
+                    branding: UiBranding::default(),
+                    secrets: None,
+                    vault_passphrase: None,
+                },
+            )
             .await
+        });
+        tokio::time::timeout(Duration::from_secs(60), entered_rx)
+            .await
+            .expect("save_settings_post_prefs_lock entered save_prefs")
+            .expect("pause gate channel");
+        perform_lock_workspace_sync(&state);
+        let _ = release_tx.send(());
+        let err = task
+            .await
+            .expect("join")
             .expect_err("mid-flight lock during save_local_preferences_async must reject");
         assert!(
             err.to_ascii_lowercase().contains("locked"),

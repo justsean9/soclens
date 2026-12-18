@@ -412,6 +412,12 @@ pub async fn save_settings_inner(
                     ),
                 };
                 ensure_still_unlocked_at_epoch(state, auth_epoch)?;
+                #[cfg(test)]
+                crate::commands::test_support::maybe_hit_pause_gate(&format!(
+                    "save_vault:{}",
+                    state.workspace_dir.display()
+                ))
+                .await;
                 let loaded = load_encrypted_secrets_async(
                     vault_path.clone(),
                     cand_pass.clone(),

@@ -80,8 +80,6 @@ pub(crate) fn is_windows_drive_or_unc_root(raw: &str) -> bool {
     is_windows_drive_or_unc_root_for(raw, cfg!(windows))
 }
 
-/// Return `true` when `dir` is a filesystem root, a Windows drive or UNC share
-/// root, or the system temp directory (including canonical aliases).
 /// Return `true` if `meta` is a symbolic link (or, on Windows, any NTFS reparse point such as
 /// a directory junction or mount point).
 pub fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
@@ -98,6 +96,8 @@ pub fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
     }
 }
 
+/// Return `true` when `dir` is a filesystem root, a Windows drive or UNC share
+/// root, or the system temp directory (including canonical aliases).
 pub fn is_shared_root_path(dir: &std::path::Path) -> bool {
     if dir.as_os_str().is_empty() {
         return false;
@@ -275,13 +275,15 @@ mod tests {
             r"\\.\pipe\soclens",
             r"\\server",
             "C:",
-            "//tmp/soclens",
+            "//tmp/soclens/sub",
         ] {
             assert!(
                 !is_windows_drive_or_unc_root(non_root),
                 "expected non-root path to be allowed: {non_root}"
             );
         }
+        assert!(!is_windows_drive_or_unc_root_for("//tmp/soclens", false));
+        assert!(is_windows_drive_or_unc_root_for("//tmp/soclens", true));
 
         let root_err = ensure_private_dir(Path::new("/"), true).unwrap_err();
         assert_eq!(root_err.kind(), ErrorKind::InvalidInput);

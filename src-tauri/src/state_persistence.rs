@@ -537,6 +537,12 @@ pub async fn save_local_preferences_async(
     workspace_dir: PathBuf,
     prefs: AppPreferences,
 ) -> Result<(), String> {
+    #[cfg(test)]
+    crate::commands::test_support::maybe_hit_pause_gate(&format!(
+        "save_prefs:{}",
+        workspace_dir.display()
+    ))
+    .await;
     tokio::task::spawn_blocking(move || save_local_preferences(&workspace_dir, &prefs))
         .await
         .map_err(|e| redact_secrets(&format!("Local preferences save task failed: {e}")))?

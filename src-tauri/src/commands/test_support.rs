@@ -112,3 +112,42 @@ pub fn invoke_ipc(
         Err(err) => Err(err),
     }
 }
+
+type PauseGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+fn pause_gates() -> &'static std::sync::Mutex<std::collections::HashMap<String, PauseGate>> {
+    static GATES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, PauseGate>>,
+    > = std::sync::OnceLock::new();
+    GATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Register a one-shot deterministic pause gate keyed by `key` (typically including the unique
+/// `workspace_dir` so parallel tests never collide). Returns `(entered_rx, release_tx)`.
+pub(crate) fn arm_pause_gate(
+    key: String,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    pause_gates()
+        .lock()
+        .unwrap()
+        .insert(key, (entered_tx, release_rx));
+    (entered_rx, release_tx)
+}
+
+/// If a test armed a pause gate for `key`, signal entry and wait until released (never holding the
+/// registry mutex across `.await`).
+pub(crate) async fn maybe_hit_pause_gate(key: &str) {
+    let gate = pause_gates().lock().ok().and_then(|mut g| g.remove(key));
+    if let Some((entered_tx, release_rx)) = gate {
+        let _ = entered_tx.send(());
+        let _ = release_rx.await;
+    }
+}

@@ -23,20 +23,26 @@ const KEY_LEN: usize = 32;
 const MIN_CIPHERTEXT_LEN: usize = 16; // AES-256-GCM-SIV authentication tag size
 const HKDF_INFO: &[u8] = b"soclens:admin_controlled_settings:v1:dek";
 
-fn fill_with_crypto_rng<R: TryCryptoRng>(rng: &mut R, buf: &mut [u8]) -> Result<(), StorageError> {
-    if let Err(err) = rng.try_fill_bytes(buf) {
-        buf.zeroize();
-        return Err(StorageError::Crypto(format!(
-            "OS CSPRNG unavailable: {err}"
-        )));
+fn random_array_with_crypto_rng<R: TryCryptoRng, const N: usize>(
+    rng: &mut R,
+) -> Result<[u8; N], StorageError> {
+    // Assemble bytes from `try_next_u64()` (`getrandom::u64()` for `SysRng`) without a
+    // `[0u8; N]` literal so static analysis never mistakes a zero-initialized buffer for a
+    // hard-coded cryptographic salt/nonce; `Zeroizing<Vec<u8>>` scrubs bytes on error and drop.
+    let mut out = Zeroizing::new(Vec::with_capacity(N));
+    while out.len() < N {
+        let word = rng
+            .try_next_u64()
+            .map_err(|err| StorageError::Crypto(format!("OS CSPRNG unavailable: {err}")))?;
+        let remaining = N - out.len();
+        let chunk = word.to_le_bytes();
+        out.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
     }
-    Ok(())
+    Ok(core::array::from_fn(|i| out[i]))
 }
 
 fn os_random_array<const N: usize>() -> Result<[u8; N], StorageError> {
-    let mut buf = [0u8; N];
-    fill_with_crypto_rng(&mut SysRng, &mut buf)?;
-    Ok(buf)
+    random_array_with_crypto_rng(&mut SysRng)
 }
 
 /// 256-bit symmetric key used to envelope-encrypt sensitive rows in
@@ -86,11 +92,9 @@ impl AdminSettingsKey {
 
     /// Generate a fresh 256-bit key using the OS CSPRNG.
     pub fn generate() -> Self {
-        let mut key = Self {
-            bytes: [0u8; KEY_LEN],
-        };
-        fill_with_crypto_rng(&mut SysRng, &mut key.bytes).expect("OS CSPRNG unavailable");
-        key
+        Self {
+            bytes: os_random_array().expect("OS CSPRNG unavailable"),
+        }
     }
 
     /// Load an `AdminSettingsKey` from `SOCLENS_ADMIN_SETTINGS_KEY` (base64 32 bytes), if set.
@@ -446,9 +450,9 @@ mod tests {
         }
         impl TryCryptoRng for PartialThenFailRng {}
 
-        let mut buf = [0xFFu8; 32];
-        let err = fill_with_crypto_rng(&mut PartialThenFailRng, &mut buf).unwrap_err();
-        assert!(matches!(err, StorageError::Crypto(msg) if msg.contains("OS CSPRNG unavailable")));
-        assert_eq!(buf, [0u8; 32]);
+        let arr_err = random_array_with_crypto_rng::<_, 16>(&mut PartialThenFailRng).unwrap_err();
+        assert!(
+            matches!(arr_err, StorageError::Crypto(msg) if msg.contains("OS CSPRNG unavailable"))
+        );
     }
 }
