@@ -48,6 +48,8 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 
 - **Code Precedence:** When any Markdown doc or spec (`specs/`, `docs/`, `README.md`, or a plan in `.planning/plans/`) conflicts with working source code, follow the live code and flag the stale doc. (If the live code itself violates an explicit user requirement or any security/parity invariant in `AGENTS.md`, `.agents/skills/`, or `specs/`, flag the defect rather than treating it as intended.)
 - **Specs & Plans:** Maintain one canonical tracked spec per domain in `specs/<domain>.md` and disposable, gitignored execution plans in `.planning/plans/YYYY-MM-DD-<topic>.md` (see `.agents/rules/superpowers-paths.md`). Use `.agents/skills/next-slice` for one unchecked task at a time and `.agents/skills/finish-plan` to reconcile `specs/` and delete the finished plan.
+- **Planning Intent:** When the user asks in plain chat to plan, brainstorm, design, or spec out a feature, tool, or UI area, activate `.agents/skills/plan-feature`.
+  Keep application source files and tracked specs untouched (write only the plan in `.planning/plans/`) until the user explicitly asks to run slices.
 
 ## Build & Verification Commands
 

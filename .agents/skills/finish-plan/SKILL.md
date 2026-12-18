@@ -16,9 +16,13 @@ Reconcile changed public behavior into the matching canonical `specs/<domain>.md
 ## Procedure
 
 1. **Locate the finished plan in `.planning/plans/`.**
-   - Every candidate plan must be a regular, **non-symlink** `.md` file directly inside `.planning/plans/` (check `test -f` and `test ! -L`) whose basename matches `[a-z0-9-]+` (no `/`, `\`, `..`, whitespace, or glob characters `*?[]`). Refuse and stop on any symlink or invalid filename before reading or deleting.
-   - If the user named a plan file matching those rules, read it in full; stop if it does not exist.
-   - Otherwise list `.planning/plans/*.md`:
+   - Verify `.planning/` and `.planning/plans/` are non-symlink directories (`test -d` and `test ! -L`) whose canonical `realpath` stays inside the canonical repo root (if `.planning/plans/` does not exist, treat as 0 files and stop). Every candidate plan must be a regular, **non-symlink** `.md` file directly inside `.planning/plans/` (`test -f` and `test ! -L`) whose full filename matches `^[a-z0-9-]+\.md$` (no `/`, `\`, `..`, whitespace, control chars, or globs `*?[]`). Refuse and stop on any symlink or invalid filename before reading or deleting.
+   - **Explicit path or filename** (contains `.planning/plans/` or ends with `.md`; optional single leading `@`): strip at most one leading `@` and reject unless it matches `^\.planning/plans/[a-z0-9-]+\.md$` or `^[a-z0-9-]+\.md$` (a bare filename resolves strictly to `.planning/plans/<filename>`, never repo root); read that exact validated file in full and stop if it does not exist.
+   - **Short keyword or phrase** (e.g., `base64`, `notes`, `local llm`, without requiring an `@` path): lowercase the plan keyword/phrase and split on whitespace into tokens. Refuse and stop (listing valid plans) if it contains `/`, `\`, `..`, control chars, or globs `*?[]`, or if any token fails `^[a-z0-9]+(-[a-z0-9]+)*$` or is shorter than 2 characters. Compare **all** validated candidate filenames' stems (without `.md`) using **fixed-string, case-insensitive** substring matching — never match file contents, and never interpolate raw user text into shell commands, globs, regexes, or `rm`. A candidate matches only when **every** token appears literally in its stem:
+     - **0 matches:** Stop, report no plan matched the keyword, and list available valid plan filenames (never fall back to an unrelated plan).
+     - **1 match:** State the resolved plan filename explicitly and read it in full using the validated filename from the directory listing (never the raw keyword).
+     - **2+ matches:** Stop, list every matching plan filename (with remaining unchecked counts), and ask the user which plan to close out. Never guess or tie-break from dates, filenames, completion state, branch names, or recent commits.
+   - **No path or keyword given:** List the validated plans in `.planning/plans/`:
      - **0 files:** Stop and report that no plan exists in `.planning/plans/`.
      - **1 file:** Read it in full.
      - **2+ files:** If exactly one has zero unchecked `- [ ]` items, select it and note that the others will stay untouched. Otherwise stop and ask the user which plan to close out.
@@ -36,7 +40,7 @@ Reconcile changed public behavior into the matching canonical `specs/<domain>.md
    - Keep `specs/<domain>.md` free of secrets, hardcoded host paths, and invisible or BiDi Unicode characters.
 4. **Delete ONLY the finished plan file.**
    - Proceed only after step 3 is complete.
-   - Re-verify the target is a single regular, **non-symlink** `.md` file directly inside `.planning/plans/` whose basename matches `[a-z0-9-]+`, then remove it with a quoted path: `rm -- ".planning/plans/<filename>.md"`.
+   - Re-verify `.planning/` and `.planning/plans/` are non-symlink directories inside the canonical repo root and the target is a single regular, **non-symlink** `.md` file directly inside `.planning/plans/` whose basename matches `^[a-z0-9-]+$`, then remove it using the validated candidate filename from the directory listing (never the raw keyword) with a quoted path: `rm -- ".planning/plans/<filename>.md"`.
    - Never delete `.planning/`, `.planning/plans/`, any sibling plan file, or any path outside `.planning/plans/`. Never `git add -f` files under `.planning/`.
 5. **Report working tree status and stop.**
    - Run `git status --short --branch` and list `.planning/plans/` (because `.planning/` is gitignored, `git status` alone hides the deletion and sibling plans).
@@ -56,3 +60,4 @@ Reconcile changed public behavior into the matching canonical `specs/<domain>.md
 | "Save a dated summary in `docs/superpowers/specs/`." | Update the single canonical `specs/<domain>.md` in place. |
 | "`git status` is clean, so the plan deletion is confirmed." | `.planning/` is gitignored. Verify `.planning/plans/` directly. |
 | "Stage the updated spec and UI files for the PR." | Leave staging, committing, and pushing alone unless explicitly asked. |
+| "Keyword `'notes'` matched two plans; delete the completed one." | Never tie-break multiple keyword matches. Stop, list every match, and ask before deleting. |
