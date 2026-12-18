@@ -1,11 +1,15 @@
 //! Privileged kill-switch, workspace settings persistence, and database backend commands.
 
-use crate::commands::auth::{require_unlocked, save_settings_store_for_state};
+use crate::auth_state::{AuthPhase, UnlockMode};
+use crate::commands::auth::{
+    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
+    save_settings_store_for_state,
+};
 use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::settings_store_guard::canonicalize_profile_map;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
-    write_db_backend_kind, AppState,
+    write_db_backend_kind_async, AppState,
 };
 use crate::state_persistence::validate_postgres_dsn_with_insecure;
 use soclens_storage::{audit_repo, StorageEngine};
@@ -160,7 +164,7 @@ pub async fn configure_database_backend_inner(
     postgres_url: Option<String>,
     persist_settings_file: bool,
 ) -> Result<String, String> {
-    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
+    let start_epoch = require_unlocked_epoch(state)?;
     let actor = authorize_analyst_or_admin(state, "configure_database_backend").await?;
     if postgres_url.as_deref().map(str::trim) == Some("********") {
         return Err(
@@ -244,27 +248,106 @@ pub async fn configure_database_backend_inner(
             .map_err(|e| e.to_string())?
     };
 
-    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    commit_database_backend_switch(
+        state,
+        BackendSwitchCommit {
+            start_epoch,
+            actor: &actor,
+            backend_val,
+            valid_url: valid_url.as_ref(),
+            new_engine,
+            next_store,
+            next_settings,
+            persist_settings_file,
+        },
+        crate::state::store_db_dsn_in_keyring_async,
+    )
+    .await?;
+
+    Ok(if cleaned.is_some() {
+        "PostgreSQL verified & connected.".into()
+    } else {
+        "Switched to local-first SQLite backend.".into()
+    })
+}
+
+struct BackendSwitchCommit<'a> {
+    start_epoch: u64,
+    actor: &'a str,
+    backend_val: &'a str,
+    valid_url: Option<&'a Zeroizing<String>>,
+    new_engine: StorageEngine,
+    next_store: soclens_secrets::settings_store::SettingsStore,
+    next_settings: soclens_core::ConnectorSettings,
+    persist_settings_file: bool,
+}
+
+async fn commit_database_backend_switch<F, Fut>(
+    state: &AppState,
+    commit: BackendSwitchCommit<'_>,
+    store_dsn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(Zeroizing<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let BackendSwitchCommit {
+        start_epoch,
+        actor,
+        backend_val,
+        valid_url,
+        new_engine,
+        next_store,
+        next_settings,
+        persist_settings_file,
+    } = commit;
+
+    if let Err(err) = ensure_still_unlocked_at_epoch(state, start_epoch) {
+        new_engine.shutdown().await;
+        return Err(err);
+    }
+
+    let unlock_mode = { state.auth.lock().ok().map(|auth| auth.unlock_mode) };
+    let Some(unlock_mode) = unlock_mode else {
+        new_engine.shutdown().await;
+        return Err("Permission denied: auth state unavailable.".into());
+    };
+
+    // Only write the PostgreSQL DSN mirror to OS keyring in OsNative mode (matching onboarding),
+    // and perform it BEFORE `swap_storage_at_epoch` so keyring failure leaves live storage, RBAC,
+    // `db_backend.json`, and `settings.json` untouched.
+    if unlock_mode == UnlockMode::OsNative {
+        if let Some(url) = valid_url {
+            if let Err(e) = store_dsn(url.clone()).await {
+                new_engine.shutdown().await;
+                return Err(format!("Failed to save PostgreSQL DSN in OS keyring: {e}"));
+            }
+            if let Err(err) = ensure_still_unlocked_at_epoch(state, start_epoch) {
+                new_engine.shutdown().await;
+                return Err(err);
+            }
+        }
+    }
+
+    // `swap_storage_at_epoch` shuts down `new_engine` internally on lock/epoch mismatch before swap.
     state
         .swap_storage_at_epoch(new_engine, start_epoch, true)
         .await?;
 
-    // Persist non-secret backend metadata, optional settings file, and keyring DSN only AFTER
+    // Persist non-secret backend metadata and optional settings file only AFTER
     // `swap_storage_at_epoch` commits so a concurrent lock never creates split-brain persistence.
-    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
-    write_db_backend_kind(&state.workspace_dir, backend_val)?;
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    write_db_backend_kind_async(state.workspace_dir.clone(), backend_val.to_string()).await?;
     let new_summary = if persist_settings_file {
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         Some(save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };
-    if let Some(url) = &valid_url {
-        crate::state::store_db_dsn_in_keyring_async(url.clone()).await;
-    }
 
     let active_profile = {
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
-        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
         *store = next_store;
         if let Some(summary) = new_summary {
@@ -276,7 +359,7 @@ pub async fn configure_database_backend_inner(
         snap.settings = next_settings;
     })?;
     if let Ok(mut auth) = state.auth.lock() {
-        if auth.phase == crate::auth_state::AuthPhase::Unlocked {
+        if auth.phase == AuthPhase::Unlocked && state.current_auth_epoch() == start_epoch {
             auth.db_connection_error = None;
         }
     }
@@ -290,11 +373,13 @@ pub async fn configure_database_backend_inner(
         Some(start_epoch),
     )
     .await;
-    let _ = persist_runtime_settings_kv(state).await;
+    if state.is_unlocked_at_epoch(start_epoch) {
+        let _ = persist_runtime_settings_kv(state).await;
+    }
     if let Err(err) = audit_repo::append_audit_log(
         &state.pool(),
         &redacted_audit_log(
-            &actor,
+            actor,
             "database_backend_configured",
             backend_val,
             "ok",
@@ -306,10 +391,256 @@ pub async fn configure_database_backend_inner(
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
     state.emit_auth_state_changed();
+    Ok(())
+}
 
-    Ok(if cleaned.is_some() {
-        "PostgreSQL verified & connected.".into()
-    } else {
-        "Switched to local-first SQLite backend.".into()
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::auth::perform_lock_workspace_sync;
+    use crate::commands::test_support::TestWorkspace;
+    use crate::state::read_db_backend_kind;
+    use soclens_core::ConnectorSettings;
+    use soclens_secrets::settings_store::{
+        default_local_keyfile_path, load_settings_from_path_async,
+        save_settings_with_passphrase_async, SettingsStore,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn sample_pg_dsn() -> Zeroizing<String> {
+        Zeroizing::new(
+            [
+                "postgres://",
+                "soclens",
+                ":",
+                "TestBackendPw99",
+                "@db.example.com:5432/soclens?sslmode=require",
+            ]
+            .concat(),
+        )
+    }
+
+    fn next_postgres_store() -> SettingsStore {
+        let mut store = SettingsStore::default();
+        store
+            .profiles
+            .entry("default".into())
+            .or_default()
+            .insert("db_backend".into(), "postgres".into());
+        store
+    }
+
+    #[tokio::test]
+    async fn backend_master_passphrase_skips_keyring_write_and_commits() {
+        let ws = TestWorkspace::new("backend_master_passphrase_skips_keyring");
+        let state = AppState::new_for_test(ws.path_buf()).await;
+        let pass = "CorrectHorse-BatteryStaple-42!";
+        {
+            let mut auth = state.auth.lock().unwrap();
+            auth.unlock_mode = UnlockMode::MasterPassphrase;
+            auth.settings_passphrase = Some(Zeroizing::new(pass.to_string()));
+        }
+        let start_epoch = state.current_auth_epoch();
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .expect("open next sqlite");
+        let dsn = sample_pg_dsn();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+
+        commit_database_backend_switch(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&dsn),
+                new_engine: next_engine,
+                next_store: next_postgres_store(),
+                next_settings: ConnectorSettings::default(),
+                persist_settings_file: true,
+            },
+            move |_url| async move {
+                calls_cb.fetch_add(1, Ordering::SeqCst);
+                Err("OS keyring unavailable".to_string())
+            },
+        )
+        .await
+        .expect("MasterPassphrase mode must skip failing keyring write");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(read_db_backend_kind(ws.path()).as_deref(), Some("postgres"));
+        let (reloaded, _) = load_settings_from_path_async(
+            std::path::PathBuf::from(&state.settings_path),
+            default_local_keyfile_path(),
+            Some(Zeroizing::new(pass.to_string())),
+        )
+        .await
+        .expect("reload settings.json");
+        assert_eq!(
+            reloaded
+                .profiles
+                .get("default")
+                .and_then(|m| m.get("db_backend"))
+                .map(String::as_str),
+            Some("postgres")
+        );
+        let logs = audit_repo::list_audit_logs(&state.pool(), 20)
+            .await
+            .expect("list audit logs");
+        assert!(logs
+            .iter()
+            .any(|l| l.action == "database_backend_configured" && l.target == "postgres"));
+    }
+
+    #[tokio::test]
+    async fn backend_os_native_keyring_failure_aborts_before_swap_or_disk_writes() {
+        let ws = TestWorkspace::new("backend_os_native_keyring_fail");
+        let state = AppState::new_for_test(ws.path_buf()).await;
+        let pass = "CorrectHorse-BatteryStaple-42!";
+        let mut initial_store = SettingsStore::default();
+        initial_store
+            .profiles
+            .entry("default".into())
+            .or_default()
+            .insert(
+                "splunk_url".into(),
+                "https://initial.example.test:8089".into(),
+            );
+        save_settings_with_passphrase_async(
+            initial_store.clone(),
+            std::path::PathBuf::from(&state.settings_path),
+            Zeroizing::new(pass.to_string()),
+        )
+        .await
+        .expect("seed settings.json");
+        let before_settings_bytes = std::fs::read(&state.settings_path).expect("read settings");
+        crate::state::write_db_backend_kind(ws.path(), "sqlite").expect("seed db_backend.json");
+        audit_repo::set_kv_setting(&state.pool(), "orig_marker", "still-original")
+            .await
+            .expect("seed marker");
+        {
+            *state.settings_store.lock().unwrap() = initial_store;
+            state.auth.lock().unwrap().unlock_mode = UnlockMode::OsNative;
+        }
+        let rbac_before = {
+            let r = state.rbac.lock().unwrap();
+            (
+                r.shared_db_mode,
+                r.can_write_admin_settings,
+                r.db_role_is_admin,
+            )
+        };
+        let start_epoch = state.current_auth_epoch();
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .expect("open next sqlite");
+        let dsn = sample_pg_dsn();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+
+        let err = commit_database_backend_switch(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&dsn),
+                new_engine: next_engine,
+                next_store: next_postgres_store(),
+                next_settings: ConnectorSettings::default(),
+                persist_settings_file: true,
+            },
+            move |_url| async move {
+                calls_cb.fetch_add(1, Ordering::SeqCst);
+                Err("credential store policy locked".to_string())
+            },
+        )
+        .await
+        .expect_err("OsNative must fail closed when keyring write fails");
+
+        assert!(err.contains("Failed to save PostgreSQL DSN in OS keyring:"));
+        assert!(err.contains("credential store policy locked"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            audit_repo::get_kv_setting(&state.pool(), "orig_marker")
+                .await
+                .expect("read marker")
+                .as_deref(),
+            Some("still-original"),
+            "storage_cell must remain pointing to the original database"
+        );
+        let rbac_after = {
+            let r = state.rbac.lock().unwrap();
+            (
+                r.shared_db_mode,
+                r.can_write_admin_settings,
+                r.db_role_is_admin,
+            )
+        };
+        assert_eq!(rbac_after, rbac_before);
+        assert_eq!(read_db_backend_kind(ws.path()).as_deref(), Some("sqlite"));
+        assert_eq!(
+            std::fs::read(&state.settings_path).expect("read settings after"),
+            before_settings_bytes
+        );
+        assert_eq!(
+            state
+                .settings_store
+                .lock()
+                .unwrap()
+                .profiles
+                .get("default")
+                .and_then(|m| m.get("db_backend")),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn backend_os_native_lock_during_keyring_write_aborts_before_swap() {
+        let ws = TestWorkspace::new("backend_os_native_lock_mid_keyring");
+        let state = Arc::new(AppState::new_for_test(ws.path_buf()).await);
+        crate::state::write_db_backend_kind(ws.path(), "sqlite").expect("seed db_backend.json");
+        audit_repo::set_kv_setting(&state.pool(), "orig_marker", "still-original")
+            .await
+            .expect("seed marker");
+        state.auth.lock().unwrap().unlock_mode = UnlockMode::OsNative;
+        let start_epoch = state.current_auth_epoch();
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .expect("open next sqlite");
+        let dsn = sample_pg_dsn();
+        let state_cb = Arc::clone(&state);
+
+        let err = commit_database_backend_switch(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&dsn),
+                new_engine: next_engine,
+                next_store: next_postgres_store(),
+                next_settings: ConnectorSettings::default(),
+                persist_settings_file: false,
+            },
+            move |_url| async move {
+                perform_lock_workspace_sync(&state_cb);
+                Ok(())
+            },
+        )
+        .await
+        .expect_err("lock during keyring write must abort before swap");
+
+        assert!(err.contains("workspace locked"), "unexpected err: {err}");
+        assert_eq!(
+            audit_repo::get_kv_setting(&state.pool(), "orig_marker")
+                .await
+                .expect("read marker")
+                .as_deref(),
+            Some("still-original")
+        );
+        assert_eq!(read_db_backend_kind(ws.path()).as_deref(), Some("sqlite"));
+    }
 }

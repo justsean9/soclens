@@ -1,4 +1,5 @@
 use super::{SaveSettingsPayload, ZeroizeSecretMap};
+use crate::commands::auth::{ensure_still_unlocked_at_epoch, require_unlocked_epoch};
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{
     enforce_save_settings_rbac, is_dedicated_struct_or_pref_key, is_secret_store_key,
@@ -14,7 +15,7 @@ use crate::hydration::{
 };
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::secret_keys::{scrub_pam_maps_for_locked_rows, scrub_pam_maps_for_saved_keys};
-use crate::state::{save_local_preferences, AppState};
+use crate::state::{save_local_preferences_async, AppState};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::{
     validate_allow_insecure_certs_value, validate_verify_ssl_setting_value,
@@ -29,10 +30,10 @@ pub async fn save_settings_inner(
     state: &AppState,
     mut payload: SaveSettingsPayload,
 ) -> Result<BootstrapState, String> {
-    crate::commands::auth::require_unlocked(state)?;
-    let auth_epoch = state.current_auth_epoch();
+    let auth_epoch = require_unlocked_epoch(state)?;
     let vault_passphrase = payload.vault_passphrase.take().map(Zeroizing::new);
     let db_rows = refresh_active_db_admin_rows(state).await?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
 
     let (prev_allow_insecure, prev_policy_json, prev_branding_json) = state
         .snapshot()
@@ -393,6 +394,7 @@ pub async fn save_settings_inner(
             }
         }
         if !updates.is_empty() {
+            ensure_still_unlocked_at_epoch(state, auth_epoch)?;
             let vault_path = state.workspace_dir.join("vault.enc.json");
             let (pass, persist_passphrase, initial_candidate) = if vault_path.is_file() {
                 let (cand_pass, persist) = match vault_passphrase
@@ -409,6 +411,7 @@ pub async fn save_settings_inner(
                         false,
                     ),
                 };
+                ensure_still_unlocked_at_epoch(state, auth_epoch)?;
                 let loaded = load_encrypted_secrets_async(
                     vault_path.clone(),
                     cand_pass.clone(),
@@ -481,6 +484,7 @@ pub async fn save_settings_inner(
                 updated_keys.push(key.clone());
                 candidate.0.insert(key, val.as_str().to_string());
             }
+            ensure_still_unlocked_at_epoch(state, auth_epoch)?;
             save_encrypted_secrets_async(
                 vault_path,
                 pass.clone(),
@@ -609,6 +613,7 @@ pub async fn save_settings_inner(
         .lock()
         .map(|g| g.is_none())
         .unwrap_or(false);
+    let mut saved_summary: Option<String> = None;
     if (stale_removed || (personal_pref_changed && can_persist_settings_file))
         && !state.settings_path.trim().is_empty()
     {
@@ -623,9 +628,7 @@ pub async fn save_settings_inner(
                     .map_err(|e| {
                         redact_secrets(&format!("Failed to persist settings store updates: {e}"))
                     })?;
-            if let Ok(mut es) = state.encryption_summary.lock() {
-                *es = summary;
-            }
+            saved_summary = Some(summary);
         }
     }
     {
@@ -634,6 +637,11 @@ pub async fn save_settings_inner(
             return Err("Permission denied: workspace locked during settings save.".into());
         }
         *store = next_store;
+        if let Some(summary) = saved_summary {
+            if let Ok(mut es) = state.encryption_summary.lock() {
+                *es = summary;
+            }
+        }
     }
     state.invalidate_es_schema_cache();
 
@@ -682,7 +690,9 @@ pub async fn save_settings_inner(
     scrub_stale_pam_secrets_from_effective(state, &db_rows, &eff);
 
     // Per-user preferences are always persisted locally; shared Postgres `app_preferences` is never overwritten.
-    save_local_preferences(&state.workspace_dir, &effective_prefs)?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
+    save_local_preferences_async(state.workspace_dir.clone(), effective_prefs.clone()).await?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
 
     let mut kv_settings = clean_settings.clone();
     let mut kv_prefs = effective_prefs.clone();
@@ -697,6 +707,7 @@ pub async fn save_settings_inner(
         )
         .await
         .map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, auth_epoch)?;
         audit_repo::set_kv_setting(
             &state.pool(),
             "app_preferences",
@@ -718,9 +729,11 @@ pub async fn save_settings_inner(
         let next_policy_json = serde_json::to_string(&payload.policy).map_err(|e| e.to_string())?;
         let next_branding_json =
             serde_json::to_string(&payload.branding).map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, auth_epoch)?;
         audit_repo::set_kv_setting(&state.pool(), "ai_policy", &next_policy_json)
             .await
             .map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, auth_epoch)?;
         audit_repo::set_kv_setting(&state.pool(), "ui_branding", &next_branding_json)
             .await
             .map_err(|e| e.to_string())?;
@@ -728,6 +741,7 @@ pub async fn save_settings_inner(
             && (prev_policy_json.as_deref() != Some(next_policy_json.as_str())
                 || prev_branding_json.as_deref() != Some(next_branding_json.as_str()))
         {
+            ensure_still_unlocked_at_epoch(state, auth_epoch)?;
             state
                 .storage()
                 .emit_sync("policy_updated", "policy", "ai_policy", "default");
@@ -753,6 +767,7 @@ pub async fn save_settings_inner(
     }
 
     if clean_settings.allow_insecure_certs_enabled() != prev_allow_insecure {
+        ensure_still_unlocked_at_epoch(state, auth_epoch)?;
         crate::commands::onboarding::upgrade_postgres_tls_if_secured(
             state,
             prev_allow_insecure,

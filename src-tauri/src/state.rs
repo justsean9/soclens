@@ -13,9 +13,9 @@ pub use crate::state_persistence::{
     resolve_candidate_vault_key_for_new_vault, resolve_candidate_vault_key_for_new_vault_async,
     resolve_vault_master_key_for_read, resolve_vault_master_key_for_read_async,
     resolve_vault_master_key_for_write, resolve_vault_master_key_for_write_async,
-    save_local_preferences, store_db_dsn_in_keyring, store_db_dsn_in_keyring_async,
+    save_local_preferences_async, store_db_dsn_in_keyring, store_db_dsn_in_keyring_async,
     sync_db_backend_file, sync_db_backend_file_async, validate_postgres_dsn, write_db_backend_kind,
-    DbBackendFile,
+    write_db_backend_kind_async, DbBackendFile,
 };
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::servicenow::ServiceNowHydrationBundle;
@@ -891,7 +891,7 @@ pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String>
     let local_prefs = kv_prefs.clone();
     redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), db_rows, true);
     let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
-    save_local_preferences(&state.workspace_dir, &local_prefs)?;
+    save_local_preferences_async(state.workspace_dir.clone(), local_prefs).await?;
 
     let pool = state.pool();
     if state.is_shared_db_mode() {

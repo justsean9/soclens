@@ -220,6 +220,15 @@ pub fn write_db_backend_kind(workspace_dir: &Path, backend_kind: &str) -> Result
     .map_err(|e| redact_secrets(&e.to_string()))
 }
 
+pub async fn write_db_backend_kind_async(
+    workspace_dir: PathBuf,
+    backend_kind: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || write_db_backend_kind(&workspace_dir, &backend_kind))
+        .await
+        .map_err(|e| redact_secrets(&format!("DB backend write task failed: {e}")))?
+}
+
 pub(crate) fn lookup_ci<'a>(map: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
     let mut fallback: Option<&'a str> = None;
     for (k, v) in map {
@@ -323,15 +332,78 @@ pub fn store_db_dsn_in_keyring(dsn: &str) {
     }
 }
 
-pub async fn store_db_dsn_in_keyring_async(dsn: Zeroizing<String>) {
-    let trimmed = dsn.trim().to_string();
-    if !trimmed.is_empty() {
-        let _ = os_keyring_store_async(
+fn percent_decode_utf8_lossy(input: &str) -> Zeroizing<String> {
+    if !input.contains('%') {
+        return Zeroizing::new(input.to_string());
+    }
+    let hex = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let bytes = input.as_bytes();
+    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Zeroizing::new(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn format_db_dsn_keyring_error(raw: &str, dsn: &str) -> String {
+    let mut scrubbed = if dsn.is_empty() {
+        Zeroizing::new(raw.to_string())
+    } else {
+        Zeroizing::new(raw.replace(dsn, "[REDACTED]"))
+    };
+    if let Ok(parsed) = url::Url::parse(dsn.trim()) {
+        if let Some(pw) = parsed.password().filter(|p| p.len() >= 4) {
+            let decoded = percent_decode_utf8_lossy(pw);
+            let mut replace_if_long = |needle: &str| {
+                if needle.len() >= 4 {
+                    scrubbed = Zeroizing::new(scrubbed.replace(needle, "[REDACTED]"));
+                }
+            };
+            if decoded.len() >= pw.len() {
+                replace_if_long(decoded.as_str());
+                replace_if_long(pw);
+            } else {
+                replace_if_long(pw);
+                replace_if_long(decoded.as_str());
+            }
+        }
+    }
+    redact_secrets(&scrubbed)
+}
+
+pub async fn store_db_dsn_in_keyring_async(dsn: Zeroizing<String>) -> Result<(), String> {
+    let trimmed = Zeroizing::new(dsn.trim().to_string());
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    {
+        os_keyring_store_async(
             VAULT_KEYRING_SERVICE.to_string(),
             DB_DSN_KEYRING_ACCOUNT.to_string(),
-            Zeroizing::new(trimmed),
+            trimmed.clone(),
         )
-        .await;
+        .await
+        .map_err(|e| format_db_dsn_keyring_error(&e, &trimmed))
+    }
+    #[cfg(test)]
+    {
+        let _ = trimmed;
+        Ok(())
     }
 }
 
@@ -348,6 +420,15 @@ pub fn save_local_preferences(workspace_dir: &Path, prefs: &AppPreferences) -> R
     let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
     write_private_atomic(&local_preferences_path(workspace_dir), json.as_bytes())
         .map_err(|e| redact_secrets(&e.to_string()))
+}
+
+pub async fn save_local_preferences_async(
+    workspace_dir: PathBuf,
+    prefs: AppPreferences,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || save_local_preferences(&workspace_dir, &prefs))
+        .await
+        .map_err(|e| redact_secrets(&format!("Local preferences save task failed: {e}")))?
 }
 
 /// Fail-closed vault master key resolution for creating a new vault (does not overwrite OS keyring
@@ -585,5 +666,134 @@ impl crate::state::AppState {
         if let Ok(mut guard) = self.splunk_token_identity_cache.lock() {
             guard.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn save_local_preferences_async_round_trips() {
+        let dir = TempDir::new().expect("tempdir");
+        let prefs = AppPreferences {
+            minimize_to_tray: false,
+            quit_on_close: true,
+            timezone: "America/New_York".to_string(),
+            manual_analyst_id: Some("analyst_example".to_string()),
+            show_thinking: false,
+            ..AppPreferences::default()
+        };
+
+        save_local_preferences_async(dir.path().to_path_buf(), prefs)
+            .await
+            .expect("save_local_preferences_async should succeed");
+
+        let loaded = load_local_preferences(dir.path()).expect("preferences file should load");
+        assert!(!loaded.minimize_to_tray);
+        assert!(loaded.quit_on_close);
+        assert_eq!(loaded.timezone, "America/New_York");
+        assert_eq!(loaded.manual_analyst_id.as_deref(), Some("analyst_example"));
+        assert!(!loaded.show_thinking);
+    }
+
+    #[tokio::test]
+    async fn write_db_backend_kind_async_round_trips_and_normalizes() {
+        let dir = TempDir::new().expect("tempdir");
+
+        write_db_backend_kind_async(dir.path().to_path_buf(), "  POSTGRES ".to_string())
+            .await
+            .expect("postgres write should succeed");
+        assert_eq!(
+            read_db_backend_kind(dir.path()).as_deref(),
+            Some("postgres")
+        );
+
+        write_db_backend_kind_async(dir.path().to_path_buf(), "other".to_string())
+            .await
+            .expect("sqlite fallback write should succeed");
+        assert_eq!(read_db_backend_kind(dir.path()).as_deref(), Some("sqlite"));
+    }
+
+    #[tokio::test]
+    async fn store_db_dsn_in_keyring_async_returns_ok_in_test_cfg() {
+        let dsn = Zeroizing::new(
+            [
+                "postgres://",
+                "alice",
+                ":",
+                "testpw",
+                "@db.example.com:5432/soclens",
+            ]
+            .concat(),
+        );
+        let res: Result<(), String> = store_db_dsn_in_keyring_async(dsn).await;
+        assert_eq!(res, Ok(()));
+
+        let empty_res: Result<(), String> =
+            store_db_dsn_in_keyring_async(Zeroizing::new("   ".to_string())).await;
+        assert_eq!(empty_res, Ok(()));
+    }
+
+    #[test]
+    fn format_db_dsn_keyring_error_redacts_raw_dsn_and_embedded_secrets() {
+        let dsn = [
+            "postgres://",
+            "soc_user",
+            ":",
+            "p@ss_w0rd_with_at",
+            "@db.example.com:5432/soclens",
+        ]
+        .concat();
+        let other_uri = [
+            "postgresql://",
+            "bob",
+            ":",
+            "AnotherSecret99",
+            "@db.example.org:5432/app",
+        ]
+        .concat();
+        let raw = format!("credential write blocked for {dsn} (mirror {other_uri})");
+
+        let redacted = format_db_dsn_keyring_error(&raw, &dsn);
+        assert!(!redacted.contains("p@ss_w0rd_with_at"));
+        assert!(!redacted.contains(&dsn));
+        assert!(!redacted.contains("AnotherSecret99"));
+        assert!(redacted.contains("[REDACTED]"));
+        assert!(redacted.contains("credential write blocked for"));
+
+        let empty_dsn = format_db_dsn_keyring_error("policy denied access", "");
+        assert_eq!(empty_dsn, "policy denied access");
+    }
+
+    #[test]
+    fn format_db_dsn_keyring_error_redacts_isolated_raw_and_percent_decoded_passwords() {
+        let encoded_pw = ["S3cr3tP", "%40", "ss99", "%21"].concat();
+        let decoded_pw = ["S3cr3tP", "@", "ss99", "!"].concat();
+        let dsn = format!("postgres://soc_user:{encoded_pw}@db.example.com:5432/soclens");
+
+        let only_decoded = format!("keyring rejected {decoded_pw}");
+        let res_decoded = format_db_dsn_keyring_error(&only_decoded, &dsn);
+        assert!(!res_decoded.contains(&decoded_pw));
+        assert!(res_decoded.contains("[REDACTED]"));
+
+        let only_encoded = format!("keyring rejected {encoded_pw}");
+        let res_encoded = format_db_dsn_keyring_error(&only_encoded, &dsn);
+        assert!(!res_encoded.contains(&encoded_pw));
+        assert!(res_encoded.contains("[REDACTED]"));
+
+        let plus_pw = ["Pass", "+", "Word99"].concat();
+        let plus_dsn = format!("postgres://soc_user:{plus_pw}@db.example.com:5432/soclens");
+        let res_plus =
+            format_db_dsn_keyring_error(&format!("err: {plus_pw} and Pass Word99"), &plus_dsn);
+        assert!(!res_plus.contains(&plus_pw));
+        assert!(res_plus.contains("Pass Word99"));
+
+        let short_dsn = ["postgres://", "u", ":", "abc", "@db.example.com/db"].concat();
+        assert_eq!(
+            format_db_dsn_keyring_error("abc failed", &short_dsn),
+            "abc failed"
+        );
     }
 }

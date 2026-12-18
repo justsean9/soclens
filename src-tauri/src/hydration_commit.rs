@@ -8,10 +8,10 @@ use crate::hydration::{
 };
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::{
-    load_local_preferences, save_local_preferences, sync_db_backend_file_async, AppState,
+    load_local_preferences, save_local_preferences_async, sync_db_backend_file_async, AppState,
 };
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
-use soclens_secrets::local_vault::{load_encrypted_secrets, load_encrypted_secrets_async};
+use soclens_secrets::local_vault::load_encrypted_secrets_async;
 use soclens_secrets::settings_store::{
     default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
 };
@@ -69,34 +69,6 @@ pub(crate) async fn resolve_vault_baseline_async(
     Ok(Some(out))
 }
 
-pub(crate) fn resolve_vault_baseline(
-    state: &AppState,
-) -> Result<Option<HashMap<String, String>>, String> {
-    let Some(pass) = state.vault_master_key_for_read() else {
-        return Ok(None);
-    };
-    let vault_path = state.workspace_dir.join("vault.enc.json");
-    if !vault_path.is_file() {
-        return Ok(None);
-    }
-    let raw = load_encrypted_secrets(&vault_path, &pass, "ws_default")
-        .map_err(|e| format!("Failed to load local vault secrets: {e}"))?;
-    let mut out = HashMap::new();
-    for (k, v) in raw {
-        let trim_k = k.trim();
-        let key_lc = trim_k.to_ascii_lowercase();
-        let val = v.trim();
-        if !key_lc.is_empty()
-            && !val.is_empty()
-            && !has_pam_ref_prefix(val)
-            && (!out.contains_key(&key_lc) || trim_k == key_lc.as_str())
-        {
-            out.insert(key_lc, val.to_string());
-        }
-    }
-    Ok(Some(out))
-}
-
 async fn load_kv<T: serde::de::DeserializeOwned>(storage: &StorageEngine, key: &str) -> Option<T> {
     let raw = audit_repo::get_kv_setting(&storage.pool, key)
         .await
@@ -137,7 +109,7 @@ pub(crate) async fn persist_kv_snapshot(
                 .map_err(|e| e.to_string())?;
         }
     }
-    save_local_preferences(&state.workspace_dir, prefs)?;
+    save_local_preferences_async(state.workspace_dir.clone(), prefs.clone()).await?;
     Ok(())
 }
 
@@ -222,11 +194,17 @@ pub(crate) async fn commit_profile_runtime_state(
         persist_kv_snapshot(state, &next_set, &next_pref, inputs.db_rows).await?;
     }
     let saved_summary = if inputs.persist_settings_file {
+        if let Some(epoch) = inputs.expected_auth_epoch {
+            crate::commands::auth::ensure_still_unlocked_at_epoch(state, epoch)?;
+        }
         Some(crate::commands::auth::save_settings_store_for_state(state, next_store.clone()).await?)
     } else {
         None
     };
     if let Some((dir, map)) = inputs.sync_db_backend {
+        if let Some(epoch) = inputs.expected_auth_epoch {
+            crate::commands::auth::ensure_still_unlocked_at_epoch(state, epoch)?;
+        }
         sync_db_backend_file_async(dir.to_path_buf(), map.clone()).await?;
     }
     if let Some(epoch) = inputs.expected_auth_epoch {

@@ -360,7 +360,9 @@ pub async fn unlock_workspace_inner(
                     if allow_insecure_certs {
                         insecure_pg_url = Some(url.clone());
                     }
-                    store_db_dsn_in_keyring_async(url).await;
+                    if let Err(err) = store_db_dsn_in_keyring_async(url).await {
+                        eprintln!("[soclens] Keyring DSN mirror write failed: {err}");
+                    }
                     pg
                 }
                 Ok(Err(e)) => {

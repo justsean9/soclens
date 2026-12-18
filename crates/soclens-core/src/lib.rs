@@ -127,11 +127,21 @@ pub fn rename_with_windows_retry(
 }
 
 /// Ensure `dir` exists as a non-symlink directory with owner-only (`0700` on Unix) permissions.
+/// Rejects paths containing parent-directory (`..`) components before touching the filesystem.
 /// When `reject_shared_root` is `true`, refuses Unix/Windows root directories (including
 /// UNC share roots) and `std::env::temp_dir()`.
 pub fn ensure_private_dir(dir: &std::path::Path, reject_shared_root: bool) -> std::io::Result<()> {
     if dir.as_os_str().is_empty() {
         return Ok(());
+    }
+    if dir
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Refusing to create or modify private directory containing '..'",
+        ));
     }
     let is_shared_root = is_shared_root_path(dir);
     if reject_shared_root && is_shared_root {
@@ -276,6 +286,43 @@ mod tests {
         );
         let err = ensure_private_dir(&to_root, true).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn ensure_private_dir_rejects_parent_dir_component_through_missing_subdir() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let base = root.path().join("base");
+        std::fs::create_dir(&base).expect("create base dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755))
+                .expect("set base permissions to 0755");
+        }
+
+        let missing_sub = base.join("nonexistent_subdir");
+        let traversal = missing_sub.join("..");
+        for reject_shared_root in [true, false] {
+            let err = ensure_private_dir(&traversal, reject_shared_root).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+            assert!(
+                !missing_sub.exists(),
+                "missing subdir must not be created (reject_shared_root={reject_shared_root})"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&base)
+                    .expect("read base metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    mode, 0o755,
+                    "base permissions must stay 0755 (reject_shared_root={reject_shared_root})"
+                );
+            }
+        }
     }
 
     #[test]
