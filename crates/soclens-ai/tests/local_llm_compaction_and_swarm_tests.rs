@@ -1715,7 +1715,7 @@ async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions(
         .respond_with(move |_req: &Request| {
             let _ = hit_tx.try_send(());
             ResponseTemplate::new(200)
-                .set_delay(Duration::from_millis(900))
+                .set_delay(Duration::from_secs(5))
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
         })
@@ -1762,25 +1762,28 @@ async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions(
         role: "user".into(),
         content: "Investigate suspicious login".into(),
     }];
-    let t0 = Instant::now();
     let plan_ct = CancellationToken::new();
     let plan_fut = plan_swarm_conversation(
         &engine, &ks_plan, &plan_ct, &cfg, "channel", "ch_plan", &msgs, None,
     );
     let trigger = async move {
-        let _ = tokio::time::timeout(Duration::from_secs(3), hit_rx.recv()).await;
+        tokio::time::timeout(Duration::from_secs(10), hit_rx.recv())
+            .await
+            .expect("plan_swarm_conversation did not reach mock LLM within 10s")
+            .expect("plan hit channel closed unexpectedly");
+        let engaged_at = Instant::now();
         ks_plan_c.set_engaged(true);
-        hit_rx
+        (engaged_at, hit_rx)
     };
-    let (plan_res, mut hit_rx) = tokio::join!(plan_fut, trigger);
+    let (plan_res, (plan_engaged_at, mut hit_rx)) = tokio::join!(plan_fut, trigger);
     assert!(
         matches!(plan_res, Err(AiError::KillSwitchEngaged)),
         "expected KillSwitchEngaged from plan_swarm_conversation, got {plan_res:?}"
     );
     assert!(
-        t0.elapsed() < Duration::from_millis(600),
-        "plan_swarm_conversation failed to abort promptly: {:?}",
-        t0.elapsed()
+        plan_engaged_at.elapsed() < Duration::from_secs(1),
+        "plan_swarm_conversation failed to abort promptly after kill switch: {:?}",
+        plan_engaged_at.elapsed()
     );
 
     // MEDIUM-2: run_alert_triage_with_kill_switch (cancel_token = None) aborts stalled LLM promptly.
@@ -1804,7 +1807,6 @@ async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions(
         secrets: HashMap::new(),
     };
     let policy = AIPolicyConfig::default();
-    let t1 = Instant::now();
     let tri_fut = run_alert_triage_with_kill_switch(
         &engine,
         &tcfg,
@@ -1814,19 +1816,23 @@ async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions(
         Some(&ks_tri),
     );
     let trigger_tri = async move {
-        let _ = tokio::time::timeout(Duration::from_secs(3), hit_rx.recv()).await;
+        tokio::time::timeout(Duration::from_secs(10), hit_rx.recv())
+            .await
+            .expect("run_alert_triage_with_kill_switch did not reach mock LLM within 10s")
+            .expect("triage hit channel closed unexpectedly");
+        let engaged_at = Instant::now();
         ks_tri_c.set_engaged(true);
-        hit_rx
+        (engaged_at, hit_rx)
     };
-    let (tri_res, mut hit_rx) = tokio::join!(tri_fut, trigger_tri);
+    let (tri_res, (tri_engaged_at, mut hit_rx)) = tokio::join!(tri_fut, trigger_tri);
     assert!(
         tri_res.is_ok(),
         "triage should fall back cleanly: {tri_res:?}"
     );
     assert!(
-        t1.elapsed() < Duration::from_millis(600),
-        "run_alert_triage_with_kill_switch failed to abort stalled LLM promptly: {:?}",
-        t1.elapsed()
+        tri_engaged_at.elapsed() < Duration::from_secs(1),
+        "run_alert_triage_with_kill_switch failed to abort stalled LLM promptly after kill switch: {:?}",
+        tri_engaged_at.elapsed()
     );
 
     // MEDIUM-3: run_ai_learn_skill with unregistered CancellationToken aborts on kill_switch.
@@ -1842,7 +1848,6 @@ async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions(
         settings: settings.clone(),
         ..Default::default()
     };
-    let t2 = Instant::now();
     let learn_cfg = ChatToolConfig::default();
     let learn_ct = CancellationToken::new();
     let learn_fut = run_ai_learn_skill(
@@ -1854,18 +1859,23 @@ async fn v420_release_review_kill_switch_abort_and_defense_in_depth_regressions(
         &ks_learn,
     );
     let trigger_learn = async move {
-        let _ = tokio::time::timeout(Duration::from_secs(3), hit_rx.recv()).await;
+        tokio::time::timeout(Duration::from_secs(10), hit_rx.recv())
+            .await
+            .expect("run_ai_learn_skill did not reach mock LLM within 10s")
+            .expect("learn hit channel closed unexpectedly");
+        let engaged_at = Instant::now();
         ks_learn_c.set_engaged(true);
+        engaged_at
     };
-    let (learn_res, _) = tokio::join!(learn_fut, trigger_learn);
+    let (learn_res, learn_engaged_at) = tokio::join!(learn_fut, trigger_learn);
     assert!(
         matches!(learn_res, Err(AiError::KillSwitchEngaged)),
         "expected KillSwitchEngaged from run_ai_learn_skill, got {learn_res:?}"
     );
     assert!(
-        t2.elapsed() < Duration::from_millis(600),
-        "run_ai_learn_skill failed to abort promptly: {:?}",
-        t2.elapsed()
+        learn_engaged_at.elapsed() < Duration::from_secs(1),
+        "run_ai_learn_skill failed to abort promptly after kill switch: {:?}",
+        learn_engaged_at.elapsed()
     );
 
     // LOW-2: build_gemini_generate_url rejects query and fragment.

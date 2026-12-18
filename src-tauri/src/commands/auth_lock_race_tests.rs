@@ -973,14 +973,9 @@ async fn r8_complete_onboarding_and_configure_role_password_rollback_cleanly_on_
         .expect("begin immediate");
 
     let st_cfg = Arc::clone(&state_rp);
+    let role_admin_pw = uuid::Uuid::new_v4().simple().to_string();
     let cfg_task = tokio::spawn(async move {
-        configure_role_password_inner(
-            &st_cfg,
-            "admin".into(),
-            "RoleAdminPass-Strong-2026!".into(),
-            Some(60),
-        )
-        .await
+        configure_role_password_inner(&st_cfg, "admin".into(), role_admin_pw, Some(60)).await
     });
 
     tokio::time::sleep(Duration::from_millis(80)).await;

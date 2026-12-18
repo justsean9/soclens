@@ -1346,14 +1346,14 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
     // custom base_url error messages, default_provider, default_model (incl. gemini-2.5-flash),
     // provider_defaults, or inherited rf_llm_base_url.
     let mut provider_oracle_errs = Vec::new();
-    for secret_prov in ["ollama", "openai", "gemini"] {
+    for provider_id in ["ollama", "openai", "gemini"] {
         state
             .update_snapshot(|snap| {
-                snap.settings.llm_provider = secret_prov.into();
+                snap.settings.llm_provider = provider_id.into();
                 snap.settings.llm_model.clear();
                 snap.settings.llm_base_url = "https://shared-gw.example.com/v1".into();
                 snap.settings.custom_fields.clear();
-                snap.db_admin_rows = vec![make_sensitive_row("rf_llm_provider", secret_prov)];
+                snap.db_admin_rows = vec![make_sensitive_row("rf_llm_provider", provider_id)];
             })
             .unwrap();
         let err = list_ai_models_inner(
@@ -1366,7 +1366,7 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
         .unwrap_err();
         assert!(
             err.contains("Permission denied") && !err.contains("Validation error"),
-            "expected uniform Permission denied when rf_llm_provider is sensitive ({secret_prov}), got: {err}"
+            "expected uniform Permission denied when rf_llm_provider is sensitive ({provider_id}), got: {err}"
         );
         provider_oracle_errs.push(err);
 
@@ -1376,25 +1376,25 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
         assert_eq!(
             prov_cat["default_provider"],
             serde_json::json!("********"),
-            "default_provider leaked for {secret_prov}"
+            "default_provider leaked for {provider_id}"
         );
         let dm = prov_cat["default_model"].as_str().unwrap_or("");
         assert_eq!(
             dm, "********",
-            "default_model must be uniformly masked when rf_llm_provider is sensitive ({secret_prov}): {dm}"
+            "default_model must be uniformly masked when rf_llm_provider is sensitive ({provider_id}): {dm}"
         );
         for (pk, pv) in prov_cat["provider_defaults"].as_object().unwrap() {
             assert_eq!(
                 pv.as_str().unwrap_or("non-str"),
                 "",
-                "provider_defaults[{pk}] leaked for {secret_prov}: {pv}"
+                "provider_defaults[{pk}] leaked for {provider_id}: {pv}"
             );
         }
         for entry in prov_cat["providers"].as_array().unwrap() {
             let bu = entry["base_url"].as_str().unwrap_or("");
             assert!(
                 !bu.contains("shared-gw.example.com"),
-                "inherited rf_llm_base_url leaked default_provider ({secret_prov}): {entry}"
+                "inherited rf_llm_base_url leaked default_provider ({provider_id}): {entry}"
             );
         }
     }
@@ -1429,7 +1429,7 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
     // Health card must also mask provider, model, base_url, [dialect], and source when
     // ONLY rf_llm_provider is marked is_sensitive = true (offline and live).
     state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);
-    for (secret_prov, model, custom_url, shared_url, needles) in [
+    for (provider_id, model, custom_url, shared_url, needles) in [
         (
             "openai",
             "gpt-4o",
@@ -1470,7 +1470,7 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
     ] {
         state
             .update_snapshot(|snap| {
-                snap.settings.llm_provider = secret_prov.into();
+                snap.settings.llm_provider = provider_id.into();
                 snap.settings.llm_model = model.into();
                 snap.settings.llm_base_url = shared_url.into();
                 snap.settings.custom_fields.clear();
@@ -1481,18 +1481,18 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
                 }
                 snap.secrets.clear();
                 snap.secret_sources.clear();
-                if secret_prov != "ollama" {
+                if provider_id != "ollama" {
                     snap.secrets.insert(
-                        format!("{secret_prov}_api_key"),
+                        format!("{provider_id}_api_key"),
                         Zeroizing::new("demo-cloud-key".into()),
                     );
                     snap.secret_sources
-                        .insert(format!("{secret_prov}_api_key"), "vault".into());
+                        .insert(format!("{provider_id}_api_key"), "vault".into());
                 }
-                snap.db_admin_rows = vec![make_sensitive_row("rf_llm_provider", secret_prov)];
+                snap.db_admin_rows = vec![make_sensitive_row("rf_llm_provider", provider_id)];
             })
             .unwrap();
-        let modes: &[bool] = if secret_prov == "ollama" {
+        let modes: &[bool] = if provider_id == "ollama" {
             &[false, true]
         } else {
             &[false]
@@ -1508,12 +1508,12 @@ async fn test_llm_health_and_discovery_mask_is_sensitive_db_admin_endpoints() {
             for needle in &needles {
                 assert!(
                     !detail.contains(needle) && !err.contains(needle) && !source.contains(needle),
-                    "sensitive rf_llm_provider ({secret_prov}, live={live}) leaked `{needle}`: detail={detail} err={err} source={source}"
+                    "sensitive rf_llm_provider ({provider_id}, live={live}) leaked `{needle}`: detail={detail} err={err} source={source}"
                 );
             }
             assert!(
                 detail.contains("********") && source == "********",
-                "expected masked detail and source for sensitive rf_llm_provider ({secret_prov}, live={live}), got detail={detail} source={source}"
+                "expected masked detail and source for sensitive rf_llm_provider ({provider_id}, live={live}), got detail={detail} source={source}"
             );
         }
     }
