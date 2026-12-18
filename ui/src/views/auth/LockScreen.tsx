@@ -45,6 +45,7 @@ export function LockScreen({
   const showInstallHint = !authStatus.os_auth.available && Boolean(authStatus.os_auth.install_hint);
   const showPassphraseForm =
     authStatus.unlock_mode === "master_passphrase" || !authStatus.os_auth.available;
+  const settingsLoadError = authStatus.settings_load_error?.trim() || null;
 
   async function handleOsUnlock() {
     setBusy(true);
@@ -157,6 +158,21 @@ export function LockScreen({
             </span>
           </div>
         </div>
+
+        {settingsLoadError && (
+          <div
+            role="alert"
+            data-testid="lock-settings-load-error-banner"
+            className="space-y-1 rounded-md border border-destructive/60 bg-destructive-bg/50 px-3 py-2.5 text-xs text-destructive-bright"
+          >
+            <div className="font-semibold">Settings could not be loaded</div>
+            <p className="break-words">{settingsLoadError}</p>
+            <p className="text-[0.6875rem] text-destructive-bright/90">
+              Close any application locking <code>settings.json</code> and restart SOCLens to
+              recover, or restore your settings file and retry.
+            </p>
+          </div>
+        )}
 
         <div aria-live="polite" className="min-h-0">
           {errorMsg && (

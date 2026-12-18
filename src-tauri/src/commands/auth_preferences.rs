@@ -51,6 +51,7 @@ pub struct AuthStatusPayload {
     pub role_elevation: RoleElevationSummary,
     pub admin_settings_key_present: bool,
     pub db_connection_error: Option<String>,
+    pub settings_load_error: Option<String>,
 }
 
 /// Persist `SettingsStore` using passphrase encryption when `UnlockMode::MasterPassphrase`

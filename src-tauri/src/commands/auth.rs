@@ -1,12 +1,14 @@
 //! Workspace authentication, lock/unlock lifecycle, and idle auto-lock enforcement.
 
 use crate::auth_state::{
+    check_settings_load_error_blocks_unlock, commit_settings_load_error, read_settings_load_error,
     AuthPhase, UnlockMode, DEFAULT_IDLE_AUTO_LOCK_MINUTES, MAX_IDLE_AUTO_LOCK_MINUTES,
 };
 use crate::commands::auth_preferences::resolve_admin_key_on_unlock;
 use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::onboarding::reconcile_allow_insecure_certs_if_locked_false as reconcile_tls;
 use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
+use crate::commands::role_elevation as role_elev;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
     format_postgres_connection_error, load_db_dsn_from_keyring_async, read_db_backend_kind,
@@ -147,10 +149,7 @@ pub fn require_unlocked(state: &AppState) -> Result<(), String> {
 
 pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload, String> {
     let (phase, unlock_mode, db_connection_error, start_epoch) = {
-        let auth = state
-            .auth
-            .lock()
-            .map_err(|_| "Auth state unavailable.".to_string())?;
+        let auth = state.auth.lock().map_err(|_| "Auth state unavailable.")?;
         (
             auth.phase,
             auth.unlock_mode,
@@ -160,12 +159,7 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
     };
     let pool = state.pool();
     if phase == AuthPhase::Unlocked {
-        crate::commands::role_elevation::sync_role_policy_flags_for_epoch(
-            state,
-            &pool,
-            start_epoch,
-        )
-        .await;
+        role_elev::sync_role_policy_flags_for_epoch(state, &pool, start_epoch).await;
     }
     let os_auth = state.os_authenticator.availability();
     let idle_auto_lock_minutes = read_idle_auto_lock_minutes(state);
@@ -173,8 +167,7 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
         DbPool::Postgres(_) => "postgres".to_string(),
         DbPool::Sqlite(_) => "sqlite".to_string(),
     };
-    let (os_identity, role_elevation) =
-        crate::commands::role_elevation::summarize_rbac_for_auth_status(state)?;
+    let (os_identity, role_elevation) = role_elev::summarize_rbac_for_auth_status(state)?;
     let admin_settings_key_present = state.admin_key_clone().is_some();
 
     Ok(AuthStatusPayload {
@@ -187,6 +180,7 @@ pub async fn get_auth_status_inner(state: &AppState) -> Result<AuthStatusPayload
         role_elevation,
         admin_settings_key_present,
         db_connection_error,
+        settings_load_error: read_settings_load_error(&state.settings_load_error),
     })
 }
 
@@ -215,6 +209,7 @@ pub async fn unlock_workspace_inner(
         auth.unlock_mode
     };
     let settings_path = PathBuf::from(&state.settings_path);
+    check_settings_load_error_blocks_unlock(&state.settings_load_error, &settings_path)?;
     if inspect_settings_protection_mode(&settings_path) == SettingsProtectionMode::Passphrase {
         unlock_mode = UnlockMode::MasterPassphrase;
     }
@@ -235,7 +230,7 @@ pub async fn unlock_workspace_inner(
                 .ok_or_else(|| "Master passphrase is required to unlock.".to_string())?;
 
             let (store, summary) = match load_settings_from_path_async(
-                settings_path,
+                settings_path.clone(),
                 default_local_keyfile_path(),
                 Some(raw_pass.clone()),
             )
@@ -291,7 +286,7 @@ pub async fn unlock_workspace_inner(
             .map_err(|e| format!("Permission denied: {e}"))?;
 
             let (store, summary, load_err) = match load_settings_from_path_async(
-                settings_path,
+                settings_path.clone(),
                 default_local_keyfile_path(),
                 None,
             )
@@ -311,6 +306,7 @@ pub async fn unlock_workspace_inner(
             (store, summary, load_err, vault_key, None)
         }
     };
+    check_settings_load_error_blocks_unlock(&state.settings_load_error, &settings_path)?;
 
     let unlock_epoch = {
         let auth = state.auth.lock().map_err(|e| e.to_string())?;
@@ -362,7 +358,9 @@ pub async fn unlock_workspace_inner(
                     if allow_insecure_certs {
                         insecure_pg_url = Some(url.clone());
                     }
-                    store_db_dsn_in_keyring_async(url).await;
+                    if let Err(err) = store_db_dsn_in_keyring_async(url).await {
+                        eprintln!("[soclens] Keyring DSN mirror write failed: {err}");
+                    }
                     pg
                 }
                 Ok(Err(e)) => {
@@ -414,9 +412,7 @@ pub async fn unlock_workspace_inner(
     if let Ok(mut es) = state.encryption_summary.lock() {
         *es = enc_summary;
     }
-    if let Ok(mut le) = state.settings_load_error.lock() {
-        *le = load_error;
-    }
+    commit_settings_load_error(&state.settings_load_error, &settings_path, load_error);
     if let Err(e) = state
         .swap_storage_at_epoch(next_engine, unlock_epoch, false)
         .await

@@ -19,7 +19,7 @@ use crate::commands::rbac::{is_secret_store_key, redacted_audit_log, resolve_ver
 use crate::commands::settings_store_guard::validate_notification_setting_value;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
-    format_postgres_connection_error, store_db_dsn_in_keyring_async, write_db_backend_kind,
+    format_postgres_connection_error, store_db_dsn_in_keyring_async, write_db_backend_kind_async,
     AppState,
 };
 use crate::state_persistence::{
@@ -800,7 +800,7 @@ pub async fn complete_onboarding_inner(
     } else {
         "sqlite"
     };
-    write_db_backend_kind(&state.workspace_dir, backend_kind)?;
+    write_db_backend_kind_async(state.workspace_dir.clone(), backend_kind.into()).await?;
 
     prof.insert("db_backend".to_string(), backend_kind.to_string());
     prof.insert(
@@ -810,7 +810,9 @@ pub async fn complete_onboarding_inner(
     if let Some(ref dsn) = valid_dsn {
         prof.insert("db_dsn".to_string(), dsn.as_str().to_string());
         if payload.unlock_mode == UnlockMode::OsNative {
-            store_db_dsn_in_keyring_async(dsn.clone()).await;
+            if let Err(err) = store_db_dsn_in_keyring_async(dsn.clone()).await {
+                eprintln!("[soclens] Keyring DSN mirror write failed: {err}");
+            }
         }
     }
 

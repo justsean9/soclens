@@ -1319,3 +1319,385 @@ async fn r10_update_auth_preferences_and_profile_commit_reject_stale_epochs() {
     assert!(swarm_tok.is_cancelled());
     assert!(state.kill_switch.is_engaged());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r_wave3_async_epoch_guards_reject_stale_and_locked_settings_without_persisting() {
+    use crate::commands::settings_db::{save_settings_inner, SaveSettingsPayload};
+    use crate::commands::settings_store::{
+        get_structured_settings_inner, save_structured_settings_inner,
+    };
+    use crate::hydration_commit::{commit_profile_runtime_state, RuntimeCommitInputs};
+    use crate::state::{local_preferences_path, read_db_backend_kind};
+    use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
+    use soclens_storage::audit_repo;
+    use std::collections::HashMap;
+
+    let pass = "CorrectHorse-BatteryStaple-42!";
+    let ws = TestWorkspace::new("r_wave3_async_epoch_guards");
+    let state = prepare_passphrase_locked_workspace(&ws, pass).await;
+    let initial_settings_bytes = std::fs::read(&state.settings_path).expect("read settings");
+    let backend_path = ws.path().join("db_backend.json");
+    let prefs_path = local_preferences_path(ws.path());
+
+    // 1. Locked `save_settings_inner` and `save_structured_settings_inner` fail closed immediately.
+    let dirty_prefs = AppPreferences {
+        timezone: "Europe/London".into(),
+        ..Default::default()
+    };
+    let locked_save = save_settings_inner(
+        &state,
+        SaveSettingsPayload {
+            settings: ConnectorSettings::default(),
+            policy: AIPolicyConfig::default(),
+            preferences: dirty_prefs.clone(),
+            branding: UiBranding::default(),
+            secrets: None,
+            vault_passphrase: None,
+        },
+    )
+    .await
+    .expect_err("locked save_settings_inner must fail");
+    assert!(locked_save.contains("locked"), "got: {locked_save}");
+
+    let mut updates = HashMap::new();
+    updates.insert("llm_model".into(), "should-not-write".into());
+    let locked_struct =
+        save_structured_settings_inner(&state, "default".into(), updates, vec![], true)
+            .await
+            .expect_err("locked save_structured_settings_inner must fail");
+    assert!(locked_struct.contains("locked"), "got: {locked_struct}");
+    assert_eq!(
+        std::fs::read(&state.settings_path).unwrap(),
+        initial_settings_bytes
+    );
+    assert!(!prefs_path.exists());
+    assert!(!backend_path.exists());
+
+    // 2. Unlock, lock, and re-unlock; stale epoch must fail even while workspace is unlocked again.
+    unlock_workspace_inner(&state, Some(pass.to_string()))
+        .await
+        .expect("unlock 1");
+    let stale_epoch = state.current_auth_epoch();
+    let mut pg_profile = HashMap::new();
+    pg_profile.insert("db_backend".into(), "sqlite".into());
+    pg_profile.insert("llm_model".into(), "stale-model".into());
+
+    perform_lock_workspace_sync(&state);
+    unlock_workspace_inner(&state, Some(pass.to_string()))
+        .await
+        .expect("unlock 2");
+    assert_ne!(state.current_auth_epoch(), stale_epoch);
+
+    let mut stale_store = SettingsStore::default();
+    stale_store
+        .profiles
+        .insert("default".into(), pg_profile.clone());
+    let stale_err = commit_profile_runtime_state(
+        &state,
+        RuntimeCommitInputs {
+            local_profile: &pg_profile,
+            db_rows: &[],
+            cleared_keys: &[],
+            vault_baseline: None,
+            clear_all_pam: false,
+            new_store: Some(stale_store.clone()),
+            new_encryption_summary: None,
+            kv_branding: None,
+            kv_policy: None,
+            kv_prefs: Some(dirty_prefs.clone()),
+            persist_kv: true,
+            persist_settings_file: true,
+            sync_db_backend: Some((ws.path(), &pg_profile)),
+            expected_auth_epoch: Some(stale_epoch),
+        },
+    )
+    .await
+    .expect_err("stale epoch commit_profile_runtime_state must fail");
+    assert!(stale_err.contains("locked"), "got: {stale_err}");
+    assert_eq!(
+        std::fs::read(&state.settings_path).unwrap(),
+        initial_settings_bytes
+    );
+    assert!(!backend_path.exists());
+    assert!(!prefs_path.exists());
+    assert_eq!(
+        audit_repo::get_kv_setting(&state.pool(), "app_preferences")
+            .await
+            .expect("kv read"),
+        None
+    );
+
+    // 3. Mid-flight lock during `commit_profile_runtime_state` after `persist_kv_snapshot` starts:
+    // re-checks right before `save_settings_store_for_state` AND before `sync_db_backend_file_async`
+    // must prevent overwriting `settings.json` and creating `db_backend.json`.
+    for persist_settings_file in [true, false] {
+        let epoch = state.current_auth_epoch();
+        let st_hold = Arc::clone(&state);
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        let (rel_tx, rel_rx) = tokio::sync::oneshot::channel();
+        let holder = std::thread::spawn(move || {
+            let _wg = st_hold.storage_cell.write().unwrap();
+            let _ = held_tx.send(());
+            let _ = rel_rx.blocking_recv();
+        });
+        held_rx.await.unwrap();
+
+        let st_task = Arc::clone(&state);
+        let ws_dir = ws.path_buf();
+        let prof_clone = pg_profile.clone();
+        let store_clone = stale_store.clone();
+        let task = tokio::spawn(async move {
+            commit_profile_runtime_state(
+                &st_task,
+                RuntimeCommitInputs {
+                    local_profile: &prof_clone,
+                    db_rows: &[],
+                    cleared_keys: &[],
+                    vault_baseline: None,
+                    clear_all_pam: false,
+                    new_store: Some(store_clone),
+                    new_encryption_summary: None,
+                    kv_branding: None,
+                    kv_policy: None,
+                    kv_prefs: None,
+                    persist_kv: true,
+                    persist_settings_file,
+                    sync_db_backend: Some((ws_dir.as_path(), &prof_clone)),
+                    expected_auth_epoch: Some(epoch),
+                },
+            )
+            .await
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while state.runtime_commit_gate.try_lock().is_ok() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            state.runtime_commit_gate.try_lock().is_err(),
+            "commit_profile_runtime_state should hold runtime_commit_gate before lock injection"
+        );
+        perform_lock_workspace_sync(&state);
+        let _ = rel_tx.send(());
+        holder.join().unwrap();
+
+        let err = task
+            .await
+            .expect("join commit task")
+            .expect_err("mid-flight lock must abort commit_profile_runtime_state");
+        assert!(
+            err.contains("workspace locked"),
+            "persist_settings_file={persist_settings_file}: got {err}"
+        );
+        assert_eq!(
+            std::fs::read(&state.settings_path).unwrap(),
+            initial_settings_bytes
+        );
+        assert_eq!(read_db_backend_kind(ws.path()), None);
+        assert!(!backend_path.exists());
+
+        unlock_workspace_inner(&state, Some(pass.to_string()))
+            .await
+            .expect("re-unlock");
+    }
+
+    // 4. Deterministic post-`refresh_active_db_admin_rows` stepping via manual `Future::poll`
+    // watching `AppState::snapshot()` `Arc` pointer swaps (each `update_snapshot_if_unlocked_at_epoch`
+    // installs a new `Arc::new`, so swap #1 proves `refresh_active_db_admin_rows` finished).
+    // Uses `Notify::notify_one()` (stores a permit) to avoid lost wakeups and uses zero sleeps.
+    struct NotifyWaker(tokio::sync::Notify);
+    impl std::task::Wake for NotifyWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.notify_one();
+        }
+    }
+    async fn poll_until_snapshot_swaps<F, T>(
+        state: &AppState,
+        fut: &mut std::pin::Pin<Box<F>>,
+        target_swaps: usize,
+        label: &str,
+    ) where
+        F: std::future::Future<Output = T>,
+    {
+        let nw = Arc::new(NotifyWaker(tokio::sync::Notify::new()));
+        let waker = std::task::Waker::from(Arc::clone(&nw));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut last_snap = state.snapshot().expect("initial snapshot");
+        let mut swaps = 0usize;
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(_) => {
+                    panic!("{label}: future completed after {swaps}/{target_swaps} snapshot swaps");
+                }
+                std::task::Poll::Pending => {
+                    let cur = state.snapshot().expect("snapshot while unlocked");
+                    if !Arc::ptr_eq(&cur, &last_snap) {
+                        swaps += 1;
+                        last_snap = cur;
+                        if swaps >= target_swaps {
+                            return;
+                        }
+                    }
+                    tokio::time::timeout(Duration::from_secs(60), nw.0.notified())
+                        .await
+                        .unwrap_or_else(|_| panic!("{label}: timed out waiting for waker"));
+                }
+            }
+        }
+    }
+    async fn clear_app_kv_rows(ws_path: &std::path::Path) {
+        let fresh = StorageEngine::connect_sqlite(&ws_path.join("soclens.db"))
+            .await
+            .expect("open sqlite");
+        if let DbPool::Sqlite(ref sq) = fresh.pool {
+            sqlx::query("DELETE FROM app_kv_settings")
+                .execute(sq)
+                .await
+                .expect("clear app_kv_settings");
+        }
+        fresh.shutdown().await;
+    }
+
+    // 4a. `get_structured_settings_inner` on a non-active profile: verify unlocked baseline succeeds,
+    // then suspend strictly after swap #1 (`refresh_active_db_admin_rows` done), bump `auth_epoch`
+    // (simulating ABA lock + re-unlock while parked before `settings_store.rs:163`), and assert
+    // rejection specifically reports `"workspace locked"` (NOT `rbac.rs:408`).
+    get_structured_settings_inner(&state, Some("secondary".into()))
+        .await
+        .expect("unlocked get_structured_settings_inner baseline");
+    {
+        let mut fut = Box::pin(get_structured_settings_inner(
+            &state,
+            Some("secondary".into()),
+        ));
+        poll_until_snapshot_swaps(&state, &mut fut, 1, "get_structured_settings_aba").await;
+        state.auth_epoch.fetch_add(2, Ordering::SeqCst);
+        let aba_err = fut
+            .await
+            .expect_err("ABA epoch bump after refresh_active_db_admin_rows must reject");
+        assert!(
+            aba_err.to_ascii_lowercase().contains("locked"),
+            "expected ensure_still_unlocked_at_epoch locked error, got: {aba_err}"
+        );
+    }
+
+    // 4b. `save_settings_inner` vault path: seed `vault.enc.json`, pause strictly after swap #1
+    // (frozen inside `load_encrypted_secrets_async` after `refresh_active_db_admin_rows`), lock the
+    // workspace, and assert `ensure_still_unlocked_at_epoch` rejects with `"locked"` without
+    // modifying `vault.enc.json`, `settings.json`, `local_preferences.json`, or `app_kv_settings`.
+    let vault_path = ws.path().join("vault.enc.json");
+    let mut initial_vault = HashMap::new();
+    initial_vault.insert("splunk_token".into(), "initial-vault-token".into());
+    soclens_secrets::local_vault::save_encrypted_secrets_async(
+        vault_path.clone(),
+        Zeroizing::new(pass.to_string()),
+        "ws_default".to_string(),
+        initial_vault,
+    )
+    .await
+    .expect("seed vault.enc.json");
+    let initial_vault_bytes = std::fs::read(&vault_path).expect("read vault.enc.json");
+    let _ = std::fs::remove_file(&prefs_path);
+    clear_app_kv_rows(ws.path()).await;
+    {
+        let mut next_secrets = HashMap::new();
+        next_secrets.insert("splunk_token".into(), "rotated-must-not-persist".into());
+        let mut fut = Box::pin(save_settings_inner(
+            &state,
+            SaveSettingsPayload {
+                settings: ConnectorSettings::default(),
+                policy: AIPolicyConfig::default(),
+                preferences: dirty_prefs.clone(),
+                branding: UiBranding::default(),
+                secrets: Some(next_secrets),
+                vault_passphrase: Some(pass.to_string()),
+            },
+        ));
+        poll_until_snapshot_swaps(&state, &mut fut, 1, "save_settings_vault_lock").await;
+        perform_lock_workspace_sync(&state);
+        let err = fut
+            .await
+            .expect_err("mid-flight lock during vault load must reject before vault write");
+        assert!(
+            err.to_ascii_lowercase().contains("locked"),
+            "save_settings vault path expected locked error (not rbac.rs:408), got: {err}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&vault_path).expect("read vault after"),
+        initial_vault_bytes,
+        "vault.enc.json must not be overwritten after mid-flight lock"
+    );
+    assert_eq!(
+        std::fs::read(&state.settings_path).unwrap(),
+        initial_settings_bytes
+    );
+    assert!(!prefs_path.exists());
+    {
+        let fresh = StorageEngine::connect_sqlite(&ws.path().join("soclens.db"))
+            .await
+            .expect("open sqlite after 4b");
+        assert_eq!(
+            audit_repo::get_kv_setting(&fresh.pool, "app_preferences")
+                .await
+                .expect("kv read after 4b"),
+            None
+        );
+        fresh.shutdown().await;
+    }
+
+    // 4c. `save_settings_inner` post-`save_local_preferences_async` KV write guard: re-unlock,
+    // advance strictly past swap #2 (swap #1 = `refresh_active_db_admin_rows`, swap #2 =
+    // `update_snapshot_if_unlocked_at_epoch` right before `save_local_preferences_async`), lock
+    // while `save_local_preferences_async` is suspended, and assert `ensure_still_unlocked_at_epoch`
+    // rejects with `"locked"` before writing `connector_settings` / `app_preferences` to SQLite KV.
+    unlock_workspace_inner(&state, Some(pass.to_string()))
+        .await
+        .expect("re-unlock for 4c");
+    clear_app_kv_rows(ws.path()).await;
+    {
+        let mut fut = Box::pin(save_settings_inner(
+            &state,
+            SaveSettingsPayload {
+                settings: ConnectorSettings::default(),
+                policy: AIPolicyConfig::default(),
+                preferences: dirty_prefs.clone(),
+                branding: UiBranding::default(),
+                secrets: None,
+                vault_passphrase: None,
+            },
+        ));
+        poll_until_snapshot_swaps(&state, &mut fut, 2, "save_settings_post_prefs_lock").await;
+        perform_lock_workspace_sync(&state);
+        let err = fut
+            .await
+            .expect_err("mid-flight lock during save_local_preferences_async must reject");
+        assert!(
+            err.to_ascii_lowercase().contains("locked"),
+            "save_settings post-prefs expected locked error, got: {err}"
+        );
+    }
+    {
+        let fresh = StorageEngine::connect_sqlite(&ws.path().join("soclens.db"))
+            .await
+            .expect("open sqlite after 4c");
+        for key in [
+            "connector_settings",
+            "app_preferences",
+            "ai_policy",
+            "ui_branding",
+        ] {
+            assert_eq!(
+                audit_repo::get_kv_setting(&fresh.pool, key)
+                    .await
+                    .expect("kv read after 4c"),
+                None,
+                "post-lock save_settings_inner must not write `{key}` KV row"
+            );
+        }
+        fresh.shutdown().await;
+    }
+}

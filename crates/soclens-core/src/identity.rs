@@ -8,8 +8,26 @@ pub struct AnalystIdentity {
     pub source: String,
 }
 
-/// Detect the active analyst identity from OS/AD environment variables,
-/// honoring an explicit manual override when configured.
+/// Return the active OS username using native OS APIs (`whoami::username`),
+/// falling back to `USERNAME`, `USER`, or `LOGNAME` only when unavailable or blank.
+pub fn os_username() -> Option<String> {
+    if let Ok(name) = whoami::username() {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    ["USERNAME", "USER", "LOGNAME"].into_iter().find_map(|key| {
+        env::var(key)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// Detect the active analyst identity from native OS APIs and AD environment
+/// variables, honoring an explicit manual override when configured.
 pub fn resolve_analyst_identity(manual_override: Option<&str>) -> AnalystIdentity {
     if let Some(manual) = manual_override.map(str::trim).filter(|s| !s.is_empty()) {
         return AnalystIdentity {
@@ -23,13 +41,7 @@ pub fn resolve_analyst_identity(manual_override: Option<&str>) -> AnalystIdentit
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let user = env::var("USERNAME")
-        .or_else(|_| env::var("USER"))
-        .or_else(|_| env::var("LOGNAME"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "soc-analyst".to_string());
+    let user = os_username().unwrap_or_else(|| "soc-analyst".to_string());
 
     let full = match domain {
         Some(dom) if !dom.eq_ignore_ascii_case(&user) => format!("{dom}\\{user}"),
@@ -59,5 +71,12 @@ mod tests {
         let id = resolve_analyst_identity(None);
         assert!(!id.analyst_id.is_empty());
         assert_eq!(id.source, "os_auto");
+    }
+
+    #[test]
+    fn os_username_returns_non_empty_native_user() {
+        let user = os_username().expect("os_username should return a native username");
+        assert!(!user.trim().is_empty());
+        assert_eq!(user, user.trim());
     }
 }

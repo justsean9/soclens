@@ -4,14 +4,12 @@ use crate::pipelines::{resolve_index_clause, SigmaConversionProfile};
 use crate::{convert_sigma_rule, SigmaError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use walkdir::WalkDir;
 
 const MAX_WALK_DEPTH: usize = 16;
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn write_file_no_symlink_atomic(
     canonical_dir: &Path,
@@ -36,27 +34,16 @@ fn write_file_no_symlink_atomic(
         }
     }
 
-    let pid = std::process::id();
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{filename}.tmp.{pid}.{seq}");
-    let tmp_path = canonical_dir.join(&tmp_name);
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(SigmaError::from(err));
-    }
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(".{filename}."))
+        .suffix(".tmp")
+        .tempfile_in(canonical_dir)?;
+    tmp.write_all(content.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    let tmp_path = tmp.into_temp_path();
 
     if let Ok(meta) = fs::symlink_metadata(&out_path) {
         if meta.file_type().is_symlink() {
-            let _ = fs::remove_file(&tmp_path);
             return Err(SigmaError::InvalidRule {
                 field: None,
                 message: format!("Refusing to overwrite symlink target '{filename}'."),
@@ -64,8 +51,9 @@ fn write_file_no_symlink_atomic(
             });
         }
     }
-    if let Err(err) = fs::rename(&tmp_path, &out_path) {
-        let _ = fs::remove_file(&tmp_path);
+    let kept_path = tmp_path.keep().map_err(|err| SigmaError::from(err.error))?;
+    if let Err(err) = soclens_core::rename_with_windows_retry(&kept_path, &out_path) {
+        let _ = fs::remove_file(&kept_path);
         return Err(SigmaError::from(err));
     }
     Ok(out_path)
@@ -219,7 +207,7 @@ pub fn export_directory_to_splunk(
     profile: &SigmaConversionProfile,
 ) -> Result<BulkExportReport, SigmaError> {
     fs::create_dir_all(output_dir)?;
-    let canonical_output_dir = fs::canonicalize(output_dir)?;
+    let canonical_output_dir = dunce::canonicalize(output_dir)?;
     let mut total_rules = 0usize;
     let mut exported_rules = 0usize;
     let mut failed_rules = Vec::new();
@@ -307,4 +295,162 @@ pub fn export_directory_to_splunk(
         failed_rules,
         generated_files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn list_tmp_entries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .expect("read export directory")
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.contains(".tmp").then_some(name)
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_rejects_symlink_and_leaves_no_temp_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().expect("create temp dir");
+        let real = dir.path().join("real.conf");
+        fs::write(&real, "original\n").expect("write real target");
+        symlink(&real, dir.path().join("savedsearches.conf")).expect("create symlink");
+
+        let err = write_file_no_symlink_atomic(dir.path(), "savedsearches.conf", "[stanza]\n")
+            .expect_err("symlink target must be rejected");
+        assert!(
+            err.to_string().contains("symlink"),
+            "expected symlink error, got: {err}"
+        );
+        assert_eq!(fs::read_to_string(&real).expect("read real"), "original\n");
+        assert!(
+            list_tmp_entries(dir.path()).is_empty(),
+            "leftover temp files: {:?}",
+            list_tmp_entries(dir.path())
+        );
+
+        let dangling_target = dir.path().join("missing.conf");
+        symlink(&dangling_target, dir.path().join("dangling.conf"))
+            .expect("create dangling symlink");
+        let err = write_file_no_symlink_atomic(dir.path(), "dangling.conf", "[stanza]\n")
+            .expect_err("dangling symlink target must be rejected");
+        assert!(
+            err.to_string().contains("symlink"),
+            "expected symlink error for dangling link, got: {err}"
+        );
+        assert!(!dangling_target.exists());
+        assert!(list_tmp_entries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn export_atomic_write_and_overwrite_leaves_no_temp_files() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("create temp dir");
+        let written = write_file_no_symlink_atomic(dir.path(), "savedsearches.conf", "[first]\n")
+            .expect("initial atomic write");
+        assert_eq!(written, dir.path().join("savedsearches.conf"));
+        assert_eq!(
+            fs::read_to_string(&written).expect("read initial"),
+            "[first]\n"
+        );
+        assert!(list_tmp_entries(dir.path()).is_empty());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&written)
+                .expect("metadata initial")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        let overwritten =
+            write_file_no_symlink_atomic(dir.path(), "savedsearches.conf", "[second]\n")
+                .expect("atomic overwrite");
+        assert_eq!(overwritten, written);
+        assert_eq!(
+            fs::read_to_string(&overwritten).expect("read overwritten"),
+            "[second]\n"
+        );
+        assert!(list_tmp_entries(dir.path()).is_empty());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&overwritten)
+                .expect("metadata overwritten")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn export_atomic_write_cleans_up_temp_file_on_rename_failure() {
+        let dir = TempDir::new().expect("create temp dir");
+        let blocking_dir = dir.path().join("savedsearches.conf");
+        fs::create_dir(&blocking_dir).expect("create blocking dir");
+        fs::write(blocking_dir.join("keep"), "x").expect("populate blocking dir");
+
+        let err = write_file_no_symlink_atomic(dir.path(), "savedsearches.conf", "[stanza]\n")
+            .expect_err("renaming file over directory must fail");
+        assert!(
+            matches!(err, SigmaError::Io { .. }),
+            "expected IO error on rename failure, got: {err:?}"
+        );
+        assert!(blocking_dir.is_dir());
+        assert!(
+            list_tmp_entries(dir.path()).is_empty(),
+            "leftover temp files after rename failure: {:?}",
+            list_tmp_entries(dir.path())
+        );
+    }
+
+    #[test]
+    fn export_rejects_escaped_filename_and_leaves_no_temp_files() {
+        let dir = TempDir::new().expect("create temp dir");
+        let err = write_file_no_symlink_atomic(dir.path(), "../escape.conf", "[stanza]\n")
+            .expect_err("parent traversal filename must be rejected");
+        assert!(err.to_string().contains("escaped"));
+        assert!(list_tmp_entries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn export_directory_returns_clean_canonical_paths_without_temp_files() {
+        let in_dir = TempDir::new().expect("create input dir");
+        let out_dir = TempDir::new().expect("create output dir");
+        fs::write(
+            in_dir.path().join("rule.yml"),
+            "title: Clean Path Rule\nlevel: low\ndetection:\n  sel:\n    Image: 'cmd.exe'\n  condition: sel\n",
+        )
+        .expect("write sigma rule");
+
+        let report = export_directory_to_splunk(
+            in_dir.path(),
+            out_dir.path(),
+            &SigmaConversionProfile::default(),
+        )
+        .expect("export directory");
+        assert_eq!(report.exported_rules, 1);
+        assert_eq!(report.generated_files.len(), 1);
+        let generated = &report.generated_files[0];
+        assert!(
+            !generated.starts_with(r"\\?\"),
+            "expected clean canonical path without verbatim prefix, got: {generated}"
+        );
+        let expected_dir = dunce::canonicalize(out_dir.path()).expect("canonicalize out_dir");
+        assert_eq!(
+            Path::new(generated),
+            expected_dir.join("savedsearches.conf")
+        );
+        assert!(list_tmp_entries(out_dir.path()).is_empty());
+    }
 }

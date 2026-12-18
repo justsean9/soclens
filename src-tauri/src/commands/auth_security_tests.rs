@@ -1066,3 +1066,94 @@ async fn t20_lock_cancels_active_chat_runs_and_blocks_locked_sync_or_stale_epoch
         locked_epoch
     ));
 }
+
+#[tokio::test]
+async fn t21_unlock_blocks_and_preserves_settings_load_error_when_settings_missing() {
+    let ws = TestWorkspace::new("t21_unlock_blocks_missing_settings_err");
+    let state =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+    let settings_path = std::path::PathBuf::from(&state.settings_path);
+    assert!(
+        !settings_path.exists(),
+        "test workspace must start without settings.json"
+    );
+
+    let msg = "Failed to migrate settings: access denied";
+    *state.settings_load_error.lock().unwrap() = Some(msg.to_string());
+
+    let err = unlock_workspace_inner(&state, None).await.expect_err(
+        "unlock must fail closed when settings_load_error is set and settings.json is missing",
+    );
+    assert!(
+        err.contains(msg),
+        "expected error containing '{msg}', got: {err}"
+    );
+    assert_eq!(
+        state.settings_load_error.lock().unwrap().as_deref(),
+        Some(msg),
+        "settings_load_error must not be wiped on blocked unlock"
+    );
+
+    let status = get_auth_status_inner(&state).await.unwrap();
+    assert_eq!(status.phase, AuthPhase::Locked);
+    assert_eq!(status.settings_load_error.as_deref(), Some(msg));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(ws.path_buf().join("missing_target.json"), &settings_path)
+            .unwrap();
+        let sym_err = unlock_workspace_inner(&state, None)
+            .await
+            .expect_err("unlock must treat dangling symlink settings.json as missing");
+        assert!(sym_err.contains(msg), "got: {sym_err}");
+        assert_eq!(
+            state.settings_load_error.lock().unwrap().as_deref(),
+            Some(msg)
+        );
+        std::fs::remove_file(&settings_path).unwrap();
+    }
+
+    state.auth.lock().unwrap().unlock_mode = UnlockMode::MasterPassphrase;
+    let pass_err = unlock_workspace_inner(&state, Some("unused-passphrase-123".into()))
+        .await
+        .expect_err("passphrase unlock must also fail closed when settings.json is missing");
+    assert!(pass_err.contains(msg), "got: {pass_err}");
+    assert_eq!(
+        state.settings_load_error.lock().unwrap().as_deref(),
+        Some(msg)
+    );
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
+}
+
+#[tokio::test]
+async fn t22_unlock_clears_settings_load_error_once_regular_settings_file_recovers() {
+    use soclens_secrets::save_settings_with_passphrase_async;
+    use soclens_secrets::settings_store::SettingsStore;
+
+    let ws = TestWorkspace::new("t22_unlock_recovers_regular_settings");
+    let state =
+        AppState::new_locked_for_test(ws.path_buf(), Arc::new(StaticOsAuthenticator::always_ok()))
+            .await;
+    let settings_path = std::path::PathBuf::from(&state.settings_path);
+    let pass = Zeroizing::new("recovery-master-passphrase-123".to_string());
+    let mut store = SettingsStore::default();
+    store.profiles.entry("default".into()).or_default().insert(
+        "splunk_base_url".into(),
+        "https://splunk.example.com".into(),
+    );
+    save_settings_with_passphrase_async(store, settings_path, pass.clone())
+        .await
+        .unwrap();
+
+    *state.settings_load_error.lock().unwrap() =
+        Some("Failed to migrate settings: access denied".to_string());
+
+    unlock_workspace_inner(&state, Some(pass.as_str().to_string()))
+        .await
+        .expect("unlock should succeed once a regular settings.json exists and loads");
+    assert!(state.settings_load_error.lock().unwrap().is_none());
+    let status = get_auth_status_inner(&state).await.unwrap();
+    assert_eq!(status.phase, AuthPhase::Unlocked);
+    assert_eq!(status.settings_load_error, None);
+}

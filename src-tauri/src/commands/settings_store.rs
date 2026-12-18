@@ -4,7 +4,7 @@
 
 pub use crate::commands::ui_prefs::*;
 
-use crate::commands::auth::require_unlocked;
+use crate::commands::auth::{ensure_still_unlocked_at_epoch, require_unlocked_epoch};
 use crate::commands::fs_guard::validate_settings_import_file;
 use crate::commands::get_bootstrap_state_inner;
 use crate::commands::rbac::{
@@ -25,7 +25,7 @@ pub(crate) use crate::commands::settings_store_guard::{
 use crate::commands::settings_validation::reject_privileged_vault_keys_for_non_admin;
 use crate::hydration::build_sanitized_settings;
 use crate::hydration_commit::{
-    commit_profile_runtime_state, resolve_vault_baseline, RuntimeCommitInputs,
+    commit_profile_runtime_state, resolve_vault_baseline_async, RuntimeCommitInputs,
 };
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,7 @@ pub async fn get_structured_settings_inner(
     state: &AppState,
     profile: Option<String>,
 ) -> Result<StructuredSettingsPayload, String> {
-    require_unlocked(state)?;
+    let auth_epoch = require_unlocked_epoch(state)?;
     let store = state
         .settings_store
         .lock()
@@ -117,7 +117,9 @@ pub async fn get_structured_settings_inner(
             state.effective_secret_sources_snapshot()?,
         )
     } else {
-        let vault = resolve_vault_baseline(state)?.unwrap_or_default();
+        let vault = resolve_vault_baseline_async(state)
+            .await?
+            .unwrap_or_default();
         let sources = vault
             .keys()
             .map(|k| (k.clone(), "vault".to_string()))
@@ -158,6 +160,7 @@ pub async fn get_structured_settings_inner(
         .map(str::to_string)
         .collect();
 
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
     Ok(StructuredSettingsPayload {
         categories: SETTING_CATEGORIES
             .iter()
@@ -198,8 +201,7 @@ pub async fn save_structured_settings_inner(
     clear_keys: Vec<String>,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
-    let auth_epoch = state.current_auth_epoch();
+    let auth_epoch = require_unlocked_epoch(state)?;
     let target_profile = if profile.trim().is_empty() {
         "default".to_string()
     } else {
@@ -543,7 +545,8 @@ pub async fn save_structured_settings_inner(
     validate_profile_security_constraints(&validation_overlay)?;
     crate::commands::settings_validation::validate_ai_task_routing_in_map(&validation_overlay)?;
 
-    let vault_baseline = resolve_vault_baseline(state)?;
+    let vault_baseline = resolve_vault_baseline_async(state).await?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
     reject_privileged_vault_keys_for_non_admin(
         state,
         "save_structured_settings",
@@ -555,6 +558,7 @@ pub async fn save_structured_settings_inner(
     let db_rows = if pending_db_updates.is_empty() && pending_db_deletes.is_empty() {
         db_rows
     } else {
+        ensure_still_unlocked_at_epoch(state, auth_epoch)?;
         apply_admin_db_sync(
             state,
             &target_profile,
@@ -681,8 +685,7 @@ pub async fn switch_or_create_profile_inner(
     profile: String,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
-    let auth_epoch = state.current_auth_epoch();
+    let auth_epoch = require_unlocked_epoch(state)?;
     let clean = profile.trim();
     if clean.is_empty() {
         return Err("Profile name cannot be empty.".into());
@@ -709,9 +712,9 @@ pub async fn switch_or_create_profile_inner(
     let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &active_profile_name, clean).await?;
-    let _ = state.update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
+    state.update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
         snap.db_admin_rows = current_db_rows.clone();
-    });
+    })?;
     let is_admin = is_caller_admin(state)?;
 
     let before_baseline = merge_runtime_baseline(&current_map, &runtime_settings);
@@ -753,7 +756,8 @@ pub async fn switch_or_create_profile_inner(
     }
     validate_profile_security_constraints(&target_map)?;
 
-    let vault_baseline = resolve_vault_baseline(state)?;
+    let vault_baseline = resolve_vault_baseline_async(state).await?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
     reject_privileged_vault_keys_for_non_admin(
         state,
         "switch_or_create_profile",
@@ -855,8 +859,7 @@ pub async fn import_settings_from_path_inner(
     path: String,
     persist_settings_file: bool,
 ) -> Result<BootstrapState, String> {
-    require_unlocked(state)?;
-    let auth_epoch = state.current_auth_epoch();
+    let auth_epoch = require_unlocked_epoch(state)?;
     let actor = resolve_verified_identity(state)?.analyst_id;
     let canonical_path = validate_settings_import_file(state, &path)?;
     let keyfile = default_local_keyfile_path();
@@ -895,9 +898,9 @@ pub async fn import_settings_from_path_inner(
     let runtime_settings = state.snapshot()?.settings.clone();
     let (current_db_rows, db_rows) =
         load_profile_pair_db_rows(state, &current_profile_name, &active_profile).await?;
-    let _ = state.update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
+    state.update_snapshot_if_unlocked_at_epoch(Some(auth_epoch), |snap| {
         snap.db_admin_rows = current_db_rows.clone();
-    });
+    })?;
     let is_admin = is_caller_admin(state)?;
 
     let _ = crate::commands::settings_validation::validate_settings_store_update(
@@ -992,7 +995,8 @@ pub async fn import_settings_from_path_inner(
         .await?;
     }
 
-    let vault_baseline = resolve_vault_baseline(state)?;
+    let vault_baseline = resolve_vault_baseline_async(state).await?;
+    ensure_still_unlocked_at_epoch(state, auth_epoch)?;
     reject_privileged_vault_keys_for_non_admin(
         state,
         "import_settings_from_path",

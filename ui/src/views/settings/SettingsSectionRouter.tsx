@@ -487,6 +487,7 @@ export function SettingsSectionRouter({
           items={data.settings.filter((s) => s.category === "database")}
           draft={draft}
           targetProfile={data.target_profile}
+          activeProfile={data.active_profile}
           clearKeys={clearKeys}
           showTechnicalKeys={showTechnicalKeys}
           allowLocked={isAdmin}

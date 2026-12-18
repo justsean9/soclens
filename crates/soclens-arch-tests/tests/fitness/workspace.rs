@@ -11,6 +11,7 @@ use soclens_core::ConnectorSettings;
 use soclens_secrets::http::{build_hardened_http_client, HardenedHttpConfig};
 use std::collections::HashSet;
 use std::process::Command;
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 #[test]
@@ -454,4 +455,346 @@ fn rustcrypto_crates_enable_zeroize_feature_in_resolved_graph() {
             "Expected resolved RustCrypto crate '{expected}' was not found in Cargo metadata"
         );
     }
+}
+
+/// Files containing `"rundll32"` strictly as static threat-detection/demo data
+/// (never as a subprocess invocation). All other subprocess regexes remain enforced here.
+const RUNDLL32_DATA_ALLOWLIST: &[&str] = &[
+    "crates/soclens-ai/src/triage_rules.rs",
+    "crates/soclens-sigma/src/library.rs",
+    "crates/soclens-storage/src/migrations.rs",
+];
+
+const FORBIDDEN_SETTINGS_ENV_VARS: &[&str] =
+    &["SOCLENS_SETTINGS_FILE", "SOCLENS_SETTINGS_KEY_FILE"];
+
+struct SubprocessMatchers {
+    always: Vec<(&'static str, Regex)>,
+    std_process: Regex,
+    std_process_allowed_tail: Regex,
+    rundll32: Regex,
+    leak_scanner: Regex,
+}
+
+fn subprocess_matchers() -> &'static SubprocessMatchers {
+    static MATCHERS: OnceLock<SubprocessMatchers> = OnceLock::new();
+    MATCHERS.get_or_init(|| SubprocessMatchers {
+        always: vec![
+            (
+                "Command::new",
+                Regex::new(r"\bCommand\s*::\s*new\b").unwrap(),
+            ),
+            (
+                "tokio::process",
+                Regex::new(r"\btokio\s*::\s*process\b").unwrap(),
+            ),
+            (
+                "process::Command",
+                Regex::new(r"\bprocess\s*::\s*Command\b").unwrap(),
+            ),
+            (
+                "process::{Command,*}",
+                Regex::new(r"\bprocess\s*::\s*\{[^}]*(?:\bCommand\b|\*)").unwrap(),
+            ),
+            ("process::*", Regex::new(r"\bprocess\s*::\s*\*").unwrap()),
+            ("process as", Regex::new(r"\bprocess\s+as\b").unwrap()),
+            ("icacls", Regex::new(r"(?i)icacls").unwrap()),
+            ("open_browser", Regex::new(r"\bopen_browser\b").unwrap()),
+        ],
+        std_process: Regex::new(r"\bstd\s*::\s*process\b").unwrap(),
+        // Only `std::process::exit` (src-tauri/src/main.rs) and `std::process::ExitCode`
+        // (crates/soclens-core/examples/leak_check.rs) are permitted; neither spawns a process.
+        std_process_allowed_tail: Regex::new(r"^\s*::\s*(?:exit|ExitCode)\b").unwrap(),
+        rundll32: Regex::new(r"(?i)rundll32").unwrap(),
+        leak_scanner: Regex::new(r"\bleak_scanner\b").unwrap(),
+    })
+}
+
+fn cwd_fallback_matchers() -> &'static [(&'static str, Regex)] {
+    static MATCHERS: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
+    MATCHERS.get_or_init(|| {
+        vec![
+            (
+                "PathBuf::from(\".\")",
+                Regex::new(r#"\bPathBuf\s*::\s*from\s*\(\s*"\."\s*\)"#).unwrap(),
+            ),
+            ("current_dir(", Regex::new(r"\bcurrent_dir\s*\(").unwrap()),
+            (
+                "Path::new(\".\")",
+                Regex::new(r#"\bPath\s*::\s*new\s*\(\s*"\."\s*\)"#).unwrap(),
+            ),
+        ]
+    })
+}
+
+fn is_cli_only_leak_scanner(rel: &str) -> bool {
+    rel == "crates/soclens-core/src/leak_scanner.rs"
+        || rel.starts_with("crates/soclens-core/src/leak_scanner/")
+}
+
+fn is_cwd_fallback_guarded_path(rel: &str) -> bool {
+    rel.starts_with("crates/soclens-secrets/src/settings_store/")
+        || rel == "crates/soclens-secrets/src/fs_secure.rs"
+        || (rel.starts_with("src-tauri/src/state") && rel.ends_with(".rs"))
+}
+
+fn find_forbidden_subprocess_token(prod: &str, rel: &str) -> Option<&'static str> {
+    let m = subprocess_matchers();
+    for (label, re) in &m.always {
+        if re.is_match(prod) {
+            return Some(label);
+        }
+    }
+    for hit in m.std_process.find_iter(prod) {
+        if !m.std_process_allowed_tail.is_match(&prod[hit.end()..]) {
+            return Some("std::process");
+        }
+    }
+    if rel.starts_with("src-tauri/src/") && m.leak_scanner.is_match(prod) {
+        return Some("leak_scanner");
+    }
+    if !RUNDLL32_DATA_ALLOWLIST.contains(&rel) && m.rundll32.is_match(prod) {
+        return Some("rundll32");
+    }
+    None
+}
+
+fn find_forbidden_path_token(prod: &str, rel: &str) -> Option<&'static str> {
+    if let Some(&var) = FORBIDDEN_SETTINGS_ENV_VARS
+        .iter()
+        .find(|&&v| prod.contains(v))
+    {
+        return Some(var);
+    }
+    if is_cwd_fallback_guarded_path(rel) {
+        for (label, re) in cwd_fallback_matchers() {
+            if re.is_match(prod) {
+                return Some(label);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn zero_desktop_runtime_subprocess_spawns() {
+    // Verify the regex matchers catch synthetic obfuscated forms and respect allowlists.
+    let synthetic_cases = [
+        (
+            ["let _ = Command", "::new (\"cmd\");"].concat(),
+            "src-tauri/src/a.rs",
+            "Command::new",
+        ),
+        (
+            ["let _ = Command", "::new\n(\"cmd\");"].concat(),
+            "src-tauri/src/a.rs",
+            "Command::new",
+        ),
+        (
+            ["let _f = Command", "::new;"].concat(),
+            "src-tauri/src/a.rs",
+            "Command::new",
+        ),
+        (
+            ["use std::process", "::{Command, Stdio};"].concat(),
+            "src-tauri/src/a.rs",
+            "process::{Command,*}",
+        ),
+        (
+            ["use std::process", "::Command;"].concat(),
+            "src-tauri/src/a.rs",
+            "process::Command",
+        ),
+        (
+            ["use std::process", "::*;"].concat(),
+            "src-tauri/src/a.rs",
+            "process::*",
+        ),
+        (
+            ["use std::process", ";"].concat(),
+            "src-tauri/src/a.rs",
+            "std::process",
+        ),
+        (
+            ["use tokio::process", " as p;"].concat(),
+            "src-tauri/src/a.rs",
+            "tokio::process",
+        ),
+        (
+            ["let _ = \"ICA", "CLS.exe\";"].concat(),
+            "src-tauri/src/a.rs",
+            "icacls",
+        ),
+        (
+            ["opener::open_", "browser(url);"].concat(),
+            "src-tauri/src/a.rs",
+            "open_browser",
+        ),
+        (
+            ["use opener::open_", "browser;"].concat(),
+            "src-tauri/src/a.rs",
+            "open_browser",
+        ),
+        (
+            ["let _ = \"RunDll", "32.exe\";"].concat(),
+            "src-tauri/src/a.rs",
+            "rundll32",
+        ),
+        (
+            ["Command", "::new(\"x\");"].concat(),
+            "crates/soclens-ai/src/triage_rules.rs",
+            "Command::new",
+        ),
+        (
+            ["soclens_core::leak_", "scanner::scan_repository(p);"].concat(),
+            "src-tauri/src/a.rs",
+            "leak_scanner",
+        ),
+    ];
+    for (sample, rel, expected) in synthetic_cases {
+        assert_eq!(
+            find_forbidden_subprocess_token(&sample, rel),
+            Some(expected),
+            "Matcher failed to flag {expected} in synthetic sample for {rel}"
+        );
+    }
+
+    let allowed_samples = [
+        (
+            strip_production_code(
+                &["// Command", "::new(\"cmd\")\nopener::open(&url);\n"].concat(),
+            ),
+            "src-tauri/src/a.rs",
+        ),
+        (
+            "use std::process::ExitCode;\nstd::process::exit(1);".to_string(),
+            "src-tauri/src/main.rs",
+        ),
+        (
+            ["let _ = \"rundll", "32.exe\";"].concat(),
+            "crates/soclens-sigma/src/library.rs",
+        ),
+        (
+            ["let _ = MetadataCommand", "::new();"].concat(),
+            "crates/soclens-core/src/a.rs",
+        ),
+    ];
+    for (sample, rel) in allowed_samples {
+        assert_eq!(
+            find_forbidden_subprocess_token(&sample, rel),
+            None,
+            "Matcher falsely flagged allowed sample for {rel}: {sample}"
+        );
+    }
+
+    let root = repo_root();
+    let mut scanned = 0usize;
+    let mut violations = Vec::new();
+    for path in production_rs_files(&root) {
+        let rel = rel_unix(&root, &path);
+        if is_cli_only_leak_scanner(&rel) {
+            continue;
+        }
+        scanned += 1;
+        let content = std::fs::read_to_string(&path).unwrap();
+        let prod = strip_production_code(&content);
+        if let Some(tok) = find_forbidden_subprocess_token(&prod, &rel) {
+            violations.push(format!("{rel}: `{tok}`"));
+        }
+    }
+    assert!(scanned > 0, "Expected to scan production Rust files");
+    assert!(
+        violations.is_empty(),
+        "Forbidden subprocess spawn tokens found:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn no_settings_path_env_override_or_cwd_fallback() {
+    // Verify the matchers catch synthetic env-override and CWD-fallback tokens.
+    let synthetic_cases = [
+        (
+            ["std::env::var(\"SOCLENS_SETTINGS_", "FILE\")"].concat(),
+            "src-tauri/src/state_persistence.rs",
+            "SOCLENS_SETTINGS_FILE",
+        ),
+        (
+            ["std::env::var(\"SOCLENS_SETTINGS_", "KEY_FILE\")"].concat(),
+            "crates/soclens-core/src/any.rs",
+            "SOCLENS_SETTINGS_KEY_FILE",
+        ),
+        (
+            ["PathBuf::from( \"", ".\" )"].concat(),
+            "crates/soclens-secrets/src/settings_store/mod.rs",
+            "PathBuf::from(\".\")",
+        ),
+        (
+            ["Path::new(\"", ".\")"].concat(),
+            "crates/soclens-secrets/src/fs_secure.rs",
+            "Path::new(\".\")",
+        ),
+        (
+            ["std::env::current_", "dir()"].concat(),
+            "src-tauri/src/state.rs",
+            "current_dir(",
+        ),
+    ];
+    for (sample, rel, expected) in synthetic_cases {
+        assert_eq!(
+            find_forbidden_path_token(&sample, rel),
+            Some(expected),
+            "Matcher failed to flag {expected} in {rel}"
+        );
+    }
+    assert_eq!(
+        find_forbidden_path_token(
+            "resolve_default_settings_path()",
+            "crates/soclens-secrets/src/settings_store/mod.rs",
+        ),
+        None
+    );
+    assert_eq!(
+        find_forbidden_path_token(
+            &strip_production_code(
+                &[
+                    "// Path::new(\"",
+                    ".\")\n#[cfg(test)]\nmod t { fn f() { let _ = current_",
+                    "dir(); } }\n",
+                ]
+                .concat()
+            ),
+            "crates/soclens-secrets/src/fs_secure.rs",
+        ),
+        None
+    );
+
+    let root = repo_root();
+    let mut env_scanned = 0usize;
+    let mut seen_settings_store = false;
+    let mut seen_fs_secure = false;
+    let mut seen_tauri_state = false;
+    let mut violations = Vec::new();
+    for path in production_rs_files(&root) {
+        let rel = rel_unix(&root, &path);
+        env_scanned += 1;
+        seen_settings_store |= rel.starts_with("crates/soclens-secrets/src/settings_store/");
+        seen_fs_secure |= rel == "crates/soclens-secrets/src/fs_secure.rs";
+        seen_tauri_state |= rel.starts_with("src-tauri/src/state") && rel.ends_with(".rs");
+        let content = std::fs::read_to_string(&path).unwrap();
+        let prod = strip_production_code(&content);
+        if let Some(tok) = find_forbidden_path_token(&prod, &rel) {
+            violations.push(format!("{rel}: `{tok}`"));
+        }
+    }
+    assert!(env_scanned > 0, "Expected to scan production Rust files");
+    assert!(
+        seen_settings_store && seen_fs_secure && seen_tauri_state,
+        "Expected to scan settings_store/**, fs_secure.rs, and src-tauri/src/state*.rs"
+    );
+    assert!(
+        violations.is_empty(),
+        "Forbidden settings path override/CWD tokens found:\n{}",
+        violations.join("\n")
+    );
 }

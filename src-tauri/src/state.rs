@@ -1,4 +1,4 @@
-use crate::auth_state::{detect_initial_auth_phase, detect_initial_unlock_mode, AuthRuntimeState};
+use crate::auth_state::{resolve_boot_settings_and_auth_phase, AuthRuntimeState};
 #[cfg(test)]
 use crate::auth_state::{AuthPhase, UnlockMode};
 use crate::commands::rbac::{is_caller_admin, RbacContext};
@@ -13,9 +13,9 @@ pub use crate::state_persistence::{
     resolve_candidate_vault_key_for_new_vault, resolve_candidate_vault_key_for_new_vault_async,
     resolve_vault_master_key_for_read, resolve_vault_master_key_for_read_async,
     resolve_vault_master_key_for_write, resolve_vault_master_key_for_write_async,
-    save_local_preferences, store_db_dsn_in_keyring, store_db_dsn_in_keyring_async,
+    save_local_preferences_async, store_db_dsn_in_keyring, store_db_dsn_in_keyring_async,
     sync_db_backend_file, sync_db_backend_file_async, validate_postgres_dsn, write_db_backend_kind,
-    DbBackendFile,
+    write_db_backend_kind_async, DbBackendFile,
 };
 use soclens_ai::orchestrator::KillSwitchController;
 use soclens_connectors::servicenow::ServiceNowHydrationBundle;
@@ -910,7 +910,7 @@ pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String>
     let local_prefs = kv_prefs.clone();
     redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), db_rows, true);
     let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
-    save_local_preferences(&state.workspace_dir, &local_prefs)?;
+    save_local_preferences_async(state.workspace_dir.clone(), local_prefs).await?;
 
     let pool = state.pool();
     if state.is_shared_db_mode() {
@@ -937,13 +937,14 @@ impl AppState {
     /// with ZERO OS keyring reads, ZERO `settings.json`/`vault.enc.json` decryption,
     /// ZERO Postgres connections, and ZERO PAM hydration.
     pub async fn init() -> Result<Self, String> {
-        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        let base = dirs::data_local_dir().ok_or(
+            "Cannot resolve local application data directory (LOCALAPPDATA / XDG_DATA_HOME unavailable)",
+        )?;
         let workspace_dir = base.join("soclens").join("workspace");
         ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
 
-        let settings_path_buf = soclens_secrets::settings_store::default_settings_path();
-        let phase = detect_initial_auth_phase(&workspace_dir, &settings_path_buf);
-        let unlock_mode = detect_initial_unlock_mode(&workspace_dir, &settings_path_buf);
+        let (settings_path_buf, initial_settings_load_error, phase, unlock_mode) =
+            resolve_boot_settings_and_auth_phase(&workspace_dir)?;
 
         let storage =
             StorageEngine::connect_sqlite_with_options(&workspace_dir.join("soclens.db"), false)
@@ -966,7 +967,7 @@ impl AppState {
             settings_store: Arc::new(Mutex::new(SettingsStore::default())),
             settings_path: settings_path_buf.to_string_lossy().to_string(),
             encryption_summary: Arc::new(Mutex::new("Locked".to_string())),
-            settings_load_error: Arc::new(Mutex::new(None)),
+            settings_load_error: Arc::new(Mutex::new(initial_settings_load_error)),
             vault_master_key: Arc::new(Mutex::new(None)),
             admin_settings_key: Arc::new(Mutex::new(None)),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
