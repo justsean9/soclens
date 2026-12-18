@@ -37,6 +37,13 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 - **Knowledge & Integration Parity:** Manual-only learning across both scopes, read-only `soc_static_context` + approved lessons, semi-auto drift suggestions, untrusted framing, and tenant isolation (`knowledge-integration-parity`).
 - **Domain Playbooks:** Load `soclens-security-hardening`, `soclens-adversarial-review`, `soclens-release-supply-chain`, and `mock-api-builder` (consolidated pure-Rust in-memory trait mocks for Splunk, OSINT, LLMs/Copilot, and PAM) on demand.
 
+## First-Pass Gate Accelerators
+
+- **Async Lock-Epoch & Cancellation (`src-tauri` / `soclens-ai`):** Before the first `.await` — including **before** `.await`ing async RBAC guards (`authorize_analyst_or_admin`, `require_admin`, `require_swarm_operator`, which await DB refreshes; see `set_admin_settings_key_inner` in `src-tauri/src/commands/auth_preferences.rs`) — call synchronous `require_unlocked(state)?` and capture `let start_epoch = state.current_auth_epoch();` (`all_non_public_commands_require_unlocked_workspace` enforces an unconditional top-level call to one of those four). Pre-register cancellation tokens (`KillSwitchController::try_register_run` / `register_run`, `state.swarm_cancel_tokens`) before DB/setup `.await`s; wrap inner `tokio::spawn` tasks in an `AbortOnDrop` guard (see `crates/soclens-ai/src/orchestrator/turn_runner.rs`) and wrap LLM streams plus native tool/OSINT calls in `tokio::select! { biased; _ = cancel_token.cancelled() => ... }`. Re-check `state.is_unlocked_at_epoch(start_epoch)` inside the lock guard before committing in-memory state (`update_snapshot_if_unlocked_at_epoch`), and both *before* async disk/KV/keyring I/O and *again* inside the lock guard before committing memory (`commit_vault_master_key_at_epoch_async`, `commit_admin_settings_key_at_epoch_async`, `rehydrate_state_from_storage_with_epoch_impl`). **Never** call `async fn state.swap_storage` while holding any lock guard (`storage_cell`, `auth`, `runtime_commit_gate`) — it deadlocks and is not epoch-safe across its internal `.await`s; for epoch-safe storage swaps, check `is_unlocked_at_epoch(start_epoch)` inside the `storage_cell.write()` guard, drop the guard before `old.shutdown().await`, gate `rbac` updates on `is_unlocked_at_epoch`, and call `rehydrate_state_from_storage_with_epoch_impl` with `Some(start_epoch)`. Never hold any `std::sync::{MutexGuard, RwLockReadGuard, RwLockWriteGuard}` across `.await`.
+- **Strict LOC Traps:** `src-tauri/src/commands/auth.rs` and `src-tauri/src/commands/auth_preferences.rs` have a hard `<= 500` LOC test (`t10_auth_modules_stay_within_500_loc_discipline` in `src-tauri/src/commands/auth_security_tests.rs`), stricter than the workspace `<= 1,100` raw-LOC cap (`module_loc_budget_enforced` in `crates/soclens-arch-tests/tests/architecture.rs`, counting `lines().count()` including inline `#[cfg(test)]` blocks; Rust excludes `tests.rs`, `test_support.rs`, `*_tests.rs`, `*_test.rs`, `*_tests_*`, and `/tests/`; UI excludes `/test/`, `*.test.ts(x)`, and `*.spec.ts(x)`). When touching near-ceiling files (`> 950` LOC, e.g., `ui/src/App.tsx`, `src-tauri/src/state.rs`, `src-tauri/src/commands/onboarding.rs`, `crates/soclens-ai/src/skills.rs`, `ui/src/ipc/devPreview.ts`, `src-tauri/src/commands/settings_store.rs`, `src-tauri/src/commands/connectors.rs`, `ui/src/views/FreeChatView.tsx`, `crates/soclens-ai/src/orchestrator/turn_runner.rs`), extract new helpers into sibling submodules and new tests into `*_tests.rs` / `*.test.ts(x)` on pass 1.
+- **Anti-Leak Test Fixtures & Optimistic Redaction Parity:** Construct non-RFC-2606 secret/webhook redaction test vectors (e.g., Slack/Discord/Teams webhooks or `sk-proj-` tokens) via split string literals (`["https://hooks.", "slack", ".com/..."].concat()` in Rust or `.join("")` in TS/JS) so `leak_check` (`repository_anti_leak_scan_clean`) and `gitleaks` do not false-positive. Any optimistic UI prompt preview must mirror `StreamingSecretRedactor` / `redact_secrets` patterns (`crates/soclens-core/src/redaction/`).
+- **Adversarial Review Scope:** On non-release PR/merge diffs, `security-reviewer` `BLOCK` verdicts apply strictly to vulnerabilities introduced, widened, or exposed on touched surfaces (including coupled callers/callees); report pre-existing hardening ideas in untouched subsystems as non-blocking notes rather than expanding the diff, and track any uncovered pre-existing Critical/High vulnerability in a dedicated security issue. Release reviews block on any known Critical/High finding.
+
 ## Code Precedence & Spec Workflow
 
 - **Code Precedence:** When any Markdown doc or spec (`specs/`, `docs/`, `README.md`, or a plan in `.planning/plans/`) conflicts with working source code, follow the live code and flag the stale doc. (If the live code itself violates an explicit user requirement or any security/parity invariant in `AGENTS.md`, `.agents/skills/`, or `specs/`, flag the defect rather than treating it as intended.)
@@ -44,16 +51,32 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 
 ## Build & Verification Commands
 
+Run in fast-fail order (do not run full Vitest and `cargo test --workspace` concurrently on shared CPU):
+
 ```bash
-npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build
-npm --prefix ui audit --audit-level=moderate
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+# 1. Fast static gates (<30s); --no-git avoids failing on pre-existing git history,
+#    while --log-opts / --diff-range catch secrets or leaks added and later removed in branch commits
 cargo fmt --all -- --check
+cargo run --locked -p soclens-core --example leak_check
+cargo run --locked -p soclens-core --example leak_check -- --diff-range origin/dev...HEAD   # or origin/main...HEAD
+gitleaks detect --no-git --no-banner --redact
+gitleaks protect --staged --redact --no-banner                                              # matches .githooks/pre-commit
+gitleaks detect --log-opts="origin/dev..HEAD" --no-banner --redact                          # or origin/main..HEAD before push
+actionlint && zizmor .github/workflows
+
+# 2. UI typecheck, tests & build (required because soclens-app embeds ../ui/dist via custom-protocol)
+npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build
+
+# 3. Architecture/security fitness tests + targeted crate tests
+cargo test -p soclens-arch-tests
+cargo test -p <crate>
+
+# 4. Full workspace lint, tests & dependency audits (run sequentially after steps 1–3)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p soclens-arch-tests
-cargo run --locked -p soclens-core --example leak_check
+npm --prefix ui audit --audit-level=moderate
 cargo audit
 cargo deny check
-gitleaks detect --no-banner --redact
-actionlint && zizmor .github/workflows
 ```
