@@ -12,8 +12,6 @@ use aes_gcm_siv::aead::{KeyInit, Payload};
 use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rand::rngs::OsRng;
-use rand::Rng;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -210,7 +208,7 @@ pub(crate) fn wrap_dek_with_kek(
         meta.insert(k.clone(), v.clone());
     }
     let aad = canonical_json_bytes(&Value::Object(meta))?;
-    let wrap_nonce: [u8; 12] = OsRng.gen();
+    let wrap_nonce: [u8; 12] = crate::os_random_array()?;
     let wrapped = aead_encrypt_siv(kek, &wrap_nonce, dek, &aad)?;
     Ok((wrap_nonce, wrapped))
 }

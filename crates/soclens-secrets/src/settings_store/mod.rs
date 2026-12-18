@@ -15,8 +15,6 @@ use crypto::{
     DEFAULT_ARGON2_PARALLELISM, DEFAULT_ARGON2_TIME_COST,
 };
 use keystore::{build_os_key_protection, KeystoreProvider, SystemKeystoreProvider};
-use rand::rngs::OsRng;
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use soclens_core::redaction::redact_secrets;
@@ -616,7 +614,7 @@ pub(crate) fn save_settings_to_path_with_provider(
     policy: KeystoreFallbackPolicy,
     provider: &dyn KeystoreProvider,
 ) -> Result<String, SecretError> {
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let dek = crate::os_random_zeroizing::<32>()?;
 
     let (kp_obj, label) = build_os_key_protection(dek.as_slice(), keyfile, policy, provider)?;
     write_encrypted_envelope(store, path, dek.as_slice(), "os_keystore", kp_obj)?;
@@ -631,8 +629,8 @@ pub fn save_settings_with_passphrase(
     if passphrase.is_empty() {
         return Err(SecretError::LockedOrInvalidKey);
     }
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let salt: [u8; 32] = OsRng.gen();
+    let dek = crate::os_random_zeroizing::<32>()?;
+    let salt: [u8; 32] = crate::os_random_array()?;
 
     let kdf_params = ValidatedArgon2Params {
         memory_cost: DEFAULT_ARGON2_MEMORY_KIB,
@@ -700,7 +698,7 @@ fn write_encrypted_envelope(
     mode: &str,
     kp_obj: Map<String, Value>,
 ) -> Result<(), SecretError> {
-    let nonce: [u8; 12] = OsRng.gen();
+    let nonce: [u8; 12] = crate::os_random_array()?;
 
     let mut aad_obj = Map::new();
     aad_obj.insert(

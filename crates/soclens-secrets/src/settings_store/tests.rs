@@ -51,7 +51,7 @@ impl KeystoreProvider for MockMemoryKeystore {
         if let Some(existing) = guard.as_ref() {
             return Ok(Zeroizing::new(existing.clone()));
         }
-        let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+        let kek_bytes = Zeroizing::new(crate::os_random_array::<32>().unwrap());
         let kek = kek_bytes.to_vec();
         *guard = Some(kek.clone());
         Ok(Zeroizing::new(kek))
@@ -84,8 +84,8 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     let keyfile = dir.path().join(".settings.key");
     let settings_path = dir.path().join("settings.json");
 
-    let kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
+    let dek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
     let key_id = "abcd1234abcd1234";
     fs::write(
         &keyfile,
@@ -98,7 +98,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
     )
     .unwrap();
 
-    let wrap_nonce: [u8; 12] = OsRng.gen();
+    let wrap_nonce: [u8; 12] = crate::os_random_array().unwrap();
     let wrap_aad = canonical_json_bytes(&serde_json::json!({
         "purpose": "dek-wrap",
         "format": ENCRYPTED_SETTINGS_FORMAT,
@@ -131,7 +131,7 @@ fn decrypts_python_aes_gcm_local_keyfile_envelope() {
         "key_protection": kp
     }))
     .unwrap();
-    let nonce: [u8; 12] = OsRng.gen();
+    let nonce: [u8; 12] = crate::os_random_array().unwrap();
     let plaintext = serde_json::json!({
         "schema_version": 2,
         "active_profile": "default",
@@ -211,8 +211,8 @@ fn local_keyfile_key_id_never_matches_raw_kek_prefix_and_enforces_0600_perms() {
 fn rejects_json_pointer_traversal_key_ids_in_local_keyfile() {
     let dir = TempDir::new().unwrap();
     let keyfile = dir.path().join(".settings.key");
-    let secret_kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let valid_kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let secret_kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
+    let valid_kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
     fs::write(
         &keyfile,
         serde_json::json!({
@@ -252,7 +252,7 @@ fn rejects_untrusted_service_and_account_in_keystore_envelope() {
     let kek = provider
         .get_or_create_kek(KEYCHAIN_SERVICE_NAME, DEFAULT_KEYCHAIN_ACCOUNT)
         .unwrap();
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let dek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
 
     let mut evil_meta = Map::new();
     evil_meta.insert("type".into(), Value::String("macos_keychain".into()));
@@ -294,11 +294,11 @@ fn rejects_unbounded_argon2id_parameters_before_running_kdf() {
     let dir = TempDir::new().unwrap();
     let keyfile = dir.path().join(".settings.key");
     let provider = UnavailableKeystore;
-    let salt_b64 = STANDARD.encode(OsRng.gen::<[u8; 16]>());
-    let wrap_nonce_b64 = STANDARD.encode(OsRng.gen::<[u8; 12]>());
+    let salt_b64 = STANDARD.encode(crate::os_random_array::<16>().unwrap());
+    let wrap_nonce_b64 = STANDARD.encode(crate::os_random_array::<12>().unwrap());
     let wrapped_dek_bytes = [
-        OsRng.gen::<[u8; 32]>().as_slice(),
-        OsRng.gen::<[u8; 16]>().as_slice(),
+        crate::os_random_array::<32>().unwrap().as_slice(),
+        crate::os_random_array::<16>().unwrap().as_slice(),
     ]
     .concat();
     let wrapped_dek_b64 = STANDARD.encode(wrapped_dek_bytes);
@@ -545,7 +545,7 @@ fn passphrase_envelope_round_trips_and_rejects_short_payload_nonce() {
     // Corrupt payload nonce length and verify clean rejection without panicking
     let mut raw: Value =
         serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
-    raw["nonce"] = Value::String(STANDARD.encode(OsRng.gen::<[u8; 5]>()));
+    raw["nonce"] = Value::String(STANDARD.encode(crate::os_random_array::<5>().unwrap()));
     let bad_nonce_path = dir.path().join("bad_nonce_settings.json");
     fs::write(&bad_nonce_path, raw.to_string()).unwrap();
 
@@ -556,8 +556,8 @@ fn passphrase_envelope_round_trips_and_rejects_short_payload_nonce() {
 
 #[test]
 fn wrap_dek_and_passphrase_envelopes_use_distinct_non_zero_salts_and_nonces_and_reject_tamper() {
-    let dek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
-    let kek = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let dek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
+    let kek = Zeroizing::new(crate::os_random_array::<32>().unwrap());
     let mut meta = Map::new();
     meta.insert("type".into(), Value::String("local_keyfile".into()));
     meta.insert("key_id".into(), Value::String("abcd1234abcd1234".into()));

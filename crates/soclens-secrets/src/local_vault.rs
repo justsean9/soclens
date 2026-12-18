@@ -5,8 +5,6 @@ use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 use std::collections::HashMap;
@@ -138,7 +136,7 @@ pub fn get_or_create_os_keyring_master_key(
             Ok(Zeroizing::new(trimmed))
         }
         Err(keyring::Error::NoEntry) => {
-            let key_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+            let key_bytes = crate::os_random_zeroizing::<32>()?;
             let encoded = Zeroizing::new(hex::encode(*key_bytes));
             entry
                 .set_password(&encoded)
@@ -219,8 +217,8 @@ fn save_encrypted_secrets_with_params(
     }
     kdf.validate()?;
 
-    let salt: [u8; 16] = OsRng.gen();
-    let nonce_bytes: [u8; VAULT_NONCE_LEN] = OsRng.gen();
+    let salt: [u8; 16] = crate::os_random_array()?;
+    let nonce_bytes: [u8; VAULT_NONCE_LEN] = crate::os_random_array()?;
 
     let aad = format!("soclens-vault-v4:{workspace_id}");
     let key = derive_key_with_params(passphrase, &salt, &aad, kdf)?;

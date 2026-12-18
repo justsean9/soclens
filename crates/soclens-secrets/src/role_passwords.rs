@@ -9,8 +9,6 @@ use crate::SecretError;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -31,7 +29,7 @@ pub fn hash_role_password(password: &str) -> Result<String, SecretError> {
     }
 
     let mut salt_bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut salt_bytes);
+    crate::fill_os_random(&mut salt_bytes)?;
 
     let params = Params::new(
         DEFAULT_ARGON2_MEMORY_KIB,
@@ -114,9 +112,8 @@ mod tests {
     use super::*;
 
     fn random_test_password(byte_len: usize) -> String {
-        use rand::{rngs::OsRng, Rng};
         let mut bytes = vec![0u8; byte_len];
-        OsRng.fill(&mut bytes[..]);
+        crate::fill_os_random(&mut bytes).expect("OS CSPRNG unavailable");
         hex::encode(bytes)
     }
 

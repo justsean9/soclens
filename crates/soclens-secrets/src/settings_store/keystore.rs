@@ -9,8 +9,6 @@ use super::{
 use crate::fs_secure::ensure_private_dir;
 use crate::SecretError;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rand::rngs::OsRng;
-use rand::Rng;
 use serde_json::{Map, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -101,7 +99,7 @@ pub(crate) fn get_or_create_kek_in_keyring_entry(
             Ok(bytes)
         }
         Err(keyring::Error::NoEntry) => {
-            let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+            let kek_bytes = crate::os_random_zeroizing::<32>()?;
             let kek = Zeroizing::new(kek_bytes.to_vec());
             let encoded = Zeroizing::new(hex::encode(kek.as_slice()));
             entry.set_password(encoded.as_str()).map_err(|e| {
@@ -269,13 +267,13 @@ pub(crate) fn get_or_create_local_kek(
 
     let mut existing_keys = Map::new();
 
-    let kek_bytes = Zeroizing::new(OsRng.gen::<[u8; 32]>());
+    let kek_bytes = crate::os_random_zeroizing::<32>()?;
     let kek = Zeroizing::new(kek_bytes.to_vec());
 
     // Generate an independent random 16-hex-char key identifier (never derived from KEK bytes).
     let mut key_id = String::new();
     for _ in 0..8 {
-        let id_bytes: [u8; 8] = OsRng.gen();
+        let id_bytes: [u8; 8] = crate::os_random_array()?;
         let candidate = hex::encode(id_bytes);
         if !existing_keys.contains_key(&candidate) {
             key_id = candidate;
