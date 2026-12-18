@@ -259,7 +259,11 @@ pub(crate) fn get_or_create_local_kek(
 
     let parent = match keyfile.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
+        _ => {
+            return Err(SecretError::Crypto(
+                "Refusing to use local keyfile without an explicit parent directory".into(),
+            ));
+        }
     };
     ensure_private_dir(parent)?;
 

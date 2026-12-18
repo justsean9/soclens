@@ -1263,3 +1263,50 @@ fn get_or_create_local_kek_refuses_empty_path_without_touching_cwd() {
         assert_eq!(after_mode, before_mode);
     }
 }
+
+#[test]
+fn get_or_create_local_kek_refuses_bare_relative_filename_without_touching_cwd() {
+    let cwd = std::env::current_dir().unwrap();
+    let target = cwd.join("soclens-bare-relative-test.key");
+    assert!(
+        fs::symlink_metadata(&target).is_err(),
+        "precondition: test target keyfile must not already exist"
+    );
+    let mut before_entries: Vec<_> = fs::read_dir(&cwd)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    before_entries.sort();
+    #[cfg(unix)]
+    let before_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777
+    };
+
+    let err = get_or_create_local_kek(Path::new("soclens-bare-relative-test.key")).unwrap_err();
+    assert!(
+        matches!(err, SecretError::Crypto(ref m) if m.contains("explicit parent directory")),
+        "expected Crypto error for bare relative keyfile path, got: {err}"
+    );
+    assert!(
+        !target.exists() && fs::symlink_metadata(&target).is_err(),
+        "bare relative keyfile must not be created in cwd"
+    );
+
+    let mut after_entries: Vec<_> = fs::read_dir(&cwd)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    after_entries.sort();
+    assert_eq!(after_entries, before_entries);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let after_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+        assert_eq!(after_mode, before_mode);
+    }
+}

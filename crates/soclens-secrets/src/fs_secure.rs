@@ -54,7 +54,13 @@ pub fn write_private_atomic(path: &Path, contents: &[u8]) -> Result<(), SecretEr
 
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Refusing to write secret file without an explicit parent directory",
+            )
+            .into());
+        }
     };
     ensure_private_dir(parent)?;
 
@@ -188,6 +194,55 @@ mod tests {
                         && io_err.to_string().contains("empty")
             ),
             "expected InvalidInput for empty path, got: {err}"
+        );
+
+        let mut after_entries: Vec<_> = fs::read_dir(&cwd)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        after_entries.sort();
+        assert_eq!(after_entries, before_entries);
+        #[cfg(unix)]
+        {
+            let after_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+            assert_eq!(after_mode, before_mode);
+        }
+    }
+
+    #[test]
+    fn refuses_bare_relative_filename_without_touching_cwd() {
+        let cwd = std::env::current_dir().unwrap();
+        let target = cwd.join("soclens-bare-relative-test.json");
+        assert!(
+            fs::symlink_metadata(&target).is_err(),
+            "precondition: test target file must not already exist"
+        );
+        let mut before_entries: Vec<_> = fs::read_dir(&cwd)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        before_entries.sort();
+        #[cfg(unix)]
+        let before_mode = fs::symlink_metadata(&cwd).unwrap().permissions().mode() & 0o777;
+
+        let err =
+            write_private_atomic(Path::new("soclens-bare-relative-test.json"), b"x").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SecretError::Io(ref io_err)
+                    if io_err.kind() == io::ErrorKind::InvalidInput
+                        && io_err.to_string().contains("explicit parent directory")
+            ),
+            "expected InvalidInput for bare relative filename, got: {err}"
+        );
+        assert!(
+            !target.exists() && fs::symlink_metadata(&target).is_err(),
+            "bare relative filename must not be created in cwd"
         );
 
         let mut after_entries: Vec<_> = fs::read_dir(&cwd)
