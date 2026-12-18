@@ -770,14 +770,20 @@ mod tests {
         assert!(is_forbidden_filename("DOCS/IGNORE/private.md").is_some());
         assert!(is_forbidden_filename("docs/a/../ignore/private.md").is_some());
         assert!(is_forbidden_filename("INSTRUCTIONS/local_plan.md").is_some());
+        assert!(is_forbidden_filename(".planning/plans/2026-12-18-plan.md").is_some());
+        assert!(is_forbidden_filename(".PLANNING/notes.md").is_some());
         assert!(is_forbidden_filename(r"config\.env").is_some());
         assert!(is_forbidden_filename(r"secrets\settings.json").is_some());
         assert!(is_forbidden_filename(r"sub\.env.production").is_some());
         assert!(is_forbidden_filename(r"sub\.env.example").is_none());
         assert!(is_forbidden_filename("docs/COPILOT_STUDIO_AGENT_INSTRUCTIONS.md").is_none());
         assert!(is_forbidden_filename("docs/api_specs_guide.md").is_none());
+        assert!(is_forbidden_filename("specs/planning.md").is_none());
 
         assert!(check_symlink_target("docs/specs_link", "api_specs").is_some());
+        assert!(
+            check_symlink_target("docs/plan.md", "../.planning/plans/2026-12-18-plan.md").is_some()
+        );
         assert!(check_symlink_target("docs/spec_ref.json", "api_specs/vendor_spec.json").is_some());
         assert!(check_symlink_target("docs/env_ref", "../.env").is_some());
         assert!(check_symlink_target("docs/escape_link", "../../etc/hosts").is_some());

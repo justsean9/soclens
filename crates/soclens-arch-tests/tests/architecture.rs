@@ -284,6 +284,7 @@ fn zero_invisible_unicode_or_bidi_overrides() {
         root.join("scripts"),
         root.join("AGENTS.md"),
         root.join(".agents"),
+        root.join("specs"),
         root.join(".github"),
     ];
     for target in targets {

@@ -37,7 +37,12 @@ SOCLens is a **pure Rust + Tauri v2 + React/TypeScript** native desktop app with
 - **Knowledge & Integration Parity:** Manual-only learning across both scopes, read-only `soc_static_context` + approved lessons, semi-auto drift suggestions, untrusted framing, and tenant isolation (`knowledge-integration-parity`).
 - **Domain Playbooks:** Load `soclens-security-hardening`, `soclens-adversarial-review`, `soclens-release-supply-chain`, and `mock-api-builder` (consolidated pure-Rust in-memory trait mocks for Splunk, OSINT, LLMs/Copilot, and PAM) on demand.
 
-## Verification Commands
+## Code Precedence & Spec Workflow
+
+- **Code Precedence:** When any Markdown doc or spec (`specs/`, `docs/`, `README.md`, or a plan in `.planning/plans/`) conflicts with working source code, follow the live code and flag the stale doc. (If the live code itself violates an explicit user requirement or any security/parity invariant in `AGENTS.md`, `.agents/skills/`, or `specs/`, flag the defect rather than treating it as intended.)
+- **Specs & Plans:** Maintain one canonical tracked spec per domain in `specs/<domain>.md` and disposable, gitignored execution plans in `.planning/plans/YYYY-MM-DD-<topic>.md` (see `.agents/rules/superpowers-paths.md`). Use `.agents/skills/next-slice` for one unchecked task at a time and `.agents/skills/finish-plan` to reconcile `specs/` and delete the finished plan.
+
+## Build & Verification Commands
 
 ```bash
 npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build
