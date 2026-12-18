@@ -502,7 +502,7 @@ pub fn resolve_effective_llm_request_with_tools(
     {
         crate::providers::resolve_provider_base_url(&eff_provider, &params.settings)
     } else {
-        crate::providers::resolve_provider_base_url(&eff_provider, &params.settings)
+        String::new()
     };
     let directline_token_endpoint = if eff_provider.eq_ignore_ascii_case("copilot_directline") {
         crate::providers::resolve_directline_token_endpoint(&params.secrets)

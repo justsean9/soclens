@@ -42,11 +42,7 @@ async fn run_inner_turn_persists_run_id_on_live_state_and_cross_provider_overrid
     let req = resolve_effective_llm_request(&params);
     assert_eq!(req.provider, "gemini");
     assert!(req.model.is_empty());
-    assert_ne!(req.base_url, params.settings.llm_base_url);
-    assert_eq!(
-        req.base_url,
-        crate::providers::resolve_provider_base_url("gemini", &params.settings)
-    );
+    assert!(req.base_url.is_empty());
     assert_eq!(req.api_key, "demo-gemini");
 
     let mut live = LiveChatState {

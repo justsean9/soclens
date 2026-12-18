@@ -456,7 +456,7 @@ pub(super) async fn stream_local_llm(
                     routing,
                     delta_tx.clone(),
                     clone_exec(),
-                    loop_policy.clone(),
+                    loop_policy,
                     true,
                 )
                 .await;
@@ -486,7 +486,7 @@ pub(super) async fn stream_local_llm(
                     routing,
                     delta_tx.clone(),
                     clone_exec(),
-                    loop_policy.clone(),
+                    loop_policy,
                 )
                 .await;
                 if let Err(ref e) = res {
@@ -540,7 +540,7 @@ pub(super) async fn stream_local_llm(
         routing,
         delta_tx.clone(),
         clone_exec(),
-        loop_policy.clone(),
+        loop_policy,
     )
     .await;
     if let Err(ref e) = res {
