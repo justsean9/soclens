@@ -546,12 +546,13 @@ export function useSwarmMissionState({
   }
 
   async function handleSteer(missionId: string, workerRole: string, instruction: string) {
+    const safeInstruction = maskOptimisticPrompt(instruction);
     await soclensApi.steerSwarmWorker(
       workspaceId,
       effectiveTenant,
       missionId,
       workerRole,
-      instruction,
+      safeInstruction,
     );
     const steerEvt: SwarmBoardEvent = {
       id: `steer_${Date.now()}`,
@@ -561,7 +562,7 @@ export function useSwarmMissionState({
       author: callerRbac.analystId || "analyst",
       role: workerRole as SwarmWorkerState["role"],
       event_kind: "steer",
-      content: instruction,
+      content: safeInstruction,
       evidence: [],
       created_at: new Date().toISOString(),
     };

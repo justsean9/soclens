@@ -667,6 +667,8 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     const edgeSample = [
       sfTok,
       "https:/u:ab@api.example.test/x",
+      "https:///tokSecret@api.example.test/x",
+      "https://u:p@ttern99@api.example.test/x",
       "//u:cd@api.example.test/y",
       ":ef@proxy.example.test:8080",
       "https%3A%2F%2Fu%3Apw99%40api.example.test%3Fpassword%3Dxy%26other%3D1",
@@ -682,6 +684,8 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
     for (const secret of [
       sfTok,
       "u:ab@",
+      "tokSecret",
+      "ttern99",
       "u:cd@",
       ":ef@",
       "pw99",
@@ -697,6 +701,13 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       expect(maskedEdge).not.toContain(secret);
     }
     expect(maskedEdge).toContain("%26other%3D1");
+
+    // ReDoS regression: 40 KB adversarial inputs must finish strictly under 100ms on V8.
+    const tStart = performance.now();
+    maskOptimisticPrompt("\u200B" + "a_".repeat(20000));
+    maskOptimisticPrompt("https://" + "a.".repeat(20000) + "x");
+    maskOptimisticPrompt("https%3A%2F%2F" + "a.".repeat(10000) + "%40x");
+    expect(performance.now() - tStart).toBeLessThan(100);
   });
 
   it("scrubs active optimistic and streaming chat state immediately when auth:state_changed locks mid-stream", async () => {
