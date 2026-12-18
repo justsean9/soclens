@@ -17,6 +17,7 @@
 # Local virtualenvs & scratch/internal docs
 /.venv/
 /venv/
+.planning/
 instructions/
 docs/ignore/
 docs/api_specs/

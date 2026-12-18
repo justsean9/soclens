@@ -1,8 +1,16 @@
 # Multi-Instance Integrations & Full Onboarding Pipeline Design
 
-**Date:** 2026-12-15  
-**Status:** Draft (Pending User Approval)  
+**Date:** 2026-12-15 (migrated 2026-12-18 from `docs/superpowers/specs/2026-12-15-multi-instance-integrations-and-onboarding-design.md`)  
+**Status:** Partially Implemented (see Migration Status below)  
 **Scope:** Project (Cross-crate Rust backend + Tauri IPC + React 19 UI + Security Threat Model)
+
+> [!NOTE]
+> **Migration Status (audited against `a2cfc5f`, 2026-12-18):** Core multi-instance engine, alert provenance, fail-closed writeback/AI routing, Browserbase-style onboarding wizard, shared `IntegrationInstancesEditor`, and `T-01`--`T-07` tests shipped (`5952ca2` through `a0d64ea`). Remaining open defects/gaps:
+> 1. **PAM `secret_provider` mismatch:** `ui/src/views/onboarding/OnboardingOrgSecretsStep.tsx` (and `SETTING_SPECS` / `src-tauri/src/state.rs`) use `"hashicorp_vault"` and `"onepassword_connect"`, while `src-tauri/src/commands/onboarding.rs` (`populate_onboarding_settings_and_secrets`) only accepts `"vault"` and `"1password"`.
+> 2. **`webhooks` onboarding field mismatch:** `ui/src/lib/integrationFields.ts` defines `webhook_default_url` and `webhook_signing_secret`, which do not match `crates/soclens-core/src/settings_specs/specs_webhooks.rs` (`webhook_targets_json` / `webhook_target_<id>_*`) and fail validation when a secret is submitted.
+> 3. **Stubbed onboarding connection probes:** `src-tauri/src/commands/onboarding_probes.rs` returns a placeholder `"settings validated"` message instead of running a hardened live probe for `grafana`, `salesforce`, `webhooks`, and `teams`.
+> 4. **Settings `Test Instance` & `list_alert_providers` edge cases:** `ui/src/views/settings/SettingsMultiInstanceCard.tsx` omits `allowInsecureCerts` from `networkConfig` and only passes unsaved draft secrets (not already-vaulted secrets); `list_alert_providers_inner` (`src-tauri/src/commands/queue_v2.rs`) only reads the default primary Splunk ES closing schema rather than named instances.
+> 5. **Missing team onboarding backend tests:** `src-tauri/src/commands/onboarding_tests.rs` lacks backend round-trip tests covering `team_admin` `admin_settings_repo` seeding and `team_join` `personal_overrides` persistence.
 
 ---
 
