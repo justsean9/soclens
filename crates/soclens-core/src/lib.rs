@@ -51,14 +51,15 @@ fn is_unc_share_root(rest: &str) -> bool {
     segments.all(|seg| seg.is_empty() || seg == ".")
 }
 
-pub(crate) fn is_windows_drive_or_unc_root(raw: &str) -> bool {
-    if let Some(rest) = raw
-        .strip_prefix(r"\\?\")
-        .or_else(|| raw.strip_prefix(r"\\.\"))
+fn is_windows_drive_or_unc_root_for(raw: &str, treat_leading_double_slash_as_unc: bool) -> bool {
+    let norm = raw.replace('\\', "/");
+    if let Some(rest) = norm
+        .strip_prefix("//?/")
+        .or_else(|| norm.strip_prefix("//./"))
     {
         if rest.len() >= 4
             && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
-            && matches!(rest.as_bytes()[3], b'\\' | b'/')
+            && rest.as_bytes()[3] == b'/'
         {
             return is_unc_share_root(&rest[4..]);
         }
@@ -67,7 +68,16 @@ pub(crate) fn is_windows_drive_or_unc_root(raw: &str) -> bool {
     if let Some(rest) = raw.strip_prefix(r"\\") {
         return is_unc_share_root(rest);
     }
-    is_drive_root(raw)
+    if treat_leading_double_slash_as_unc {
+        if let Some(rest) = norm.strip_prefix("//") {
+            return is_unc_share_root(rest);
+        }
+    }
+    is_drive_root(&norm)
+}
+
+pub(crate) fn is_windows_drive_or_unc_root(raw: &str) -> bool {
+    is_windows_drive_or_unc_root_for(raw, cfg!(windows))
 }
 
 /// Return `true` when `dir` is a filesystem root, a Windows drive or UNC share
@@ -223,10 +233,20 @@ mod tests {
             r"\\server\share\",
             r"\\?\UNC\server\share",
             r"\\?\UNC\server\share\",
+            "//?/C:/",
+            "//./C:/",
+            "//?/UNC/server/share",
+            "//?/UNC/server/share/",
         ] {
             assert!(
                 is_windows_drive_or_unc_root(root),
                 "expected Windows root to be rejected: {root}"
+            );
+        }
+        for win_fwd_unc in ["//server/share", "//server/share/", "//server/share/."] {
+            assert!(
+                is_windows_drive_or_unc_root_for(win_fwd_unc, true),
+                "expected forward-slash UNC root to be rejected on Windows: {win_fwd_unc}"
             );
         }
 

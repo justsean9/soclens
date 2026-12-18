@@ -106,6 +106,83 @@ pub fn write_private_atomic(path: &Path, contents: &[u8]) -> Result<(), SecretEr
     write_result
 }
 
+/// Atomically create `path` with `contents` and owner-only permissions ONLY if `path` does not
+/// yet exist. Returns `Ok(true)` if created, `Ok(false)` if another file/link already existed at
+/// `path` (leaving it untouched and removing the temporary file).
+pub fn write_private_atomic_if_absent(path: &Path, contents: &[u8]) -> Result<bool, SecretError> {
+    write_private_atomic_if_absent_with_hook(path, contents, || {})
+}
+
+pub(crate) fn write_private_atomic_if_absent_with_hook<F: FnOnce()>(
+    path: &Path,
+    contents: &[u8],
+    before_publish: F,
+) -> Result<bool, SecretError> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Refusing to write secret file to empty path",
+        )
+        .into());
+    }
+    if fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Refusing to write secret file without an explicit parent directory",
+            )
+            .into());
+        }
+    };
+    ensure_private_dir(parent)?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("secret");
+    let rand_suffix: [u8; 8] = crate::os_random_array()?;
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", hex::encode(rand_suffix)));
+
+    let result = (|| -> Result<bool, SecretError> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        drop(file);
+
+        before_publish();
+        match fs::hard_link(&tmp_path, path) {
+            Ok(()) => {
+                #[cfg(unix)]
+                if let Ok(dir_file) = fs::File::open(parent) {
+                    let _ = dir_file.sync_all();
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    })();
+
+    let _ = fs::remove_file(&tmp_path);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +341,37 @@ mod tests {
         assert!(root_err.to_string().contains("root") || root_err.to_string().contains("temp"));
         let tmp_err = ensure_private_dir(&std::env::temp_dir()).unwrap_err();
         assert!(tmp_err.to_string().contains("root") || tmp_err.to_string().contains("temp"));
+    }
+
+    #[test]
+    fn write_private_atomic_if_absent_preserves_concurrent_target_and_cleans_tmp() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("settings.json");
+
+        // Fresh creation succeeds.
+        assert!(write_private_atomic_if_absent(&target, b"first").unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        assert!(!write_private_atomic_if_absent(&target, b"second").unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+
+        // Concurrent creation between pre-check and hard_link publish preserves winner.
+        let raced = dir.path().join("raced.json");
+        let raced_clone = raced.clone();
+        let created = write_private_atomic_if_absent_with_hook(&raced, b"stale-roaming", || {
+            fs::write(&raced_clone, b"newer-concurrent").unwrap();
+        })
+        .unwrap();
+        assert!(
+            !created,
+            "concurrently created target must not be overwritten"
+        );
+        assert_eq!(fs::read(&raced).unwrap(), b"newer-concurrent");
+
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

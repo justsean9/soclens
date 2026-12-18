@@ -86,9 +86,11 @@ impl AdminSettingsKey {
 
     /// Generate a fresh 256-bit key using the OS CSPRNG.
     pub fn generate() -> Self {
-        Self {
-            bytes: os_random_array().expect("OS CSPRNG unavailable"),
-        }
+        let mut key = Self {
+            bytes: [0u8; KEY_LEN],
+        };
+        fill_with_crypto_rng(&mut SysRng, &mut key.bytes).expect("OS CSPRNG unavailable");
+        key
     }
 
     /// Load an `AdminSettingsKey` from `SOCLENS_ADMIN_SETTINGS_KEY` (base64 32 bytes), if set.

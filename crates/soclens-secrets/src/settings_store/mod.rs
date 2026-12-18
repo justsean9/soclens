@@ -6,7 +6,7 @@ pub(crate) mod keystore;
 #[cfg(test)]
 mod tests;
 
-use crate::fs_secure::write_private_atomic;
+use crate::fs_secure::{write_private_atomic, write_private_atomic_if_absent};
 use crate::SecretError;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto::{
@@ -245,23 +245,47 @@ pub fn roaming_windows_settings_path() -> Option<PathBuf> {
 pub enum RoamingMigrationOutcome {
     NotNeeded,
     Migrated,
+    /// Non-blocking roaming-side rejection (e.g., hostile symlink or non-regular roaming source).
     RejectedPolicy(String),
+    /// Fail-closed rejection (target-side symlink/non-dir, empty path, or oversized roaming file)
+    /// that must keep the workspace locked rather than starting fresh onboarding.
+    RejectedBlocking(String),
+}
+
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn reject_symlink_or_non_dir_parent(
     path: &Path,
     label: &str,
+    blocking: bool,
 ) -> Result<Option<RoamingMigrationOutcome>, SecretError> {
     let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(None);
     };
-    match fs::symlink_metadata(parent) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            Ok(Some(RoamingMigrationOutcome::RejectedPolicy(format!(
-                "{label} parent directory is a symlink"
-            ))))
+    let wrap = |msg: String| {
+        if blocking {
+            RoamingMigrationOutcome::RejectedBlocking(msg)
+        } else {
+            RoamingMigrationOutcome::RejectedPolicy(msg)
         }
-        Ok(meta) if !meta.is_dir() => Ok(Some(RoamingMigrationOutcome::RejectedPolicy(format!(
+    };
+    match fs::symlink_metadata(parent) {
+        Ok(meta) if is_symlink_or_reparse_point(&meta) => {
+            Ok(Some(wrap(format!("{label} parent directory is a symlink"))))
+        }
+        Ok(meta) if !meta.is_dir() => Ok(Some(wrap(format!(
             "{label} parent path is not a directory"
         )))),
         Ok(_) => Ok(None),
@@ -271,21 +295,28 @@ fn reject_symlink_or_non_dir_parent(
 }
 
 /// Non-destructively copy a Windows roaming `settings.json` to `target` if `target` does
-/// not already exist, rejecting symlinked parents, symlinks, non-regular files, and oversized
-/// files (`> MAX_ROAMING_MIGRATION_BYTES`). Leaves `roaming` untouched as a backup.
+/// not already exist, rejecting symlinked/reparse-point parents, symlinks, non-regular files,
+/// and oversized files (`> MAX_ROAMING_MIGRATION_BYTES`). Leaves `roaming` untouched as a backup.
 pub fn migrate_roaming_windows_settings_if_needed(
     target: &Path,
     roaming: &Path,
 ) -> Result<RoamingMigrationOutcome, SecretError> {
     if target.as_os_str().is_empty() || roaming.as_os_str().is_empty() {
-        return Ok(RoamingMigrationOutcome::RejectedPolicy(
+        return Ok(RoamingMigrationOutcome::RejectedBlocking(
             "Settings migration path is empty".into(),
         ));
     }
-    if target == roaming {
+    let same_path = if cfg!(windows) {
+        target
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&roaming.to_string_lossy())
+    } else {
+        target == roaming
+    };
+    if same_path {
         return Ok(RoamingMigrationOutcome::NotNeeded);
     }
-    if let Some(rejected) = reject_symlink_or_non_dir_parent(target, "Target settings")? {
+    if let Some(rejected) = reject_symlink_or_non_dir_parent(target, "Target settings", true)? {
         return Ok(rejected);
     }
     match fs::symlink_metadata(target) {
@@ -293,7 +324,7 @@ pub fn migrate_roaming_windows_settings_if_needed(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    if let Some(rejected) = reject_symlink_or_non_dir_parent(roaming, "Roaming settings")? {
+    if let Some(rejected) = reject_symlink_or_non_dir_parent(roaming, "Roaming settings", false)? {
         return Ok(rejected);
     }
     let roaming_meta = match fs::symlink_metadata(roaming) {
@@ -303,7 +334,7 @@ pub fn migrate_roaming_windows_settings_if_needed(
         }
         Err(e) => return Err(e.into()),
     };
-    if roaming_meta.file_type().is_symlink() {
+    if is_symlink_or_reparse_point(&roaming_meta) {
         return Ok(RoamingMigrationOutcome::RejectedPolicy(
             "Roaming settings file is a symlink".into(),
         ));
@@ -314,7 +345,7 @@ pub fn migrate_roaming_windows_settings_if_needed(
         ));
     }
     if roaming_meta.len() > MAX_ROAMING_MIGRATION_BYTES {
-        return Ok(RoamingMigrationOutcome::RejectedPolicy(format!(
+        return Ok(RoamingMigrationOutcome::RejectedBlocking(format!(
             "Roaming settings file exceeds {MAX_ROAMING_MIGRATION_BYTES} byte limit"
         )));
     }
@@ -327,9 +358,23 @@ pub fn migrate_roaming_windows_settings_if_needed(
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         open_opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = open_opts.open(roaming)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match open_opts.open(roaming) {
+        Ok(f) => f,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(RoamingMigrationOutcome::RejectedPolicy(
+                "Roaming settings file is a symlink".into(),
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
     let open_meta = file.metadata()?;
-    if open_meta.file_type().is_symlink() || !open_meta.file_type().is_file() {
+    if is_symlink_or_reparse_point(&open_meta) || !open_meta.file_type().is_file() {
         return Ok(RoamingMigrationOutcome::RejectedPolicy(
             "Opened roaming settings path is not a regular file".into(),
         ));
@@ -344,7 +389,7 @@ pub fn migrate_roaming_windows_settings_if_needed(
         }
     }
     if open_meta.len() > MAX_ROAMING_MIGRATION_BYTES {
-        return Ok(RoamingMigrationOutcome::RejectedPolicy(format!(
+        return Ok(RoamingMigrationOutcome::RejectedBlocking(format!(
             "Roaming settings file exceeds {MAX_ROAMING_MIGRATION_BYTES} byte limit"
         )));
     }
@@ -354,18 +399,22 @@ pub fn migrate_roaming_windows_settings_if_needed(
     file.take(MAX_ROAMING_MIGRATION_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_ROAMING_MIGRATION_BYTES {
-        return Ok(RoamingMigrationOutcome::RejectedPolicy(format!(
+        return Ok(RoamingMigrationOutcome::RejectedBlocking(format!(
             "Roaming settings file exceeds {MAX_ROAMING_MIGRATION_BYTES} byte limit"
         )));
     }
 
-    write_private_atomic(target, bytes.as_slice())?;
-    Ok(RoamingMigrationOutcome::Migrated)
+    if write_private_atomic_if_absent(target, bytes.as_slice())? {
+        Ok(RoamingMigrationOutcome::Migrated)
+    } else {
+        Ok(RoamingMigrationOutcome::NotNeeded)
+    }
 }
 
-/// Convert a startup roaming migration result into an optional redacted load error: logs policy
-/// rejections as warnings (allowing startup to continue) and surfaces I/O failures so callers can
-/// keep the workspace locked instead of starting fresh onboarding.
+/// Convert a startup roaming migration result into an optional redacted load error: logs
+/// roaming-side policy rejections as warnings (allowing startup to continue), while surfacing
+/// blocking rejections (target-side symlink/non-dir, oversized roaming file) and I/O failures so
+/// callers keep the workspace locked instead of starting fresh onboarding.
 pub fn finish_roaming_windows_migration(
     outcome: Result<RoamingMigrationOutcome, SecretError>,
 ) -> Option<String> {
@@ -377,6 +426,9 @@ pub fn finish_roaming_windows_migration(
             );
             None
         }
+        Ok(RoamingMigrationOutcome::RejectedBlocking(reason)) => Some(redact_secrets(&format!(
+            "Failed to migrate roaming Windows settings: {reason}"
+        ))),
         Err(err) => Some(redact_secrets(&format!(
             "Failed to migrate roaming Windows settings: {err}"
         ))),

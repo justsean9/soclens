@@ -119,17 +119,23 @@ where
 
     let verified = verify_browser_url(&built)?;
     crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    let audit_pool = state.pool();
     opener(verified.clone()).await?;
 
-    append_audit(
-        state,
-        &actor,
-        "alert_event_link_opened",
-        &alert.id,
-        "ok",
-        &redact_secrets(&format!("source={} url={verified}", alert.source)),
+    if let Err(audit_err) = soclens_storage::audit_repo::append_audit_log(
+        &audit_pool,
+        &crate::commands::rbac::redacted_audit_log(
+            &actor,
+            "alert_event_link_opened",
+            &alert.id,
+            "ok",
+            &redact_secrets(&format!("source={} url={verified}", alert.source)),
+        ),
     )
-    .await;
+    .await
+    {
+        eprintln!("[soclens] Forensic audit write failed: {audit_err}");
+    }
 
     Ok(verified)
 }

@@ -1,6 +1,6 @@
 //! Privileged kill-switch, workspace settings persistence, and database backend commands.
 
-use crate::auth_state::{AuthPhase, UnlockMode};
+use crate::auth_state::{read_settings_load_error, AuthPhase, UnlockMode};
 use crate::commands::auth::{
     ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
     save_settings_store_for_state,
@@ -8,8 +8,9 @@ use crate::commands::auth::{
 use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::settings_store_guard::canonicalize_profile_map;
 use crate::state::{
-    format_postgres_connection_error, load_db_dsn_from_keyring, persist_runtime_settings_kv,
-    write_db_backend_kind_async, AppState,
+    delete_db_dsn_from_keyring_async, format_postgres_connection_error, load_db_dsn_from_keyring,
+    load_db_dsn_from_keyring_async, persist_runtime_settings_kv_at_epoch,
+    store_db_dsn_in_keyring_async, write_db_backend_kind_async, AppState,
 };
 use crate::state_persistence::validate_postgres_dsn_with_insecure;
 use soclens_storage::{audit_repo, StorageEngine};
@@ -198,38 +199,11 @@ pub async fn configure_database_backend_inner(
     };
 
     // Preflight all target mutexes in canonical order BEFORE mutating keyring, disk, or runtime state.
-    let (next_store, next_settings) = {
-        let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+    {
+        let _store = state.settings_store.lock().map_err(|e| e.to_string())?;
         let _es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        let snap = state.snapshot()?;
-        let s = &snap.settings;
-
-        let mut next_store = store.clone();
-        let active = next_store.active_profile.clone();
-        let entry = next_store.profiles.entry(active).or_default();
-        entry.retain(|k, _| {
-            !matches!(
-                k.trim().to_ascii_lowercase().as_str(),
-                "db_backend" | "db_dsn" | "postgres_url"
-            )
-        });
-        entry.insert("db_backend".into(), backend_val.into());
-        if let Some(url) = &valid_url {
-            entry.insert("db_dsn".into(), url.as_str().to_string());
-        }
-
-        let mut next_settings = s.clone();
-        next_settings.custom_fields.retain(|k, _| {
-            !matches!(
-                k.trim().to_ascii_lowercase().as_str(),
-                "db_backend" | "db_dsn" | "postgres_url"
-            )
-        });
-        next_settings
-            .custom_fields
-            .insert("db_backend".into(), backend_val.into());
-        (next_store, next_settings)
-    };
+        let _snap = state.snapshot()?;
+    }
 
     let new_engine = if let Some(ref url) = valid_url {
         StorageEngine::connect_postgres_with_tls_options(
@@ -248,7 +222,7 @@ pub async fn configure_database_backend_inner(
             .map_err(|e| e.to_string())?
     };
 
-    commit_database_backend_switch(
+    commit_database_backend_switch_with_keyring(
         state,
         BackendSwitchCommit {
             start_epoch,
@@ -256,11 +230,20 @@ pub async fn configure_database_backend_inner(
             backend_val,
             valid_url: valid_url.as_ref(),
             new_engine,
-            next_store,
-            next_settings,
             persist_settings_file,
         },
-        crate::state::store_db_dsn_in_keyring_async,
+        load_db_dsn_from_keyring_async,
+        store_db_dsn_in_keyring_async,
+        |prev| async move {
+            match prev {
+                Some(old) => {
+                    let _ = store_db_dsn_in_keyring_async(old).await;
+                }
+                None => {
+                    let _ = delete_db_dsn_from_keyring_async().await;
+                }
+            }
+        },
     )
     .await?;
 
@@ -271,17 +254,37 @@ pub async fn configure_database_backend_inner(
     })
 }
 
+fn patch_store_db_backend(
+    store: &soclens_secrets::settings_store::SettingsStore,
+    backend_val: &str,
+    valid_url: Option<&Zeroizing<String>>,
+) -> soclens_secrets::settings_store::SettingsStore {
+    let mut next_store = store.clone();
+    let active = next_store.active_profile.clone();
+    let entry = next_store.profiles.entry(active).or_default();
+    entry.retain(|k, _| {
+        !matches!(
+            k.trim().to_ascii_lowercase().as_str(),
+            "db_backend" | "db_dsn" | "postgres_url"
+        )
+    });
+    entry.insert("db_backend".into(), backend_val.into());
+    if let Some(url) = valid_url {
+        entry.insert("db_dsn".into(), url.as_str().to_string());
+    }
+    next_store
+}
+
 struct BackendSwitchCommit<'a> {
     start_epoch: u64,
     actor: &'a str,
     backend_val: &'a str,
     valid_url: Option<&'a Zeroizing<String>>,
     new_engine: StorageEngine,
-    next_store: soclens_secrets::settings_store::SettingsStore,
-    next_settings: soclens_core::ConnectorSettings,
     persist_settings_file: bool,
 }
 
+#[cfg(test)]
 async fn commit_database_backend_switch<F, Fut>(
     state: &AppState,
     commit: BackendSwitchCommit<'_>,
@@ -291,20 +294,50 @@ where
     F: FnOnce(Zeroizing<String>) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
+    commit_database_backend_switch_with_keyring(
+        state,
+        commit,
+        || async { None },
+        store_dsn,
+        |_prev| async {},
+    )
+    .await
+}
+
+async fn commit_database_backend_switch_with_keyring<FL, FutL, FS, FutS, FR, FutR>(
+    state: &AppState,
+    commit: BackendSwitchCommit<'_>,
+    load_dsn: FL,
+    store_dsn: FS,
+    restore_dsn: FR,
+) -> Result<(), String>
+where
+    FL: FnOnce() -> FutL,
+    FutL: std::future::Future<Output = Option<Zeroizing<String>>>,
+    FS: FnOnce(Zeroizing<String>) -> FutS,
+    FutS: std::future::Future<Output = Result<(), String>>,
+    FR: FnOnce(Option<Zeroizing<String>>) -> FutR,
+    FutR: std::future::Future<Output = ()>,
+{
     let BackendSwitchCommit {
         start_epoch,
         actor,
         backend_val,
         valid_url,
         new_engine,
-        next_store,
-        next_settings,
         persist_settings_file,
     } = commit;
 
     if let Err(err) = ensure_still_unlocked_at_epoch(state, start_epoch) {
         new_engine.shutdown().await;
         return Err(err);
+    }
+
+    if persist_settings_file && read_settings_load_error(&state.settings_load_error).is_some() {
+        new_engine.shutdown().await;
+        return Err(
+            "Refusing to overwrite settings.json while a settings load error is active.".into(),
+        );
     }
 
     let unlock_mode = { state.auth.lock().ok().map(|auth| auth.unlock_mode) };
@@ -315,48 +348,83 @@ where
 
     // Only write the PostgreSQL DSN mirror to OS keyring in OsNative mode (matching onboarding),
     // and perform it BEFORE `swap_storage_at_epoch` so keyring failure leaves live storage, RBAC,
-    // `db_backend.json`, and `settings.json` untouched.
+    // `db_backend.json`, and `settings.json` untouched. Snapshot the prior DSN so a failed epoch
+    // check or storage swap restores the previous keyring state instead of leaving split-brain.
+    let mut prior_dsn_for_rollback: Option<Option<Zeroizing<String>>> = None;
     if unlock_mode == UnlockMode::OsNative {
         if let Some(url) = valid_url {
+            let prev = load_dsn().await;
+            if let Err(err) = ensure_still_unlocked_at_epoch(state, start_epoch) {
+                new_engine.shutdown().await;
+                return Err(err);
+            }
             if let Err(e) = store_dsn(url.clone()).await {
                 new_engine.shutdown().await;
                 return Err(format!("Failed to save PostgreSQL DSN in OS keyring: {e}"));
             }
+            prior_dsn_for_rollback = Some(prev);
             if let Err(err) = ensure_still_unlocked_at_epoch(state, start_epoch) {
                 new_engine.shutdown().await;
+                if let Some(old) = prior_dsn_for_rollback.take() {
+                    restore_dsn(old).await;
+                }
                 return Err(err);
             }
         }
     }
 
     // `swap_storage_at_epoch` shuts down `new_engine` internally on lock/epoch mismatch before swap.
-    state
+    if let Err(err) = state
         .swap_storage_at_epoch(new_engine, start_epoch, true)
-        .await?;
+        .await
+    {
+        if let Some(old) = prior_dsn_for_rollback.take() {
+            restore_dsn(old).await;
+        }
+        return Err(err);
+    }
 
     // Persist non-secret backend metadata and optional settings file only AFTER
     // `swap_storage_at_epoch` commits so a concurrent lock never creates split-brain persistence.
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
     write_db_backend_kind_async(state.workspace_dir.clone(), backend_val.to_string()).await?;
-    let new_summary = if persist_settings_file {
-        ensure_still_unlocked_at_epoch(state, start_epoch)?;
-        Some(save_settings_store_for_state(state, next_store.clone()).await?)
-    } else {
-        None
-    };
-
+    // Serialize `settings_store` read-patch-save-commit under `runtime_commit_gate` (acquired
+    // strictly after `swap_storage_at_epoch` and dropped before rehydration to avoid deadlock)
+    // so concurrent settings updates during the connection await are never clobbered.
     let active_profile = {
+        let _commit_guard = state.runtime_commit_gate.lock().await;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        let patched_store = {
+            let store = state.settings_store.lock().map_err(|e| e.to_string())?;
+            patch_store_db_backend(&store, backend_val, valid_url)
+        };
+        let new_summary = if persist_settings_file
+            && read_settings_load_error(&state.settings_load_error).is_none()
+        {
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
+            Some(save_settings_store_for_state(state, patched_store.clone()).await?)
+        } else {
+            None
+        };
         let mut store = state.settings_store.lock().map_err(|e| e.to_string())?;
         ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let mut es = state.encryption_summary.lock().map_err(|e| e.to_string())?;
-        *store = next_store;
+        *store = patched_store;
         if let Some(summary) = new_summary {
             *es = summary;
         }
         store.active_profile.clone()
     };
     state.update_snapshot_if_unlocked_at_epoch(Some(start_epoch), |snap| {
-        snap.settings = next_settings;
+        snap.settings.custom_fields.retain(|k, _| {
+            !matches!(
+                k.trim().to_ascii_lowercase().as_str(),
+                "db_backend" | "db_dsn" | "postgres_url"
+            )
+        });
+        snap.settings
+            .custom_fields
+            .insert("db_backend".into(), backend_val.into());
     })?;
     if let Ok(mut auth) = state.auth.lock() {
         if auth.phase == AuthPhase::Unlocked && state.current_auth_epoch() == start_epoch {
@@ -364,6 +432,7 @@ where
         }
     }
     let storage = state.storage();
+    let audit_pool = storage.pool.clone();
     let _ = crate::hydration_commit::rehydrate_state_from_storage_with_epoch_impl(
         state,
         &storage,
@@ -373,11 +442,9 @@ where
         Some(start_epoch),
     )
     .await;
-    if state.is_unlocked_at_epoch(start_epoch) {
-        let _ = persist_runtime_settings_kv(state).await;
-    }
+    let _ = persist_runtime_settings_kv_at_epoch(state, Some(start_epoch)).await;
     if let Err(err) = audit_repo::append_audit_log(
-        &state.pool(),
+        &audit_pool,
         &redacted_audit_log(
             actor,
             "database_backend_configured",
@@ -400,7 +467,6 @@ mod tests {
     use crate::commands::auth::perform_lock_workspace_sync;
     use crate::commands::test_support::TestWorkspace;
     use crate::state::read_db_backend_kind;
-    use soclens_core::ConnectorSettings;
     use soclens_secrets::settings_store::{
         default_local_keyfile_path, load_settings_from_path_async,
         save_settings_with_passphrase_async, SettingsStore,
@@ -419,16 +485,6 @@ mod tests {
             ]
             .concat(),
         )
-    }
-
-    fn next_postgres_store() -> SettingsStore {
-        let mut store = SettingsStore::default();
-        store
-            .profiles
-            .entry("default".into())
-            .or_default()
-            .insert("db_backend".into(), "postgres".into());
-        store
     }
 
     #[tokio::test]
@@ -457,8 +513,6 @@ mod tests {
                 backend_val: "postgres",
                 valid_url: Some(&dsn),
                 new_engine: next_engine,
-                next_store: next_postgres_store(),
-                next_settings: ConnectorSettings::default(),
                 persist_settings_file: true,
             },
             move |_url| async move {
@@ -548,8 +602,6 @@ mod tests {
                 backend_val: "postgres",
                 valid_url: Some(&dsn),
                 new_engine: next_engine,
-                next_store: next_postgres_store(),
-                next_settings: ConnectorSettings::default(),
                 persist_settings_file: true,
             },
             move |_url| async move {
@@ -621,8 +673,6 @@ mod tests {
                 backend_val: "postgres",
                 valid_url: Some(&dsn),
                 new_engine: next_engine,
-                next_store: next_postgres_store(),
-                next_settings: ConnectorSettings::default(),
                 persist_settings_file: false,
             },
             move |_url| async move {
@@ -642,5 +692,161 @@ mod tests {
             Some("still-original")
         );
         assert_eq!(read_db_backend_kind(ws.path()).as_deref(), Some("sqlite"));
+    }
+
+    #[tokio::test]
+    async fn backend_refuses_to_overwrite_settings_when_load_error_is_active() {
+        let ws = TestWorkspace::new("backend_refuses_overwrite_on_load_error");
+        let state = AppState::new_for_test(ws.path_buf()).await;
+        std::fs::write(&state.settings_path, b"original-encrypted-settings").unwrap();
+        *state.settings_load_error.lock().unwrap() = Some("transient AV lock".into());
+        crate::state::write_db_backend_kind(ws.path(), "sqlite").unwrap();
+        let start_epoch = state.current_auth_epoch();
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .unwrap();
+        let dsn = sample_pg_dsn();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+
+        let err = commit_database_backend_switch(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&dsn),
+                new_engine: next_engine,
+                persist_settings_file: true,
+            },
+            move |_| async move {
+                calls_cb.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .expect_err("must refuse overwrite while settings_load_error is set");
+
+        assert!(err.contains("settings load error"), "unexpected err: {err}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            std::fs::read(&state.settings_path).unwrap(),
+            b"original-encrypted-settings"
+        );
+        assert_eq!(read_db_backend_kind(ws.path()).as_deref(), Some("sqlite"));
+    }
+
+    #[tokio::test]
+    async fn backend_os_native_rolls_back_keyring_dsn_when_locked_after_store() {
+        let ws = TestWorkspace::new("backend_keyring_rollback");
+        let state = Arc::new(AppState::new_for_test(ws.path_buf()).await);
+        state.auth.lock().unwrap().unlock_mode = UnlockMode::OsNative;
+        let start_epoch = state.current_auth_epoch();
+        let prior =
+            Zeroizing::new(["postgres://", "old:pw@", "old.example.com:5432/soclens"].concat());
+        let next = sample_pg_dsn();
+        let restored = Arc::new(std::sync::Mutex::new(None::<Option<String>>));
+        let restored_cb = Arc::clone(&restored);
+        let prior_cb = prior.clone();
+        let state_cb = Arc::clone(&state);
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .unwrap();
+
+        let err = commit_database_backend_switch_with_keyring(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&next),
+                new_engine: next_engine,
+                persist_settings_file: false,
+            },
+            move || async move { Some(prior_cb) },
+            move |_| async move {
+                perform_lock_workspace_sync(&state_cb);
+                Ok(())
+            },
+            move |old| async move {
+                *restored_cb.lock().unwrap() = Some(old.map(|z| z.to_string()));
+            },
+        )
+        .await
+        .expect_err("lock after store must abort");
+        assert!(err.contains("workspace locked"), "unexpected err: {err}");
+        assert_eq!(
+            *restored.lock().unwrap(),
+            Some(Some(prior.to_string())),
+            "prior keyring DSN must be restored on abort"
+        );
+    }
+
+    #[tokio::test]
+    async fn backend_commit_preserves_concurrent_settings_store_update() {
+        let ws = TestWorkspace::new("backend_preserves_concurrent_settings");
+        let state = AppState::new_for_test(ws.path_buf()).await;
+        let pass = "CorrectHorse-BatteryStaple-42!";
+        {
+            let mut auth = state.auth.lock().unwrap();
+            auth.unlock_mode = UnlockMode::MasterPassphrase;
+            auth.settings_passphrase = Some(Zeroizing::new(pass.to_string()));
+            let mut store = state.settings_store.lock().unwrap();
+            store.profiles.entry("default".into()).or_default().insert(
+                "splunk_url".into(),
+                "https://concurrent.example.test:8089".into(),
+            );
+        }
+        let start_epoch = state.current_auth_epoch();
+        let next_engine = StorageEngine::connect_sqlite(&ws.path().join("soclens_next.db"))
+            .await
+            .unwrap();
+        let dsn = sample_pg_dsn();
+        commit_database_backend_switch(
+            &state,
+            BackendSwitchCommit {
+                start_epoch,
+                actor: "analyst.example",
+                backend_val: "postgres",
+                valid_url: Some(&dsn),
+                new_engine: next_engine,
+                persist_settings_file: true,
+            },
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+
+        let store = state.settings_store.lock().unwrap();
+        let prof = store.profiles.get("default").unwrap();
+        assert_eq!(
+            prof.get("splunk_url").map(String::as_str),
+            Some("https://concurrent.example.test:8089")
+        );
+        assert_eq!(prof.get("db_backend").map(String::as_str), Some("postgres"));
+    }
+
+    #[tokio::test]
+    async fn persist_runtime_settings_kv_at_epoch_rejects_stale_epoch_without_kv_write() {
+        let ws = TestWorkspace::new("persist_kv_stale_epoch");
+        let state = AppState::new_for_test(ws.path_buf()).await;
+        let stale_epoch = state.current_auth_epoch();
+        perform_lock_workspace_sync(&state);
+        let err = persist_runtime_settings_kv_at_epoch(&state, Some(stale_epoch))
+            .await
+            .expect_err("stale epoch must be rejected");
+        assert!(err.contains("locked"), "unexpected err: {err}");
+        assert_eq!(
+            audit_repo::get_kv_setting(&state.pool(), "connector_settings")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            audit_repo::get_kv_setting(&state.pool(), "app_preferences")
+                .await
+                .unwrap(),
+            None
+        );
     }
 }

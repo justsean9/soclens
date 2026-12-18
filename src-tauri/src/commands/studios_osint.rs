@@ -47,10 +47,11 @@ where
     };
 
     crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    let audit_pool = state.pool();
     match opener(verified.clone()).await {
         Ok(()) => {
             if let Err(audit_err) = audit_repo::append_audit_log(
-                &state.pool(),
+                &audit_pool,
                 &redacted_audit_log(
                     &actor,
                     "osint_external_url_opened",
@@ -68,7 +69,7 @@ where
         Err(err) => {
             let clean_err = redact_secrets(&err);
             if let Err(audit_err) = audit_repo::append_audit_log(
-                &state.pool(),
+                &audit_pool,
                 &redacted_audit_log(
                     &actor,
                     "osint_external_url_opened",

@@ -7,9 +7,9 @@ use soclens_core::AppPreferences;
 use soclens_secrets::fs_secure::write_private_atomic;
 #[cfg(not(test))]
 use soclens_secrets::local_vault::{
-    get_or_create_os_keyring_master_key, get_or_create_os_keyring_master_key_async,
-    load_from_os_keyring_zeroizing, load_from_os_keyring_zeroizing_async, store_in_os_keyring,
-    store_in_os_keyring_async,
+    delete_from_os_keyring_async, get_or_create_os_keyring_master_key,
+    get_or_create_os_keyring_master_key_async, load_from_os_keyring_zeroizing,
+    load_from_os_keyring_zeroizing_async, store_in_os_keyring, store_in_os_keyring_async,
 };
 use soclens_storage::{AdminSettingsKey, DbPool};
 use std::collections::HashMap;
@@ -407,6 +407,97 @@ pub async fn store_db_dsn_in_keyring_async(dsn: Zeroizing<String>) -> Result<(),
     }
 }
 
+pub async fn delete_db_dsn_from_keyring_async() -> Result<(), String> {
+    #[cfg(not(test))]
+    {
+        delete_from_os_keyring_async(
+            VAULT_KEYRING_SERVICE.to_string(),
+            DB_DSN_KEYRING_ACCOUNT.to_string(),
+        )
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))
+    }
+    #[cfg(test)]
+    {
+        Ok(())
+    }
+}
+
+/// Mirror the PostgreSQL DSN to the OS keyring after unlock ONLY in `OsNative` mode
+/// and ONLY while `current_epoch == unlock_epoch`.
+pub async fn maybe_mirror_db_dsn_on_unlock_with<F, Fut>(
+    unlock_mode: crate::auth_state::UnlockMode,
+    current_epoch: u64,
+    unlock_epoch: u64,
+    dsn: Zeroizing<String>,
+    store_dsn: F,
+) where
+    F: FnOnce(Zeroizing<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    if unlock_mode != crate::auth_state::UnlockMode::OsNative || current_epoch != unlock_epoch {
+        return;
+    }
+    if let Err(err) = store_dsn(dsn).await {
+        eprintln!("[soclens] Keyring DSN mirror write failed: {err}");
+    }
+}
+
+/// Persist runtime preferences locally (never overwriting shared PostgreSQL `app_preferences`).
+/// In shared DB mode, only authorized admins persist shared `connector_settings` to DB KV.
+pub async fn persist_runtime_settings_kv(state: &crate::state::AppState) -> Result<(), String> {
+    persist_runtime_settings_kv_at_epoch(state, None).await
+}
+
+/// Epoch-guarded runtime settings persistence: verifies `expected_epoch` before saving local
+/// preferences and before each subsequent DB KV write so a mid-flight lock cannot write stale KV.
+pub async fn persist_runtime_settings_kv_at_epoch(
+    state: &crate::state::AppState,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let check_epoch = || match expected_epoch {
+        Some(e) => crate::commands::auth::ensure_still_unlocked_at_epoch(state, e),
+        None => Ok(()),
+    };
+    check_epoch()?;
+    state.invalidate_es_schema_cache();
+    let snap = state.snapshot()?;
+    let mut kv_settings = snap.settings.clone();
+    let mut kv_prefs = snap.preferences.clone();
+    let local_prefs = kv_prefs.clone();
+    crate::hydration::redact_connector_settings_with_db_rows(
+        &mut kv_settings,
+        Some(&mut kv_prefs),
+        &snap.db_admin_rows,
+        true,
+    );
+    let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
+    save_local_preferences_async(state.workspace_dir.clone(), local_prefs).await?;
+    check_epoch()?;
+    let pool = state.pool();
+    if state.is_shared_db_mode() {
+        if crate::commands::rbac::is_caller_admin(state).unwrap_or(false) {
+            soclens_storage::audit_repo::set_kv_setting(
+                &pool,
+                "connector_settings",
+                &settings_json,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    let prefs_json = serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?;
+    soclens_storage::audit_repo::set_kv_setting(&pool, "connector_settings", &settings_json)
+        .await
+        .map_err(|e| e.to_string())?;
+    check_epoch()?;
+    soclens_storage::audit_repo::set_kv_setting(&pool, "app_preferences", &prefs_json)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn local_preferences_path(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join("local_preferences.json")
 }
@@ -794,6 +885,64 @@ mod tests {
         assert_eq!(
             format_db_dsn_keyring_error("abc failed", &short_dsn),
             "abc failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn maybe_mirror_db_dsn_on_unlock_skips_master_passphrase_and_stale_epoch() {
+        use crate::auth_state::UnlockMode;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dsn = Zeroizing::new(["postgres://", "u:p@", "db.example.com:5432/soclens"].concat());
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let c1 = Arc::clone(&calls);
+        maybe_mirror_db_dsn_on_unlock_with(
+            UnlockMode::MasterPassphrase,
+            7,
+            7,
+            dsn.clone(),
+            |_| async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "MasterPassphrase must never mirror DSN"
+        );
+
+        let c2 = Arc::clone(&calls);
+        maybe_mirror_db_dsn_on_unlock_with(
+            UnlockMode::OsNative,
+            8,
+            7,
+            dsn.clone(),
+            |_| async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "stale epoch must never mirror DSN"
+        );
+
+        let c3 = Arc::clone(&calls);
+        maybe_mirror_db_dsn_on_unlock_with(UnlockMode::OsNative, 7, 7, dsn, |_| async move {
+            c3.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "OsNative matching epoch should mirror DSN"
         );
     }
 }

@@ -11,8 +11,9 @@ use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::commands::role_elevation as role_elev;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
-    format_postgres_connection_error, load_db_dsn_from_keyring_async, read_db_backend_kind,
-    resolve_vault_master_key_for_read_async, store_db_dsn_in_keyring_async, AppState,
+    format_postgres_connection_error, load_db_dsn_from_keyring_async,
+    maybe_mirror_db_dsn_on_unlock_with as mirror_dsn, read_db_backend_kind,
+    resolve_vault_master_key_for_read_async, store_db_dsn_in_keyring_async as store_dsn, AppState,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::BootstrapState;
@@ -358,9 +359,8 @@ pub async fn unlock_workspace_inner(
                     if allow_insecure_certs {
                         insecure_pg_url = Some(url.clone());
                     }
-                    if let Err(err) = store_db_dsn_in_keyring_async(url).await {
-                        eprintln!("[soclens] Keyring DSN mirror write failed: {err}");
-                    }
+                    let cur = state.auth_epoch.load(Ordering::SeqCst);
+                    mirror_dsn(unlock_mode, cur, unlock_epoch, url, store_dsn).await;
                     pg
                 }
                 Ok(Err(e)) => {

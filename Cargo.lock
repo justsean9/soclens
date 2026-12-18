@@ -4566,6 +4566,7 @@ dependencies = [
  "hex",
  "hkdf 0.13.0",
  "keyring",
+ "libc",
  "percent-encoding",
  "rand 0.10.4",
  "reqwest 0.12.28",

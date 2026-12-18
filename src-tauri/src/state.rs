@@ -1,14 +1,14 @@
 use crate::auth_state::{resolve_boot_settings_and_auth_phase, AuthRuntimeState};
 #[cfg(test)]
 use crate::auth_state::{AuthPhase, UnlockMode};
-use crate::commands::rbac::{is_caller_admin, RbacContext};
-use crate::hydration::{
-    is_dynamic_secret_key, redact_connector_settings_with_db_rows, SECRET_KEY_PAIRS,
-};
+use crate::commands::rbac::RbacContext;
+use crate::hydration::{is_dynamic_secret_key, SECRET_KEY_PAIRS};
 use crate::pam_auto::has_pam_ref_prefix;
 pub use crate::state_persistence::{
-    format_postgres_connection_error, load_db_dsn_from_keyring, load_db_dsn_from_keyring_async,
-    load_local_preferences, local_preferences_path, persist_vault_master_key_to_keyring,
+    delete_db_dsn_from_keyring_async, format_postgres_connection_error, load_db_dsn_from_keyring,
+    load_db_dsn_from_keyring_async, load_local_preferences, local_preferences_path,
+    maybe_mirror_db_dsn_on_unlock_with, persist_runtime_settings_kv,
+    persist_runtime_settings_kv_at_epoch, persist_vault_master_key_to_keyring,
     persist_vault_master_key_to_keyring_async, read_db_backend_kind,
     resolve_candidate_vault_key_for_new_vault, resolve_candidate_vault_key_for_new_vault_async,
     resolve_vault_master_key_for_read, resolve_vault_master_key_for_read_async,
@@ -28,7 +28,7 @@ use soclens_secrets::settings_store::SettingsStore;
 use soclens_secrets::StaticOsAuthenticator;
 use soclens_secrets::{NativeOsAuthenticator, OsAuthenticator};
 use soclens_storage::admin_settings_repo::AdminControlledSettingRow;
-use soclens_storage::{audit_repo, AdminSettingsKey, DbPool, StorageEngine, WorkspaceSyncEvent};
+use soclens_storage::{AdminSettingsKey, DbPool, StorageEngine, WorkspaceSyncEvent};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -899,39 +899,6 @@ pub fn apply_profile_to_runtime(
     }
 }
 
-/// Persist runtime preferences locally (never overwriting shared PostgreSQL `app_preferences`).
-/// In shared DB mode, only authorized admins persist shared `connector_settings` to DB KV.
-pub async fn persist_runtime_settings_kv(state: &AppState) -> Result<(), String> {
-    state.invalidate_es_schema_cache();
-    let snap = state.snapshot()?;
-    let db_rows = &snap.db_admin_rows;
-    let mut kv_settings = snap.settings.clone();
-    let mut kv_prefs = snap.preferences.clone();
-    let local_prefs = kv_prefs.clone();
-    redact_connector_settings_with_db_rows(&mut kv_settings, Some(&mut kv_prefs), db_rows, true);
-    let settings_json = serde_json::to_string(&kv_settings).map_err(|e| e.to_string())?;
-    save_local_preferences_async(state.workspace_dir.clone(), local_prefs).await?;
-
-    let pool = state.pool();
-    if state.is_shared_db_mode() {
-        if is_caller_admin(state).unwrap_or(false) {
-            audit_repo::set_kv_setting(&pool, "connector_settings", &settings_json)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        return Ok(());
-    }
-
-    let prefs_json = serde_json::to_string(&kv_prefs).map_err(|e| e.to_string())?;
-    audit_repo::set_kv_setting(&pool, "connector_settings", &settings_json)
-        .await
-        .map_err(|e| e.to_string())?;
-    audit_repo::set_kv_setting(&pool, "app_preferences", &prefs_json)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 impl AppState {
     /// Deferred cold-boot initialization: opens only a lightweight local SQLite boot handle
     /// with ZERO OS keyring reads, ZERO `settings.json`/`vault.enc.json` decryption,
@@ -940,7 +907,9 @@ impl AppState {
         let base = dirs::data_local_dir().ok_or(
             "Cannot resolve local application data directory (LOCALAPPDATA / XDG_DATA_HOME unavailable)",
         )?;
-        let workspace_dir = base.join("soclens").join("workspace");
+        let app_dir = base.join("soclens");
+        ensure_private_dir(&app_dir).map_err(|e| e.to_string())?;
+        let workspace_dir = app_dir.join("workspace");
         ensure_private_dir(&workspace_dir).map_err(|e| e.to_string())?;
 
         let (settings_path_buf, initial_settings_load_error, phase, unlock_mode) =

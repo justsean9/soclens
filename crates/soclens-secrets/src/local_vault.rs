@@ -99,6 +99,21 @@ pub fn store_in_os_keyring(service: &str, account: &str, secret: &str) -> Result
         .map_err(|e| SecretError::Crypto(format!("Keyring write failed: {e}")))
 }
 
+/// Delete a secret entry from the OS keyring (treating `NoEntry` as already absent).
+pub fn delete_from_os_keyring(service: &str, account: &str) -> Result<(), SecretError> {
+    if service.trim().is_empty() || account.trim().is_empty() {
+        return Err(SecretError::Crypto(
+            "OS keyring service and account must be non-empty".into(),
+        ));
+    }
+    let entry = keyring::Entry::new(service, account)
+        .map_err(|e| SecretError::Crypto(format!("Keyring init failed: {e}")))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(SecretError::Crypto(format!("Keyring delete failed: {e}"))),
+    }
+}
+
 pub fn load_from_os_keyring(service: &str, account: &str) -> Option<String> {
     if service.trim().is_empty() || account.trim().is_empty() {
         return None;
@@ -344,6 +359,15 @@ pub async fn store_in_os_keyring_async(
     secret: Zeroizing<String>,
 ) -> Result<(), SecretError> {
     tokio::task::spawn_blocking(move || store_in_os_keyring(&service, &account, &secret))
+        .await
+        .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
+}
+
+pub async fn delete_from_os_keyring_async(
+    service: String,
+    account: String,
+) -> Result<(), SecretError> {
+    tokio::task::spawn_blocking(move || delete_from_os_keyring(&service, &account))
         .await
         .map_err(|e| SecretError::Crypto(format!("Keyring task failed: {e}")))?
 }

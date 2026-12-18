@@ -136,16 +136,116 @@ fn count_braces(code: &str) -> (usize, usize) {
     (opens, closes)
 }
 
-/// Remove `#[cfg(test)]` items (both `mod tests;` declarations and `{ ... }` blocks)
-/// and strip `//` comments outside string literals.
-pub fn strip_production_code(src: &str) -> String {
+/// Strip `//` line comments and nested `/* ... */` block comments outside normal, raw, and char
+/// literals, replacing removed comment spans with newlines (preserving line structure) or nothing.
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if block_depth > 0 {
+            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth += 1;
+                i += 2;
+            } else if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                if b == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        // Raw string literal: r"...", r#"..."#, br#"..."#
+        let raw_start = if b == b'b' && bytes.get(i + 1) == Some(&b'r') {
+            Some(i + 2)
+        } else if b == b'r' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_start {
+            let mut hashes = 0usize;
+            while bytes.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                j += 1;
+                while j < bytes.len() {
+                    if bytes[j] == b'"' {
+                        let mut k = j + 1;
+                        while k - (j + 1) < hashes && bytes.get(k) == Some(&b'#') {
+                            k += 1;
+                        }
+                        if k - (j + 1) == hashes {
+                            j = k;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                out.push_str(&src[i..j]);
+                i = j;
+                continue;
+            }
+        }
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            let mut escaped = false;
+            while i < bytes.len() {
+                if escaped {
+                    escaped = false;
+                } else if bytes[i] == b'\\' {
+                    escaped = true;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+        if let Some(step) = skip_char_literal(bytes, i) {
+            out.push_str(&src[i..i + step]);
+            i += step;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Remove `#[cfg(test)]` items (both `mod tests;` declarations and `{ ... }` blocks)
+/// and strip `//` line comments and `/* ... */` block comments outside string literals.
+pub fn strip_production_code(src: &str) -> String {
+    let uncommented = strip_rust_comments(src);
+    let mut out = String::with_capacity(uncommented.len());
     let mut skipping = false;
     let mut seen_open = false;
     let mut brace_depth: isize = 0;
 
-    for raw_line in src.lines() {
-        let code = strip_line_comment(raw_line);
+    for raw_line in uncommented.lines() {
+        let code = raw_line;
         let trimmed = code.trim();
         if !skipping
             && (trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test"))

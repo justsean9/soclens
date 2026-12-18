@@ -1120,7 +1120,7 @@ fn roaming_migration_rejects_symlink_and_oversized_file() {
     ));
     assert!(fs::symlink_metadata(&sym_target).is_err());
 
-    // 4. Symlinked parent directory for target -> RejectedPolicy.
+    // 4. Symlinked parent directory for target -> RejectedBlocking (fails closed at boot).
     let real_target_dir = dir.path().join("real_target_dir");
     fs::create_dir_all(&real_target_dir).unwrap();
     let link_target_dir = dir.path().join("link_target_dir");
@@ -1133,7 +1133,7 @@ fn roaming_migration_rejects_symlink_and_oversized_file() {
             &good_roaming
         )
         .unwrap(),
-        RoamingMigrationOutcome::RejectedPolicy(_)
+        RoamingMigrationOutcome::RejectedBlocking(_)
     ));
     assert!(fs::symlink_metadata(real_target_dir.join("settings.json")).is_err());
 
@@ -1151,7 +1151,7 @@ fn roaming_migration_rejects_symlink_and_oversized_file() {
         .is_symlink());
     assert!(fs::symlink_metadata(&dangling_dst).is_err());
 
-    // 6. Oversized file (> 2 MiB) -> RejectedPolicy, target untouched.
+    // 6. Oversized file (> 2 MiB) -> RejectedBlocking, target untouched.
     let big_roaming = dir.path().join("big_roaming.json");
     fs::write(
         &big_roaming,
@@ -1161,7 +1161,7 @@ fn roaming_migration_rejects_symlink_and_oversized_file() {
     let big_target = dir.path().join("big_target").join("settings.json");
     assert!(matches!(
         migrate_roaming_windows_settings_if_needed(&big_target, &big_roaming).unwrap(),
-        RoamingMigrationOutcome::RejectedPolicy(_)
+        RoamingMigrationOutcome::RejectedBlocking(_)
     ));
     assert!(fs::symlink_metadata(&big_target).is_err());
 
@@ -1174,14 +1174,14 @@ fn roaming_migration_rejects_symlink_and_oversized_file() {
     ));
     assert!(fs::symlink_metadata(&big_target).is_err());
 
-    // 8. Empty paths -> RejectedPolicy.
+    // 8. Empty paths -> RejectedBlocking.
     assert!(matches!(
         migrate_roaming_windows_settings_if_needed(Path::new(""), &good_roaming).unwrap(),
-        RoamingMigrationOutcome::RejectedPolicy(_)
+        RoamingMigrationOutcome::RejectedBlocking(_)
     ));
     assert!(matches!(
         migrate_roaming_windows_settings_if_needed(&big_target, Path::new("")).unwrap(),
-        RoamingMigrationOutcome::RejectedPolicy(_)
+        RoamingMigrationOutcome::RejectedBlocking(_)
     ));
 
     // 9. Unreadable roaming file returns Err when OS enforces 0o000 (non-root).
@@ -1219,6 +1219,15 @@ fn finish_roaming_windows_migration_redacts_errors_and_maps_outcomes() {
         None
     );
     let fake_token = ["sk-proj-", "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"].concat();
+    let blocking_msg = finish_roaming_windows_migration(Ok(
+        RoamingMigrationOutcome::RejectedBlocking(format!("oversized with {fake_token}")),
+    ))
+    .expect("RejectedBlocking must yield load error so boot stays Locked");
+    assert!(blocking_msg.starts_with("Failed to migrate roaming Windows settings:"));
+    assert!(
+        !blocking_msg.contains(&fake_token),
+        "blocking migration error must redact secrets, got: {blocking_msg}"
+    );
     let err = SecretError::Crypto(format!("read failed with {fake_token}"));
     let msg = finish_roaming_windows_migration(Err(err)).expect("Err must yield load error");
     assert!(msg.starts_with("Failed to migrate roaming Windows settings:"));
