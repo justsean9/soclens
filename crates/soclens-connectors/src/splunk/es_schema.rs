@@ -1,14 +1,9 @@
-use crate::http_client::{
-    build_http_client_with_options, encode_path_segment, read_bounded_json, validate_outbound_url,
-    HttpClientOptions, MAX_PAYLOAD_BYTES,
-};
-use crate::splunk::SplunkConnector;
-use crate::ConnectorError;
+use crate::splunk::es_workflow::policy::{normalize_status_slug, parse_transitioners_payload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{ProviderDispositionOption, ProviderOption};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct EsCommentPolicy {
@@ -27,6 +22,12 @@ pub struct EsStatusMeta {
     pub label: String,
     pub is_closed: bool,
     pub is_custom: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub rank: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -36,6 +37,12 @@ pub struct EsDispositionMeta {
     pub label: String,
     pub tone: String,
     pub is_custom: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub rank: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -46,6 +53,14 @@ pub struct EsClosingSchema {
     pub disposition_entries: Vec<EsDispositionMeta>,
     pub comment_policy: EsCommentPolicy,
     pub app: String,
+    #[serde(default)]
+    pub transitions_by_role: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    #[serde(default)]
+    pub caller_roles: Vec<String>,
+    #[serde(default)]
+    pub default_disposition: Option<String>,
+    #[serde(default)]
+    pub default_status: Option<String>,
 }
 
 pub fn builtin_status_value_for_code(code: &str) -> String {
@@ -115,7 +130,7 @@ pub fn infer_disposition_tone(id: &str, label: &str) -> String {
     }
 }
 
-fn truthy_flag(val: Option<&Value>) -> bool {
+pub(crate) fn truthy_flag(val: Option<&Value>) -> bool {
     match val {
         Some(Value::Bool(b)) => *b,
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
@@ -127,7 +142,7 @@ fn truthy_flag(val: Option<&Value>) -> bool {
     }
 }
 
-fn falsy_flag(val: Option<&Value>) -> bool {
+pub(crate) fn falsy_flag(val: Option<&Value>) -> bool {
     match val {
         Some(Value::Bool(b)) => !*b,
         Some(Value::Number(n)) => n.as_i64().unwrap_or(1) == 0,
@@ -137,6 +152,21 @@ fn falsy_flag(val: Option<&Value>) -> bool {
         ),
         _ => false,
     }
+}
+
+fn has_explicit_flag(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Bool(_)) | Some(Value::Number(_)) => true,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn parse_rank(content: &Value) -> Option<i64> {
+    let v = content.get("rank")?;
+    v.as_i64()
+        .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
 }
 
 fn content_str(content: &Value, keys: &[&str]) -> String {
@@ -152,14 +182,37 @@ fn content_str(content: &Value, keys: &[&str]) -> String {
         .to_string()
 }
 
+pub(crate) fn cmp_numeric_code(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<u32>(), b.parse::<u32>()) {
+        (Ok(na), Ok(nb)) => na.cmp(&nb),
+        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+fn cmp_rank_then_code(ra: Option<i64>, ca: &str, rb: Option<i64>, cb: &str) -> std::cmp::Ordering {
+    match (ra, rb) {
+        (Some(a), Some(b)) => a.cmp(&b).then_with(|| cmp_numeric_code(ca, cb)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => cmp_numeric_code(ca, cb),
+    }
+}
+
+/// Parse a Splunk ES `conf-reviewstatuses` JSON payload into a full `EsClosingSchema`,
+/// including `description`, `default`, `rank`, strict `end`-flag closed classification,
+/// conflict-safe exclusion of disabled/hidden entries, and `[transitioner:<role>]` rules.
 pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema {
     let entries = json
         .get("entry")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut status_map: HashMap<String, EsStatusMeta> = HashMap::new();
-    let mut disp_map: HashMap<String, EsDispositionMeta> = HashMap::new();
+    let mut status_map: HashMap<String, (bool, EsStatusMeta)> = HashMap::new();
+    let mut disp_map: HashMap<String, (bool, EsDispositionMeta)> = HashMap::new();
+    let mut disabled_statuses: HashSet<String> = HashSet::new();
+    let mut disabled_dispositions: HashSet<String> = HashSet::new();
 
     for entry in &entries {
         let name = entry
@@ -184,13 +237,16 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
             continue;
         };
         let st_type = content_str(content, &["status_type"]).to_ascii_lowercase();
-        if matches!(st_type.as_str(), "investigation" | "transitioner")
-            || truthy_flag(content.get("disabled"))
-            || truthy_flag(content.get("hidden"))
-            || falsy_flag(content.get("enabled"))
-        {
+        if matches!(st_type.as_str(), "investigation" | "transitioner") {
             continue;
         }
+        let from_sa_ti = entry
+            .pointer("/acl/app")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a.eq_ignore_ascii_case("SA-ThreatIntelligence"));
+        let disabled = truthy_flag(content.get("disabled"))
+            || truthy_flag(content.get("hidden"))
+            || falsy_flag(content.get("enabled"));
 
         if low.starts_with("disposition:")
             || low.starts_with("disposition=")
@@ -205,23 +261,37 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
                 continue;
             }
             let id = format!("disposition:{suffix}");
+            if disabled {
+                disabled_dispositions.insert(id.clone());
+                disp_map.remove(&id);
+                continue;
+            }
+            if disabled_dispositions.contains(&id)
+                || disp_map.get(&id).is_some_and(|(sa, _)| *sa && !from_sa_ti)
+            {
+                continue;
+            }
             let raw_lbl = content_str(content, &["label", "status_name", "name"]);
             let label = if raw_lbl.is_empty() {
                 id.clone()
             } else {
                 redact_secrets(&raw_lbl)
             };
-            let tone = infer_disposition_tone(&id, &label);
-            let is_custom = !matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6");
             disp_map.insert(
                 id.clone(),
-                EsDispositionMeta {
-                    value: builtin_disposition_value_for_id(&id),
-                    id,
-                    label,
-                    tone,
-                    is_custom,
-                },
+                (
+                    from_sa_ti,
+                    EsDispositionMeta {
+                        value: builtin_disposition_value_for_id(&id),
+                        tone: infer_disposition_tone(&id, &label),
+                        is_custom: !matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6"),
+                        is_default: truthy_flag(content.get("default")),
+                        description: redact_secrets(&content_str(content, &["description"])),
+                        rank: parse_rank(content),
+                        id,
+                        label,
+                    },
+                ),
             );
             continue;
         }
@@ -243,6 +313,18 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
         if code.is_empty() {
             continue;
         }
+        if disabled {
+            disabled_statuses.insert(code.clone());
+            status_map.remove(&code);
+            continue;
+        }
+        if disabled_statuses.contains(&code)
+            || status_map
+                .get(&code)
+                .is_some_and(|(sa, _)| *sa && !from_sa_ti)
+        {
+            continue;
+        }
         let raw_lbl = content_str(content, &["label", "status_name", "name"]);
         let label = if !raw_lbl.is_empty() {
             redact_secrets(&raw_lbl)
@@ -251,49 +333,51 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
                 .unwrap_or(code.as_str())
                 .to_string()
         };
-        let is_closed = truthy_flag(content.get("end"))
-            || truthy_flag(content.get("is_closed"))
-            || matches!(code.as_str(), "4" | "5")
-            || matches!(
-                label.to_ascii_lowercase().as_str(),
-                "resolved" | "closed" | "dismissed"
-            );
-        let is_custom = !matches!(code.as_str(), "0" | "1" | "2" | "3" | "4" | "5");
+        let is_closed = if has_explicit_flag(content.get("end")) {
+            truthy_flag(content.get("end"))
+        } else if has_explicit_flag(content.get("is_closed")) {
+            truthy_flag(content.get("is_closed"))
+        } else {
+            matches!(code.as_str(), "4" | "5")
+        };
         status_map.insert(
             code.clone(),
-            EsStatusMeta {
-                value: builtin_status_value_for_code(&code),
-                code,
-                label,
-                is_closed,
-                is_custom,
-            },
+            (
+                from_sa_ti,
+                EsStatusMeta {
+                    value: builtin_status_value_for_code(&code),
+                    is_closed,
+                    is_custom: !matches!(code.as_str(), "0" | "1" | "2" | "3" | "4" | "5"),
+                    is_default: truthy_flag(content.get("default")),
+                    description: redact_secrets(&content_str(content, &["description"])),
+                    rank: parse_rank(content),
+                    code,
+                    label,
+                },
+            ),
         );
     }
 
-    let mut status_entries: Vec<EsStatusMeta> = status_map.into_values().collect();
-    status_entries.sort_by(
-        |a, b| match (a.code.parse::<u32>(), b.code.parse::<u32>()) {
-            (Ok(na), Ok(nb)) => na.cmp(&nb),
-            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-            (Err(_), Err(_)) => a.code.cmp(&b.code),
-        },
-    );
+    let mut status_entries: Vec<EsStatusMeta> =
+        status_map.into_values().map(|(_, meta)| meta).collect();
+    status_entries.sort_by(|a, b| cmp_rank_then_code(a.rank, &a.code, b.rank, &b.code));
 
-    let mut disposition_entries: Vec<EsDispositionMeta> = disp_map.into_values().collect();
+    let mut disposition_entries: Vec<EsDispositionMeta> =
+        disp_map.into_values().map(|(_, meta)| meta).collect();
     disposition_entries.sort_by(|a, b| {
-        let num = |id: &str| {
-            id.strip_prefix("disposition:")
-                .and_then(|s| s.parse::<u32>().ok())
-        };
-        match (num(&a.id), num(&b.id)) {
-            (Some(na), Some(nb)) => na.cmp(&nb),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.id.cmp(&b.id),
-        }
+        let ca = a.id.strip_prefix("disposition:").unwrap_or(&a.id);
+        let cb = b.id.strip_prefix("disposition:").unwrap_or(&b.id);
+        cmp_rank_then_code(a.rank, ca, b.rank, cb)
     });
+
+    let default_status = status_entries
+        .iter()
+        .find(|s| s.is_default)
+        .map(|s| s.code.clone());
+    let default_disposition = disposition_entries
+        .iter()
+        .find(|d| d.is_default)
+        .map(|d| d.id.clone());
 
     EsClosingSchema {
         statuses: status_entries
@@ -317,6 +401,10 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
         disposition_entries,
         comment_policy: EsCommentPolicy::default(),
         app: app.to_string(),
+        transitions_by_role: parse_transitioners_payload(json),
+        caller_roles: Vec::new(),
+        default_disposition,
+        default_status,
     }
 }
 
@@ -357,22 +445,81 @@ pub fn parse_comment_policy_payload(json: &Value) -> EsCommentPolicy {
 }
 
 impl EsClosingSchema {
+    pub fn workflow_enforced(&self) -> bool {
+        !self.transitions_by_role.is_empty()
+    }
+
+    pub fn find_status(&self, input: &str) -> Option<&EsStatusMeta> {
+        let t = input.trim();
+        if t.is_empty() {
+            return None;
+        }
+        let norm = normalize_status_slug(t);
+        self.status_entries.iter().find(|e| {
+            e.code == t
+                || e.value.eq_ignore_ascii_case(t)
+                || e.label.eq_ignore_ascii_case(t)
+                || (!norm.is_empty()
+                    && (normalize_status_slug(&e.value) == norm
+                        || normalize_status_slug(&e.label) == norm))
+        })
+    }
+
+    pub fn find_disposition(&self, input: &str) -> Option<&EsDispositionMeta> {
+        let t = input.trim();
+        if t.is_empty() {
+            return None;
+        }
+        let norm = normalize_status_slug(t);
+        self.disposition_entries.iter().find(|e| {
+            e.id.eq_ignore_ascii_case(t)
+                || e.value.eq_ignore_ascii_case(t)
+                || e.label.eq_ignore_ascii_case(t)
+                || (!norm.is_empty() && normalize_status_slug(&e.label) == norm)
+        })
+    }
+
+    pub fn effective_default_disposition(&self) -> Option<String> {
+        self.default_disposition
+            .clone()
+            .or_else(|| {
+                self.disposition_entries
+                    .iter()
+                    .find(|d| d.is_default)
+                    .map(|d| d.id.clone())
+            })
+            .or_else(|| Some("disposition:6".into()))
+    }
+
+    pub fn is_default_disposition(&self, input: &str) -> bool {
+        let t = input.trim();
+        if t.is_empty() {
+            return false;
+        }
+        if let Some(found) = self.find_disposition(t) {
+            if found.is_default {
+                return true;
+            }
+            if let Some(ref def_id) = self.default_disposition {
+                return found.id.eq_ignore_ascii_case(def_id);
+            }
+            return found.id.eq_ignore_ascii_case("disposition:6")
+                || found.value.eq_ignore_ascii_case("undetermined");
+        }
+        if let Some(ref def_id) = self.default_disposition {
+            return t.eq_ignore_ascii_case(def_id);
+        }
+        t.eq_ignore_ascii_case("disposition:6") || t.eq_ignore_ascii_case("undetermined")
+    }
+
     pub fn resolve_status(&self, input: &str) -> (String, String) {
         let t = input.trim();
         if t.is_empty() {
             return (String::new(), String::new());
         }
-        let low = t.to_ascii_lowercase();
-        for e in &self.status_entries {
-            if e.code == t
-                || e.value.eq_ignore_ascii_case(t)
-                || e.label.eq_ignore_ascii_case(t)
-                || e.label.to_ascii_lowercase().replace(' ', "_") == low
-            {
-                return (e.label.clone(), e.code.clone());
-            }
-        }
-        resolve_builtin_status(t)
+        self.find_status(t)
+            .map(|e| (e.label.clone(), e.code.clone()))
+            .unwrap_or_else(|| resolve_builtin_status(t))
     }
 
     pub fn resolve_disposition(&self, input: &str) -> (String, String) {
@@ -380,27 +527,19 @@ impl EsClosingSchema {
         if t.is_empty() {
             return (String::new(), String::new());
         }
-        for e in &self.disposition_entries {
-            if e.id.eq_ignore_ascii_case(t)
-                || e.value.eq_ignore_ascii_case(t)
-                || e.label.eq_ignore_ascii_case(t)
-            {
-                return (e.label.clone(), e.id.clone());
-            }
-        }
-        resolve_builtin_disposition(t)
+        self.find_disposition(t)
+            .map(|e| (e.label.clone(), e.id.clone()))
+            .unwrap_or_else(|| resolve_builtin_disposition(t))
     }
 
     pub fn is_status_closed(&self, input: &str) -> bool {
         let t = input.trim();
-        for e in &self.status_entries {
-            if e.code == t || e.value.eq_ignore_ascii_case(t) || e.label.eq_ignore_ascii_case(t) {
-                return e.is_closed;
-            }
+        if let Some(e) = self.find_status(t) {
+            return e.is_closed;
         }
         matches!(
             t.to_ascii_lowercase().as_str(),
-            "closed" | "resolved" | "dismissed" | "4" | "5" | "9"
+            "closed" | "resolved" | "dismissed" | "4" | "5"
         )
     }
 }
@@ -410,7 +549,7 @@ pub fn resolve_builtin_status(input: &str) -> (String, String) {
     match t.to_ascii_lowercase().as_str() {
         "0" | "unassigned" => ("Unassigned".into(), "0".into()),
         "1" | "new" => ("New".into(), "1".into()),
-        "2" | "in_progress" | "in progress" => ("In Progress".into(), "2".into()),
+        "2" | "in_progress" | "in progress" | "in-progress" => ("In Progress".into(), "2".into()),
         "3" | "pending" => ("Pending".into(), "3".into()),
         "4" | "resolved" => ("Resolved".into(), "4".into()),
         "5" | "closed" => ("Closed".into(), "5".into()),
@@ -452,92 +591,5 @@ pub fn resolve_builtin_disposition(input: &str) -> (String, String) {
         _ if low.starts_with("false positive - inaccurate") => (t.into(), "disposition:4".into()),
         _ if low.starts_with("false positive") => (t.into(), "disposition:3".into()),
         _ => (t.into(), String::new()),
-    }
-}
-
-impl SplunkConnector {
-    pub async fn fetch_es_closing_schema_with_http_options(
-        &self,
-        ca_bundle: Option<&str>,
-        https_proxy: Option<&str>,
-    ) -> Result<EsClosingSchema, ConnectorError> {
-        if self.base_url.trim().is_empty() || !self.has_auth() {
-            return Err(ConnectorError::NotConfigured(
-                "Splunk URL or credentials not configured.".into(),
-            ));
-        }
-        validate_outbound_url(&self.base_url)?;
-        let client = build_http_client_with_options(&HttpClientOptions {
-            verify_ssl: self.verify_ssl,
-            ca_bundle_path: ca_bundle.or(self.ca_bundle.as_deref()),
-            https_proxy,
-            timeout_secs: 10,
-            connect_timeout_secs: 6,
-        })?;
-        let base = self.base_url.trim_end_matches('/');
-        let app_pref = self.effective_app().unwrap_or("SA-ThreatIntelligence");
-        let mut paths: Vec<(String, String)> = vec![
-            ("all".into(), format!("{base}/servicesNS/-/-/configs/conf-reviewstatuses?output_mode=json&count=0")),
-            ("SA-ThreatIntelligence".into(), format!("{base}/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses?output_mode=json&count=0")),
-            ("SplunkEnterpriseSecuritySuite".into(), format!("{base}/servicesNS/nobody/SplunkEnterpriseSecuritySuite/configs/conf-reviewstatuses?output_mode=json&count=0")),
-            ("missioncontrol".into(), format!("{base}/servicesNS/nobody/missioncontrol/configs/conf-reviewstatuses?output_mode=json&count=0")),
-            ("global".into(), format!("{base}/services/configs/conf-reviewstatuses?output_mode=json&count=0")),
-        ];
-        if !matches!(
-            app_pref,
-            "SA-ThreatIntelligence" | "SplunkEnterpriseSecuritySuite" | "missioncontrol"
-        ) {
-            let enc = encode_path_segment(app_pref);
-            paths.insert(1, (app_pref.into(), format!("{base}/servicesNS/nobody/{enc}/configs/conf-reviewstatuses?output_mode=json&count=0")));
-        }
-
-        let (mut schema, mut last_err) = (None, None);
-        for (app_label, url) in paths {
-            match self.apply_auth(client.get(&url)).send().await {
-                Err(e) => last_err = Some(ConnectorError::Http(redact_secrets(&e.to_string()))),
-                Ok(res) if res.status().as_u16() >= 400 => {
-                    let code = res.status().as_u16();
-                    last_err = Some(ConnectorError::Upstream {
-                        status: code,
-                        detail: format!("conf-reviewstatuses HTTP {code}"),
-                    });
-                }
-                Ok(res) => {
-                    if let Ok(json) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-                        let parsed = parse_reviewstatuses_payload(&json, &app_label);
-                        if !parsed.statuses.is_empty() || !parsed.dispositions.is_empty() {
-                            schema = Some(parsed);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        let mut out = schema.ok_or_else(|| {
-            last_err.unwrap_or_else(|| ConnectorError::Upstream {
-                status: 404,
-                detail: "No Splunk ES reviewstatuses entries found.".into(),
-            })
-        })?;
-        for path in [
-            format!("{base}/servicesNS/-/-/configs/conf-incident_review?output_mode=json&count=0"),
-            format!("{base}/servicesNS/-/-/configs/conf-log_review?output_mode=json&count=0"),
-        ] {
-            if let Ok(res) = self.apply_auth(client.get(&path)).send().await {
-                if res.status().is_success() {
-                    if let Ok(json) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-                        if json
-                            .get("entry")
-                            .and_then(Value::as_array)
-                            .is_some_and(|a| !a.is_empty())
-                        {
-                            out.comment_policy = parse_comment_policy_payload(&json);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(out)
     }
 }

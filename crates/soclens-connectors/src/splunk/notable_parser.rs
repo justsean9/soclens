@@ -2,7 +2,11 @@ use crate::provider::compute_alert_fingerprint;
 use crate::splunk::es_schema::{
     builtin_disposition_value_for_id, builtin_status_label_for_code, builtin_status_value_for_code,
 };
-use chrono::{DateTime, Utc};
+use crate::splunk::es_workflow::{
+    build_token_field_map, expand_finding_text, normalize_status_slug, ALLOWED_RAW_TELEMETRY_KEYS,
+    RAW_RULE_DESCRIPTION_KEY, RAW_RULE_TITLE_KEY,
+};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use soclens_core::entity_map::{
     classify_entity_value, extract_entities_and_edges_from_alert, EntityKind,
 };
@@ -27,12 +31,17 @@ fn first_str_val(val: &serde_json::Value) -> Option<String> {
         }
     } else if let Some(n) = val.as_i64() {
         return Some(n.to_string());
+    } else if let Some(n) = val.as_u64() {
+        return Some(n.to_string());
+    } else if let Some(f) = val.as_f64().filter(|f| f.is_finite()) {
+        return Some(f.to_string());
+    } else if let Some(b) = val.as_bool() {
+        return Some(b.to_string());
     }
     None
 }
 
-fn get_field_ci(row: &serde_json::Value, key: &str) -> Option<String> {
-    let obj = row.as_object()?;
+fn get_in_obj_ci(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
     if let Some(v) = obj.get(key).and_then(first_str_val) {
         return Some(v);
     }
@@ -46,29 +55,109 @@ fn get_field_ci(row: &serde_json::Value, key: &str) -> Option<String> {
     None
 }
 
-fn parse_splunk_time(raw: Option<String>) -> DateTime<Utc> {
-    let Some(s) = raw else {
-        return Utc::now();
-    };
-    if let Ok(dt) = DateTime::parse_from_rfc3339(&s) {
-        return dt.with_timezone(&Utc);
+/// Lookup strictly on top-level finding attributes (never reads nested containers or `_raw`).
+fn get_top_field_ci(row: &serde_json::Value, key: &str) -> Option<String> {
+    let obj = row.as_object()?;
+    get_in_obj_ci(obj, key)
+}
+
+/// Lookup across top-level finding attributes, then nested `fields`, then nested `additional_fields`.
+fn get_field_ci(row: &serde_json::Value, key: &str) -> Option<String> {
+    let obj = row.as_object()?;
+    if let Some(v) = get_in_obj_ci(obj, key) {
+        return Some(v);
+    }
+    if let Some(nested) = obj.get("fields").and_then(serde_json::Value::as_object) {
+        if let Some(v) = get_in_obj_ci(nested, key) {
+            return Some(v);
+        }
+    }
+    if let Some(nested) = obj
+        .get("additional_fields")
+        .and_then(serde_json::Value::as_object)
+    {
+        if let Some(v) = get_in_obj_ci(nested, key) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Parse Splunk timestamps across RFC3339, Splunk non-colon ISO offsets, naive UTC,
+/// integer/fractional Unix epoch seconds, 13-digit epoch milliseconds (`> 1e11`),
+/// and 16-digit epoch microseconds (`>= 1e14`).
+pub fn parse_splunk_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    for fmt in ["%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z"] {
+        if let Ok(dt) = DateTime::parse_from_str(s, fmt) {
+            return Some(dt.with_timezone(&Utc));
+        }
+    }
+    for fmt in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
+            return Some(naive.and_utc());
+        }
     }
     if let Ok(epoch) = s.parse::<f64>() {
         if epoch.is_finite() && epoch > 0.0 {
-            let secs = epoch.trunc() as i64;
-            let nanos = ((epoch.fract().abs()) * 1_000_000_000.0) as u32;
-            if let Some(dt) = DateTime::<Utc>::from_timestamp(secs, nanos) {
-                return dt;
+            let secs_f = if epoch >= 1e14 {
+                epoch / 1_000_000.0
+            } else if epoch > 1e11 {
+                epoch / 1_000.0
+            } else {
+                epoch
+            };
+            let mut secs = secs_f.trunc() as i64;
+            let mut nanos = (secs_f.fract().abs() * 1_000_000_000.0).round() as u32;
+            if nanos >= 1_000_000_000 {
+                secs += 1;
+                nanos -= 1_000_000_000;
             }
+            return DateTime::<Utc>::from_timestamp(secs, nanos);
         }
     }
-    Utc::now()
+    None
+}
+
+fn parse_splunk_time(raw: Option<String>) -> DateTime<Utc> {
+    raw.as_deref()
+        .and_then(parse_splunk_timestamp)
+        .unwrap_or_else(Utc::now)
+}
+
+fn is_disallowed_bracket_tenant_tag(cand: &str) -> bool {
+    if cand.contains('$') || cand.contains('{') || cand.contains('}') {
+        return true;
+    }
+    matches!(
+        cand.to_ascii_lowercase().as_str(),
+        "critical"
+            | "high"
+            | "medium"
+            | "med"
+            | "low"
+            | "info"
+            | "informational"
+            | "warn"
+            | "warning"
+            | "alert"
+            | "error"
+            | "unknown"
+            | "unassigned"
+    )
 }
 
 fn normalize_notable_status(row: &serde_json::Value) -> (String, String) {
-    let raw_code = get_field_ci(row, "status");
-    let raw_label =
-        get_field_ci(row, "status_label").or_else(|| get_field_ci(row, "status_description"));
+    let raw_code = get_top_field_ci(row, "status");
+    let raw_label = get_top_field_ci(row, "status_label")
+        .or_else(|| get_top_field_ci(row, "status_description"))
+        .or_else(|| get_top_field_ci(row, "status_name"));
 
     if let Some(code) = raw_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if code.bytes().all(|b| b.is_ascii_digit()) {
@@ -81,23 +170,24 @@ fn normalize_notable_status(row: &serde_json::Value) -> (String, String) {
     }
 
     if let Some(lbl) = raw_label {
-        let slug = lbl.to_lowercase().replace(' ', "_");
+        let slug = normalize_status_slug(&lbl);
         return (slug, lbl);
     }
     if let Some(raw) = raw_code {
-        let slug = raw.to_lowercase().replace(' ', "_");
+        let slug = normalize_status_slug(&raw);
         return (slug, raw);
     }
-    if let Some(grp) = get_field_ci(row, "status_group") {
-        let slug = grp.to_lowercase().replace(' ', "_");
+    if let Some(grp) = get_top_field_ci(row, "status_group") {
+        let slug = normalize_status_slug(&grp);
         return (slug, grp);
     }
     ("new".into(), "New".into())
 }
 
 fn normalize_notable_disposition(row: &serde_json::Value) -> (String, String) {
-    let raw_disp = get_field_ci(row, "disposition");
-    let raw_label = get_field_ci(row, "disposition_label");
+    let raw_disp = get_top_field_ci(row, "disposition");
+    let raw_label = get_top_field_ci(row, "disposition_label")
+        .or_else(|| get_top_field_ci(row, "disposition_name"));
 
     let canonical = match raw_disp.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(d) => {
@@ -154,24 +244,6 @@ fn normalize_notable_disposition(row: &serde_json::Value) -> (String, String) {
 }
 
 fn merge_raw_json_fields(row: &serde_json::Value) -> std::borrow::Cow<'_, serde_json::Value> {
-    const ALLOWED_RAW_TELEMETRY_KEYS: &[&str] = &[
-        "host",
-        "src",
-        "src_ip",
-        "dest",
-        "dest_ip",
-        "user",
-        "process_name",
-        "image",
-        "parentimage",
-        "commandline",
-        "command_line",
-        "service_account",
-        "change_ticket",
-        "mitre_technique_id",
-        "events",
-        "payload",
-    ];
     let Some(raw_str) = row.get("_raw").and_then(|v| v.as_str()) else {
         return std::borrow::Cow::Borrowed(row);
     };
@@ -217,27 +289,46 @@ pub fn parse_es_notable_row(
 ) -> AlertQueueItem {
     let merged_row = merge_raw_json_fields(raw_row);
     let row = merged_row.as_ref();
-    let ext_id = get_field_ci(row, "event_id")
-        .or_else(|| get_field_ci(row, "finding_id"))
-        .or_else(|| get_field_ci(row, "_cd"))
+    let token_fields = build_token_field_map(row);
+
+    let ext_id = get_top_field_ci(row, "event_id")
+        .or_else(|| get_top_field_ci(row, "finding_id"))
+        .or_else(|| get_top_field_ci(row, "id"))
+        .or_else(|| get_top_field_ci(row, "_cd"))
         .unwrap_or_else(|| "unknown".into());
-    let title = redact_secrets(
-        &get_field_ci(row, "rule_title")
-            .or_else(|| get_field_ci(row, "title"))
-            .or_else(|| get_field_ci(row, "rule_name"))
-            .or_else(|| get_field_ci(row, "search_name"))
-            .unwrap_or_else(|| "Splunk ES Notable".into()),
-    );
+
+    let raw_title = get_top_field_ci(row, "rule_title")
+        .or_else(|| get_top_field_ci(row, "title"))
+        .or_else(|| get_top_field_ci(row, "name"))
+        .or_else(|| get_top_field_ci(row, "rule_name"))
+        .or_else(|| get_top_field_ci(row, "search_name"))
+        .unwrap_or_else(|| "Splunk ES Notable".into());
+    let title_hydrated = expand_finding_text(&raw_title, &token_fields);
+    let title = title_hydrated.text;
+
+    let raw_desc = get_top_field_ci(row, "rule_description")
+        .or_else(|| get_top_field_ci(row, "description"))
+        .or_else(|| get_top_field_ci(row, "rule_name"))
+        .unwrap_or_else(|| "Synced from Splunk Enterprise Security Incident Review".into());
+    let desc_hydrated = expand_finding_text(&raw_desc, &token_fields);
+    let summary = desc_hydrated.text;
+
     let severity = get_field_ci(row, "urgency")
         .or_else(|| get_field_ci(row, "severity"))
         .unwrap_or_else(|| "medium".into())
         .to_lowercase();
     let (status, status_label) = normalize_notable_status(row);
     let (disposition, disposition_label) = normalize_notable_disposition(row);
-    let assignee = get_field_ci(row, "owner")
+    let assignee = get_top_field_ci(row, "owner")
         .filter(|o| !o.eq_ignore_ascii_case("unassigned"))
         .unwrap_or_default();
-    let inline_notes = get_field_ci(row, "comment")
+    let occurred_at = parse_splunk_time(
+        get_top_field_ci(row, "_time")
+            .or_else(|| get_top_field_ci(row, "event_time"))
+            .or_else(|| get_top_field_ci(row, "create_time"))
+            .or_else(|| get_top_field_ci(row, "time")),
+    );
+    let inline_notes = get_top_field_ci(row, "comment")
         .map(|c| redact_secrets(&c))
         .filter(|c| !c.is_empty())
         .map(|text| {
@@ -246,7 +337,7 @@ pub fn parse_es_notable_row(
                 text,
                 title: String::new(),
                 author: assignee.clone(),
-                created_at: parse_splunk_time(get_field_ci(row, "_time")).to_rfc3339(),
+                created_at: occurred_at.to_rfc3339(),
                 source: "splunk_es".into(),
                 kind: "comment".into(),
             }]
@@ -269,18 +360,16 @@ pub fn parse_es_notable_row(
         }
     }
     if tenant_id.is_empty() {
-        if let Some(desc) = get_field_ci(row, "rule_description") {
-            for field in tenant_fields.iter().map(String::as_str) {
-                let marker = format!("{field}=");
-                if let Some(idx) = desc.find(&marker) {
-                    let tok: String = desc[idx + marker.len()..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .collect();
-                    if !tok.is_empty() {
-                        tenant_id = tok;
-                        break;
-                    }
+        for field in tenant_fields.iter().map(String::as_str) {
+            let marker = format!("{field}=");
+            if let Some(idx) = summary.find(&marker) {
+                let tok: String = summary[idx + marker.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                if !tok.is_empty() {
+                    tenant_id = tok;
+                    break;
                 }
             }
         }
@@ -289,7 +378,7 @@ pub fn parse_es_notable_row(
         if let Some(rest) = title.strip_prefix('[') {
             if let Some(end) = rest.find(']') {
                 let cand = rest[..end].trim();
-                if !cand.is_empty() && cand.len() <= 32 {
+                if !cand.is_empty() && cand.len() <= 32 && !is_disallowed_bracket_tenant_tag(cand) {
                     tenant_id = cand.to_string();
                 }
             }
@@ -319,20 +408,15 @@ pub fn parse_es_notable_row(
         }
     }
 
-    let summary = redact_secrets(
-        &get_field_ci(row, "rule_description")
-            .or_else(|| get_field_ci(row, "rule_name"))
-            .unwrap_or_else(|| "Synced from Splunk Enterprise Security Incident Review".into()),
-    );
-    let occurred_at = parse_splunk_time(get_field_ci(row, "_time"));
-
     let src_ip = get_field_ci(row, "src_ip")
         .or_else(|| get_field_ci(row, "src"))
         .unwrap_or_default();
     let dest_ip = get_field_ci(row, "dest_ip")
         .or_else(|| get_field_ci(row, "dest"))
         .unwrap_or_default();
-    let rule_name = get_field_ci(row, "rule_name").unwrap_or_else(|| title.clone());
+    let rule_name = get_field_ci(row, "rule_name")
+        .map(|s| redact_secrets(&s))
+        .unwrap_or_else(|| title.clone());
     let search_name = get_field_ci(row, "search_name").unwrap_or_default();
     let mut mitre_techniques: Vec<String> = row
         .get("annotations.mitre_attack.mitre_technique_id")
@@ -373,9 +457,11 @@ pub fn parse_es_notable_row(
         bytes_out: get_field_ci(row, "bytes_out").and_then(|s| s.parse().ok()),
     };
     let proc_name = get_field_ci(row, "process_name")
+        .or_else(|| get_field_ci(row, "process"))
         .or_else(|| get_field_ci(row, "Image"))
         .unwrap_or_default();
-    let parent_proc = get_field_ci(row, "parent_process")
+    let parent_proc = get_field_ci(row, "parent_process_name")
+        .or_else(|| get_field_ci(row, "parent_process"))
         .or_else(|| get_field_ci(row, "ParentImage"))
         .unwrap_or_default();
     let cmd_line = get_field_ci(row, "command_line")
@@ -489,6 +575,19 @@ pub fn parse_es_notable_row(
         &[&rule_name, &src_ip, &dest_ip],
     );
 
+    let mut raw_json = crate::email_util::redact_json_value(row);
+    if let Some(obj) = raw_json.as_object_mut() {
+        if let Some(raw_t) = title_hydrated.raw_template {
+            obj.insert(RAW_RULE_TITLE_KEY.into(), serde_json::Value::String(raw_t));
+        }
+        if let Some(raw_d) = desc_hydrated.raw_template {
+            obj.insert(
+                RAW_RULE_DESCRIPTION_KEY.into(),
+                serde_json::Value::String(raw_d),
+            );
+        }
+    }
+
     let mut item = AlertQueueItem {
         id: format!("splunk_{ext_id}"),
         workspace_id: workspace_id.to_string(),
@@ -502,7 +601,7 @@ pub fn parse_es_notable_row(
         tenant_id,
         entities,
         summary,
-        raw_json: crate::email_util::redact_json_value(row),
+        raw_json,
         occurred_at,
         updated_at: Utc::now(),
         unread: true,
@@ -571,6 +670,7 @@ mod tests {
         );
         assert_eq!(item.status_label, "New");
         assert_eq!(item.disposition, "undetermined");
+        assert!(item.raw_json.get(RAW_RULE_TITLE_KEY).is_none());
     }
 
     #[test]

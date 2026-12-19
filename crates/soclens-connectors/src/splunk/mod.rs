@@ -1,4 +1,5 @@
 pub mod es_schema;
+pub mod es_workflow;
 mod notable_parser;
 pub mod notes;
 mod spl_guard;
@@ -8,7 +9,12 @@ pub use es_schema::{
     parse_comment_policy_payload, parse_reviewstatuses_payload, resolve_builtin_disposition,
     resolve_builtin_status, EsClosingSchema, EsCommentPolicy, EsDispositionMeta, EsStatusMeta,
 };
-pub use notable_parser::parse_es_notable_row;
+pub use es_workflow::{
+    build_es_notables_expandtoken_spl, expand_finding_text, hydrate_tokens, is_client_rejection,
+    parse_reviewstatuses_workflow_payload, validate_es_finding_id,
+    validate_transition_and_disposition, EsWorkflowViolation, ValidatedEsTransition,
+};
+pub use notable_parser::{parse_es_notable_row, parse_splunk_timestamp};
 pub use notes::normalize_and_dedupe_notes;
 pub use spl_guard::{
     validate_readonly_spl, validate_spl_time_bound, validate_splunk_app, MAX_SPL_QUERY_BYTES,
@@ -405,6 +411,10 @@ impl SplunkConnector {
             .await
     }
 
+    fn is_redirect_guard_error(err: &ConnectorError) -> bool {
+        matches!(err, ConnectorError::GuardBlocked(msg) if msg.contains("Redirect blocked"))
+    }
+
     pub async fn fetch_es_notables_with_http_options(
         &self,
         workspace_id: &str,
@@ -414,12 +424,13 @@ impl SplunkConnector {
     ) -> Result<Vec<AlertQueueItem>, ConnectorError> {
         let app = self.effective_app()?;
         let bounded = limit.clamp(1, 500);
+        let expand_macro_spl = es_workflow::build_es_notables_expandtoken_spl(bounded);
         let macro_spl = format!("`notable` | head {bounded}");
         let index_spl = format!("index=notable | head {bounded}");
 
         let mut data = match self
             .oneshot_search_with_http_options(
-                &macro_spl,
+                &expand_macro_spl,
                 "-24h",
                 "now",
                 bounded,
@@ -430,40 +441,42 @@ impl SplunkConnector {
             .await
         {
             Ok(res) => res,
+            Err(err) if Self::is_redirect_guard_error(&err) => return Err(err),
             Err(_) => {
-                self.oneshot_search_with_http_options(
-                    &index_spl,
-                    "-24h",
-                    "now",
-                    bounded,
-                    Some(app),
-                    25,
-                    https_proxy,
-                )
-                .await?
+                match self
+                    .oneshot_search_with_http_options(
+                        &macro_spl,
+                        "-24h",
+                        "now",
+                        bounded,
+                        Some(app),
+                        25,
+                        https_proxy,
+                    )
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(err) if Self::is_redirect_guard_error(&err) => return Err(err),
+                    Err(_) => {
+                        self.oneshot_search_with_http_options(
+                            &index_spl,
+                            "-24h",
+                            "now",
+                            bounded,
+                            Some(app),
+                            25,
+                            https_proxy,
+                        )
+                        .await?
+                    }
+                }
             }
         };
         if data.results.is_empty() {
-            if let Ok(wider) = self
-                .oneshot_search_with_http_options(
-                    &macro_spl,
-                    "-7d",
-                    "now",
-                    bounded,
-                    Some(app),
-                    25,
-                    https_proxy,
-                )
-                .await
-            {
-                if !wider.results.is_empty() {
-                    data = wider;
-                }
-            }
-            if data.results.is_empty() {
-                if let Ok(wider) = self
+            for spl in [&expand_macro_spl, &macro_spl, &index_spl] {
+                match self
                     .oneshot_search_with_http_options(
-                        &index_spl,
+                        spl,
                         "-7d",
                         "now",
                         bounded,
@@ -473,9 +486,12 @@ impl SplunkConnector {
                     )
                     .await
                 {
-                    if !wider.results.is_empty() {
+                    Ok(wider) if !wider.results.is_empty() => {
                         data = wider;
+                        break;
                     }
+                    Err(err) if Self::is_redirect_guard_error(&err) => return Err(err),
+                    _ => {}
                 }
             }
         }
@@ -565,6 +581,7 @@ impl SplunkConnector {
             .await
             .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
         let mc_code = mc_res.status().as_u16();
+        crate::http_client::ensure_no_redirect_status(mc_code, "Splunk ES notable update")?;
         if (200..300).contains(&mc_code) {
             let body = read_bounded_text(mc_res, MAX_PAYLOAD_BYTES).await?;
             validate_mc_bulk_update_response(&body)?;
@@ -667,6 +684,33 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
                     detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
                 });
             }
+        }
+        if item
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| {
+                matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "failed" | "failure" | "error"
+                )
+            })
+        {
+            let msg = item
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("item update failed");
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
+            });
+        }
+    }
+    if let Some(failed) = val.get("failed").and_then(serde_json::Value::as_array) {
+        if !failed.is_empty() {
+            return Err(ConnectorError::Upstream {
+                status: 400,
+                detail: redact_secrets(&format!("Splunk MC bulk_update failed items: {failed:?}")),
+            });
         }
     }
     if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
