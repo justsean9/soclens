@@ -1218,3 +1218,255 @@ async fn splunk_sync_enriches_notables_with_es_schema_and_uses_200_limit() {
         "custom status 9 with end=0 must NOT be marked closed on sync"
     );
 }
+
+#[tokio::test]
+async fn epoch_bump_during_delayed_bulk_update_aborts_local_db_notes_and_audits() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    for mode in ["execute_provider_action", "closeout_alert"] {
+        let dir = TempDirGuard::new(&format!("qv2_epoch_{mode}"));
+        let state = Arc::new(AppState::new_for_test(dir.0.clone()).await);
+        let server = MockServer::start().await;
+
+        let mut schema = parse_reviewstatuses_payload(
+            &serde_json::json!({
+                "entry": [
+                    {"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "default": "1", "end": "0"}},
+                    {"name": "2", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "In-progress", "end": "0"}},
+                    {"name": "5", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+                    {"name": "disposition:1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "disposition", "label": "True Positive"}},
+                    {"name": "disposition:6", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "disposition", "label": "Undetermined", "default": "1"}},
+                    {
+                        "name": "transitioner:ess_analyst",
+                        "acl": {"app": "SA-ThreatIntelligence"},
+                        "content": {
+                            "transition_reviewstatus-2_to_5": "enabled"
+                        }
+                    }
+                ]
+            }),
+            "SA-ThreatIntelligence",
+        );
+        schema.comment_policy.require_disposition = true;
+        schema.caller_roles = vec!["ess_analyst".into()];
+
+        state
+            .update_snapshot(|snap| {
+                snap.preferences.manual_analyst_id = Some("analyst.epoch".into());
+                snap.settings.splunk_base_url = server.uri();
+                snap.settings
+                    .custom_fields
+                    .insert("splunk_es_user".into(), "soc_analyst".into());
+                snap.secrets.insert(
+                    "splunk_token".into(),
+                    zeroize::Zeroizing::new("vault-tok-epoch".into()),
+                );
+                snap.secret_sources
+                    .insert("splunk_token".into(), "vault".into());
+            })
+            .unwrap();
+        state.set_cached_es_schema(&server.uri(), "", schema);
+
+        Mock::given(method("GET"))
+            .and(path("/services/authentication/current-context"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "entry": [{"content": {"username": "soc_analyst", "roles": ["ess_analyst"]}}]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(180))
+                    .set_body_json(serde_json::json!({
+                        "message": "Success",
+                        "results": [{"id": "evt-epoch-1@@notable@@time1", "status": "Closed"}]
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let alert = AlertQueueItem {
+            id: format!("es_bulk_epoch_{mode}"),
+            workspace_id: "ws_default".into(),
+            source: AlertSource::SplunkEs,
+            external_id: "evt-epoch-1@@notable@@time1".into(),
+            title: "Delayed Bulk Update Epoch Test".into(),
+            severity: "high".into(),
+            status: "in_progress".into(),
+            disposition: "undetermined".into(),
+            tenant_id: "acme-corp".into(),
+            ..AlertQueueItem::default()
+        };
+        queue_repo::upsert_queue_item(&state.pool(), &alert)
+            .await
+            .unwrap();
+
+        let bumper_state = Arc::clone(&state);
+        let bumper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            bumper_state.auth_epoch.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let err = if mode == "execute_provider_action" {
+            execute_provider_action_inner(
+                &state,
+                alert.id.clone(),
+                "close_true_positive".into(),
+                "closed".into(),
+                "true_positive".into(),
+                "Verified malicious execution on host-01.example".into(),
+                Some(true),
+                None,
+            )
+            .await
+            .map(|_| ())
+        } else {
+            closeout_alert_inner(
+                &state,
+                alert.id.clone(),
+                "closed".into(),
+                "true_positive".into(),
+                "Verified malicious execution on host-01.example".into(),
+            )
+            .await
+        }
+        .expect_err(&format!(
+            "{mode}: epoch bump during delayed bulk_update must return Err"
+        ));
+        bumper.await.unwrap();
+
+        let low = err.to_ascii_lowercase();
+        assert!(
+            low.contains("locked") || low.contains("epoch") || low.contains("permission denied"),
+            "{mode}: unexpected epoch error: {err}"
+        );
+
+        let after = queue_repo::get_queue_item(&state.pool(), &alert.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.status, "in_progress", "{mode}: local status mutated");
+        assert_eq!(
+            after.disposition, "undetermined",
+            "{mode}: local disposition mutated"
+        );
+        assert!(after.closed_at.is_none(), "{mode}: closed_at mutated");
+        assert!(
+            after.closeout_note.is_empty(),
+            "{mode}: closeout_note mutated"
+        );
+        assert!(after.notes.is_empty(), "{mode}: notes mutated");
+
+        let lrns = knowledge_repo::query_relevant_learnings(&state.pool(), Some("acme-corp"), None)
+            .await
+            .unwrap();
+        assert!(
+            lrns.is_empty(),
+            "{mode}: learning must NOT be recorded after epoch bump"
+        );
+
+        let audits = audit_repo::list_audit_logs(&state.pool(), 20)
+            .await
+            .unwrap();
+        assert!(
+            !audits.iter().any(|a| matches!(
+                a.action.as_str(),
+                "provider_action_executed" | "alert_closeout"
+            )),
+            "{mode}: closeout audit must NOT be written after epoch bump, got: {:?}",
+            audits.iter().map(|a| &a.action).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn sync_splunk_connectors_aborts_db_writes_on_epoch_bump_mid_fetch() {
+    use crate::commands::connectors::sync_connectors_detailed_inner;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let dir = TempDirGuard::new("qv2_splunk_sync_epoch");
+    let state = Arc::new(AppState::new_for_test(dir.0.clone()).await);
+    let server = MockServer::start().await;
+
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = server.uri();
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("sync-tok-epoch".into()),
+            );
+        })
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(180))
+                .set_body_json(serde_json::json!({
+                    "entry": [
+                        {"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "end": "0"}}
+                    ]
+                })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"/search/jobs/oneshot$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(180))
+                .set_body_json(serde_json::json!({
+                    "results": [
+                        {"event_id":"ev-sync-epoch-1@@notable@@time1","rule_title":"Stale Sync Alert","status":"1","urgency":"high","_time":"2026-12-19T12:00:00Z"}
+                    ]
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let bumper_state = Arc::clone(&state);
+    let bumper = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        bumper_state.auth_epoch.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let report = sync_connectors_detailed_inner(&state).await.unwrap();
+    bumper.await.unwrap();
+
+    assert_eq!(
+        report.total_synced, 0,
+        "stale Splunk notables must NOT be recorded after epoch bump"
+    );
+    assert!(
+        report.sources.is_empty(),
+        "stale Splunk source summary must NOT be pushed after epoch bump"
+    );
+    let items = queue_repo::list_queue_items(&state.pool(), "ws_default")
+        .await
+        .unwrap();
+    assert!(
+        !items.iter().any(|i| {
+            i.source == AlertSource::SplunkEs || i.external_id == "ev-sync-epoch-1@@notable@@time1"
+        }),
+        "no Splunk ES alert may be persisted when auth_epoch bumped during Splunk sync"
+    );
+    assert!(
+        state.get_cached_es_schema(&server.uri(), "").is_none(),
+        "es_schema_cache must remain empty when auth_epoch bumped during Splunk sync"
+    );
+}

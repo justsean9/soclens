@@ -345,6 +345,11 @@ async fn splunk_matching_personal_vault_token_succeeds_caches_identity_and_ignor
                 .insert("splunk_token".into(), "vault".into());
         })
         .unwrap();
+    state.set_cached_es_schema(
+        &server.uri(),
+        "",
+        soclens_connectors::splunk::EsClosingSchema::default(),
+    );
 
     let note_res = add_alert_note_inner(&state, alert.id.clone(), "First verified note".into())
         .await
@@ -420,6 +425,11 @@ async fn splunk_closeout_with_empty_comment_skips_personal_token_gate() {
                 .insert("splunk_token".into(), "db_admin".into());
         })
         .unwrap();
+    state.set_cached_es_schema(
+        &server.uri(),
+        "",
+        soclens_connectors::splunk::EsClosingSchema::default(),
+    );
 
     let res = execute_provider_action_inner(
         &state,

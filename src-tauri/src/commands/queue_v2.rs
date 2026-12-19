@@ -1,7 +1,7 @@
 use crate::commands::connectors_extra::configured_builtin_provider_ids;
 use crate::commands::es_workflow::{
     append_closeout_comment_note, apply_es_schema_to_provider_descriptor,
-    get_or_fetch_es_closing_schema, prepare_and_validate_alert_transition,
+    prepare_and_validate_alert_transition, resolve_es_closing_schema_for_instance,
 };
 use crate::commands::personal_token_guard::enforce_personal_note_token;
 use crate::commands::queue_v2_ops::{
@@ -87,13 +87,24 @@ fn register_queue_ai_run<'a>(
 pub async fn list_alert_providers_inner(
     state: &AppState,
 ) -> Result<Vec<ProviderDescriptor>, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let settings = state.snapshot()?.settings.clone();
     let secrets = state.effective_secrets_snapshot()?;
     let configured = configured_builtin_provider_ids(&settings, &secrets);
     let custom = load_custom_providers(&state.pool()).await;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let mut providers = list_all_provider_descriptors(&configured, &custom);
     if configured.contains("splunk_es") {
-        if let Some(schema) = get_or_fetch_es_closing_schema(state, &settings, &secrets).await {
+        let schema_res = resolve_es_closing_schema_for_instance(
+            state,
+            soclens_core::multi_instance::DEFAULT_INSTANCE_ID,
+            &settings,
+            &secrets,
+            Some(start_epoch),
+        )
+        .await;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        if let Ok(Some(schema)) = schema_res {
             if let Some(sp) = providers.iter_mut().find(|p| p.id == "splunk_es") {
                 apply_es_schema_to_provider_descriptor(sp, &schema);
             }
@@ -564,6 +575,8 @@ pub(crate) async fn execute_provider_action_core(
     extra_params: Option<Value>,
     tx_override: Option<&dyn HttpJsonTransport>,
 ) -> Result<CloseoutActionResult, ProviderActionFailure> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)
+        .map_err(ProviderActionFailure::pre_upstream)?;
     let actor = resolve_actor(state).map_err(ProviderActionFailure::pre_upstream)?;
     if is_destructive_action(&action_id, extra_params.as_ref())
         && !has_destructive_confirmation(extra_params.as_ref())
@@ -594,6 +607,8 @@ pub(crate) async fn execute_provider_action_core(
                 alert_id.trim()
             ))
         })?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)
+        .map_err(ProviderActionFailure::pre_upstream)?;
 
     let clean_comment = redact_secrets(comment.trim());
     let effective_owner = match extra_params
@@ -611,9 +626,10 @@ pub(crate) async fn execute_provider_action_core(
     };
 
     let verified_auth = if !clean_comment.is_empty() {
-        enforce_personal_note_token(state, &alert, &actor, "closeout_comment")
-            .await
-            .map_err(ProviderActionFailure::pre_upstream)?
+        let res = enforce_personal_note_token(state, &alert, &actor, "closeout_comment").await;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)
+            .map_err(ProviderActionFailure::pre_upstream)?;
+        res.map_err(ProviderActionFailure::pre_upstream)?
     } else {
         None
     };
@@ -625,9 +641,22 @@ pub(crate) async fn execute_provider_action_core(
         &status,
         &disposition,
         &clean_comment,
+        start_epoch,
     )
     .await
     .map_err(ProviderActionFailure::pre_upstream)?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)
+        .map_err(ProviderActionFailure::pre_upstream)?;
+
+    let check_epoch_post_wb = |synced: bool, msg: &str| {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch).map_err(
+            |message| ProviderActionFailure {
+                message,
+                upstream_synced: synced,
+                upstream_message: msg.to_string(),
+            },
+        )
+    };
 
     let (upstream_synced, upstream_message) = match dispatch_upstream_writeback_outcome(
         state,
@@ -647,8 +676,13 @@ pub(crate) async fn execute_provider_action_core(
         WritebackOutcome::Proceed {
             upstream_synced,
             upstream_message,
-        } => (upstream_synced, upstream_message),
+        } => {
+            check_epoch_post_wb(upstream_synced, &upstream_message)?;
+            (upstream_synced, upstream_message)
+        }
         WritebackOutcome::ClientRejected { message } => {
+            crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)
+                .map_err(ProviderActionFailure::pre_upstream)?;
             append_audit(
                 state,
                 &actor,
@@ -681,6 +715,7 @@ pub(crate) async fn execute_provider_action_core(
         upstream_message: upstream_message.clone(),
     })?
     .unwrap_or(alert);
+    check_epoch_post_wb(upstream_synced, &upstream_message)?;
 
     updated = append_closeout_comment_note(
         state,
@@ -690,9 +725,10 @@ pub(crate) async fn execute_provider_action_core(
         &actor,
     )
     .await;
+    check_epoch_post_wb(upstream_synced, &upstream_message)?;
 
     let learning_created = if teach_knowledge == Some(true) && !clean_comment.is_empty() {
-        maybe_record_closeout_learning(
+        let created = maybe_record_closeout_learning(
             state,
             &updated,
             &resolved.persisted_disposition,
@@ -703,7 +739,9 @@ pub(crate) async fn execute_provider_action_core(
             message,
             upstream_synced,
             upstream_message: upstream_message.clone(),
-        })?
+        })?;
+        check_epoch_post_wb(upstream_synced, &upstream_message)?;
+        created
     } else {
         false
     };
@@ -722,6 +760,7 @@ pub(crate) async fn execute_provider_action_core(
         ),
     )
     .await;
+    check_epoch_post_wb(upstream_synced, &upstream_message)?;
     state
         .storage()
         .emit_sync("queue_updated", "queue", &updated.id, "default");
@@ -769,6 +808,7 @@ pub async fn bulk_closeout_alerts_inner(
     comment: Option<String>,
     use_ai_drafts: Option<bool>,
 ) -> Result<Vec<CloseoutActionResult>, String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = resolve_actor(state)?;
     if alert_ids.is_empty() {
         return Err("Validation error: select at least one alert for bulk closeout.".into());
@@ -782,6 +822,7 @@ pub async fn bulk_closeout_alerts_inner(
     let mut seen = HashSet::new();
     let mut results = Vec::new();
     for raw_id in alert_ids {
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let aid = raw_id.trim().to_string();
         if aid.is_empty() || !seen.insert(aid.clone()) {
             continue;
@@ -802,6 +843,7 @@ pub async fn bulk_closeout_alerts_inner(
             });
             continue;
         };
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let (raw_act, st, dp, note) = resolve_bulk_item_fields(
             &alert,
             status.as_deref(),
@@ -828,10 +870,14 @@ pub async fn bulk_closeout_alerts_inner(
         .await
         {
             Ok(res) => results.push(res),
-            Err(err) => results.push(map_bulk_action_failure(alert, err)),
+            Err(err) => {
+                crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+                results.push(map_bulk_action_failure(alert, err));
+            }
         }
     }
 
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let succeeded = results
         .iter()
         .filter(|r| !matches!(r.alert.status.as_str(), "error" | "not_found"))
@@ -857,6 +903,7 @@ pub async fn bulk_closeout_alerts_inner(
         ),
     )
     .await;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     state
         .storage()
         .emit_sync("queue_updated", "queue", "ws_default", "default");

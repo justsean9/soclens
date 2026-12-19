@@ -805,22 +805,26 @@ pub async fn closeout_alert_inner(
     disposition: String,
     comment: String,
 ) -> Result<(), String> {
+    let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let actor = queue_v2::resolve_actor(state)?;
     let clean_comment = redact_secrets(comment.trim());
     let alert = queue_repo::get_queue_item(&state.pool(), &alert_id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Not found: Queue alert `{alert_id}` not found."))?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let self_owner =
         crate::commands::splunk_owner::resolve_closeout_self_owner(state, &alert.source, &actor)?;
     let verified_auth = if !clean_comment.is_empty() {
-        crate::commands::personal_token_guard::enforce_personal_note_token(
+        let res = crate::commands::personal_token_guard::enforce_personal_note_token(
             state,
             &alert,
             &actor,
             "closeout_comment",
         )
-        .await?
+        .await;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+        res?
     } else {
         None
     };
@@ -831,42 +835,44 @@ pub async fn closeout_alert_inner(
         &status,
         &disposition,
         &clean_comment,
+        start_epoch,
     )
     .await?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
 
-    let (upstream_synced, upstream_message) =
-        match crate::commands::queue_v2_ops::dispatch_upstream_writeback_outcome(
-            state,
-            &alert,
-            "closeout",
-            &resolved.target_status,
-            &resolved.upstream_disposition,
-            &clean_comment,
-            None,
-            resolved.es_schema.as_ref(),
-            Some(self_owner.as_str()),
-            None,
-            verified_auth.as_ref(),
-        )
-        .await
-        {
-            crate::commands::queue_v2_ops::WritebackOutcome::Proceed {
-                upstream_synced,
-                upstream_message,
-            } => (upstream_synced, upstream_message),
-            crate::commands::queue_v2_ops::WritebackOutcome::ClientRejected { message } => {
-                crate::commands::queue_v2_ops::append_audit(
-                    state,
-                    &actor,
-                    "es_workflow_upstream_rejected",
-                    &alert_id,
-                    "rejected",
-                    &message,
-                )
-                .await;
-                return Err(message);
-            }
-        };
+    let outcome = crate::commands::queue_v2_ops::dispatch_upstream_writeback_outcome(
+        state,
+        &alert,
+        "closeout",
+        &resolved.target_status,
+        &resolved.upstream_disposition,
+        &clean_comment,
+        None,
+        resolved.es_schema.as_ref(),
+        Some(self_owner.as_str()),
+        None,
+        verified_auth.as_ref(),
+    )
+    .await;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    let (upstream_synced, upstream_message) = match outcome {
+        crate::commands::queue_v2_ops::WritebackOutcome::Proceed {
+            upstream_synced,
+            upstream_message,
+        } => (upstream_synced, upstream_message),
+        crate::commands::queue_v2_ops::WritebackOutcome::ClientRejected { message } => {
+            crate::commands::queue_v2_ops::append_audit(
+                state,
+                &actor,
+                "es_workflow_upstream_rejected",
+                &alert_id,
+                "rejected",
+                &message,
+            )
+            .await;
+            return Err(message);
+        }
+    };
 
     let updated = queue_repo::update_alert_closeout_with_labels(
         &state.pool(),
@@ -882,6 +888,7 @@ pub async fn closeout_alert_inner(
     )
     .await
     .map_err(|e| e.to_string())?;
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     if let Some(updated_alert) = updated {
         let _ = crate::commands::es_workflow::append_closeout_comment_note(
             state,
@@ -891,6 +898,7 @@ pub async fn closeout_alert_inner(
             &actor,
         )
         .await;
+        crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     }
 
     let detail = if upstream_message.is_empty() {
@@ -915,6 +923,7 @@ pub async fn closeout_alert_inner(
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
     }
+    crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
     state
         .storage()
         .emit_sync("queue_updated", "queue", &alert_id, "default");

@@ -4,7 +4,7 @@
 use crate::commands::connectors::{
     build_splunk_connector, record_sync_batch, resolve_connector_http_options,
 };
-use crate::commands::es_workflow::get_or_fetch_es_closing_schema_for_instance;
+use crate::commands::es_workflow::resolve_es_closing_schema_for_instance;
 use crate::state::AppState;
 use soclens_connectors::splunk::{normalize_and_dedupe_notes, EsClosingSchema};
 use soclens_connectors::ConnectorError;
@@ -124,10 +124,16 @@ pub(crate) async fn sync_splunk_connectors(
     discovered_set: &mut HashSet<(String, String, String)>,
     sources: &mut Vec<ConnectorSyncSourceResult>,
 ) {
+    let Ok(start_epoch) = crate::commands::auth::require_unlocked_epoch(state) else {
+        return;
+    };
     for inst in resolve_integration_instances("splunk", settings, secrets)
         .into_iter()
         .filter(|i| i.enabled)
     {
+        if crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch).is_err() {
+            return;
+        }
         let splunk = build_splunk_connector(&inst.settings, &inst.secrets);
         if splunk.base_url.trim().is_empty() || !splunk.has_auth() {
             continue;
@@ -139,20 +145,25 @@ pub(crate) async fn sync_splunk_connectors(
             .unwrap_or_else(|| primary_tf.to_string());
         let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
 
-        let (mut splunk_res, es_schema) = tokio::join!(
+        let (mut splunk_res, es_schema_res) = tokio::join!(
             splunk.fetch_es_notables_with_http_options(
                 "ws_default",
                 SPLUNK_ES_SYNC_LIMIT,
                 &inst_tf,
                 inst_px.as_deref(),
             ),
-            get_or_fetch_es_closing_schema_for_instance(
+            resolve_es_closing_schema_for_instance(
                 state,
                 &inst.instance_id,
                 &inst.settings,
                 &inst.secrets,
+                Some(start_epoch),
             ),
         );
+        if crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch).is_err() {
+            return;
+        }
+        let es_schema = es_schema_res.ok().flatten();
 
         if let Ok(ref mut notables) = splunk_res {
             if let Some(ref schema) = es_schema {
@@ -165,10 +176,13 @@ pub(crate) async fn sync_splunk_connectors(
                 .map(|n| n.external_id.trim().to_string())
                 .filter(|id| !id.is_empty())
                 .collect();
-            if let Ok(mut notes_map) = splunk
+            let notes_res = splunk
                 .fetch_notes_bulk_with_http_options(&eids, inst_ca.as_deref(), inst_px.as_deref())
-                .await
-            {
+                .await;
+            if crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch).is_err() {
+                return;
+            }
+            if let Ok(mut notes_map) = notes_res {
                 for item in notables.iter_mut() {
                     if let Some(fetched) = notes_map.remove(item.external_id.trim()) {
                         let mut combined = std::mem::take(&mut item.notes);
@@ -179,6 +193,9 @@ pub(crate) async fn sync_splunk_connectors(
             }
         }
 
+        if crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch).is_err() {
+            return;
+        }
         let src = instance_source_id("splunk_es", &inst.instance_id);
         record_sync_batch(
             pool,

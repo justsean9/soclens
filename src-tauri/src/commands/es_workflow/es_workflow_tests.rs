@@ -735,3 +735,253 @@ async fn t08_on_demand_refresh_surfaces_newly_added_custom_end_status_and_dispos
     let es_cached = cached_again.iter().find(|p| p.id == "splunk_es").unwrap();
     assert!(es_cached.statuses.iter().any(|s| s.value == "11"));
 }
+
+#[tokio::test]
+async fn t09_cold_schema_fetch_errors_fail_closed_with_zero_posts_zero_db_mutation_and_redacted_audit(
+) {
+    use wiremock::matchers::path_regex;
+
+    let secret = ["sk-proj-", "coldschemareject9876543210abcd"].concat();
+
+    for (label, status_code, location_hdr) in [
+        ("http_302_redirect", 302u16, Some("https://evil.example/es")),
+        ("http_403_forbidden", 403u16, None),
+        ("http_500_server_error", 500u16, None),
+    ] {
+        let ws = TestWorkspace::new(&format!("es_wf_cold_{label}"));
+        let state = ws.state().await;
+        let server = MockServer::start().await;
+        configure_splunk_state(&state, &server.uri());
+        mount_current_context(&server, "soc_analyst", &["ess_analyst"]).await;
+
+        let mut tpl = ResponseTemplate::new(status_code)
+            .set_body_string(format!("error detail with {secret}"));
+        if let Some(loc) = location_hdr {
+            tpl = tpl.insert_header("Location", loc);
+        }
+        Mock::given(method("GET"))
+            .and(path_regex(r"/configs/conf-reviewstatuses$"))
+            .respond_with(tpl)
+            .mount(&server)
+            .await;
+
+        // Fail closed: ZERO writeback POSTs may escape when ES schema cannot be fetched.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let a1 = sample_alert("es_cold_exec", "new", "undetermined");
+        let a2 = sample_alert("es_cold_close", "in_progress", "undetermined");
+        queue_repo::upsert_queue_item(&state.pool(), &a1)
+            .await
+            .unwrap();
+        queue_repo::upsert_queue_item(&state.pool(), &a2)
+            .await
+            .unwrap();
+
+        let err1 = execute_provider_action_inner(
+            &state,
+            a1.id.clone(),
+            "close_true_positive".into(),
+            "closed".into(),
+            "true_positive".into(),
+            format!("Attempted close {secret}"),
+            Some(false),
+            None,
+        )
+        .await
+        .expect_err(&format!(
+            "{label}: execute_provider_action_inner must fail closed on cold schema error"
+        ));
+        assert!(!err1.contains(&secret), "{label}: secret leaked in err1");
+
+        let err2 = closeout_alert_inner(
+            &state,
+            a2.id.clone(),
+            "closed".into(),
+            "true_positive".into(),
+            format!("Direct close {secret}"),
+        )
+        .await
+        .expect_err(&format!(
+            "{label}: closeout_alert_inner must fail closed on cold schema error"
+        ));
+        assert!(!err2.contains(&secret), "{label}: secret leaked in err2");
+
+        // DB rows must remain completely unchanged.
+        let db_a1 = queue_repo::get_queue_item(&state.pool(), &a1.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(db_a1.status, "new", "{label}: a1 status mutated");
+        assert!(db_a1.closed_at.is_none(), "{label}: a1 closed_at mutated");
+        assert!(db_a1.notes.is_empty(), "{label}: a1 notes mutated");
+
+        let db_a2 = queue_repo::get_queue_item(&state.pool(), &a2.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(db_a2.status, "in_progress", "{label}: a2 status mutated");
+        assert!(db_a2.closed_at.is_none(), "{label}: a2 closed_at mutated");
+        assert!(db_a2.notes.is_empty(), "{label}: a2 notes mutated");
+
+        // Redacted forensic audit logs must be recorded for both blocked attempts.
+        let audits = audit_repo::list_audit_logs(&state.pool(), 20)
+            .await
+            .unwrap();
+        let blocked: Vec<_> = audits
+            .iter()
+            .filter(|a| a.action == "es_workflow_transition_blocked" && a.status == "denied")
+            .collect();
+        assert!(
+            blocked.len() >= 2,
+            "{label}: expected >= 2 redacted blocked audits, got {}",
+            blocked.len()
+        );
+        for a in blocked {
+            assert!(
+                !a.detail.contains(&secret),
+                "{label}: secret leaked in audit"
+            );
+        }
+        assert!(
+            state.get_cached_es_schema(&server.uri(), "").is_none(),
+            "{label}: schema cache must remain empty"
+        );
+    }
+}
+
+#[tokio::test]
+async fn t10_cold_schema_fetch_epoch_mismatch_fails_closed_with_zero_posts_and_zero_db_mutation() {
+    for mode in ["execute_provider_action", "closeout_alert"] {
+        let ws = TestWorkspace::new(&format!("es_wf_cold_epoch_{mode}"));
+        let state = Arc::new(ws.state().await);
+        let server = MockServer::start().await;
+        configure_splunk_state(&state, &server.uri());
+        state
+            .update_snapshot(|snap| {
+                snap.settings
+                    .custom_fields
+                    .insert("splunk_es_user".into(), "analyst_svc".into());
+            })
+            .unwrap();
+        mount_es_metadata(
+            &server,
+            sample_es88_reviewstatuses_payload(&[]),
+            true,
+            &["ess_analyst"],
+            Some(Duration::from_millis(180)),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let alert = sample_alert(&format!("es_epoch_{mode}"), "in_progress", "undetermined");
+        queue_repo::upsert_queue_item(&state.pool(), &alert)
+            .await
+            .unwrap();
+
+        let state_bumper = Arc::clone(&state);
+        let bumper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            state_bumper.auth_epoch.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let err = if mode == "execute_provider_action" {
+            execute_provider_action_inner(
+                &state,
+                alert.id.clone(),
+                "close_true_positive".into(),
+                "closed".into(),
+                "true_positive".into(),
+                "Closing during epoch bump".into(),
+                Some(false),
+                None,
+            )
+            .await
+            .map(|_| ())
+        } else {
+            closeout_alert_inner(
+                &state,
+                alert.id.clone(),
+                "closed".into(),
+                "true_positive".into(),
+                "Direct close during epoch bump".into(),
+            )
+            .await
+        }
+        .expect_err(&format!(
+            "{mode}: auth_epoch bump mid-schema-fetch must fail closed"
+        ));
+        bumper.await.unwrap();
+
+        let low = err.to_ascii_lowercase();
+        assert!(
+            low.contains("locked") || low.contains("epoch") || low.contains("permission denied"),
+            "{mode}: unexpected epoch error: {err}"
+        );
+        assert!(
+            state.get_cached_es_schema(&server.uri(), "").is_none(),
+            "{mode}: stale schema must not be cached on epoch mismatch"
+        );
+
+        let db_alert = queue_repo::get_queue_item(&state.pool(), &alert.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(db_alert.status, "in_progress", "{mode}: status mutated");
+        assert!(db_alert.closed_at.is_none(), "{mode}: closed_at mutated");
+        assert!(db_alert.notes.is_empty(), "{mode}: notes mutated");
+
+        let audits = audit_repo::list_audit_logs(&state.pool(), 20)
+            .await
+            .unwrap();
+        assert!(
+            audits.is_empty(),
+            "{mode}: zero audit entries expected after mid-fetch epoch bump, got: {:?}",
+            audits.iter().map(|a| &a.action).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn t11_list_alert_providers_rejects_epoch_bump_mid_schema_fetch() {
+    let ws = TestWorkspace::new("es_wf_list_providers_epoch");
+    let state = Arc::new(ws.state().await);
+    let server = MockServer::start().await;
+    configure_splunk_state(&state, &server.uri());
+    mount_es_metadata(
+        &server,
+        sample_es88_reviewstatuses_payload(&[]),
+        true,
+        &["ess_analyst"],
+        Some(Duration::from_millis(180)),
+    )
+    .await;
+
+    let state_bumper = Arc::clone(&state);
+    let bumper = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        state_bumper.auth_epoch.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let err = list_alert_providers_inner(&state)
+        .await
+        .expect_err("list_alert_providers_inner must fail closed on epoch bump mid-fetch");
+    bumper.await.unwrap();
+
+    let low = err.to_ascii_lowercase();
+    assert!(
+        low.contains("locked") || low.contains("epoch") || low.contains("permission denied"),
+        "unexpected epoch error: {err}"
+    );
+    assert!(
+        state.get_cached_es_schema(&server.uri(), "").is_none(),
+        "stale ES schema must NOT be cached after epoch bump"
+    );
+}

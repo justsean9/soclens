@@ -232,14 +232,14 @@ pub(crate) fn parse_notes_json(existing_raw: Option<&str>) -> Vec<AlertNote> {
 }
 
 pub(crate) async fn merge_existing_notes_json_sqlite(
-    conn: &mut sqlx::SqliteConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     item_id: &str,
     incoming: &[AlertNote],
 ) -> Result<(String, Vec<AlertNote>), StorageError> {
     let existing_raw: Option<String> =
         sqlx::query("SELECT notes_json FROM queue_items WHERE id = ?1")
             .bind(item_id)
-            .fetch_optional(conn)
+            .fetch_optional(&mut **tx)
             .await?
             .and_then(|r| r.try_get::<String, _>("notes_json").ok());
     let existing = parse_notes_json(existing_raw.as_deref());
@@ -247,17 +247,19 @@ pub(crate) async fn merge_existing_notes_json_sqlite(
     Ok((serde_json::to_string(&merged)?, merged))
 }
 
+pub(crate) const PG_SELECT_NOTES_SQL: &str =
+    "SELECT notes_json FROM queue_items WHERE id = $1 FOR UPDATE";
+
 pub(crate) async fn merge_existing_notes_json_pg(
-    conn: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     item_id: &str,
     incoming: &[AlertNote],
 ) -> Result<(String, Vec<AlertNote>), StorageError> {
-    let existing_raw: Option<String> =
-        sqlx::query("SELECT notes_json FROM queue_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_optional(conn)
-            .await?
-            .and_then(|r| r.try_get::<String, _>("notes_json").ok());
+    let existing_raw: Option<String> = sqlx::query(PG_SELECT_NOTES_SQL)
+        .bind(item_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .and_then(|r| r.try_get::<String, _>("notes_json").ok());
     let existing = parse_notes_json(existing_raw.as_deref());
     let merged = merge_and_dedupe_notes(incoming, &existing);
     Ok((serde_json::to_string(&merged)?, merged))
@@ -485,5 +487,17 @@ mod tests {
         );
         assert_eq!(merged[0].id, "note-2");
         assert_eq!(merged[1].id, "note-1");
+    }
+
+    #[test]
+    fn pg_note_merge_select_acquires_for_update_row_lock() {
+        let sql: String = PG_SELECT_NOTES_SQL
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            sql,
+            "SELECT notes_json FROM queue_items WHERE id = $1 FOR UPDATE"
+        );
     }
 }
