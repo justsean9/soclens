@@ -862,3 +862,209 @@ async fn validate_mc_bulk_update_response_rejects_extended_http_200_failure_shap
         .expect_err("extended HTTP 200 bulk_update failure must reject");
     assert!(err.is_client_rejection());
 }
+
+#[tokio::test]
+async fn empty_fallback_policy_200_does_not_mask_prior_403_policy_error() {
+    let reviewstatuses_body = json!({
+        "entry": [
+            {"name": "1", "content": {"status_type": "notable", "label": "New", "default": "1", "end": "0"}},
+            {"name": "2", "content": {"status_type": "notable", "label": "In-progress", "end": "0"}},
+            {"name": "5", "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+            {"name": "disposition:1", "content": {"status_type": "disposition", "label": "True Positive"}}
+        ]
+    });
+
+    // Case 1: disposition policy returns 403, comment policy returns 200 (valid stanza),
+    // and conf-log_review / conf-incident_review return empty 200 { "entry": [] } -> MUST fail closed with 403!
+    let srv_disp = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reviewstatuses_body.clone()))
+        .mount(&srv_disp)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition",
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_string("Access denied to disposition"))
+        .mount(&srv_disp)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/comment",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "entry": [{"name": "comment", "content": {"disabled": false, "is_required": "1", "minimum_length": "12"}}]
+        })))
+        .mount(&srv_disp)
+        .await;
+    for empty_path in [
+        "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-incident_review",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(empty_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "entry": [] })))
+            .mount(&srv_disp)
+            .await;
+    }
+
+    let err_disp = test_connector(srv_disp.uri())
+        .fetch_es_closing_schema_with_http_options(None, None)
+        .await
+        .expect_err("empty 200 fallback must not mask prior 403 disposition policy error");
+    assert!(
+        matches!(err_disp, ConnectorError::Upstream { status: 403, .. }),
+        "expected Upstream 403 for disposition policy, got {err_disp:?}"
+    );
+
+    // Case 2: symmetric check for comment policy returning 403 while disposition returns 200
+    // and fallback endpoints return empty 200 { "entry": [] } -> MUST fail closed with 403!
+    let srv_comm = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reviewstatuses_body))
+        .mount(&srv_comm)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "entry": [{"name": "disposition", "content": {"disabled": false, "is_required": "1"}}]
+        })))
+        .mount(&srv_comm)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/comment",
+        ))
+        .respond_with(ResponseTemplate::new(403).set_body_string("Access denied to comment"))
+        .mount(&srv_comm)
+        .await;
+    for empty_path in [
+        "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-incident_review",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(empty_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "entry": [] })))
+            .mount(&srv_comm)
+            .await;
+    }
+
+    let err_comm = test_connector(srv_comm.uri())
+        .fetch_es_closing_schema_with_http_options(None, None)
+        .await
+        .expect_err("empty 200 fallback must not mask prior 403 comment policy error");
+    assert!(
+        matches!(err_comm, ConnectorError::Upstream { status: 403, .. }),
+        "expected Upstream 403 for comment policy, got {err_comm:?}"
+    );
+}
+
+#[tokio::test]
+async fn conf_reviewstatuses_sa_threat_intelligence_401_403_fails_closed_while_404_falls_back() {
+    let permissive_wildcard_body = json!({
+        "entry": [
+            {"name": "1", "content": {"status_type": "notable", "label": "New", "default": "1", "end": "0"}},
+            {"name": "5", "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+            {"name": "disposition:1", "content": {"status_type": "disposition", "label": "True Positive"}}
+        ]
+    });
+
+    // 401 and 403 on authoritative SA-ThreatIntelligence MUST fail closed immediately
+    // with zero fallback calls to lower-precedence namespaces.
+    for denied_status in [401u16, 403u16] {
+        let srv = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+            ))
+            .respond_with(ResponseTemplate::new(denied_status).set_body_string("ACL denied"))
+            .expect(1)
+            .mount(&srv)
+            .await;
+
+        for lower_ns in [
+            "/servicesNS/nobody/SplunkEnterpriseSecuritySuite/configs/conf-reviewstatuses",
+            "/servicesNS/nobody/missioncontrol/configs/conf-reviewstatuses",
+            "/servicesNS/-/-/configs/conf-reviewstatuses",
+            "/services/configs/conf-reviewstatuses",
+        ] {
+            Mock::given(method("GET"))
+                .and(path(lower_ns))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(permissive_wildcard_body.clone()),
+                )
+                .expect(0)
+                .mount(&srv)
+                .await;
+        }
+
+        let err = test_connector(srv.uri())
+            .fetch_es_closing_schema_with_http_options(None, None)
+            .await
+            .expect_err(&format!(
+                "SA-ThreatIntelligence HTTP {denied_status} must fail closed without namespace fallback"
+            ));
+        assert!(
+            matches!(err, ConnectorError::Upstream { status, .. } if status == denied_status),
+            "expected Upstream {denied_status}, got {err:?}"
+        );
+    }
+
+    // HTTP 404 on SA-ThreatIntelligence (older ES without app) still falls back cleanly to -/-.
+    let srv_404 = MockServer::start().await;
+    for missing_ns in [
+        "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        "/servicesNS/nobody/SplunkEnterpriseSecuritySuite/configs/conf-reviewstatuses",
+        "/servicesNS/nobody/missioncontrol/configs/conf-reviewstatuses",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(missing_ns))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&srv_404)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/servicesNS/-/-/configs/conf-reviewstatuses"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(permissive_wildcard_body))
+        .expect(1)
+        .mount(&srv_404)
+        .await;
+    for p in [
+        "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition",
+        "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/comment",
+        "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-incident_review",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&srv_404)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/services/authentication/current-context"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "entry": [{"content": {"username": "analyst", "roles": ["ess_analyst"]}}]
+        })))
+        .mount(&srv_404)
+        .await;
+
+    let schema = test_connector(srv_404.uri())
+        .fetch_es_closing_schema_with_http_options(None, None)
+        .await
+        .expect("404 on SA-ThreatIntelligence must still allow fallback to -/-");
+    let EsClosingSchema { ref app, .. } = schema;
+    assert_eq!(app, "all");
+    assert_eq!(schema.status_entries.len(), 2);
+}

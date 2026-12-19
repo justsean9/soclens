@@ -150,12 +150,11 @@ export function QueueCloseoutModal({
   }, [open, primary?.id, canUseAiBulkDrafts, aiReadyCount, provider, statusOptions]);
 
   const blockedTargetCount = useMemo(() => {
-    if (!provider.workflow_enforced) return 0;
     return targets.filter((t) => {
       const p = resolveProviderDescriptor(t.source, providers);
       return p.workflow_enforced && !isTransitionAllowed(t.status, status, p);
     }).length;
-  }, [provider.workflow_enforced, targets, providers, status]);
+  }, [targets, providers, status]);
 
   const dispositionRequired = isDispositionRequiredForTarget(status, provider);
   const dispositionError = useMemo(() => {

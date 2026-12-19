@@ -868,4 +868,70 @@ describe("Splunk ES Dynamic Workflow, Quick Actions, Notes, Hydration & Tenant G
     );
     expect(within(bulkModal).getByRole("button", { name: /No Permitted Transitions/i })).toBeDisabled();
   });
+
+  it("counts blocked workflow-enforced splunk_es targets in mixed-provider bulk selection when targets[0] is not workflow-enforced (L-03)", async () => {
+    const user = userEvent.setup();
+    const esProvider = makeWorkflowEnforcedEsProvider();
+    const nonEnforcedProvider: ProviderDescriptor = {
+      ...structuredClone(
+        DEFAULT_BUILT_IN_PROVIDERS.find((p) => p.id === "checkpoint_harmony_email")!,
+      ),
+      configured: true,
+      workflow_enforced: false,
+    };
+    const primaryNonEnforced = makeAlert({
+      id: "cp_mixed_1",
+      external_id: "CP-MIXED-101",
+      source: "checkpoint_harmony_email",
+      source_label: "Check Point Harmony Email",
+      source_category: "email_security",
+      title: "Suspicious Invoice Delivery",
+      status: "new",
+      status_label: "New / Pending",
+      disposition: "benign_positive",
+      disposition_label: "Spam / Graymail",
+      tenant_id: "fi_alpha",
+    });
+    const blockedEsTarget = makeAlert({
+      id: "es_mixed_blocked_2",
+      external_id: "ES-MIXED-202",
+      source: "splunk_es",
+      title: "Blocked New ES Notable",
+      status: "1",
+      status_label: "New",
+      disposition: "disposition:6",
+      disposition_label: "Undetermined",
+      tenant_id: "fi_alpha",
+    });
+    const onConfirmCloseout = vi.fn(async () => {});
+
+    render(
+      <QueueCloseoutModal
+        open
+        targets={[primaryNonEnforced, blockedEsTarget]}
+        providers={[nonEnforcedProvider, esProvider]}
+        messages={[]}
+        onOpenChange={vi.fn()}
+        onConfirmCloseout={onConfirmCloseout}
+      />,
+    );
+
+    const modal = screen.getByRole("dialog");
+    const statusSelect = within(modal).getByLabelText("Closeout Status") as HTMLSelectElement;
+    expect(statusSelect.value).toBe("closed");
+
+    // targets[0] is NOT workflow-enforced, yet targets[1] (splunk_es New -> Closed) MUST be counted as blocked!
+    const workflowBanner = within(modal).getByTestId("closeout-modal-workflow-error");
+    expect(workflowBanner).toHaveAttribute("role", "alert");
+    expect(workflowBanner).toHaveTextContent(/1 selected alert\(s\) cannot move directly/i);
+
+    const submitBtn = within(modal).getByRole("button", { name: /Close Selected \(2\)/i });
+    expect(submitBtn).toBeDisabled();
+
+    // Switching to In-progress allows splunk_es New ("1") -> In-progress ("2"), unblocking the mixed selection.
+    await user.selectOptions(statusSelect, "in_progress");
+    expect(within(modal).queryByTestId("closeout-modal-workflow-error")).toBeNull();
+    const moveBtn = within(modal).getByRole("button", { name: /Move to In-progress \(2\)/i });
+    expect(moveBtn).toBeEnabled();
+  });
 });

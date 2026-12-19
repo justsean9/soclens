@@ -194,10 +194,23 @@ impl SplunkConnector {
                     let status = res.status().as_u16();
                     ensure_no_redirect_status(status, "Splunk ES conf-reviewstatuses")?;
                     if status >= 400 {
-                        last_err = Some(ConnectorError::Upstream {
+                        let detail = redact_secrets(
+                            &read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+                                .await
+                                .unwrap_or_default(),
+                        );
+                        let err = ConnectorError::Upstream {
                             status,
-                            detail: format!("conf-reviewstatuses HTTP {status}"),
-                        });
+                            detail: if detail.is_empty() {
+                                format!("conf-reviewstatuses HTTP {status}")
+                            } else {
+                                detail
+                            },
+                        };
+                        if app_label == "SA-ThreatIntelligence" && matches!(status, 401 | 403) {
+                            return Err(err);
+                        }
+                        last_err = Some(err);
                         continue;
                     }
                     match read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
@@ -227,7 +240,6 @@ impl SplunkConnector {
         })?;
 
         let (mut saw_comment, mut saw_disposition) = (false, false);
-        let (mut comment_verified, mut disposition_verified) = (false, false);
         let mut comment_hard_err: Option<ConnectorError> = None;
         let mut disposition_hard_err: Option<ConnectorError> = None;
         let policy_endpoints: [(&str, Option<&str>); 5] = [
@@ -304,12 +316,6 @@ impl SplunkConnector {
                                     &mut saw_comment,
                                     &mut saw_disposition,
                                 );
-                                if covers_disposition {
-                                    disposition_verified = true;
-                                }
-                                if covers_comment {
-                                    comment_verified = true;
-                                }
                             }
                             Err(err @ ConnectorError::GuardBlocked(_)) => return Err(err),
                             Err(err) => {
@@ -347,12 +353,12 @@ impl SplunkConnector {
                 }
             }
         }
-        if !disposition_verified {
+        if !saw_disposition {
             if let Some(err) = disposition_hard_err {
                 return Err(err);
             }
         }
-        if !comment_verified {
+        if !saw_comment {
             if let Some(err) = comment_hard_err {
                 return Err(err);
             }

@@ -681,3 +681,107 @@ async fn add_note_classic_notable_update_rejects_http_200_failure_shapes() {
         assert!(matches!(err, ConnectorError::Upstream { status: 400, .. }));
     }
 }
+
+#[tokio::test]
+async fn add_note_mc_v2_http_200_failure_body_fails_closed_without_fallback() {
+    let srv = MockServer::start().await;
+    let finding_id = "99999999-aaaa-4bbb-8ccc-dddddddddddd@@notable@@time1797643932";
+    let encoded_path = "/servicesNS/nobody/missioncontrol/public/v2/investigations/99999999-aaaa-4bbb-8ccc-dddddddddddd%40%40notable%40%40time1797643932/notes";
+    let secret = synthetic_secret();
+
+    Mock::given(method("POST"))
+        .and(path(encoded_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": false,
+            "message": format!("denied secret={secret}")
+        })))
+        .expect(1)
+        .mount(&srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "id": "unused" }])))
+        .expect(0)
+        .mount(&srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/services/notable_update"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "success": true })))
+        .expect(0)
+        .mount(&srv)
+        .await;
+
+    let conn = SplunkConnector {
+        base_url: srv.uri(),
+        token: "tok-splunk-test".into(),
+        username: Some("alice".into()),
+        ..Default::default()
+    };
+
+    let err = conn
+        .add_note_only_with_http_options(finding_id, "Analyst note", None, None, None)
+        .await
+        .expect_err("MC v2 POST /notes HTTP 200 success=false must fail closed without fallback");
+    match err {
+        ConnectorError::Upstream { status, detail } => {
+            assert_eq!(status, 400);
+            assert!(detail.contains("denied"));
+            assert!(
+                !detail.contains(&secret),
+                "HTTP 200 failure detail must be redacted"
+            );
+        }
+        other => panic!("expected Upstream 400 error, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn add_note_mc_v2_oversized_200_response_returns_guard_blocked() {
+    let srv = MockServer::start().await;
+    let finding_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@@notable@@time1797643932";
+    let encoded_path = "/servicesNS/nobody/missioncontrol/public/v2/investigations/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee%40%40notable%40%40time1797643932/notes";
+    let oversized_body = "x".repeat(MAX_PAYLOAD_BYTES + 1);
+
+    Mock::given(method("POST"))
+        .and(path(encoded_path))
+        .respond_with(ResponseTemplate::new(200).set_body_string(oversized_body))
+        .expect(1)
+        .mount(&srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/services/notable_update"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&srv)
+        .await;
+
+    let conn = SplunkConnector {
+        base_url: srv.uri(),
+        token: "tok-splunk-test".into(),
+        username: Some("alice".into()),
+        ..Default::default()
+    };
+
+    let err = conn
+        .add_note_only_with_http_options(finding_id, "Analyst note", None, None, None)
+        .await
+        .expect_err("oversized MC v2 POST /notes HTTP 200 body must return GuardBlocked");
+    assert!(
+        matches!(err, ConnectorError::GuardBlocked(_)),
+        "expected GuardBlocked on oversized response body, got: {err:?}"
+    );
+}

@@ -676,9 +676,9 @@ impl SplunkConnector {
         let mc_code = mc_res.status().as_u16();
         ensure_no_redirect_status(mc_code, "Splunk MC create note")?;
         if (200..300).contains(&mc_code) {
-            let body = read_bounded_json(mc_res, MAX_PAYLOAD_BYTES)
-                .await
-                .unwrap_or(Value::Null);
+            let raw_body = read_bounded_text(mc_res, MAX_PAYLOAD_BYTES).await?;
+            crate::splunk::validate_mc_bulk_update_response(&raw_body)?;
+            let body: Value = serde_json::from_str(&raw_body).unwrap_or(Value::Null);
             let mut created = parse_mc_note_item(&body).unwrap_or_else(|| AlertNote {
                 id: first_non_empty_str(&[body.get("id"), body.get("_key")]).to_string(),
                 text: clean_content,
