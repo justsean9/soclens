@@ -431,13 +431,12 @@ async fn live_splunk_es_workflow_sync_notes_and_transitions_e2e() {
                 None,
             )
             .await;
-        if let Err(err) = rej {
-            assert!(
-                err.is_client_rejection(),
-                "expected client rejection on New -> Closed, got: {}",
-                redact_secrets(&err.to_string())
-            );
-        }
+        let err = rej.expect_err("live ES 8.8.0 must reject New -> Closed transition");
+        assert!(
+            err.is_client_rejection(),
+            "expected client rejection on New -> Closed, got: {}",
+            redact_secrets(&err.to_string())
+        );
     }
 
     // Move to In-progress with empty disposition (preserves disposition).
