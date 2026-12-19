@@ -270,6 +270,8 @@ fn privileged_ipc_commands_require_rbac_and_audit() {
         "stop_swarm_mission",
         "create_swarm_schedule",
         "delete_swarm_schedule",
+        "post_swarm_summary_to_chat",
+        "propose_swarm_learnings",
     ] {
         assert!(
             fn_map.contains_key(cmd),
@@ -429,6 +431,10 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("export_sigma_bulk", CommandPolicy::AnalystVerified),
     ("fetch_alert_notes", CommandPolicy::AnalystVerified),
     ("find_similar_alerts", CommandPolicy::AnalystVerified),
+    (
+        "format_swarm_closeout_handoff",
+        CommandPolicy::AnalystVerified,
+    ),
     ("get_alert_event_url", CommandPolicy::AnalystVerified),
     ("get_alert_threads", CommandPolicy::AnalystVerified),
     ("get_bootstrap_state", CommandPolicy::AnalystVerified),
@@ -568,6 +574,8 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("create_swarm_schedule", CommandPolicy::SwarmOperator),
     ("delete_swarm_schedule", CommandPolicy::SwarmOperator),
     ("plan_swarm_mission", CommandPolicy::SwarmOperator),
+    ("post_swarm_summary_to_chat", CommandPolicy::SwarmOperator),
+    ("propose_swarm_learnings", CommandPolicy::SwarmOperator),
     ("start_swarm_mission", CommandPolicy::SwarmOperator),
     ("steer_swarm_worker", CommandPolicy::SwarmOperator),
     ("stop_swarm_mission", CommandPolicy::SwarmOperator),

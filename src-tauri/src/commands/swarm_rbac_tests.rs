@@ -1064,3 +1064,947 @@ async fn live_postgres_and_gemini_swarm_e2e() {
             .await;
     }
 }
+
+mod swarm_handoff_tests {
+    use super::seed_team_channel;
+    use crate::commands::auth::perform_lock_workspace_sync;
+    use crate::commands::case_export::export_investigation_bundle_inner;
+    use crate::commands::rbac::CallerRole;
+    use crate::commands::swarm_handoff::{
+        format_swarm_closeout_handoff_inner, post_swarm_summary_to_chat_inner,
+        propose_swarm_learnings_inner, SwarmCloseoutHandoff,
+    };
+    use crate::commands::test_support::{arm_pause_gate, set_analyst, set_role, TestWorkspace};
+    use chrono::Utc;
+    use soclens_core::{
+        AlertQueueItem, AlertSource, AlertTriageThread, Channel, ChannelKind, ChatToolConfig,
+        ShareScope, SwarmBoardEvent, SwarmEvidenceItem, SwarmEvidenceVerdict, SwarmHypothesis,
+        SwarmMission, SwarmRole, SwarmWorkerState,
+    };
+    use soclens_storage::{
+        audit_repo, channels_repo, knowledge_repo, queue_repo, swarm_repo, swarm_v2_repo, DbPool,
+    };
+    use std::sync::{atomic::Ordering, Arc};
+
+    async fn seed_private_channel(state: &crate::state::AppState, id: &str, owner: &str) {
+        let ch = Channel {
+            id: id.to_string(),
+            workspace_id: "ws_default".into(),
+            slug: id.to_string(),
+            name: "Private Hunt".into(),
+            kind: ChannelKind::PersonaDm,
+            is_shared: false,
+            share_scope: ShareScope::Private,
+            shared_with: vec![],
+            group_id: None,
+            sort_order: 0,
+            is_pinned: false,
+            auto_named: false,
+            title_locked: false,
+            tool_config: ChatToolConfig::default(),
+            owner: owner.to_string(),
+            topic: String::new(),
+            persona_id: None,
+            unread_count: 0,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        channels_repo::upsert_channel(&state.pool(), &ch)
+            .await
+            .unwrap();
+    }
+
+    async fn seed_queue_alert(state: &crate::state::AppState, id: &str, tenant_id: &str) {
+        let item = AlertQueueItem {
+            id: id.to_string(),
+            workspace_id: "ws_default".into(),
+            source: AlertSource::SplunkEs,
+            external_id: format!("ext-{id}"),
+            title: format!("Kerberoasting alert {id}"),
+            severity: "high".into(),
+            status: "new".into(),
+            tenant_id: tenant_id.to_string(),
+            summary: "Suspicious RC4 service ticket activity".into(),
+            ..Default::default()
+        };
+        queue_repo::upsert_queue_item(&state.pool(), &item)
+            .await
+            .unwrap();
+    }
+
+    fn make_mission(
+        id: &str,
+        tenant_id: &str,
+        scope_type: &str,
+        scope_id: &str,
+        sub_id: &str,
+        status: &str,
+        final_report_md: &str,
+    ) -> SwarmMission {
+        SwarmMission {
+            id: id.to_string(),
+            workspace_id: "ws_default".into(),
+            tenant_id: tenant_id.to_string(),
+            scope_type: scope_type.to_string(),
+            scope_id: scope_id.to_string(),
+            sub_id: sub_id.to_string(),
+            title: format!("Mission {id}"),
+            objective: "Investigate suspicious Kerberos ticket requests".into(),
+            status: status.to_string(),
+            coordinator_model: "model-a".into(),
+            created_by: "tier2.handoff".into(),
+            phase_index: 2,
+            max_phases: 4,
+            final_report_md: final_report_md.to_string(),
+            ..Default::default()
+        }
+    }
+
+    async fn seed_rich_mission(state: &crate::state::AppState, mission_id: &str, canary: &str) {
+        let report_md = "BLUF: Confirmed RC4 Kerberoasting from 198.51.100.42.\n\n```yaml\ntitle: Detect RC4 TGS\nstatus: experimental\ndetection:\n  selection:\n    EventID: 4769\n  condition: selection\n```\n";
+        let mission = make_mission(
+            mission_id,
+            "tenant-alpha",
+            "channel",
+            "ch_handoff_team",
+            "default",
+            "completed",
+            report_md,
+        );
+        swarm_repo::upsert_mission(&state.pool(), &mission)
+            .await
+            .unwrap();
+
+        // Confirmed attack hypothesis
+        let hyp_confirmed = SwarmHypothesis {
+            id: format!("{mission_id}_hyp_1"),
+            mission_id: mission_id.to_string(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            statement: "Workstation 198.51.100.42 performed RC4 Kerberoasting against svc-sql"
+                .into(),
+            kind: "attack".into(),
+            status: "confirmed".into(),
+            confidence: 0.91,
+            supporting_evidence_ids: vec![format!("{mission_id}_ev_1")],
+            refuting_evidence_ids: vec![],
+            verifier_note: "Counter-query found no scheduled keytab rotation.".into(),
+            updated_at: Utc::now(),
+        };
+        // Refuted benign hypothesis (must NOT appear in learning proposals)
+        let hyp_refuted = SwarmHypothesis {
+            id: format!("{mission_id}_hyp_2"),
+            mission_id: mission_id.to_string(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            statement: "Scheduled scanner rotation caused the 4769 burst".into(),
+            kind: "benign_alternative".into(),
+            status: "refuted".into(),
+            confidence: 0.12,
+            supporting_evidence_ids: vec![],
+            refuting_evidence_ids: vec![format!("{mission_id}_ev_1")],
+            verifier_note: "No change window matched.".into(),
+            updated_at: Utc::now(),
+        };
+        swarm_v2_repo::upsert_hypothesis(&state.pool(), &hyp_confirmed)
+            .await
+            .unwrap();
+        swarm_v2_repo::upsert_hypothesis(&state.pool(), &hyp_refuted)
+            .await
+            .unwrap();
+
+        // SIEM hunter worker with confirmed + disputed + inconclusive evidence and a non-sigma YAML block
+        let siem_worker = SwarmWorkerState {
+            id: format!("{mission_id}_w_siem"),
+            mission_id: mission_id.to_string(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            role: SwarmRole::SiemHunter,
+            name: "@siem-hunter".into(),
+            model_id: "model-a".into(),
+            status: "completed".into(),
+            task_summary: "Check 4769 events".into(),
+            output_summary: "Observed 4769 RC4 tickets.\n```yaml\nnot_a_sigma_rule: true\n```"
+                .into(),
+            evidence: vec![
+                SwarmEvidenceItem {
+                    id: format!("{mission_id}_ev_1"),
+                    source: "splunk_search".into(),
+                    summary: "14 RC4 4769 events from 198.51.100.42 targeting svc-sql".into(),
+                    entities: vec!["198.51.100.42".into(), "svc-sql.corp.example".into()],
+                    confidence: 0.9,
+                    observed_at: Utc::now(),
+                    verdict: Some(SwarmEvidenceVerdict::Confirmed),
+                    bisection_window: Some("7d -> 24h".into()),
+                    artifact_id: None,
+                },
+                SwarmEvidenceItem {
+                    id: format!("{mission_id}_ev_2"),
+                    source: "splunk_search".into(),
+                    summary: "Duplicate entity with different case and new confirmed host".into(),
+                    entities: vec!["SVC-SQL.CORP.EXAMPLE".into(), "dc01.corp.example".into()],
+                    confidence: 0.85,
+                    observed_at: Utc::now(),
+                    verdict: Some(SwarmEvidenceVerdict::Confirmed),
+                    bisection_window: None,
+                    artifact_id: None,
+                },
+                SwarmEvidenceItem {
+                    id: format!("{mission_id}_ev_disputed"),
+                    source: "splunk_search".into(),
+                    summary: "Disputed lateral beacon to 203.0.113.99".into(),
+                    entities: vec!["203.0.113.99".into()],
+                    confidence: 0.2,
+                    observed_at: Utc::now(),
+                    verdict: Some(SwarmEvidenceVerdict::Disputed),
+                    bisection_window: None,
+                    artifact_id: None,
+                },
+                SwarmEvidenceItem {
+                    id: format!("{mission_id}_ev_unverified"),
+                    source: "osint_lookup".into(),
+                    summary: "Unverified hit for 192.0.2.77".into(),
+                    entities: vec!["192.0.2.77".into()],
+                    confidence: 0.4,
+                    observed_at: Utc::now(),
+                    verdict: None,
+                    bisection_window: None,
+                    artifact_id: None,
+                },
+            ],
+            ..Default::default()
+        };
+        // Sigma engineer worker with a duplicate YAML rule and a unique .yml rule
+        let sigma_worker = SwarmWorkerState {
+            id: format!("{mission_id}_w_sigma"),
+            mission_id: mission_id.to_string(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            role: SwarmRole::SigmaEngineer,
+            name: "@sigma-engineer".into(),
+            model_id: "model-a".into(),
+            status: "completed".into(),
+            task_summary: "Draft Sigma rules".into(),
+            output_summary: "```yaml\ntitle: Detect RC4 TGS\nstatus: experimental\ndetection:\n  selection:\n    EventID: 4769\n  condition: selection\n```\n\n```yml\ntitle: Detect SvcSql Burst\nlogsource:\n  product: windows\ndetection:\n  sel:\n    ServiceName: svc-sql\n  condition: sel\n```".into(),
+            evidence: vec![SwarmEvidenceItem {
+                id: format!("{mission_id}_ev_sigma"),
+                source: "sigma_engineer".into(),
+                summary: "Rule from evidence:\n```YAML\ntitle: Detect TGS Anomaly\nlevel: high\n```"
+                    .into(),
+                entities: vec![],
+                confidence: 0.8,
+                observed_at: Utc::now(),
+                verdict: Some(SwarmEvidenceVerdict::Inconclusive),
+                bisection_window: None,
+                artifact_id: None,
+            }],
+            ..Default::default()
+        };
+        swarm_repo::upsert_worker(&state.pool(), &siem_worker)
+            .await
+            .unwrap();
+        swarm_repo::upsert_worker(&state.pool(), &sigma_worker)
+            .await
+            .unwrap();
+
+        let sigma_evt = SwarmBoardEvent {
+            id: format!("{mission_id}_evt_sigma"),
+            mission_id: mission_id.to_string(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            author: "@sigma-engineer".into(),
+            role: Some(SwarmRole::SigmaEngineer),
+            event_kind: "finding".into(),
+            content: "Unclosed fence should be ignored:\n```yaml\ntitle: Unclosed".into(),
+            evidence: vec![],
+            created_at: Utc::now(),
+        };
+        swarm_repo::append_board_event(&state.pool(), &sigma_evt)
+            .await
+            .unwrap();
+
+        // Inject raw unredacted canary directly in SQLite to prove read-time redaction.
+        if let DbPool::Sqlite(sq) = &state.pool() {
+            sqlx::query("UPDATE swarm_hypotheses SET verifier_note = ?1 WHERE id = ?2")
+                .bind(format!(
+                    "Verified using token {canary}; no rotation window."
+                ))
+                .bind(format!("{mission_id}_hyp_1"))
+                .execute(sq)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE swarm_missions SET final_report_md = final_report_md || ?1 WHERE id = ?2",
+            )
+            .bind(format!("\nRaw header: Authorization: Bearer {canary}\n"))
+            .bind(mission_id)
+            .execute(sq)
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE swarm_workers SET output_summary = output_summary || ?1 WHERE id = ?2",
+            )
+            .bind(format!("\n```yaml\ntitle: Secret Rule\nref: {canary}\n```"))
+            .bind(format!("{mission_id}_w_sigma"))
+            .execute(sq)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn propose_swarm_learnings_is_manual_only_redacted_and_enforces_rbac_and_tenant() {
+        let ws = TestWorkspace::new("swarm_learn_handoff");
+        let state = ws.state().await;
+        seed_team_channel(&state, "ch_handoff_team").await;
+        seed_private_channel(&state, "ch_handoff_priv", "someone.else").await;
+        let canary = ["xoxb-", "1234567890-1234567890123-abcdefghij"].concat();
+        seed_rich_mission(&state, "swarm_learn_1", &canary).await;
+
+        let priv_mission = make_mission(
+            "swarm_learn_priv",
+            "tenant-alpha",
+            "channel",
+            "ch_handoff_priv",
+            "default",
+            "completed",
+            "Secret report",
+        );
+        swarm_repo::upsert_mission(&state.pool(), &priv_mission)
+            .await
+            .unwrap();
+
+        // Tier-1 analyst MUST be denied fail-closed and audited.
+        set_role(&state, CallerRole::Analyst);
+        set_analyst(&state, "tier1.alice");
+        let t1_err = propose_swarm_learnings_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_learn_1".into(),
+        )
+        .await
+        .expect_err("Tier-1 analyst must be rejected from propose_swarm_learnings");
+        assert!(t1_err.contains("Permission denied"));
+
+        // Tier-2 analyst denied cross-tenant and unauthorized private channel.
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.handoff");
+        assert!(propose_swarm_learnings_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            "swarm_learn_1".into(),
+        )
+        .await
+        .is_err());
+        let priv_err = propose_swarm_learnings_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_learn_priv".into(),
+        )
+        .await
+        .expect_err("Unauthorized private channel must be denied");
+        assert!(priv_err.contains("Permission denied"));
+
+        // Tier-2 analyst succeeds on matching tenant & accessible channel.
+        let card = propose_swarm_learnings_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_learn_1".into(),
+        )
+        .await
+        .expect("propose_swarm_learnings should succeed");
+        assert_eq!(card.status, "proposed");
+        assert!(card.committed_ids.is_empty());
+        assert!(
+            !card.items.is_empty(),
+            "Expected proposed learning items from confirmed hypotheses/evidence"
+        );
+        assert!(card
+            .items
+            .iter()
+            .any(|i| i.lesson.contains("Kerberoasting")));
+        assert!(
+            card.items
+                .iter()
+                .all(|i| !i.lesson.contains("Scheduled scanner rotation")),
+            "Refuted hypotheses must not be proposed"
+        );
+        assert!(
+            card.items
+                .iter()
+                .all(|i| !i.lesson.contains("203.0.113.99") && !i.lesson.contains("192.0.2.77")),
+            "Disputed/unverified evidence must not be proposed"
+        );
+        assert!(card.items.iter().all(|i| i.tenant_id == "tenant-alpha"));
+        assert!(card.items.iter().all(|i| i.tenant_scope == "tenant"));
+        let serialized = serde_json::to_string(&card).unwrap();
+        assert!(
+            !serialized.contains(&canary),
+            "Canary leaked in proposal card"
+        );
+
+        // Zero auto-learning: knowledge_repo must have 0 persisted rows.
+        let persisted = knowledge_repo::list_all_learnings(&state.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            persisted.len(),
+            0,
+            "propose_swarm_learnings must never write to soc_learnings"
+        );
+
+        let logs = audit_repo::list_audit_logs(&state.pool(), 50)
+            .await
+            .unwrap();
+        assert!(logs
+            .iter()
+            .any(|l| l.action == "propose_swarm_learnings" && l.status == "denied"));
+        assert!(logs
+            .iter()
+            .any(|l| l.action == "propose_swarm_learnings" && l.status == "ok"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn post_swarm_summary_to_chat_supports_channel_and_queue_and_enforces_rbac_and_epoch() {
+        let ws = TestWorkspace::new("swarm_chat_handoff");
+        let state = Arc::new(ws.state().await);
+        seed_team_channel(&state, "ch_handoff_team").await;
+        seed_private_channel(&state, "ch_handoff_priv", "someone.else").await;
+        seed_queue_alert(&state, "alert_q1", "tenant-alpha").await;
+        seed_queue_alert(&state, "alert_q2", "tenant-alpha").await;
+        seed_queue_alert(&state, "alert_q_beta", "tenant-beta").await;
+
+        let thr_q1 = AlertTriageThread {
+            id: "thr_alert_q1_custom".into(),
+            alert_id: "alert_q1".into(),
+            title: "Triage".into(),
+            created_by: "tier2.handoff".into(),
+            created_at: Utc::now(),
+            auto_named: false,
+            title_locked: false,
+            tool_config: ChatToolConfig::default(),
+        };
+        let thr_q2 = AlertTriageThread {
+            id: "thr_alert_q2_foreign".into(),
+            alert_id: "alert_q2".into(),
+            ..thr_q1.clone()
+        };
+        queue_repo::create_triage_thread(&state.pool(), &thr_q1)
+            .await
+            .unwrap();
+        queue_repo::create_triage_thread(&state.pool(), &thr_q2)
+            .await
+            .unwrap();
+
+        let canary = ["xoxb-", "9876543210-9876543210987-zyxwvutsrq"].concat();
+        seed_rich_mission(&state, "swarm_ch_1", &canary).await;
+
+        let q_mission = make_mission(
+            "swarm_q_1",
+            "tenant-alpha",
+            "queue",
+            "alert_q1",
+            "thr_alert_q1_custom",
+            "completed",
+            "Queue BLUF: Confirmed RC4 Kerberoasting on alert_q1.",
+        );
+        let q_foreign_sub = make_mission(
+            "swarm_q_bad_sub",
+            "tenant-alpha",
+            "queue",
+            "alert_q1",
+            "thr_alert_q2_foreign",
+            "completed",
+            "Should not post to foreign alert thread.",
+        );
+        let q_spoofed_tenant = make_mission(
+            "swarm_q_spoof",
+            "tenant-alpha",
+            "queue",
+            "alert_q_beta",
+            "",
+            "completed",
+            "Should not cross tenant boundary.",
+        );
+        let priv_mission = make_mission(
+            "swarm_ch_priv",
+            "tenant-alpha",
+            "channel",
+            "ch_handoff_priv",
+            "default",
+            "completed",
+            "Private channel summary.",
+        );
+        for m in [&q_mission, &q_foreign_sub, &q_spoofed_tenant, &priv_mission] {
+            swarm_repo::upsert_mission(&state.pool(), m).await.unwrap();
+        }
+
+        // Tier-1 rejected
+        set_role(&state, CallerRole::Analyst);
+        set_analyst(&state, "tier1.alice");
+        assert!(post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_ch_1".into(),
+        )
+        .await
+        .is_err());
+
+        // Tier-2 rejected on cross-tenant, unauthorized private channel, spoofed queue tenant, and foreign sub_id
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.handoff");
+        assert!(post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            "swarm_ch_1".into(),
+        )
+        .await
+        .is_err());
+        assert!(post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_ch_priv".into(),
+        )
+        .await
+        .is_err());
+        assert!(post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_q_spoof".into(),
+        )
+        .await
+        .is_err());
+        assert!(post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_q_bad_sub".into(),
+        )
+        .await
+        .unwrap_err()
+        .contains("does not belong"));
+
+        // Channel post succeeds, redacts canary, and emits chat_message_created
+        let mut sync_rx = state.events_tx.subscribe();
+        let ch_msg = post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_ch_1".into(),
+        )
+        .await
+        .expect("channel post should succeed");
+        assert_eq!(ch_msg.scope_type, "channel");
+        assert_eq!(ch_msg.scope_id, "ch_handoff_team");
+        assert_eq!(ch_msg.sub_id, "default");
+        assert_eq!(ch_msg.role, "assistant");
+        assert_eq!(ch_msg.author, "SOCLens Swarm");
+        assert_eq!(ch_msg.tenant_id, "tenant-alpha");
+        assert!(!ch_msg.content.contains(&canary));
+        assert!(ch_msg.content.contains("Kerberoasting"));
+        let ch_evt = sync_rx.try_recv().expect("expected sync event for channel");
+        assert_eq!(ch_evt.event_type, "chat_message_created");
+        assert_eq!(ch_evt.scope_type, "channel");
+        assert_eq!(ch_evt.scope_id, "ch_handoff_team");
+
+        let ch_rows = channels_repo::list_chat_messages_for_tenant(
+            &state.pool(),
+            "channel",
+            "ch_handoff_team",
+            "default",
+            "tenant-alpha",
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ch_rows.len(), 1);
+        assert_eq!(ch_rows[0].id, ch_msg.id);
+
+        // Queue post succeeds and emits chat_message_created to originating triage thread
+        let q_msg = post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_q_1".into(),
+        )
+        .await
+        .expect("queue post should succeed");
+        assert_eq!(q_msg.scope_type, "queue");
+        assert_eq!(q_msg.scope_id, "alert_q1");
+        assert_eq!(q_msg.sub_id, "thr_alert_q1_custom");
+        assert_eq!(q_msg.role, "assistant");
+        let q_evt = sync_rx.try_recv().expect("expected sync event for queue");
+        assert_eq!(q_evt.event_type, "chat_message_created");
+        assert_eq!(q_evt.scope_type, "queue");
+        assert_eq!(q_evt.scope_id, "alert_q1");
+        assert_eq!(q_evt.sub_id, "thr_alert_q1_custom");
+
+        // Auth epoch bump mid-flight MUST reject before inserting chat message or emitting sync
+        let (entered_rx, release_tx) =
+            arm_pause_gate(format!("post_swarm_summary:{}", ws.path().display()));
+        let state_bg = Arc::clone(&state);
+        let handle = tokio::spawn(async move {
+            post_swarm_summary_to_chat_inner(
+                &state_bg,
+                "ws_default".into(),
+                "tenant-alpha".into(),
+                "swarm_ch_1".into(),
+            )
+            .await
+        });
+        entered_rx.await.expect("pause gate entered");
+        state.auth_epoch.fetch_add(1, Ordering::SeqCst);
+        let _ = release_tx.send(());
+        let epoch_err = handle
+            .await
+            .unwrap()
+            .expect_err("auth epoch change mid-flight must fail closed");
+        assert!(epoch_err.contains("locked"));
+        assert!(
+            sync_rx.try_recv().is_err(),
+            "no sync event on epoch failure"
+        );
+        let ch_rows_after = channels_repo::list_chat_messages_for_tenant(
+            &state.pool(),
+            "channel",
+            "ch_handoff_team",
+            "default",
+            "tenant-alpha",
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ch_rows_after.len(), 1, "no row inserted on epoch failure");
+
+        // Already-locked workspace MUST reject immediately
+        perform_lock_workspace_sync(&state);
+        let locked_err = post_swarm_summary_to_chat_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_ch_1".into(),
+        )
+        .await
+        .expect_err("locked workspace must be rejected");
+        assert!(locked_err.contains("locked"));
+    }
+
+    #[tokio::test]
+    async fn format_swarm_closeout_handoff_allows_tier1_extracts_sigma_and_entities_redacted() {
+        let ws = TestWorkspace::new("swarm_closeout_handoff");
+        let state = ws.state().await;
+        seed_team_channel(&state, "ch_handoff_team").await;
+        seed_private_channel(&state, "ch_handoff_priv", "someone.else").await;
+        let canary = ["xoxb-", "5555555555-5555555555555-mnopqrstuv"].concat();
+        seed_rich_mission(&state, "swarm_close_1", &canary).await;
+
+        let priv_mission = make_mission(
+            "swarm_close_priv",
+            "tenant-alpha",
+            "channel",
+            "ch_handoff_priv",
+            "default",
+            "completed",
+            "Private closeout",
+        );
+        swarm_repo::upsert_mission(&state.pool(), &priv_mission)
+            .await
+            .unwrap();
+
+        // Verified Tier-1 analyst succeeds on matching tenant and accessible channel
+        set_role(&state, CallerRole::Analyst);
+        set_analyst(&state, "tier1.alice");
+        let handoff: SwarmCloseoutHandoff = format_swarm_closeout_handoff_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_close_1".into(),
+        )
+        .await
+        .expect("verified Tier-1 analyst should format closeout handoff");
+
+        assert!(handoff.closeout_markdown.contains("BLUF"));
+        assert!(handoff.closeout_markdown.contains("Kerberoasting"));
+        assert!(!handoff.closeout_markdown.contains(&canary));
+
+        // 4 unique Sigma rules: RC4 TGS (deduped from report + sigma worker), SvcSql Burst (.yml),
+        // TGS Anomaly (.YAML from evidence), Secret Rule (redacted). Non-sigma YAML & unclosed fence excluded.
+        assert_eq!(
+            handoff.sigma_rules.len(),
+            4,
+            "got: {:?}",
+            handoff.sigma_rules
+        );
+        assert!(handoff
+            .sigma_rules
+            .iter()
+            .any(|r| r.contains("Detect RC4 TGS")));
+        assert!(handoff
+            .sigma_rules
+            .iter()
+            .any(|r| r.contains("Detect SvcSql Burst")));
+        assert!(handoff
+            .sigma_rules
+            .iter()
+            .any(|r| r.contains("Detect TGS Anomaly")));
+        assert!(handoff
+            .sigma_rules
+            .iter()
+            .any(|r| r.contains("Secret Rule")));
+        assert!(handoff
+            .sigma_rules
+            .iter()
+            .all(|r| !r.contains("not_a_sigma_rule")));
+        assert!(handoff.sigma_rules.iter().all(|r| !r.contains("Unclosed")));
+        assert!(handoff.sigma_rules.iter().all(|r| !r.contains(&canary)));
+
+        // Confirmed entities only (deduped case-insensitively), excluding disputed & unverified
+        assert_eq!(
+            handoff.confirmed_entities,
+            vec![
+                "198.51.100.42".to_string(),
+                "svc-sql.corp.example".to_string(),
+                "dc01.corp.example".to_string(),
+            ]
+        );
+
+        // Verify exact snake_case serde keys for Wave 6 UI
+        let val = serde_json::to_value(&handoff).unwrap();
+        assert!(val.get("closeout_markdown").is_some());
+        assert!(val.get("sigma_rules").is_some());
+        assert!(val.get("confirmed_entities").is_some());
+
+        // Cross-tenant and unauthorized private channel denied fail-closed
+        assert!(format_swarm_closeout_handoff_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            "swarm_close_1".into(),
+        )
+        .await
+        .is_err());
+        assert!(format_swarm_closeout_handoff_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_close_priv".into(),
+        )
+        .await
+        .is_err());
+
+        // Locked workspace denied
+        perform_lock_workspace_sync(&state);
+        assert!(format_swarm_closeout_handoff_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            "swarm_close_1".into(),
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn case_export_includes_same_tenant_completed_and_paused_swarm_missions_only() {
+        let ws = TestWorkspace::new("swarm_case_export");
+        let state = ws.state().await;
+        set_role(&state, CallerRole::Analyst);
+        set_analyst(&state, "tier1.alice");
+        seed_queue_alert(&state, "alert_exp_1", "tenant-alpha").await;
+        seed_queue_alert(&state, "alert_exp_other", "tenant-alpha").await;
+
+        let completed = make_mission(
+            "swarm_exp_done",
+            "tenant-alpha",
+            "queue",
+            "alert_exp_1",
+            "thr_alert_exp_1_primary",
+            "completed",
+            "Alpha completed verdict summary",
+        );
+        let paused = make_mission(
+            "swarm_exp_paused",
+            "tenant-alpha",
+            "queue",
+            "alert_exp_1",
+            "thr_alert_exp_1_primary",
+            "paused_checkpoint",
+            "Alpha paused checkpoint summary",
+        );
+        let running = make_mission(
+            "swarm_exp_running",
+            "tenant-alpha",
+            "queue",
+            "alert_exp_1",
+            "thr_alert_exp_1_primary",
+            "running",
+            "Alpha running must be excluded",
+        );
+        let unlinked = make_mission(
+            "swarm_exp_unlinked",
+            "tenant-alpha",
+            "queue",
+            "alert_exp_other",
+            "thr_alert_exp_other_primary",
+            "completed",
+            "Alpha other alert must be excluded",
+        );
+        let other_tenant = make_mission(
+            "swarm_exp_beta",
+            "tenant-beta",
+            "queue",
+            "alert_exp_1",
+            "thr_alert_exp_1_primary",
+            "completed",
+            "Beta secret verdict must NEVER leak",
+        );
+        for m in [&completed, &paused, &running, &unlinked, &other_tenant] {
+            swarm_repo::upsert_mission(&state.pool(), m).await.unwrap();
+        }
+
+        swarm_v2_repo::upsert_hypothesis(
+            &state.pool(),
+            &SwarmHypothesis {
+                id: "hyp_exp_1".into(),
+                mission_id: "swarm_exp_done".into(),
+                workspace_id: "ws_default".into(),
+                tenant_id: "tenant-alpha".into(),
+                statement: "Confirmed credential theft via RC4 TGS".into(),
+                kind: "attack".into(),
+                status: "confirmed".into(),
+                confidence: 0.94,
+                supporting_evidence_ids: vec!["ev_exp_ok".into()],
+                refuting_evidence_ids: vec![],
+                verifier_note: "Verified".into(),
+                updated_at: Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+        swarm_repo::upsert_worker(
+            &state.pool(),
+            &SwarmWorkerState {
+                id: "w_exp_1".into(),
+                mission_id: "swarm_exp_done".into(),
+                workspace_id: "ws_default".into(),
+                tenant_id: "tenant-alpha".into(),
+                role: SwarmRole::SiemHunter,
+                name: "@siem-hunter".into(),
+                model_id: "model-a".into(),
+                status: "completed".into(),
+                task_summary: "Hunt".into(),
+                evidence: vec![
+                    SwarmEvidenceItem {
+                        id: "ev_exp_ok".into(),
+                        source: "splunk_search".into(),
+                        summary: "Confirmed host 198.51.100.88 requested RC4 ticket".into(),
+                        entities: vec!["198.51.100.88".into()],
+                        confidence: 0.92,
+                        observed_at: Utc::now(),
+                        verdict: Some(SwarmEvidenceVerdict::Confirmed),
+                        bisection_window: None,
+                        artifact_id: None,
+                    },
+                    SwarmEvidenceItem {
+                        id: "ev_exp_disp".into(),
+                        source: "splunk_search".into(),
+                        summary: "Disputed host 203.0.113.44".into(),
+                        entities: vec!["203.0.113.44".into()],
+                        confidence: 0.1,
+                        observed_at: Utc::now(),
+                        verdict: Some(SwarmEvidenceVerdict::Disputed),
+                        bisection_window: None,
+                        artifact_id: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // Markdown export
+        let md = export_investigation_bundle_inner(
+            &state,
+            "queue".into(),
+            "alert_exp_1".into(),
+            "markdown".into(),
+        )
+        .await
+        .unwrap();
+        assert!(md.content.contains("swarm_exp_done"));
+        assert!(md.content.contains("swarm_exp_paused"));
+        assert!(md
+            .content
+            .contains("Confirmed credential theft via RC4 TGS"));
+        assert!(md.content.contains("Confirmed host 198.51.100.88"));
+        assert!(!md.content.contains("swarm_exp_running"));
+        assert!(!md.content.contains("swarm_exp_unlinked"));
+        assert!(!md.content.contains("swarm_exp_beta"));
+        assert!(!md.content.contains("Beta secret verdict"));
+        assert!(!md.content.contains("Disputed host 203.0.113.44"));
+
+        // OCSF JSON export (additive `unmapped.swarm_missions`)
+        let ocsf = export_investigation_bundle_inner(
+            &state,
+            "queue".into(),
+            "alert_exp_1".into(),
+            "ocsf_json".into(),
+        )
+        .await
+        .unwrap();
+        let ocsf_val: serde_json::Value = serde_json::from_str(&ocsf.content).unwrap();
+        assert_eq!(ocsf_val["class_uid"], 2001);
+        let ocsf_missions = ocsf_val["unmapped"]["swarm_missions"]
+            .as_array()
+            .expect("ocsf unmapped.swarm_missions array");
+        assert_eq!(ocsf_missions.len(), 2);
+        let ids: Vec<&str> = ocsf_missions
+            .iter()
+            .filter_map(|m| m["mission_id"].as_str())
+            .collect();
+        assert!(ids.contains(&"swarm_exp_done"));
+        assert!(ids.contains(&"swarm_exp_paused"));
+        assert!(!ocsf.content.contains("swarm_exp_beta"));
+        assert!(!ocsf.content.contains("swarm_exp_running"));
+        assert!(!ocsf.content.contains("swarm_exp_unlinked"));
+        let done_entry = ocsf_missions
+            .iter()
+            .find(|m| m["mission_id"] == "swarm_exp_done")
+            .unwrap();
+        assert_eq!(done_entry["verdict"], "confirmed_attack");
+        assert_eq!(done_entry["hypotheses"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            done_entry["confirmed_evidence"].as_array().unwrap().len(),
+            1
+        );
+
+        // STIX 2.1 JSON export (additive `x_soclens_swarm_missions`)
+        let stix = export_investigation_bundle_inner(
+            &state,
+            "queue".into(),
+            "alert_exp_1".into(),
+            "stix2_json".into(),
+        )
+        .await
+        .unwrap();
+        let stix_val: serde_json::Value = serde_json::from_str(&stix.content).unwrap();
+        assert_eq!(stix_val["type"], "bundle");
+        assert_eq!(
+            stix_val["x_soclens_swarm_missions"]
+                .as_array()
+                .expect("stix x_soclens_swarm_missions array")
+                .len(),
+            2
+        );
+        assert!(!stix.content.contains("swarm_exp_beta"));
+    }
+}

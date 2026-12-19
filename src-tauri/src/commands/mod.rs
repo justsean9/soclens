@@ -56,6 +56,7 @@ pub mod studios_knowledge;
 pub mod studios_osint;
 pub mod studios_static_context;
 pub mod swarm;
+pub mod swarm_handoff;
 pub(crate) mod swarm_ops;
 pub mod trio_actions;
 pub(crate) mod trio_actions_slack;
