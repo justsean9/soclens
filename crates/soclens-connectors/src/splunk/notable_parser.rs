@@ -344,16 +344,19 @@ pub fn parse_es_notable_row(
         })
         .unwrap_or_default();
 
+    // Threat T-03: extract tenant strictly from pre-merge `raw_row` (top-level + nested
+    // `fields`/`additional_fields`) and pre-hydration `raw_desc`/`raw_title` so attacker-controlled
+    // `_raw` telemetry can never spoof `tenant_id` directly or via hydrated tokens.
     let mut tenant_id = String::new();
     for field in tenant_fields {
-        if let Some(v) = get_field_ci(row, field) {
+        if let Some(v) = get_field_ci(raw_row, field) {
             tenant_id = v;
             break;
         }
     }
     if tenant_id.is_empty() {
         for fallback in ["tenant_id", "tenant", "customer", "client", "org", "bunit"] {
-            if let Some(v) = get_field_ci(row, fallback) {
+            if let Some(v) = get_field_ci(raw_row, fallback) {
                 tenant_id = v;
                 break;
             }
@@ -362,8 +365,8 @@ pub fn parse_es_notable_row(
     if tenant_id.is_empty() {
         for field in tenant_fields.iter().map(String::as_str) {
             let marker = format!("{field}=");
-            if let Some(idx) = summary.find(&marker) {
-                let tok: String = summary[idx + marker.len()..]
+            if let Some(idx) = raw_desc.find(&marker) {
+                let tok: String = raw_desc[idx + marker.len()..]
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
                     .collect();
@@ -375,7 +378,7 @@ pub fn parse_es_notable_row(
         }
     }
     if tenant_id.is_empty() {
-        if let Some(rest) = title.strip_prefix('[') {
+        if let Some(rest) = raw_title.strip_prefix('[') {
             if let Some(end) = rest.find(']') {
                 let cand = rest[..end].trim();
                 if !cand.is_empty() && cand.len() <= 32 && !is_disallowed_bracket_tenant_tag(cand) {

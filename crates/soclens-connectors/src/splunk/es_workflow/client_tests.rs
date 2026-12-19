@@ -533,4 +533,45 @@ fn notable_parser_prevents_bracket_token_and_severity_tenant_poisoning_and_parse
     assert_eq!(item3.tenant_id, "FI_3195");
     assert_eq!(item3.title, "[FI_3195] Process whoami.exe detected");
     assert_eq!(item3.status, "in_progress");
+
+    // Threat T-03: attacker-controlled `_raw` telemetry hydrated into `$command_line$` or `$host$`
+    // or matching a configured tenant field name MUST NEVER spoof `tenant_id`.
+    let raw_cmd_spoof = json!({
+        "event_id": "evt-raw-cmd-spoof",
+        "rule_title": "Suspicious Command",
+        "rule_description": "Ran $command_line$",
+        "urgency": "high",
+        "status": "1",
+        "_raw": json!({
+            "command_line": "cmd.exe org_fi=VICTIM_FI"
+        }).to_string()
+    });
+    let item_cmd = parse_es_notable_row(&raw_cmd_spoof, "ws_default", &["org_fi".into()]);
+    assert!(item_cmd.summary.contains("org_fi=VICTIM_FI"));
+    assert_eq!(item_cmd.tenant_id, "global");
+
+    let raw_title_spoof = json!({
+        "event_id": "evt-raw-title-spoof",
+        "rule_title": "[$host$] Suspicious Alert",
+        "urgency": "high",
+        "status": "1",
+        "_raw": json!({
+            "host": "VICTIM_FI"
+        }).to_string()
+    });
+    let item_title = parse_es_notable_row(&raw_title_spoof, "ws_default", &["org_fi".into()]);
+    assert_eq!(item_title.title, "[VICTIM_FI] Suspicious Alert");
+    assert_eq!(item_title.tenant_id, "global");
+
+    let raw_direct_field_spoof = json!({
+        "event_id": "evt-raw-direct-spoof",
+        "rule_title": "Host Telemetry Alert",
+        "urgency": "medium",
+        "status": "1",
+        "_raw": json!({
+            "host": "VICTIM_FI"
+        }).to_string()
+    });
+    let item_direct = parse_es_notable_row(&raw_direct_field_spoof, "ws_default", &["host".into()]);
+    assert_eq!(item_direct.tenant_id, "global");
 }

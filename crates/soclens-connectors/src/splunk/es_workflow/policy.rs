@@ -135,8 +135,9 @@ pub fn parse_transitioners_payload(
     let Some(entries) = json.get("entry").and_then(Value::as_array) else {
         return BTreeMap::new();
     };
+    type RoleEdgeMap = BTreeMap<(String, String), (bool, bool)>;
     let mut disabled_roles: HashSet<String> = HashSet::new();
-    let mut role_edges: BTreeMap<String, BTreeMap<(String, String), bool>> = BTreeMap::new();
+    let mut role_edges: BTreeMap<String, RoleEdgeMap> = BTreeMap::new();
 
     for entry in entries {
         let name = entry
@@ -166,6 +167,10 @@ pub fn parse_transitioners_payload(
         if disabled_roles.contains(&role) {
             continue;
         }
+        let from_sa_ti = entry
+            .pointer("/acl/app")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a.eq_ignore_ascii_case("SA-ThreatIntelligence"));
         let mut parsed_rules: Vec<((String, String), bool)> = Vec::new();
         for (key, val) in content {
             let key_low = key.trim().to_ascii_lowercase();
@@ -188,7 +193,20 @@ pub fn parse_transitioners_payload(
         if !parsed_rules.is_empty() {
             let slot = role_edges.entry(role).or_default();
             for (edge, allowed) in parsed_rules {
-                slot.insert(edge, allowed);
+                // Threat T-05: SA-ThreatIntelligence takes precedence over non-SA-TI stanzas;
+                // equal-tier duplicate stanzas fail closed (deny wins in either order).
+                slot.entry(edge)
+                    .and_modify(|(existing_sa_ti, existing_allowed)| {
+                        if *existing_sa_ti && !from_sa_ti {
+                            // Keep authoritative SA-ThreatIntelligence decision intact.
+                        } else if !*existing_sa_ti && from_sa_ti {
+                            *existing_sa_ti = true;
+                            *existing_allowed = allowed;
+                        } else {
+                            *existing_allowed = *existing_allowed && allowed;
+                        }
+                    })
+                    .or_insert((from_sa_ti, allowed));
             }
         }
     }
@@ -196,7 +214,7 @@ pub fn parse_transitioners_payload(
     let mut out: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for (role, edges) in role_edges {
         let mut from_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for ((from_code, to_code), allowed) in edges {
+        for ((from_code, to_code), (_, allowed)) in edges {
             if allowed {
                 let targets = from_map.entry(from_code).or_default();
                 if !targets.iter().any(|t| t == &to_code) {

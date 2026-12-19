@@ -543,3 +543,83 @@ fn parses_enabled_and_disabled_string_transition_values_from_live_es88() {
         Err(EsWorkflowViolation::TransitionNotAllowed { .. })
     ));
 }
+
+#[test]
+fn duplicate_transitioners_prefer_sa_threat_intelligence_and_fail_closed_on_equal_tier_conflicts() {
+    // Case 1: SA-ThreatIntelligence disables 1->5; a later other-app stanza trying to enable 1->5
+    // MUST NOT override SA-ThreatIntelligence.
+    // Case 2: Other-app disables 1->2, later SA-ThreatIntelligence enables 1->2 -> SA-TI wins.
+    // Case 3: Equal-tier (no ACL app metadata) conflict between enabled and disabled in EITHER order -> deny wins.
+    let payload = json!({
+        "entry": [
+            {"name": "1", "content": {"status_type": "notable", "label": "New", "end": "0"}},
+            {"name": "2", "content": {"status_type": "notable", "label": "In-progress", "end": "0"}},
+            {"name": "5", "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+            {"name": "6", "content": {"status_type": "notable", "label": "Escalated", "end": "1"}},
+            {
+                "name": "transitioner:ess_analyst",
+                "acl": { "app": "SplunkEnterpriseSecuritySuite" },
+                "content": {
+                    "transition_reviewstatus-1_to_2": "0",
+                    "transition_reviewstatus-1_to_5": "1"
+                }
+            },
+            {
+                "name": "transitioner:ess_analyst",
+                "acl": { "app": "SA-ThreatIntelligence" },
+                "content": {
+                    "transition_reviewstatus-1_to_2": "1",
+                    "transition_reviewstatus-1_to_5": "0",
+                    "transition_reviewstatus-2_to_5": "1",
+                    "transition_reviewstatus-2_to_6": "0"
+                }
+            },
+            {
+                "name": "transitioner:ess_analyst",
+                "acl": { "app": "missioncontrol" },
+                "content": {
+                    "transition_reviewstatus-1_to_5": "1",
+                    "transition_reviewstatus-2_to_6": "1"
+                }
+            },
+            {
+                "name": "transitioner:conflict_role",
+                "content": {
+                    "transition_reviewstatus-1_to_5": "0",
+                    "transition_reviewstatus-2_to_5": "1"
+                }
+            },
+            {
+                "name": "transitioner:conflict_role",
+                "content": {
+                    "transition_reviewstatus-1_to_5": "1",
+                    "transition_reviewstatus-2_to_5": "0"
+                }
+            }
+        ]
+    });
+
+    let mut schema = parse_reviewstatuses_workflow_payload(&payload, "all");
+    schema.caller_roles = vec!["ess_analyst".into()];
+    let analyst_map = schema.allowed_transitions_map();
+    assert_eq!(
+        analyst_map.get("new"),
+        Some(&vec!["in_progress".to_string()])
+    );
+    assert_eq!(
+        analyst_map.get("in_progress"),
+        Some(&vec!["closed".to_string()])
+    );
+    assert!(matches!(
+        schema.validate_transition("new", "closed", "disposition:1"),
+        Err(EsWorkflowViolation::TransitionNotAllowed { .. })
+    ));
+    assert!(matches!(
+        schema.validate_transition("in_progress", "6", "disposition:1"),
+        Err(EsWorkflowViolation::TransitionNotAllowed { .. })
+    ));
+
+    // Equal-tier conflicts fail closed (deny wins in both orders).
+    let conflict_map = allowed_transitions_for_roles(&schema, &["conflict_role".into()]);
+    assert!(conflict_map.is_empty());
+}
