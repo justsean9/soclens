@@ -324,3 +324,86 @@ fn blocks_quote_differential_adjacent_time_and_subsearch_command_bypasses() {
         assert_spl_blocked(q);
     }
 }
+
+#[test]
+fn allows_readonly_expandtoken_notable_queries() {
+    let canonical =
+        "`notable` | fields - comment | expandtoken rule_title,rule_description | head 50";
+    let normalized = validate_readonly_spl(canonical)
+        .unwrap_or_else(|e| panic!("expected canonical expandtoken query to pass: {e}"));
+    assert_eq!(normalized, format!("search {canonical}"));
+
+    let valid_variants = [
+        "`notable` | fields - comment | expandtoken rule_title, rule_description | head 50",
+        "`notable` | fields - comment | expandtoken rule_title | table _time, rule_title, rule_description",
+        "`notable` | fields - comment | expandtoken | head 25",
+        "`notable` | fields - comment | EXPANDTOKEN rule_title,rule_description | head 50",
+        "`notable` | ```drop comment before expandtoken``` fields - comment | expandtoken rule_title,rule_description | head 50",
+        "index=notable [ search index=assets | fields dest ] | fields - comment | expandtoken rule_title,rule_description | head 50",
+        "`notable` | fields - comment | expandtoken rule_title | join dest [ search index=assets | fields dest, owner ]",
+    ];
+    for q in valid_variants {
+        let out = validate_readonly_spl(q)
+            .unwrap_or_else(|e| panic!("expected read-only expandtoken SPL to pass: {q:?} -> {e}"));
+        assert!(!out.is_empty());
+    }
+}
+
+#[test]
+fn blocks_expandtoken_piped_writes_macro_subsearch_and_nul_injections() {
+    let bypasses = [
+        // Piped write/exfil commands combined with expandtoken
+        "`notable` | fields - comment | expandtoken rule_title | outputlookup foo.csv",
+        "`notable` | fields - comment | expandtoken rule_title | delete",
+        "`notable` | fields - comment | expandtoken rule_title | collect index=summary",
+        "`notable` | fields - comment | expandtoken rule_title | sendemail to=soc@example.com",
+        "`notable` | fields - comment | expandtoken rule_title | outputcsv dump.csv",
+        "`notable` | fields - comment | expandtoken rule_title | sendalert webhook",
+        "`notable` | fields - comment | expandtoken rule_title | rest /services/authentication/users",
+        "`notable` | fields - comment | expandtoken rule_title | script python evil.py",
+        "`notable` | fields - comment | expandtoken rule_title | map search=\"| delete\"",
+        "| expandtoken rule_title | outputlookup foo.csv",
+        "| expandtoken rule_title | delete",
+        "`notable` | fields - comment | EXPANDTOKEN rule_title | DELETE",
+        "`notable` | fields - comment | expandtoken rule_title | ```harmless``` outputlookup foo.csv",
+        "`notable` | expand```comment```token rule_title",
+        "`notable` | expandtoken ```unclosed comment",
+        // Macro injection inside expandtoken arguments (non-allowlisted, metacharacter, and allowlisted)
+        "`notable` | fields - comment | expandtoken `evil_macro`",
+        "`notable` | fields - comment | expandtoken rule_title,`admin_delete(all)`",
+        "`notable` | fields - comment | expandtoken \"rule_title `evil_macro`\"",
+        "`notable` | fields - comment | expandtoken `notable(| delete)`",
+        "`notable` | fields - comment | expandtoken `notable($rule_title$)`",
+        "`notable` | fields - comment | expandtoken `drop_dm_object_name(\")` | delete `drop_dm_object_name(\")`",
+        "`notable` | fields - comment | expandtoken `notable`",
+        "`notable` | fields - comment | expandtoken `summariesonly`",
+        "`notable` | fields - comment | expandtoken `drop_dm_object_name(Processes)`",
+        // Subsearch injection inside expandtoken arguments (mutating, read-only, and malformed)
+        "`notable` | fields - comment | expandtoken [| delete]",
+        "`notable` | fields - comment | expandtoken [| rest /services/server/info]",
+        "`notable` | fields - comment | expandtoken [ search index=main | outputlookup foo.csv ]",
+        "`notable` | fields - comment | expandtoken rule_title [ sendemail to=soc@example.com ]",
+        "`notable` | fields - comment | expandtoken [ search index=a [| delete] ]",
+        "`notable` | fields - comment | expandtoken [ search index=main | fields rule_title ]",
+        "`notable` | fields - comment | expandtoken [| makeresults | eval x=\"rule_title | delete\" | return $x]",
+        "`notable` | fields - comment | [ search index=main ] expandtoken rule_title",
+        "`notable` | fields - comment | expandtoken []",
+        "`notable` | fields - comment | expandtoken [ search index=main",
+        // Quote/escape smuggling and unbounded inline time modifiers on expandtoken
+        "`notable` | fields - comment | expandtoken 'rule_title | delete'",
+        "`notable` | fields - comment | expandtoken \"rule_title | delete",
+        "`notable` | fields - comment | expandtoken \\\" | delete",
+        "`notable` | fields - comment | expandtoken earliest=0 rule_title",
+        // NUL bytes (\0, per SPLK046861) and invisible/BiDi Unicode around expandtoken
+        "`notable` | fields - comment | expandtoken rule_title\0,rule_description | head 50",
+        "`notable` | fields - comment | expandtoken rule_title,rule_description | head 50\0",
+        "\0`notable` | fields - comment | expandtoken rule_title | head 50",
+        "`notable` | fields - comment | expandtoken \"rule_title\0\" | head 50",
+        "`notable` | ```\0``` expandtoken rule_title | head 50",
+        "`notable` | fields - comment | \u{200B}expandtoken rule_title | head 50",
+        "`notable` | fields - comment | \u{202E}expandtoken rule_title | head 50",
+    ];
+    for q in bypasses {
+        assert_spl_blocked(q);
+    }
+}

@@ -31,6 +31,7 @@ const READONLY_SPL_ALLOWLIST: &[&str] = &[
     "eval",
     "eventcount",
     "eventstats",
+    "expandtoken",
     "extract",
     "fields",
     "filldown",
@@ -293,7 +294,8 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
         trimmed
     };
 
-    let mut stages: Vec<String> = Vec::new();
+    let mut stages: Vec<(String, bool)> = Vec::new();
+    let mut stage_had_subsearch = false;
     let mut subsearches: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut bracket_depth = 0usize;
@@ -390,6 +392,7 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
                                     "Subsearch expressions are not permitted for earliest=/latest= time modifiers.".into(),
                                 ));
                             }
+                            stage_had_subsearch = true;
                             sub_buf.clear();
                         } else {
                             sub_buf.push(ch);
@@ -411,7 +414,10 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
                         }
                     }
                     '|' if bracket_depth == 0 => {
-                        stages.push(std::mem::take(&mut cur));
+                        stages.push((
+                            std::mem::take(&mut cur),
+                            std::mem::take(&mut stage_had_subsearch),
+                        ));
                     }
                     _ => push_ch(bracket_depth, &mut sub_buf, &mut cur, ch),
                 }
@@ -434,9 +440,9 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
             "Unclosed '[' subsearch in SPL query.".into(),
         ));
     }
-    stages.push(cur);
+    stages.push((cur, stage_had_subsearch));
 
-    for (idx, stage) in stages.iter().enumerate() {
+    for (idx, (stage, had_subsearch)) in stages.iter().enumerate() {
         let s = stage.trim();
         if s.is_empty() {
             return Err(GuardError::QueryBlocked(
@@ -479,6 +485,19 @@ fn validate_pipeline(pipeline: &str, depth: usize) -> Result<(), GuardError> {
             return Err(GuardError::QueryBlocked(format!(
                 "Mutating or side-effect SPL command '{first_tok}' is blocked."
             )));
+        }
+
+        if (requires_allowlisted_cmd || depth > 0) && first_lower == "expandtoken" {
+            if *had_subsearch {
+                return Err(GuardError::QueryBlocked(
+                    "Subsearch expressions are not permitted in 'expandtoken' arguments.".into(),
+                ));
+            }
+            if s.contains('`') {
+                return Err(GuardError::QueryBlocked(
+                    "Macros are not permitted in 'expandtoken' arguments.".into(),
+                ));
+            }
         }
     }
 
