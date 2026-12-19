@@ -1,3 +1,4 @@
+use super::openai::parse_tool_call_arguments;
 use super::openai_sse::{redact_json_value, MAX_SSE_STREAM_BYTES};
 use super::routing::{
     compact_tool_result_for_llm, estimate_json_messages_tokens, is_reasoning_model,
@@ -5,8 +6,9 @@ use super::routing::{
     supports_native_tools,
 };
 use super::streams::{
-    check_cancelled, maybe_compact_messages, read_error_body_cancellable, run_cancellable,
-    run_tool_and_emit, StreamExecutionOptions, TurnRedactor, MAX_TOOL_RESULT_CHARS,
+    check_cancelled, emit_guard_rejection, maybe_compact_messages, read_error_body_cancellable,
+    run_cancellable, run_tool_and_emit, StreamExecutionOptions, TurnRedactor,
+    MAX_TOOL_RESULT_CHARS,
 };
 use super::thinking_sanitizer::{SanitizedSegment, ThinkingSanitizer};
 use super::{
@@ -32,7 +34,7 @@ const MAX_OLLAMA_TOOL_CALLS_PER_TURN: usize = 32;
 #[derive(Debug, Clone)]
 struct OllamaToolCall {
     name: String,
-    args: Value,
+    args: Result<Value, String>,
 }
 
 #[derive(Default)]
@@ -204,11 +206,13 @@ async fn process_ollama_ndjson_line(
                 .filter(|s| !s.is_empty())
             {
                 let args = match tc.pointer("/function/arguments") {
-                    Some(Value::Object(map)) => Value::Object(map.clone()),
-                    Some(Value::String(s)) if !s.trim().is_empty() => {
-                        serde_json::from_str::<Value>(s).unwrap_or_else(|_| serde_json::json!({}))
-                    }
-                    _ => serde_json::json!({}),
+                    Some(Value::Object(map)) => Ok(Value::Object(map.clone())),
+                    Some(Value::String(s)) => parse_tool_call_arguments(name, s),
+                    None => Ok(serde_json::json!({})),
+                    Some(_) => Err(format!(
+                        "Tool `{}` arguments must be a JSON object.",
+                        redact_secrets(name)
+                    )),
                 };
                 acc.tool_calls.push(OllamaToolCall {
                     name: name.to_string(),
@@ -443,10 +447,14 @@ pub(super) async fn stream_ollama_with_options(
             .tool_calls
             .iter()
             .map(|tc| {
+                let replayed_args = tc
+                    .args
+                    .as_ref()
+                    .map_or_else(|_| serde_json::json!({}), redact_json_value);
                 serde_json::json!({
                     "function": {
                         "name": redact_secrets(&tc.name),
-                        "arguments": redact_json_value(&tc.args),
+                        "arguments": replayed_args,
                     }
                 })
             })
@@ -478,9 +486,12 @@ pub(super) async fn stream_ollama_with_options(
                 }));
                 continue;
             }
-            let clean_args = redact_json_value(&tc.args);
             if !allowed_names.contains(&norm_name) {
-                if let Err(reason) = loop_guard.check_before_call(&norm_name, &clean_args) {
+                let probe_args = tc.args.as_ref().map_or_else(
+                    |_| serde_json::json!({ "_undeclared": true }),
+                    redact_json_value,
+                );
+                if let Err(reason) = loop_guard.check_before_call(&norm_name, &probe_args) {
                     breaker_tripped = true;
                     let clean_reason = redact_secrets(&reason);
                     delta_tx
@@ -504,6 +515,34 @@ pub(super) async fn stream_ollama_with_options(
                 }));
                 continue;
             }
+            let clean_args = match tc.args.map(|v| redact_json_value(&v)) {
+                Ok(v) if v.is_object() => v,
+                res => {
+                    let raw_reason = match res {
+                        Err(e) => e,
+                        Ok(_) => format!("Tool `{safe_name}` arguments must be a JSON object."),
+                    };
+                    let reason = redact_secrets(&raw_reason);
+                    loop_guard.record_outcome(&norm_name, "error");
+                    if let Err(b_reason) = loop_guard.check_before_call(
+                        &norm_name,
+                        &serde_json::json!({ "_invalid_args": true }),
+                    ) {
+                        breaker_tripped = true;
+                        let clean_b = redact_secrets(&b_reason);
+                        delta_tx
+                            .send(StreamDelta::Thinking(format!("{clean_b}\n")))
+                            .await;
+                    }
+                    emit_guard_rejection(&delta_tx, &safe_name, "error", &reason).await;
+                    messages.push(serde_json::json!({
+                        "role": "tool",
+                        "tool_name": safe_name,
+                        "content": reason,
+                    }));
+                    continue;
+                }
+            };
             if let Err(reason) = loop_guard.check_before_call(&norm_name, &clean_args) {
                 breaker_tripped = true;
                 let clean_reason = redact_secrets(&reason);

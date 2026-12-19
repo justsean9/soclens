@@ -60,9 +60,9 @@ export function SwarmEvidenceLedger({
       for (const raw of rawSeedEdges) {
         if (!raw || typeof raw !== "object") continue;
         const rec = raw as Record<string, unknown>;
-        const src = String(rec.source ?? rec.from ?? "").trim();
-        const dst = String(rec.target ?? rec.to ?? "").trim();
-        const rel = String(rec.relation ?? rec.label ?? "linked").trim();
+        const src = String(rec.src ?? rec.source ?? rec.from ?? "").trim();
+        const dst = String(rec.dst ?? rec.target ?? rec.to ?? "").trim();
+        const rel = String(rec.rel_type ?? rec.relation ?? rec.label ?? "linked").trim();
         if (src && dst && src !== dst) {
           counts.set(src, (counts.get(src) ?? 0) + 1);
           counts.set(dst, (counts.get(dst) ?? 0) + 1);

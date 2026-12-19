@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { useState } from "react";
 import { SwarmView } from "../views/SwarmView";
+import { SwarmEvidenceLedger } from "../components/swarm/SwarmEvidenceLedger";
 import { AiTaskRoutingPanel } from "../views/settings/AiTaskRoutingPanel";
 import { HuntHeaderBar } from "../views/chat/HuntHeaderBar";
 import { QueueCopilotShell } from "../views/queue/QueueCopilotShell";
@@ -1615,5 +1616,48 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
     });
     expect(getEphemeralUiState().sigmaYaml).toBe("title: Test Rule");
     expect(handleNavigate).toHaveBeenCalledWith({ view: "tools", toolsTab: "sigma" });
+  });
+
+  it("renders entity_edges using both src/dst/rel_type and source/target/relation keys", () => {
+    render(
+      <SwarmEvidenceLedger
+        evidence={[]}
+        seedContext={{
+          entity_edges: [
+            {
+              edge_id: "e_rust",
+              tenant_id: "global",
+              src: "wkst-01.example.com",
+              dst: "203.0.113.50",
+              rel_type: "connected_to",
+              observation_count: 2,
+            },
+            {
+              source: "j.doe",
+              target: "dc-01.example.com",
+              relation: "authenticated_to",
+            },
+          ],
+        }}
+      />,
+    );
+
+    const ledger = screen.getByTestId("swarm-evidence-ledger");
+    const edges = within(ledger).getAllByTestId("entity-graph-edge");
+    expect(edges).toHaveLength(2);
+    const rustEdge = edges.find(
+      (el) =>
+        el.getAttribute("data-source") === "203.0.113.50" &&
+        el.getAttribute("data-target") === "wkst-01.example.com",
+    );
+    expect(rustEdge).toBeDefined();
+    expect(rustEdge?.querySelector("title")?.textContent).toContain("connected_to");
+    const altEdge = edges.find(
+      (el) =>
+        el.getAttribute("data-source") === "dc-01.example.com" &&
+        el.getAttribute("data-target") === "j.doe",
+    );
+    expect(altEdge).toBeDefined();
+    expect(altEdge?.querySelector("title")?.textContent).toContain("authenticated_to");
   });
 });

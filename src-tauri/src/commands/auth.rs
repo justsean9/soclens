@@ -478,6 +478,7 @@ pub async fn lock_workspace_inner(state: &AppState) -> Result<(), String> {
         audit_repo::append_audit_log(&audit_pool, &log),
     )
     .await;
+    crate::swarm_supervisor::await_lock_checkpoints(state).await;
     crate::commands::role_elevation::revert_pg_to_sqlite_for_lock(state, lock_epoch).await;
     Ok(())
 }

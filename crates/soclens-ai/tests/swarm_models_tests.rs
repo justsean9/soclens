@@ -1113,3 +1113,198 @@ async fn t_anthropic_ollama_gemini_tool_loops_redact_split_secrets_and_enforce_b
         assert!(!muse.supports_tools);
     }
 }
+
+#[tokio::test]
+async fn low2_anthropic_trims_api_key_and_rejects_whitespace_only() {
+    use soclens_ai::providers::{
+        stream_llm_completion_with_options, StreamDeltaTx, StreamExecutionOptions, ToolLoopPolicy,
+    };
+    use soclens_ai::AiError;
+    use tokio::sync::mpsc;
+    use wiremock::matchers::header;
+
+    let tok_key_ant = concat!("sk-", "ant-", "synth-", "trim-02");
+    let srv = MockServer::start().await;
+    let sse = concat!(
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("x-api-key", tok_key_ant))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&srv)
+        .await;
+
+    let padded = format!("  {tok_key_ant}\n");
+    let req = make_tool_loop_req(
+        "anthropic",
+        format!("{}/v1", srv.uri()),
+        &padded,
+        "claude-sonnet-4-20250514",
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    stream_llm_completion_with_options(
+        &req,
+        &AiTaskRoutingConfig::default(),
+        StreamDeltaTx::Unbounded(tx),
+        None,
+        ToolLoopPolicy::default(),
+        StreamExecutionOptions::default(),
+    )
+    .await
+    .expect("anthropic request with whitespace-padded key should trim and succeed");
+    let (_, text, _, _) = drain_deltas(&mut rx);
+    assert_eq!(text, "ok");
+
+    let blank_req = make_tool_loop_req(
+        "anthropic",
+        format!("{}/v1", srv.uri()),
+        "   \t\n  ",
+        "claude-sonnet-4-20250514",
+    );
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let err = stream_llm_completion_with_options(
+        &blank_req,
+        &AiTaskRoutingConfig::default(),
+        StreamDeltaTx::Unbounded(tx2),
+        None,
+        ToolLoopPolicy::default(),
+        StreamExecutionOptions::default(),
+    )
+    .await
+    .expect_err("whitespace-only anthropic api key must fail closed");
+    assert!(matches!(err, AiError::Provider(_)));
+}
+
+#[tokio::test]
+async fn low6_ollama_rejects_malformed_and_non_object_tool_arguments() {
+    use serde_json::{json, Value};
+    use soclens_ai::providers::{
+        stream_llm_completion_with_options, NativeToolExecutor, StreamDeltaTx,
+        StreamExecutionOptions, ToolLoopPolicy,
+    };
+    use soclens_ai::tool_exec::ToolExecutionOutput;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+    use wiremock::Request;
+
+    let b_head = concat!("Bea", "rer");
+    let secret_tok = concat!("swrm_oll_", "badargs9876543210");
+    let srv = MockServer::start().await;
+    let bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let b_clone = Arc::clone(&bodies);
+
+    let nd_t0 = format!(
+        "{}\n{{\"done\":true}}\n",
+        json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    { "function": { "name": "ioc_extract", "arguments": format!("{{bad-json {b_head} {secret_tok}") } },
+                    { "function": { "name": "ioc_extract", "arguments": "[1, 2, 3]" } },
+                    { "function": { "name": "ioc_extract", "arguments": [1, 2] } },
+                    { "function": { "name": "ioc_extract", "arguments": 42 } },
+                    { "function": { "name": "ioc_extract", "arguments": true } },
+                    { "function": { "name": "ioc_extract", "arguments": Value::Null } },
+                    { "function": { "name": "ioc_extract", "arguments": "\"scalar\"" } },
+                    { "function": { "name": "ioc_extract", "arguments": "{\"text\":\"198.51.100.55\"}" } },
+                    { "function": { "name": "ioc_extract", "arguments": { "text": "198.51.100.56" } } }
+                ]
+            }
+        })
+    );
+    let nd_t1 = "{\"message\":{\"role\":\"assistant\",\"content\":\"Done\"}}\n{\"done\":true}\n"
+        .to_string();
+
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(move |req: &Request| {
+            let mut g = b_clone.lock().unwrap();
+            let turn = g.len();
+            g.push(serde_json::from_slice(&req.body).unwrap());
+            ResponseTemplate::new(200).set_body_string(if turn == 0 {
+                nd_t0.clone()
+            } else {
+                nd_t1.clone()
+            })
+        })
+        .mount(&srv)
+        .await;
+
+    let seen_calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sc = Arc::clone(&seen_calls);
+    let exec: NativeToolExecutor = Box::new(move |name, args| {
+        sc.lock().unwrap().push((name, args));
+        Box::pin(async {
+            ToolExecutionOutput {
+                summary: "ok".into(),
+                status: "ok".into(),
+                result_json: json!({ "ok": true }),
+                matched_findings: vec![],
+                sigma_card: None,
+                bisection_window: None,
+            }
+        })
+    });
+
+    let mut routing = AiTaskRoutingConfig::default();
+    routing
+        .model_context_limits
+        .insert("ollama-badargs-model".into(), 16_384);
+    let req = make_tool_loop_req("ollama", srv.uri(), "", "ollama-badargs-model");
+    let policy = ToolLoopPolicy {
+        max_tool_steps: 4,
+        max_identical_tool_calls: 20,
+        max_same_tool_failures: 20,
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    stream_llm_completion_with_options(
+        &req,
+        &routing,
+        StreamDeltaTx::Unbounded(tx),
+        Some(exec),
+        policy,
+        StreamExecutionOptions::default(),
+    )
+    .await
+    .expect("ollama stream should reject malformed args and finish");
+
+    let (_, text, _, rejections) = drain_deltas(&mut rx);
+    assert_eq!(text, "Done");
+    let calls = seen_calls.lock().unwrap();
+    assert_eq!(
+        calls.as_slice(),
+        &[
+            (
+                "ioc_extract".to_string(),
+                json!({ "text": "198.51.100.55" })
+            ),
+            (
+                "ioc_extract".to_string(),
+                json!({ "text": "198.51.100.56" })
+            ),
+        ],
+        "only valid JSON object string/value tool calls may execute"
+    );
+    assert_eq!(
+        rejections.len(),
+        7,
+        "all 7 malformed/non-object tool calls must be rejected, got: {rejections:?}"
+    );
+    for r in &rejections {
+        assert!(!r.contains(secret_tok), "rejection leaked secret: {r}");
+    }
+    let sent = bodies.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        !sent[1].to_string().contains(secret_tok),
+        "replayed assistant/tool messages leaked secret"
+    );
+}

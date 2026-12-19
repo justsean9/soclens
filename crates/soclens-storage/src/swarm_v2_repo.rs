@@ -16,6 +16,44 @@ use sqlx::Row;
 
 const MAX_LIST_LIMIT: i64 = 5_000;
 const MAX_LEASE_SECS: i64 = 86_400;
+const MISSION_SCOPE_NOT_FOUND_ERR: &str =
+    "Swarm mission not found in the requested workspace and tenant scope.";
+
+async fn ensure_mission_scope_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    mission_id: &str,
+    workspace_id: &str,
+    tenant_id: &str,
+) -> Result<(), StorageError> {
+    let owns: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM swarm_missions WHERE id = ?1 AND workspace_id = ?2 AND tenant_id = ?3 LIMIT 1",
+    )
+    .bind(mission_id)
+    .bind(workspace_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    owns.map(|_| ())
+        .ok_or_else(|| StorageError::NotFound(MISSION_SCOPE_NOT_FOUND_ERR.into()))
+}
+
+async fn ensure_mission_scope_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    mission_id: &str,
+    workspace_id: &str,
+    tenant_id: &str,
+) -> Result<(), StorageError> {
+    let owns: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM swarm_missions WHERE id = $1 AND workspace_id = $2 AND tenant_id = $3 LIMIT 1",
+    )
+    .bind(mission_id)
+    .bind(workspace_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    owns.map(|_| ())
+        .ok_or_else(|| StorageError::NotFound(MISSION_SCOPE_NOT_FOUND_ERR.into()))
+}
 
 fn require_non_empty(value: &str, field: &str) -> Result<(), StorageError> {
     if value.trim().is_empty() {
@@ -81,34 +119,86 @@ pub async fn upsert_hypothesis(
     };
     let updated_at = fmt_dt(hypothesis.updated_at);
 
-    let affected = exec_dual!(
-        pool,
-        "INSERT INTO swarm_hypotheses (id, mission_id, workspace_id, tenant_id, statement, kind, status, confidence, supporting_evidence_ids_json, refuting_evidence_ids_json, verifier_note, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-         ON CONFLICT(id) DO UPDATE SET
-           statement=excluded.statement, kind=excluded.kind, status=excluded.status,
-           confidence=excluded.confidence,
-           supporting_evidence_ids_json=excluded.supporting_evidence_ids_json,
-           refuting_evidence_ids_json=excluded.refuting_evidence_ids_json,
-           verifier_note=excluded.verifier_note, updated_at=excluded.updated_at
-         WHERE swarm_hypotheses.workspace_id = excluded.workspace_id
-           AND swarm_hypotheses.tenant_id = excluded.tenant_id
-           AND swarm_hypotheses.mission_id = excluded.mission_id",
-        "INSERT INTO swarm_hypotheses (id, mission_id, workspace_id, tenant_id, statement, kind, status, confidence, supporting_evidence_ids_json, refuting_evidence_ids_json, verifier_note, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-         ON CONFLICT(id) DO UPDATE SET
-           statement=EXCLUDED.statement, kind=EXCLUDED.kind, status=EXCLUDED.status,
-           confidence=EXCLUDED.confidence,
-           supporting_evidence_ids_json=EXCLUDED.supporting_evidence_ids_json,
-           refuting_evidence_ids_json=EXCLUDED.refuting_evidence_ids_json,
-           verifier_note=EXCLUDED.verifier_note, updated_at=EXCLUDED.updated_at
-         WHERE swarm_hypotheses.workspace_id = EXCLUDED.workspace_id
-           AND swarm_hypotheses.tenant_id = EXCLUDED.tenant_id
-           AND swarm_hypotheses.mission_id = EXCLUDED.mission_id",
-        &hypothesis.id, &hypothesis.mission_id, &hypothesis.workspace_id, &hypothesis.tenant_id,
-        &statement, &hypothesis.kind, &hypothesis.status, confidence, &supporting_json,
-        &refuting_json, &verifier_note, &updated_at
-    );
+    let affected = match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin_with("BEGIN IMMEDIATE").await?;
+            ensure_mission_scope_sqlite(
+                &mut tx,
+                &hypothesis.mission_id,
+                &hypothesis.workspace_id,
+                &hypothesis.tenant_id,
+            )
+            .await?;
+            let res = sqlx::query(
+                "INSERT INTO swarm_hypotheses (id, mission_id, workspace_id, tenant_id, statement, kind, status, confidence, supporting_evidence_ids_json, refuting_evidence_ids_json, verifier_note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                   statement=excluded.statement, kind=excluded.kind, status=excluded.status,
+                   confidence=excluded.confidence,
+                   supporting_evidence_ids_json=excluded.supporting_evidence_ids_json,
+                   refuting_evidence_ids_json=excluded.refuting_evidence_ids_json,
+                   verifier_note=excluded.verifier_note, updated_at=excluded.updated_at
+                 WHERE swarm_hypotheses.workspace_id = excluded.workspace_id
+                   AND swarm_hypotheses.tenant_id = excluded.tenant_id
+                   AND swarm_hypotheses.mission_id = excluded.mission_id",
+            )
+            .bind(&hypothesis.id)
+            .bind(&hypothesis.mission_id)
+            .bind(&hypothesis.workspace_id)
+            .bind(&hypothesis.tenant_id)
+            .bind(&statement)
+            .bind(&hypothesis.kind)
+            .bind(&hypothesis.status)
+            .bind(confidence)
+            .bind(&supporting_json)
+            .bind(&refuting_json)
+            .bind(&verifier_note)
+            .bind(&updated_at)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            res.rows_affected()
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            ensure_mission_scope_pg(
+                &mut tx,
+                &hypothesis.mission_id,
+                &hypothesis.workspace_id,
+                &hypothesis.tenant_id,
+            )
+            .await?;
+            let res = sqlx::query(
+                "INSERT INTO swarm_hypotheses (id, mission_id, workspace_id, tenant_id, statement, kind, status, confidence, supporting_evidence_ids_json, refuting_evidence_ids_json, verifier_note, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 ON CONFLICT(id) DO UPDATE SET
+                   statement=EXCLUDED.statement, kind=EXCLUDED.kind, status=EXCLUDED.status,
+                   confidence=EXCLUDED.confidence,
+                   supporting_evidence_ids_json=EXCLUDED.supporting_evidence_ids_json,
+                   refuting_evidence_ids_json=EXCLUDED.refuting_evidence_ids_json,
+                   verifier_note=EXCLUDED.verifier_note, updated_at=EXCLUDED.updated_at
+                 WHERE swarm_hypotheses.workspace_id = EXCLUDED.workspace_id
+                   AND swarm_hypotheses.tenant_id = EXCLUDED.tenant_id
+                   AND swarm_hypotheses.mission_id = EXCLUDED.mission_id",
+            )
+            .bind(&hypothesis.id)
+            .bind(&hypothesis.mission_id)
+            .bind(&hypothesis.workspace_id)
+            .bind(&hypothesis.tenant_id)
+            .bind(&statement)
+            .bind(&hypothesis.kind)
+            .bind(&hypothesis.status)
+            .bind(confidence)
+            .bind(&supporting_json)
+            .bind(&refuting_json)
+            .bind(&verifier_note)
+            .bind(&updated_at)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            res.rows_affected()
+        }
+    };
     if affected == 0 {
         return Err(StorageError::Forbidden(
             "Hypothesis ID belongs to a different mission or tenant scope.".into(),
@@ -186,36 +276,98 @@ pub async fn upsert_task(pool: &DbPool, task: &SwarmTaskNode) -> Result<(), Stor
     let created_at = fmt_dt(task.created_at);
     let updated_at = fmt_dt(task.updated_at);
 
-    let affected = exec_dual!(
-        pool,
-        "INSERT INTO swarm_tasks (id, mission_id, workspace_id, tenant_id, phase_index, role, worker_name, title, instruction, target_entities_json, depends_on_json, status, assigned_worker_id, result_summary, retry_count, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-         ON CONFLICT(id) DO UPDATE SET
-           phase_index=excluded.phase_index, role=excluded.role, worker_name=excluded.worker_name,
-           title=excluded.title, instruction=excluded.instruction,
-           target_entities_json=excluded.target_entities_json, depends_on_json=excluded.depends_on_json,
-           status=excluded.status, assigned_worker_id=excluded.assigned_worker_id,
-           result_summary=excluded.result_summary, retry_count=excluded.retry_count,
-           updated_at=excluded.updated_at
-         WHERE swarm_tasks.workspace_id = excluded.workspace_id
-           AND swarm_tasks.tenant_id = excluded.tenant_id
-           AND swarm_tasks.mission_id = excluded.mission_id",
-        "INSERT INTO swarm_tasks (id, mission_id, workspace_id, tenant_id, phase_index, role, worker_name, title, instruction, target_entities_json, depends_on_json, status, assigned_worker_id, result_summary, retry_count, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-         ON CONFLICT(id) DO UPDATE SET
-           phase_index=EXCLUDED.phase_index, role=EXCLUDED.role, worker_name=EXCLUDED.worker_name,
-           title=EXCLUDED.title, instruction=EXCLUDED.instruction,
-           target_entities_json=EXCLUDED.target_entities_json, depends_on_json=EXCLUDED.depends_on_json,
-           status=EXCLUDED.status, assigned_worker_id=EXCLUDED.assigned_worker_id,
-           result_summary=EXCLUDED.result_summary, retry_count=EXCLUDED.retry_count,
-           updated_at=EXCLUDED.updated_at
-         WHERE swarm_tasks.workspace_id = EXCLUDED.workspace_id
-           AND swarm_tasks.tenant_id = EXCLUDED.tenant_id
-           AND swarm_tasks.mission_id = EXCLUDED.mission_id",
-        &task.id, &task.mission_id, &task.workspace_id, &task.tenant_id, phase_index, role,
-        &worker_name, &title, &instruction, &entities_json, &depends_json, &task.status,
-        &task.assigned_worker_id, &result_summary, retry_count, &created_at, &updated_at
-    );
+    let affected = match pool {
+        DbPool::Sqlite(sq) => {
+            let mut tx = sq.begin_with("BEGIN IMMEDIATE").await?;
+            ensure_mission_scope_sqlite(
+                &mut tx,
+                &task.mission_id,
+                &task.workspace_id,
+                &task.tenant_id,
+            )
+            .await?;
+            let res = sqlx::query(
+                "INSERT INTO swarm_tasks (id, mission_id, workspace_id, tenant_id, phase_index, role, worker_name, title, instruction, target_entities_json, depends_on_json, status, assigned_worker_id, result_summary, retry_count, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                 ON CONFLICT(id) DO UPDATE SET
+                   phase_index=excluded.phase_index, role=excluded.role, worker_name=excluded.worker_name,
+                   title=excluded.title, instruction=excluded.instruction,
+                   target_entities_json=excluded.target_entities_json, depends_on_json=excluded.depends_on_json,
+                   status=excluded.status, assigned_worker_id=excluded.assigned_worker_id,
+                   result_summary=excluded.result_summary, retry_count=excluded.retry_count,
+                   updated_at=excluded.updated_at
+                 WHERE swarm_tasks.workspace_id = excluded.workspace_id
+                   AND swarm_tasks.tenant_id = excluded.tenant_id
+                   AND swarm_tasks.mission_id = excluded.mission_id",
+            )
+            .bind(&task.id)
+            .bind(&task.mission_id)
+            .bind(&task.workspace_id)
+            .bind(&task.tenant_id)
+            .bind(phase_index)
+            .bind(role)
+            .bind(&worker_name)
+            .bind(&title)
+            .bind(&instruction)
+            .bind(&entities_json)
+            .bind(&depends_json)
+            .bind(&task.status)
+            .bind(&task.assigned_worker_id)
+            .bind(&result_summary)
+            .bind(retry_count)
+            .bind(&created_at)
+            .bind(&updated_at)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            res.rows_affected()
+        }
+        DbPool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            ensure_mission_scope_pg(
+                &mut tx,
+                &task.mission_id,
+                &task.workspace_id,
+                &task.tenant_id,
+            )
+            .await?;
+            let res = sqlx::query(
+                "INSERT INTO swarm_tasks (id, mission_id, workspace_id, tenant_id, phase_index, role, worker_name, title, instruction, target_entities_json, depends_on_json, status, assigned_worker_id, result_summary, retry_count, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                 ON CONFLICT(id) DO UPDATE SET
+                   phase_index=EXCLUDED.phase_index, role=EXCLUDED.role, worker_name=EXCLUDED.worker_name,
+                   title=EXCLUDED.title, instruction=EXCLUDED.instruction,
+                   target_entities_json=EXCLUDED.target_entities_json, depends_on_json=EXCLUDED.depends_on_json,
+                   status=EXCLUDED.status, assigned_worker_id=EXCLUDED.assigned_worker_id,
+                   result_summary=EXCLUDED.result_summary, retry_count=EXCLUDED.retry_count,
+                   updated_at=EXCLUDED.updated_at
+                 WHERE swarm_tasks.workspace_id = EXCLUDED.workspace_id
+                   AND swarm_tasks.tenant_id = EXCLUDED.tenant_id
+                   AND swarm_tasks.mission_id = EXCLUDED.mission_id",
+            )
+            .bind(&task.id)
+            .bind(&task.mission_id)
+            .bind(&task.workspace_id)
+            .bind(&task.tenant_id)
+            .bind(phase_index)
+            .bind(role)
+            .bind(&worker_name)
+            .bind(&title)
+            .bind(&instruction)
+            .bind(&entities_json)
+            .bind(&depends_json)
+            .bind(&task.status)
+            .bind(&task.assigned_worker_id)
+            .bind(&result_summary)
+            .bind(retry_count)
+            .bind(&created_at)
+            .bind(&updated_at)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            res.rows_affected()
+        }
+    };
     if affected == 0 {
         return Err(StorageError::Forbidden(
             "Task ID belongs to a different mission or tenant scope.".into(),
@@ -304,19 +456,13 @@ pub async fn insert_artifact(
     let affected = match pool {
         DbPool::Sqlite(sq) => {
             let mut tx = sq.begin_with("BEGIN IMMEDIATE").await?;
-            let owns: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM swarm_missions WHERE id = ?1 AND workspace_id = ?2 AND tenant_id = ?3 LIMIT 1",
+            ensure_mission_scope_sqlite(
+                &mut tx,
+                &artifact.mission_id,
+                &artifact.workspace_id,
+                &artifact.tenant_id,
             )
-            .bind(&artifact.mission_id)
-            .bind(&artifact.workspace_id)
-            .bind(&artifact.tenant_id)
-            .fetch_optional(&mut *tx)
             .await?;
-            if owns.is_none() {
-                return Err(StorageError::NotFound(
-                    "Swarm mission not found in the requested workspace and tenant scope.".into(),
-                ));
-            }
             let res = sqlx::query(
                 "INSERT INTO swarm_artifacts (id, mission_id, workspace_id, tenant_id, worker_id, tool_name, summary, redacted_payload, byte_len, entities_json, bisection_window, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
@@ -341,19 +487,13 @@ pub async fn insert_artifact(
         }
         DbPool::Postgres(pg) => {
             let mut tx = pg.begin().await?;
-            let owns: Option<i32> = sqlx::query_scalar(
-                "SELECT 1 FROM swarm_missions WHERE id = $1 AND workspace_id = $2 AND tenant_id = $3 LIMIT 1",
+            ensure_mission_scope_pg(
+                &mut tx,
+                &artifact.mission_id,
+                &artifact.workspace_id,
+                &artifact.tenant_id,
             )
-            .bind(&artifact.mission_id)
-            .bind(&artifact.workspace_id)
-            .bind(&artifact.tenant_id)
-            .fetch_optional(&mut *tx)
             .await?;
-            if owns.is_none() {
-                return Err(StorageError::NotFound(
-                    "Swarm mission not found in the requested workspace and tenant scope.".into(),
-                ));
-            }
             let res = sqlx::query(
                 "INSERT INTO swarm_artifacts (id, mission_id, workspace_id, tenant_id, worker_id, tool_name, summary, redacted_payload, byte_len, entities_json, bisection_window, created_at)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
@@ -644,6 +784,30 @@ pub async fn claim_due_schedule_lease(
     lease_secs: i64,
     now: DateTime<Utc>,
 ) -> Result<Option<SwarmSchedule>, StorageError> {
+    claim_due_schedule_lease_for_actor(
+        pool,
+        workspace_id,
+        tenant_id,
+        lease_owner,
+        lease_secs,
+        None,
+        now,
+    )
+    .await
+}
+
+/// Auto-disable expired `watch` schedules and atomically claim a single due schedule lease,
+/// optionally restricting to rows whose `created_by` matches `required_creator` (case-insensitive)
+/// so non-admin operators never claim or mutate another peer's schedule.
+pub async fn claim_due_schedule_lease_for_actor(
+    pool: &DbPool,
+    workspace_id: &str,
+    tenant_id: &str,
+    lease_owner: &str,
+    lease_secs: i64,
+    required_creator: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Option<SwarmSchedule>, StorageError> {
     require_scope(workspace_id, tenant_id)?;
     require_non_empty(lease_owner, "lease_owner")?;
     if !(1..=MAX_LEASE_SECS).contains(&lease_secs) {
@@ -651,6 +815,16 @@ pub async fn claim_due_schedule_lease(
             "lease_secs must be between 1 and {MAX_LEASE_SECS}."
         )));
     }
+    let creator_filter = match required_creator {
+        Some(c) => {
+            let trimmed = c.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed.to_string()
+        }
+        None => String::new(),
+    };
     let owner = redact_secrets(lease_owner);
     let now_s = fmt_dt(now);
     let lease_until_s = fmt_dt(now + Duration::seconds(lease_secs));
@@ -661,11 +835,13 @@ pub async fn claim_due_schedule_lease(
             sqlx::query(
                 "UPDATE swarm_schedules SET enabled = 0, leased_by = NULL, lease_until = NULL
                  WHERE workspace_id = ?1 AND tenant_id = ?2 AND kind = 'watch' AND enabled = 1
-                   AND expires_at IS NOT NULL AND expires_at <> '' AND expires_at <= ?3",
+                   AND expires_at IS NOT NULL AND expires_at <> '' AND expires_at <= ?3
+                   AND (?4 = '' OR LOWER(created_by) = LOWER(?4))",
             )
             .bind(workspace_id)
             .bind(tenant_id)
             .bind(&now_s)
+            .bind(&creator_filter)
             .execute(&mut *tx)
             .await?;
             let row = sqlx::query(
@@ -676,6 +852,7 @@ pub async fn claim_due_schedule_lease(
                      AND next_run_at IS NOT NULL AND next_run_at <> '' AND next_run_at <= ?5
                      AND (lease_until IS NULL OR lease_until = '' OR lease_until < ?5)
                      AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?5)
+                     AND (?6 = '' OR LOWER(created_by) = LOWER(?6))
                    ORDER BY next_run_at ASC, id ASC LIMIT 1
                  )
                  RETURNING id, kind, cron_expr, timezone, ttl_secs, enabled, approved_by, workspace_id, tenant_id, prompt, last_run_at, next_run_at, created_by, created_at, leased_by, lease_until, expires_at",
@@ -685,6 +862,7 @@ pub async fn claim_due_schedule_lease(
             .bind(workspace_id)
             .bind(tenant_id)
             .bind(&now_s)
+            .bind(&creator_filter)
             .fetch_optional(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -695,11 +873,13 @@ pub async fn claim_due_schedule_lease(
             sqlx::query(
                 "UPDATE swarm_schedules SET enabled = 0, leased_by = NULL, lease_until = NULL
                  WHERE workspace_id = $1 AND tenant_id = $2 AND kind = 'watch' AND enabled = 1
-                   AND expires_at IS NOT NULL AND expires_at <> '' AND expires_at <= $3",
+                   AND expires_at IS NOT NULL AND expires_at <> '' AND expires_at <= $3
+                   AND ($4 = '' OR LOWER(created_by) = LOWER($4))",
             )
             .bind(workspace_id)
             .bind(tenant_id)
             .bind(&now_s)
+            .bind(&creator_filter)
             .execute(&mut *tx)
             .await?;
             let row = sqlx::query(
@@ -710,6 +890,7 @@ pub async fn claim_due_schedule_lease(
                      AND next_run_at IS NOT NULL AND next_run_at <> '' AND next_run_at <= $5
                      AND (lease_until IS NULL OR lease_until = '' OR lease_until < $5)
                      AND (expires_at IS NULL OR expires_at = '' OR expires_at > $5)
+                     AND ($6 = '' OR LOWER(created_by) = LOWER($6))
                    ORDER BY next_run_at ASC, id ASC LIMIT 1
                    FOR UPDATE SKIP LOCKED
                  )
@@ -720,6 +901,7 @@ pub async fn claim_due_schedule_lease(
             .bind(workspace_id)
             .bind(tenant_id)
             .bind(&now_s)
+            .bind(&creator_filter)
             .fetch_optional(&mut *tx)
             .await?;
             tx.commit().await?;

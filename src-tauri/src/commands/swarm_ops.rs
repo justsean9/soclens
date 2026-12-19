@@ -1,8 +1,6 @@
 //! Helper operations and inner implementations for Swarm IPC commands.
 
-use crate::commands::auth::{
-    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
-};
+use crate::commands::auth::{ensure_still_unlocked_at_epoch, require_unlocked_epoch};
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, require_swarm_operator,
     CallerRole,
@@ -210,17 +208,19 @@ pub async fn steer_swarm_worker_inner(
         return Err(format!("Swarm mission `{clean_id}` not found."));
     }
     if caller_role != CallerRole::Admin && !mission.created_by.eq_ignore_ascii_case(&actor) {
-        let _ = audit_repo::append_audit_log(
-            &state.pool(),
-            &redacted_audit_log(
-                &actor,
-                "steer_swarm_worker",
-                &mission.id,
-                "denied",
-                "Tier-2 analyst attempted to steer another operator's swarm mission",
-            ),
-        )
-        .await;
+        if state.is_unlocked_at_epoch(start_epoch) {
+            let _ = audit_repo::append_audit_log(
+                &state.pool(),
+                &redacted_audit_log(
+                    &actor,
+                    "steer_swarm_worker",
+                    &mission.id,
+                    "denied",
+                    "Tier-2 analyst attempted to steer another operator's swarm mission",
+                ),
+            )
+            .await;
+        }
         return Err(
             "Permission denied: Tier-2 analysts may only steer their own swarm missions.".into(),
         );
@@ -242,17 +242,19 @@ pub async fn steer_swarm_worker_inner(
     swarm_repo::append_board_event(&state.pool(), &evt)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = audit_repo::append_audit_log(
-        &state.pool(),
-        &redacted_audit_log(
-            &actor,
-            "steer_swarm_worker",
-            &evt.mission_id,
-            "ok",
-            &format!("Steered worker role {}", role.as_str()),
-        ),
-    )
-    .await;
+    if state.is_unlocked_at_epoch(start_epoch) {
+        let _ = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "steer_swarm_worker",
+                &evt.mission_id,
+                "ok",
+                &format!("Steered worker role {}", role.as_str()),
+            ),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -280,17 +282,19 @@ pub async fn stop_swarm_mission_inner(
     }
 
     if role != CallerRole::Admin && !mission.created_by.eq_ignore_ascii_case(&actor) {
-        let _ = audit_repo::append_audit_log(
-            &state.pool(),
-            &redacted_audit_log(
-                &actor,
-                "stop_swarm_mission",
-                &mission.id,
-                "denied",
-                "Tier-2 analyst attempted to stop another operator's swarm mission",
-            ),
-        )
-        .await;
+        if state.is_unlocked_at_epoch(start_epoch) {
+            let _ = audit_repo::append_audit_log(
+                &state.pool(),
+                &redacted_audit_log(
+                    &actor,
+                    "stop_swarm_mission",
+                    &mission.id,
+                    "denied",
+                    "Tier-2 analyst attempted to stop another operator's swarm mission",
+                ),
+            )
+            .await;
+        }
         return Err(
             "Permission denied: Tier-2 analysts may only stop their own swarm missions.".into(),
         );
@@ -313,17 +317,19 @@ pub async fn stop_swarm_mission_inner(
             &mission.id,
         );
     }
-    let _ = audit_repo::append_audit_log(
-        &state.pool(),
-        &redacted_audit_log(
-            &actor,
-            "stop_swarm_mission",
-            &mission.id,
-            "ok",
-            "Stopped swarm mission",
-        ),
-    )
-    .await;
+    if state.is_unlocked_at_epoch(start_epoch) {
+        let _ = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "stop_swarm_mission",
+                &mission.id,
+                "ok",
+                "Stopped swarm mission",
+            ),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -338,16 +344,22 @@ pub async fn create_swarm_schedule_inner(
     timezone: String,
     ttl_secs: Option<u64>,
 ) -> Result<SwarmSchedule, String> {
-    require_unlocked(state)?;
+    let start_epoch = require_unlocked_epoch(state)?;
+    let clean_ws = workspace_id.trim();
+    let clean_tenant = tenant_id.trim();
+    if clean_ws.is_empty() || clean_tenant.is_empty() {
+        return Err("Workspace ID and tenant ID are required.".into());
+    }
     let clean_kind = kind.trim().to_ascii_lowercase();
     let (actor, sched) = if clean_kind == "watch" {
         let (actor, _role) = require_swarm_operator(state, "create_swarm_schedule").await?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let ttl = i64::try_from(ttl_secs.unwrap_or(3600))
             .map_err(|_| "Watch TTL exceeds maximum supported duration.".to_string())?;
         let mut sched = create_watch_schedule(
             &state.storage(),
-            workspace_id.trim(),
-            tenant_id.trim(),
+            clean_ws,
+            clean_tenant,
             &prompt,
             ttl,
             &actor,
@@ -355,6 +367,7 @@ pub async fn create_swarm_schedule_inner(
         .await
         .map_err(|e| e.to_string())?;
         if sched.expires_at.is_none() {
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
             sched.expires_at = Some(sched.created_at + chrono::Duration::seconds(ttl));
             swarm_repo::upsert_schedule(&state.pool(), &sched)
                 .await
@@ -363,19 +376,22 @@ pub async fn create_swarm_schedule_inner(
         (actor, sched)
     } else if clean_kind == "cron" {
         let actor = require_admin(state, "create_swarm_schedule").await?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         let settings = state.snapshot()?.settings.clone();
         if is_delegated_interactive_copilot_provider(&settings) {
-            let _ = audit_repo::append_audit_log(
-                &state.pool(),
-                &redacted_audit_log(
-                    &actor,
-                    "create_swarm_schedule",
-                    "cron",
-                    "denied",
-                    "Rejected standing cron schedule on delegated interactive Microsoft 365 Copilot provider",
-                ),
-            )
-            .await;
+            if state.is_unlocked_at_epoch(start_epoch) {
+                let _ = audit_repo::append_audit_log(
+                    &state.pool(),
+                    &redacted_audit_log(
+                        &actor,
+                        "create_swarm_schedule",
+                        "cron",
+                        "denied",
+                        "Rejected standing cron schedule on delegated interactive Microsoft 365 Copilot provider",
+                    ),
+                )
+                .await;
+            }
             return Err(
                 "Permission denied: standing cron schedules cannot use interactive delegated Microsoft 365 Copilot providers.".into(),
             );
@@ -383,8 +399,8 @@ pub async fn create_swarm_schedule_inner(
         let expr = cron_expr.as_deref().unwrap_or("").trim();
         let mut sched = create_cron_schedule(
             &state.storage(),
-            workspace_id.trim(),
-            tenant_id.trim(),
+            clean_ws,
+            clean_tenant,
             expr,
             timezone.trim(),
             &prompt,
@@ -392,6 +408,7 @@ pub async fn create_swarm_schedule_inner(
         )
         .await
         .map_err(|e| e.to_string())?;
+        ensure_still_unlocked_at_epoch(state, start_epoch)?;
         sched.approved_by = Some(actor.clone());
         swarm_repo::upsert_schedule(&state.pool(), &sched)
             .await
@@ -401,17 +418,19 @@ pub async fn create_swarm_schedule_inner(
         return Err("Invalid schedule kind; expected 'watch' or 'cron'.".into());
     };
 
-    let _ = audit_repo::append_audit_log(
-        &state.pool(),
-        &redacted_audit_log(
-            &actor,
-            "create_swarm_schedule",
-            &sched.id,
-            "ok",
-            &format!("Created {} schedule", sched.kind),
-        ),
-    )
-    .await;
+    if state.is_unlocked_at_epoch(start_epoch) {
+        let _ = audit_repo::append_audit_log(
+            &state.pool(),
+            &redacted_audit_log(
+                &actor,
+                "create_swarm_schedule",
+                &sched.id,
+                "ok",
+                &format!("Created {} schedule", sched.kind),
+            ),
+        )
+        .await;
+    }
     Ok(sched)
 }
 

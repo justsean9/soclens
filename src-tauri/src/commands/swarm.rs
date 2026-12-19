@@ -14,8 +14,8 @@ pub use crate::commands::swarm_ops::{
 };
 use crate::state::AppState;
 use crate::swarm_supervisor::{
-    build_credential_lease, resolve_coordinator_model, spawn_channel_forwarder, zeroize_secret_map,
-    SpawnMissionParams,
+    build_credential_lease, resolve_coordinator_model, spawn_channel_forwarder, SpawnMissionParams,
+    ZeroizeMapGuard,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ use soclens_core::{
     SwarmMission, SwarmPlanMessage, SwarmSchedule, SwarmStreamEvent, SwarmTaskNode,
     SwarmWorkerAssignment, SwarmWorkerState,
 };
-use soclens_storage::{audit_repo, queue_repo, swarm_repo, swarm_v2_repo};
+use soclens_storage::{audit_repo, channels_repo, queue_repo, swarm_repo, swarm_v2_repo};
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -118,22 +118,21 @@ pub async fn get_swarm_mission_detail_inner(
     mission_id: String,
 ) -> Result<SwarmMissionDetail, String> {
     let start_epoch = require_unlocked_epoch(state)?;
-    let _actor = authorize_analyst_or_admin(state, "get_swarm_mission_detail").await?;
+    let actor = authorize_analyst_or_admin(state, "get_swarm_mission_detail").await?;
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
-    let clean_ws = workspace_id.trim();
-    let clean_tenant = tenant_id.trim();
-    let clean_id = mission_id.trim();
-    if clean_ws.is_empty() || clean_tenant.is_empty() || clean_id.is_empty() {
-        return Err("Workspace ID, tenant ID, and mission ID are required.".into());
-    }
+    let (mission, _) = crate::commands::swarm_v2::load_authorized_mission(
+        state,
+        start_epoch,
+        "get_swarm_mission_detail",
+        &actor,
+        &workspace_id,
+        &tenant_id,
+        &mission_id,
+    )
+    .await?;
+    let clean_ws = mission.workspace_id.as_str();
+    let clean_tenant = mission.tenant_id.as_str();
     let pool = state.pool();
-    let mission = swarm_repo::get_mission(&pool, clean_id, clean_ws, clean_tenant)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Swarm mission `{clean_id}` not found."))?;
-    if mission.workspace_id != clean_ws || mission.tenant_id != clean_tenant {
-        return Err(format!("Swarm mission `{clean_id}` not found."));
-    }
     let mut workers = swarm_repo::list_mission_workers(&pool, &mission.id, clean_tenant)
         .await
         .map_err(|e| e.to_string())?;
@@ -272,16 +271,33 @@ async fn bind_swarm_scope_and_tenant(
             .await
             .map_err(|e| format!("Storage error: {e}"))?
             .ok_or_else(|| format!("Queue alert '{clean_scope_id}' not found."))?;
+        if alert.workspace_id.trim() != clean_ws {
+            return Err(
+                "Permission denied: queue alert does not belong to the requested workspace.".into(),
+            );
+        }
         let at = alert.tenant_id.trim();
         if at.is_empty() {
             "global".to_string()
         } else {
             at.to_string()
         }
-    } else if caller_tenant_id.trim().is_empty() {
-        "global".to_string()
     } else {
-        caller_tenant_id.trim().to_string()
+        if let Some(ch) = channels_repo::get_channel(&state.pool(), clean_scope_id)
+            .await
+            .map_err(|e| redact_secrets(&e.to_string()))?
+        {
+            if !ch.workspace_id.trim().eq_ignore_ascii_case(clean_ws) {
+                return Err(
+                    "Permission denied: channel does not belong to the requested workspace.".into(),
+                );
+            }
+        }
+        if caller_tenant_id.trim().is_empty() {
+            "global".to_string()
+        } else {
+            caller_tenant_id.trim().to_string()
+        }
     };
     Ok((norm_scope, eff_tenant))
 }
@@ -596,13 +612,7 @@ pub async fn start_swarm_mission_with_budget_inner(
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
 
     let settings = snap.settings.clone();
-    struct SecretMapGuard(std::collections::HashMap<String, String>);
-    impl Drop for SecretMapGuard {
-        fn drop(&mut self) {
-            zeroize_secret_map(&mut self.0);
-        }
-    }
-    let secrets = SecretMapGuard(snap.effective_secrets.clone());
+    let secrets = ZeroizeMapGuard(snap.effective_secrets.clone());
     let accessible = tokio::select! {
         biased;
         _ = cancel_token.cancelled() => {
@@ -800,8 +810,13 @@ pub async fn start_swarm_mission(
     on_event: Channel<SwarmStreamEvent>,
     budget: Option<SwarmBudgetConfig>,
 ) -> Result<SwarmMission, String> {
-    let _ = require_unlocked_epoch(&state)?;
-    let tx = spawn_channel_forwarder(on_event);
+    let start_epoch = require_unlocked_epoch(&state)?;
+    let tx = spawn_channel_forwarder(
+        on_event,
+        Arc::clone(&state.auth),
+        Arc::clone(&state.auth_epoch),
+        start_epoch,
+    );
     start_swarm_mission_with_budget_inner(
         &state,
         workspace_id,

@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -48,6 +48,7 @@ struct ActiveMission {
 pub struct SwarmSupervisor {
     inner: Arc<Mutex<HashMap<String, ActiveMission>>>,
     next_gen: Arc<AtomicU64>,
+    checkpoint_notify: Arc<Notify>,
 }
 
 /// RAII reservation guard returned by [`SwarmSupervisor::reserve_and_register`].
@@ -342,20 +343,40 @@ impl SwarmSupervisor {
             if let Some(ks) = kill_switch {
                 ks.unregister_run(mission_id);
             }
+            self.checkpoint_notify.notify_waiters();
         }
     }
+}
+
+pub(crate) fn should_keep_background_swarm_on_lock(
+    allow_bg: bool,
+    ks_engaged: bool,
+    is_postgres: bool,
+) -> bool {
+    allow_bg && !ks_engaged && !is_postgres
 }
 
 /// Apply the workspace-lock run cancellation and Swarm credential-lease policy (`T-05`).
 /// Must be called from `auth.rs` BEFORE `snap.settings` / `snap.policy` is wiped.
 pub fn on_workspace_locked(state: &AppState) {
+    // Use `try_read()` and fail closed to `true` so locking can never deadlock against a
+    // concurrent `storage_cell.write()` waiter (e.g. mid-`swap_storage`).
+    let is_postgres = state
+        .storage_cell
+        .try_read()
+        .map(|g| matches!(g.pool, DbPool::Postgres(_)))
+        .unwrap_or(true);
+    on_workspace_locked_with_backend(state, is_postgres);
+}
+
+pub(crate) fn on_workspace_locked_with_backend(state: &AppState, is_postgres: bool) {
     let allow_bg = state
         .snapshot()
         .map(|s| s.policy.allow_background_swarm_while_locked)
         .unwrap_or(false);
     soclens_ai::providers::clear_directline_session_cache();
     let ks_engaged = state.kill_switch.is_engaged();
-    if allow_bg && !ks_engaged {
+    if should_keep_background_swarm_on_lock(allow_bg, ks_engaged, is_postgres) {
         let launched_ids: HashSet<String> = {
             let guard = state
                 .swarm_supervisor
@@ -418,6 +439,33 @@ pub fn on_workspace_locked(state: &AppState) {
     }
 }
 
+/// Wait (bounded to 3 seconds) for any mission flagged `paused_by_lock` to finish flushing
+/// its checkpoint before tearing down or reverting the backing PostgreSQL pool.
+pub(crate) async fn await_lock_checkpoints(state: &AppState) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let notified = state.swarm_supervisor.checkpoint_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let has_pending = {
+            let guard = state
+                .swarm_supervisor
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .any(|e| e.paused_by_lock.load(Ordering::SeqCst))
+        };
+        if !has_pending {
+            return;
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Startup crash-recovery sweep: transitions orphaned `"running"` missions to
 /// `"paused_checkpoint"` ONLY on local SQLite (never on shared PostgreSQL, so a
 /// restarting desktop does not pause another online peer's running mission).
@@ -466,6 +514,14 @@ pub(crate) fn zeroize_secret_map(map: &mut HashMap<String, String>) {
     }
 }
 
+pub(crate) struct ZeroizeMapGuard(pub(crate) HashMap<String, String>);
+
+impl Drop for ZeroizeMapGuard {
+    fn drop(&mut self) {
+        zeroize_secret_map(&mut self.0);
+    }
+}
+
 pub(crate) fn resolve_coordinator_model(
     settings: &ConnectorSettings,
     overrides: &[SwarmWorkerAssignment],
@@ -489,17 +545,39 @@ pub(crate) fn resolve_coordinator_model(
     }
 }
 
+pub(crate) async fn forward_events_while_unlocked<F>(
+    mut rx: mpsc::UnboundedReceiver<SwarmStreamEvent>,
+    auth: Arc<Mutex<AuthRuntimeState>>,
+    auth_epoch: Arc<AtomicU64>,
+    start_epoch: u64,
+    mut send_fn: F,
+) where
+    F: FnMut(SwarmStreamEvent) -> bool,
+{
+    while let Some(evt) = rx.recv().await {
+        if !is_unlocked_at_epoch_arcs(&auth, &auth_epoch, start_epoch) {
+            break;
+        }
+        if !send_fn(evt) {
+            break;
+        }
+    }
+}
+
 pub(crate) fn spawn_channel_forwarder(
     on_event: Channel<SwarmStreamEvent>,
+    auth: Arc<Mutex<AuthRuntimeState>>,
+    auth_epoch: Arc<AtomicU64>,
+    start_epoch: u64,
 ) -> mpsc::UnboundedSender<SwarmStreamEvent> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<SwarmStreamEvent>();
-    tokio::spawn(async move {
-        while let Some(evt) = rx.recv().await {
-            if on_event.send(evt).is_err() {
-                break;
-            }
-        }
-    });
+    let (tx, rx) = mpsc::unbounded_channel::<SwarmStreamEvent>();
+    tokio::spawn(forward_events_while_unlocked(
+        rx,
+        auth,
+        auth_epoch,
+        start_epoch,
+        move |evt| on_event.send(evt).is_ok(),
+    ));
     tx
 }
 

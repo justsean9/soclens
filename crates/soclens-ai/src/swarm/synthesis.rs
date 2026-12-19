@@ -8,11 +8,11 @@ use crate::providers::{
 };
 use crate::AiError;
 use chrono::Utc;
-use serde_json::{json, Value};
+use serde_json::Value;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    normalize_chat_tenant_id, AiTaskRoutingConfig, ConnectorSettings, SwarmBudgetConfig,
-    SwarmHypothesis, SwarmMission, SwarmRole, SwarmTaskNode, SwarmWorkerState,
+    AiTaskRoutingConfig, ConnectorSettings, SwarmBudgetConfig, SwarmHypothesis, SwarmMission,
+    SwarmRole, SwarmTaskNode, SwarmWorkerState,
 };
 use soclens_storage::{swarm_repo, swarm_v2_repo, StorageEngine};
 use std::collections::{HashMap, HashSet};
@@ -180,22 +180,12 @@ pub(crate) async fn init_or_load_mission(
         sub_id: cfg.sub_id.clone(),
         objective: cfg.objective.clone(),
     };
-    let seed = match seed_swarm_mission_context(st, &sreq).await {
-        Ok(s) => Some(s),
-        Err(AiError::PermissionDenied(m))
-            if scope == "channel" && m == "Channel does not belong to workspace." =>
-        {
-            None
-        }
-        Err(e) => return Err(e),
-    };
-    let tenant = seed.as_ref().map_or_else(
-        || normalize_chat_tenant_id(&cfg.tenant_id),
-        |s| s.resolved_tenant_id.clone(),
-    );
-    let (sw, se, sj) = seed.map_or_else(
-        || (String::new(), Vec::new(), json!({})),
-        |s| (s.wrapped_context, s.extracted_entities, s.seed_json),
+    let seed = seed_swarm_mission_context(st, &sreq).await?;
+    let tenant = seed.resolved_tenant_id;
+    let (sw, se, sj) = (
+        seed.wrapped_context,
+        seed.extracted_entities,
+        seed.seed_json,
     );
     let (_, cmodel, _, _) = resolve_worker_target(cfg, routing, SwarmRole::Coordinator);
     let now = Utc::now();

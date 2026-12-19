@@ -2,11 +2,13 @@
 //! Swarm cron hunts and time-bounded watch schedules (`T-05`).
 
 use crate::auth_state::AuthPhase;
-use crate::commands::rbac::redacted_audit_log;
+use crate::commands::rbac::{
+    redacted_audit_log, resolve_caller_role, resolve_verified_identity, CallerRole,
+};
 use crate::commands::swarm_ops::is_delegated_interactive_copilot_provider;
 use crate::state::AppState;
 use crate::swarm_supervisor::{
-    build_credential_lease, resolve_coordinator_model, zeroize_secret_map, SpawnMissionParams,
+    build_credential_lease, resolve_coordinator_model, SpawnMissionParams, ZeroizeMapGuard,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use soclens_ai::swarm::{
@@ -16,6 +18,7 @@ use soclens_core::integrations::list_enabled_integration_ids;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{ChatToolConfig, SwarmBudgetConfig, SwarmMission, SwarmSchedule};
 use soclens_storage::{audit_repo, swarm_repo, swarm_v2_repo, DbPool};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,21 +30,43 @@ pub const SCHEDULER_LEASE_SECS: i64 = 120;
 const MAX_SCHEDULES_PER_SCOPE_TICK: usize = 16;
 const DEFAULT_SCHEDULE_SCOPE_ID: &str = "ch_general_hunt";
 
-async fn list_enabled_schedule_scopes(pool: &DbPool) -> Vec<(String, String)> {
+async fn list_enabled_schedule_scopes(pool: &DbPool, workspace_id: &str) -> Vec<(String, String)> {
     match pool {
         DbPool::Sqlite(sq) => sqlx::query_as::<_, (String, String)>(
-            "SELECT DISTINCT workspace_id, tenant_id FROM swarm_schedules WHERE enabled = 1 ORDER BY workspace_id ASC, tenant_id ASC",
+            "SELECT DISTINCT workspace_id, tenant_id FROM swarm_schedules WHERE enabled = 1 AND workspace_id = ?1 ORDER BY workspace_id ASC, tenant_id ASC",
         )
+        .bind(workspace_id)
         .fetch_all(sq)
         .await
         .unwrap_or_default(),
         DbPool::Postgres(pg) => sqlx::query_as::<_, (String, String)>(
-            "SELECT DISTINCT workspace_id, tenant_id FROM swarm_schedules WHERE enabled = 1 ORDER BY workspace_id ASC, tenant_id ASC",
+            "SELECT DISTINCT workspace_id, tenant_id FROM swarm_schedules WHERE enabled = 1 AND workspace_id = $1 ORDER BY workspace_id ASC, tenant_id ASC",
         )
+        .bind(workspace_id)
         .fetch_all(pg)
         .await
         .unwrap_or_default(),
     }
+}
+
+fn check_scheduler_caller(state: &AppState) -> Option<(u64, CallerRole, String)> {
+    let start_epoch = {
+        let auth = state.auth.lock().ok()?;
+        if auth.phase != AuthPhase::Unlocked {
+            return None;
+        }
+        state.current_auth_epoch()
+    };
+    let role = resolve_caller_role(state).ok()?;
+    if role < CallerRole::Tier2Analyst {
+        return None;
+    }
+    let identity = resolve_verified_identity(state).ok()?;
+    let caller_id = identity.analyst_id.trim().to_string();
+    if caller_id.is_empty() || !state.is_unlocked_at_epoch(start_epoch) {
+        return None;
+    }
+    Some((start_epoch, role, caller_id))
 }
 
 fn advance_schedule_window(sched: &mut SwarmSchedule, now: DateTime<Utc>) {
@@ -76,80 +101,170 @@ fn advance_schedule_window(sched: &mut SwarmSchedule, now: DateTime<Utc>) {
     }
 }
 
-/// Execute one lease-locked scheduler sweep across all workspaces and tenants with enabled
-/// schedules. Returns the number of due schedules claimed (never updates `last_activity_at`,
+/// Execute one lease-locked scheduler sweep across the active workspace's tenants with enabled
+/// schedules. Returns the number of due schedules dispatched (never updates `last_activity_at`,
 /// so idle auto-lock continues to fire normally).
 pub async fn run_scheduler_tick(state: &AppState, lease_owner: &str, now: DateTime<Utc>) -> usize {
-    let start_epoch = {
-        let Ok(auth) = state.auth.lock() else {
-            return 0;
-        };
-        if auth.phase != AuthPhase::Unlocked {
-            return 0;
-        }
-        state.current_auth_epoch()
+    let Some((start_epoch, _, _)) = check_scheduler_caller(state) else {
+        return 0;
     };
     if state.kill_switch.is_engaged() {
         return 0;
     }
-    let Ok(snap) = state.snapshot() else {
-        return 0;
+    let active_ws = match state.storage().list_workspaces().await {
+        Ok(ws) => ws
+            .into_iter()
+            .find(|w| !w.id.trim().is_empty())
+            .map(|w| w.id)
+            .unwrap_or_else(|| "ws_default".to_string()),
+        Err(_) => return 0,
     };
-    if snap.policy.kill_switch_engaged {
+    if !state.is_unlocked_at_epoch(start_epoch) {
         return 0;
     }
+    run_scheduler_tick_for_workspace(state, &active_ws, lease_owner, now).await
+}
+
+/// Execute one lease-locked scheduler sweep restricted to `workspace_id`, gated on caller RBAC
+/// (`>= Tier2Analyst`), verified identity, creator ownership (for non-Admin), explicit `cron`
+/// approval, and fresh snapshot/kill-switch/epoch checks prior to each dispatch.
+pub async fn run_scheduler_tick_for_workspace(
+    state: &AppState,
+    workspace_id: &str,
+    lease_owner: &str,
+    now: DateTime<Utc>,
+) -> usize {
+    let clean_ws = workspace_id.trim();
+    if clean_ws.is_empty() {
+        return 0;
+    }
+    let Some((start_epoch, role, caller_id)) = check_scheduler_caller(state) else {
+        return 0;
+    };
+    if state.kill_switch.is_engaged() {
+        return 0;
+    }
+    let required_creator = (role != CallerRole::Admin).then_some(caller_id.as_str());
     let storage = state.storage();
-    let scopes = list_enabled_schedule_scopes(&storage.pool).await;
+    let scopes = list_enabled_schedule_scopes(&storage.pool, clean_ws).await;
     if scopes.is_empty() {
         return 0;
     }
 
     let mut claimed_count = 0usize;
-    for (workspace_id, tenant_id) in scopes {
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for (scope_ws, tenant_id) in scopes {
         for _ in 0..MAX_SCHEDULES_PER_SCOPE_TICK {
-            if !state.is_unlocked_at_epoch(start_epoch) || state.kill_switch.is_engaged() {
+            let Ok(pre_snap) = state.snapshot() else {
+                return claimed_count;
+            };
+            if !state.is_unlocked_at_epoch(start_epoch)
+                || state.kill_switch.is_engaged()
+                || pre_snap.policy.kill_switch_engaged
+            {
                 return claimed_count;
             }
-            let Ok(Some(mut sched)) = swarm_v2_repo::claim_due_schedule_lease(
+            let Ok(Some(mut sched)) = swarm_v2_repo::claim_due_schedule_lease_for_actor(
                 &storage.pool,
-                &workspace_id,
+                &scope_ws,
                 &tenant_id,
                 lease_owner,
                 SCHEDULER_LEASE_SECS,
+                required_creator,
                 now,
             )
             .await
             else {
                 break;
             };
-            claimed_count += 1;
+            if !seen_ids.insert(sched.id.clone()) {
+                break;
+            }
+            let schedule_owner = if sched.created_by.trim().is_empty() {
+                "unknown".to_string()
+            } else {
+                sched.created_by.trim().to_string()
+            };
+            if sched.kind.eq_ignore_ascii_case("cron")
+                && sched
+                    .approved_by
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                let prev_last_run = sched.last_run_at;
+                advance_schedule_window(&mut sched, now);
+                sched.last_run_at = prev_last_run;
+                sched.leased_by = None;
+                sched.lease_until = None;
+                if state.is_unlocked_at_epoch(start_epoch) {
+                    let _ = swarm_repo::upsert_schedule(&storage.pool, &sched).await;
+                    let _ = audit_repo::append_audit_log(
+                        &storage.pool,
+                        &redacted_audit_log(
+                            &caller_id,
+                            "swarm_schedule_dispatch",
+                            &sched.id,
+                            "denied",
+                            &format!(
+                                "Denied unapproved cron schedule '{}' (executed_by={}, schedule_owner={})",
+                                sched.id, caller_id, schedule_owner
+                            ),
+                        ),
+                    )
+                    .await;
+                }
+                continue;
+            }
             advance_schedule_window(&mut sched, now);
-            if !state.is_unlocked_at_epoch(start_epoch) || state.kill_switch.is_engaged() {
+            let Ok(snap) = state.snapshot() else {
+                return claimed_count;
+            };
+            if !state.is_unlocked_at_epoch(start_epoch)
+                || state.kill_switch.is_engaged()
+                || snap.policy.kill_switch_engaged
+            {
                 return claimed_count;
             }
             let _ = swarm_repo::upsert_schedule(&storage.pool, &sched).await;
-            let actor = if sched.created_by.trim().is_empty() {
-                "scheduler".to_string()
-            } else {
-                sched.created_by.clone()
-            };
+            claimed_count += 1;
             if sched.kind.eq_ignore_ascii_case("cron")
                 && is_delegated_interactive_copilot_provider(&snap.settings)
             {
                 let _ = audit_repo::append_audit_log(
                     &storage.pool,
                     &redacted_audit_log(
-                        &actor,
-                        "scheduled_swarm_dispatched",
+                        &caller_id,
+                        "swarm_schedule_dispatch",
                         &sched.id,
                         "denied",
-                        "Skipped standing cron dispatch on delegated interactive Microsoft 365 Copilot provider",
+                        &format!(
+                            "Skipped standing cron dispatch on delegated interactive Microsoft 365 Copilot provider (executed_by={}, schedule_owner={})",
+                            caller_id, schedule_owner
+                        ),
                     ),
                 )
                 .await;
                 continue;
             }
-            dispatch_scheduled_mission(state, &snap, &storage, &sched, &actor, start_epoch).await;
+            let Ok(dispatch_snap) = state.snapshot() else {
+                return claimed_count;
+            };
+            if !state.is_unlocked_at_epoch(start_epoch)
+                || state.kill_switch.is_engaged()
+                || dispatch_snap.policy.kill_switch_engaged
+            {
+                return claimed_count;
+            }
+            dispatch_scheduled_mission(
+                state,
+                &dispatch_snap,
+                &storage,
+                &sched,
+                &caller_id,
+                &schedule_owner,
+                start_epoch,
+            )
+            .await;
         }
     }
     claimed_count
@@ -160,7 +275,8 @@ async fn dispatch_scheduled_mission(
     snap: &crate::state::RuntimeSnapshot,
     storage: &soclens_storage::StorageEngine,
     sched: &SwarmSchedule,
-    actor: &str,
+    executed_by: &str,
+    schedule_owner: &str,
     start_epoch: u64,
 ) {
     let clean_obj = redact_secrets(sched.prompt.trim());
@@ -173,15 +289,15 @@ async fn dispatch_scheduled_mission(
         &mission_id,
         DEFAULT_SCHEDULE_SCOPE_ID,
         "default",
-        actor,
+        executed_by,
     ) else {
         return;
     };
-    let mut raw_secrets = snap.effective_secrets.clone();
+    let raw_secrets = ZeroizeMapGuard(snap.effective_secrets.clone());
     let enabled_integrations_len =
-        list_enabled_integration_ids(&snap.settings, Some(&raw_secrets)).len();
-    let (resolver, placeholder_secrets) = build_credential_lease(&raw_secrets);
-    zeroize_secret_map(&mut raw_secrets);
+        list_enabled_integration_ids(&snap.settings, Some(&raw_secrets.0)).len();
+    let (resolver, placeholder_secrets) = build_credential_lease(&raw_secrets.0);
+    drop(raw_secrets);
 
     let budget = SwarmBudgetConfig::default().clamped();
     let now = Utc::now();
@@ -200,7 +316,7 @@ async fn dispatch_scheduled_mission(
         objective: clean_obj.clone(),
         status: "running".into(),
         coordinator_model: resolve_coordinator_model(&snap.settings, &[]),
-        created_by: redact_secrets(actor),
+        created_by: redact_secrets(schedule_owner),
         created_at: now,
         updated_at: now,
         completed_at: None,
@@ -262,8 +378,8 @@ async fn dispatch_scheduled_mission(
         options,
         precreated_mission: precreated.clone(),
         event_sink_mirror: None,
-        actor: actor.to_string(),
-        audit_action: "scheduled_swarm_dispatched",
+        actor: executed_by.to_string(),
+        audit_action: "swarm_schedule_dispatch",
         enabled_integrations_len,
         post_summary_on_complete: false,
     };
@@ -288,13 +404,13 @@ async fn dispatch_scheduled_mission(
         let _ = audit_repo::append_audit_log(
             &storage.pool,
             &redacted_audit_log(
-                actor,
-                "scheduled_swarm_dispatched",
+                executed_by,
+                "swarm_schedule_dispatch",
                 &mission_id,
                 "ok",
                 &format!(
-                    "Dispatched {} schedule '{}' on tenant '{}'",
-                    sched.kind, sched.id, sched.tenant_id
+                    "Dispatched {} schedule '{}' on tenant '{}' (executed_by={}, schedule_owner={})",
+                    sched.kind, sched.id, sched.tenant_id, executed_by, schedule_owner
                 ),
             ),
         )

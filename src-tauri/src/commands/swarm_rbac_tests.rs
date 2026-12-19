@@ -16,9 +16,13 @@ use soclens_core::{
 use soclens_storage::{admin_settings_repo, audit_repo, channels_repo, swarm_repo};
 
 async fn seed_team_channel(state: &crate::state::AppState, id: &str) {
+    seed_team_channel_in_ws(state, id, "ws_default").await;
+}
+
+async fn seed_team_channel_in_ws(state: &crate::state::AppState, id: &str, workspace_id: &str) {
     let ch = Channel {
         id: id.to_string(),
-        workspace_id: "ws_default".into(),
+        workspace_id: workspace_id.into(),
         slug: id.to_string(),
         name: "General Hunt".into(),
         kind: ChannelKind::HuntChannel,
@@ -413,7 +417,7 @@ async fn cross_tenant_and_cross_workspace_idor_is_denied_and_failed_start_is_aud
     let state = ws.state().await;
     set_role(&state, CallerRole::Tier2Analyst);
     set_analyst(&state, "tier2.owner");
-    seed_team_channel(&state, "ch_general_hunt").await;
+    seed_team_channel_in_ws(&state, "ch_general_hunt", "ws_alpha").await;
 
     let mission = start_swarm_mission_inner(
         &state,
@@ -2043,8 +2047,11 @@ mod swarm_supervisor_v2_tests {
         get_swarm_artifact_inner, get_swarm_events_since_inner, resume_swarm_mission_inner,
     };
     use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
-    use crate::swarm_scheduler::run_scheduler_tick;
-    use crate::swarm_supervisor::recover_orphaned_swarm_missions;
+    use crate::swarm_scheduler::{run_scheduler_tick, run_scheduler_tick_for_workspace};
+    use crate::swarm_supervisor::{
+        await_lock_checkpoints, forward_events_while_unlocked, on_workspace_locked_with_backend,
+        recover_orphaned_swarm_missions, should_keep_background_swarm_on_lock,
+    };
     use chrono::{Duration as ChronoDuration, Utc};
     use soclens_ai::orchestrator::ActiveRunInfo;
     use soclens_core::{
@@ -2526,6 +2533,22 @@ mod swarm_supervisor_v2_tests {
         )
         .await
         .is_err());
+        assert!(get_swarm_mission_detail_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            priv_m.id.clone(),
+        )
+        .await
+        .is_err());
+        assert!(get_swarm_mission_detail_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            q_mismatch.id.clone(),
+        )
+        .await
+        .is_err());
 
         let got_art = get_swarm_artifact_inner(
             &state,
@@ -2943,5 +2966,484 @@ mod swarm_supervisor_v2_tests {
                 .status,
             "aborted"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn t_high1_scheduler_enforces_rbac_ownership_approval_and_workspace() {
+        let ws = TestWorkspace::new("swarm_sched_high1");
+        let state = ws.state().await;
+        let now = Utc::now();
+
+        let owner_watch = SwarmSchedule {
+            id: "sched_h1_watch_owner".into(),
+            kind: "watch".into(),
+            cron_expr: String::new(),
+            timezone: "UTC".into(),
+            ttl_secs: Some(600),
+            enabled: true,
+            approved_by: None,
+            workspace_id: "ws_default".into(),
+            tenant_id: "global".into(),
+            prompt: "Watch 198.51.100.31".into(),
+            last_run_at: None,
+            next_run_at: Some(now - ChronoDuration::seconds(30)),
+            created_by: "tier2.owner".into(),
+            created_at: now - ChronoDuration::minutes(5),
+            leased_by: None,
+            lease_until: None,
+            expires_at: Some(now + ChronoDuration::minutes(10)),
+        };
+        let other_ws_watch = SwarmSchedule {
+            id: "sched_h1_watch_ws_b".into(),
+            workspace_id: "ws_b".into(),
+            ..owner_watch.clone()
+        };
+        let unapproved_cron = SwarmSchedule {
+            id: "sched_h1_cron_unapproved".into(),
+            kind: "cron".into(),
+            cron_expr: "*/5 * * * *".into(),
+            timezone: "UTC".into(),
+            ttl_secs: None,
+            enabled: true,
+            approved_by: None,
+            workspace_id: "ws_default".into(),
+            tenant_id: "global".into(),
+            prompt: "Unapproved cron 198.51.100.32".into(),
+            last_run_at: None,
+            next_run_at: Some(now - ChronoDuration::seconds(60)),
+            created_by: "tier2.owner".into(),
+            created_at: now - ChronoDuration::hours(1),
+            leased_by: None,
+            lease_until: None,
+            expires_at: None,
+        };
+        for s in [&owner_watch, &other_ws_watch, &unapproved_cron] {
+            swarm_repo::upsert_schedule(&state.pool(), s).await.unwrap();
+        }
+
+        // (a) Tier-1 desktop claims 0 schedules.
+        set_role(&state, CallerRole::Analyst);
+        set_analyst(&state, "tier1.alice");
+        assert_eq!(run_scheduler_tick(&state, "node_t1", now).await, 0);
+
+        // (b) Peer Tier-2 desktop claims 0 of another operator's watch and does not hold a lease.
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.peer");
+        assert_eq!(run_scheduler_tick(&state, "node_t2_peer", now).await, 0);
+        let after_peer = swarm_repo::list_schedules(&state.pool(), "ws_default", "global")
+            .await
+            .unwrap();
+        assert!(after_peer
+            .iter()
+            .find(|s| s.id == "sched_h1_watch_owner")
+            .unwrap()
+            .leased_by
+            .is_none());
+
+        // (c) Owner claims own watch, while unapproved cron is NOT executed.
+        set_analyst(&state, "tier2.owner");
+        assert_eq!(run_scheduler_tick(&state, "node_t2_owner", now).await, 1);
+
+        // (c2) Admin tick on unapproved cron spawns 0 missions and emits a denied audit row.
+        let missions_before = swarm_repo::list_missions(&state.pool(), "ws_default", "global", 20)
+            .await
+            .unwrap()
+            .len();
+        let unapproved_2 = SwarmSchedule {
+            id: "sched_h1_cron_unapproved_admin".into(),
+            ..unapproved_cron.clone()
+        };
+        swarm_repo::upsert_schedule(&state.pool(), &unapproved_2)
+            .await
+            .unwrap();
+        set_role(&state, CallerRole::Admin);
+        set_analyst(&state, "admin.sched");
+        assert_eq!(run_scheduler_tick(&state, "node_admin", now).await, 0);
+        let missions_after = swarm_repo::list_missions(&state.pool(), "ws_default", "global", 20)
+            .await
+            .unwrap()
+            .len();
+        assert_eq!(missions_after, missions_before);
+        let logs = audit_repo::list_audit_logs(&state.pool(), 50)
+            .await
+            .unwrap();
+        assert!(
+            logs.iter().any(|l| {
+                l.action == "swarm_schedule_dispatch"
+                    && l.status == "denied"
+                    && l.target == "sched_h1_cron_unapproved_admin"
+                    && l.detail.contains("executed_by=admin.sched")
+                    && l.detail.contains("schedule_owner=tier2.owner")
+            }),
+            "expected denied audit row with executed_by and schedule_owner, got: {logs:?}"
+        );
+
+        // (d) Schedule in ws_b was skipped while ticking active workspace ws_default and ws_a.
+        assert_eq!(
+            run_scheduler_tick_for_workspace(&state, "ws_a", "node_wsa", now).await,
+            0
+        );
+        let ws_b_scheds = swarm_repo::list_schedules(&state.pool(), "ws_b", "global")
+            .await
+            .unwrap();
+        assert!(ws_b_scheds[0].leased_by.is_none());
+        let unapproved_row = swarm_repo::list_schedules(&state.pool(), "ws_default", "global")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == "sched_h1_cron_unapproved_admin")
+            .unwrap();
+        assert!(unapproved_row.leased_by.is_none());
+        assert!(unapproved_row.lease_until.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn t_high2_and_medium3_scope_and_workspace_binding_fail_closed() {
+        use crate::commands::swarm::create_swarm_schedule_inner;
+        use crate::commands::swarm_handoff::format_swarm_closeout_handoff_inner;
+
+        let ws = TestWorkspace::new("swarm_h2_m3");
+        let state = ws.state().await;
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.owner");
+        seed_team_channel(&state, "ch_m3_default").await;
+        seed_private_channel(&state, "ch_h2_priv", "tier2.owner").await;
+
+        let secret_tenant = "tenant-secret-m3";
+        let alert = AlertQueueItem {
+            id: "alert_m3_default".into(),
+            workspace_id: "ws_default".into(),
+            tenant_id: secret_tenant.into(),
+            source: AlertSource::SplunkEs,
+            external_id: "ext-m3-1".into(),
+            title: "Workspace bound alert".into(),
+            severity: "high".into(),
+            status: "new".into(),
+            ..Default::default()
+        };
+        queue_repo::upsert_queue_item(&state.pool(), &alert)
+            .await
+            .unwrap();
+
+        // Cross-workspace start on queue alert must fail closed with 0 rows and no tenant leak.
+        let start_err = start_swarm_mission_with_budget_inner(
+            &state,
+            "ws_other".into(),
+            "queue".into(),
+            "alert_m3_default".into(),
+            None,
+            "global".into(),
+            "Cross workspace start".into(),
+            Some(1),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            !start_err.contains(secret_tenant),
+            "leaked tenant: {start_err}"
+        );
+        assert!(
+            swarm_repo::list_missions(&state.pool(), "ws_other", secret_tenant, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Cross-workspace start on channel in ws_default must also fail closed.
+        assert!(start_swarm_mission_with_budget_inner(
+            &state,
+            "ws_other".into(),
+            "channel".into(),
+            "ch_m3_default".into(),
+            None,
+            "global".into(),
+            "Cross workspace channel start".into(),
+            Some(1),
+            None,
+            None,
+            None,
+        )
+        .await
+        .is_err());
+
+        // Seed a mismatched mission/artifact in ws_other pointing at ws_default alert.
+        let mut m_ws = make_mission(
+            "swarm_m3_ws_mismatch",
+            secret_tenant,
+            "queue",
+            "alert_m3_default",
+            "completed",
+            "tier2.owner",
+        );
+        m_ws.workspace_id = "ws_other".into();
+        swarm_repo::upsert_mission(&state.pool(), &m_ws)
+            .await
+            .unwrap();
+        let art_ws = SwarmArtifactRecord {
+            id: "art_m3_ws_mismatch".into(),
+            mission_id: m_ws.id.clone(),
+            workspace_id: "ws_other".into(),
+            tenant_id: secret_tenant.into(),
+            worker_id: "w_1".into(),
+            tool_name: "splunk_search".into(),
+            summary: "summary".into(),
+            redacted_payload: "payload".into(),
+            byte_len: 7,
+            entities: vec![],
+            bisection_window: None,
+            created_at: Utc::now(),
+        };
+        swarm_v2_repo::insert_artifact(&state.pool(), &art_ws)
+            .await
+            .unwrap();
+
+        for err in [
+            get_swarm_mission_detail_inner(
+                &state,
+                "ws_other".into(),
+                secret_tenant.into(),
+                m_ws.id.clone(),
+            )
+            .await
+            .unwrap_err(),
+            get_swarm_events_since_inner(
+                &state,
+                "ws_other".into(),
+                secret_tenant.into(),
+                m_ws.id.clone(),
+                0,
+                None,
+            )
+            .await
+            .unwrap_err(),
+            get_swarm_artifact_inner(
+                &state,
+                "ws_other".into(),
+                secret_tenant.into(),
+                art_ws.id.clone(),
+            )
+            .await
+            .unwrap_err(),
+            format_swarm_closeout_handoff_inner(
+                &state,
+                "ws_other".into(),
+                secret_tenant.into(),
+                m_ws.id.clone(),
+            )
+            .await
+            .unwrap_err(),
+        ] {
+            assert!(!err.contains(secret_tenant), "leaked tenant: {err}");
+        }
+
+        // Cross-workspace mission pointing at a channel in ws_default must fail closed.
+        let mut m_ch_ws = make_mission(
+            "swarm_m3_ch_ws_mismatch",
+            "global",
+            "channel",
+            "ch_m3_default",
+            "completed",
+            "tier2.owner",
+        );
+        m_ch_ws.workspace_id = "ws_other".into();
+        swarm_repo::upsert_mission(&state.pool(), &m_ch_ws)
+            .await
+            .unwrap();
+        assert!(get_swarm_mission_detail_inner(
+            &state,
+            "ws_other".into(),
+            "global".into(),
+            m_ch_ws.id.clone(),
+        )
+        .await
+        .is_err());
+
+        // Empty workspace_id / tenant_id rejected by create_swarm_schedule_inner.
+        assert!(create_swarm_schedule_inner(
+            &state,
+            "  ".into(),
+            "global".into(),
+            "watch".into(),
+            "empty ws".into(),
+            None,
+            "UTC".into(),
+            Some(300),
+        )
+        .await
+        .is_err());
+        assert!(create_swarm_schedule_inner(
+            &state,
+            "ws_default".into(),
+            "".into(),
+            "watch".into(),
+            "empty tenant".into(),
+            None,
+            "UTC".into(),
+            Some(300),
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn t_medium2_postgres_lock_forces_pause_and_revokes_lease() {
+        assert!(!should_keep_background_swarm_on_lock(true, false, true));
+        assert!(should_keep_background_swarm_on_lock(true, false, false));
+        assert!(!should_keep_background_swarm_on_lock(false, false, false));
+        assert!(!should_keep_background_swarm_on_lock(true, true, false));
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data":[{"id":"gpt-4o"}]})),
+            )
+            .mount(&server)
+            .await;
+        let (hit_tx, mut hit_rx) = tokio::sync::mpsc::channel::<()>(4);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |_req: &wiremock::Request| {
+                let _ = hit_tx.try_send(());
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(5))
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"slow\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            })
+            .mount(&server)
+            .await;
+
+        let ws = TestWorkspace::new("swarm_m2_pg_lock");
+        let state = ws.state().await;
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.pg");
+        seed_team_channel(&state, "ch_m2_pg").await;
+        let key_pg = ["test-", "openai-pg-lock"].concat();
+        state
+            .update_snapshot(|snap| {
+                snap.policy.allow_background_swarm_while_locked = true;
+                snap.settings.llm_provider = "openai".into();
+                snap.settings.llm_base_url = format!("{}/v1", server.uri());
+                snap.settings.llm_model = "gpt-4o".into();
+                snap.secrets
+                    .insert("openai_api_key".into(), Zeroizing::new(key_pg.clone()));
+            })
+            .unwrap();
+        let m = start_swarm_mission_with_budget_inner(
+            &state,
+            "ws_default".into(),
+            "channel".into(),
+            "ch_m2_pg".into(),
+            None,
+            "global".into(),
+            "PG lock test".into(),
+            Some(1),
+            None,
+            None,
+            Some(SwarmBudgetConfig {
+                max_phases: 1,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), hit_rx.recv())
+            .await
+            .expect("LLM hit")
+            .expect("channel open");
+        assert!(!state.swarm_supervisor.is_mission_lease_revoked(&m.id));
+        on_workspace_locked_with_backend(&state, true);
+        assert!(state.swarm_supervisor.is_mission_lease_revoked(&m.id));
+        await_lock_checkpoints(&state).await;
+        assert!(!state.swarm_supervisor.is_mission_running(&m.id));
+        assert_eq!(
+            swarm_repo::get_mission(&state.pool(), &m.id, "ws_default", "global")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "paused_checkpoint"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn t_medium4_channel_forwarder_stops_on_lock_or_epoch_bump() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Mutex;
+
+        let ws = TestWorkspace::new("swarm_m4_fwd");
+        let state = ws.state().await;
+        let start_epoch = state.current_auth_epoch();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<SwarmStreamEvent>();
+        let received = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recv_c = Arc::clone(&received);
+        let auth = Arc::clone(&state.auth);
+        let auth_epoch = Arc::clone(&state.auth_epoch);
+        let task = tokio::spawn(forward_events_while_unlocked(
+            rx,
+            auth,
+            auth_epoch,
+            start_epoch,
+            move |evt| {
+                if let SwarmStreamEvent::MissionCompleted { summary, .. } = evt {
+                    recv_c.lock().unwrap().push(summary);
+                }
+                true
+            },
+        ));
+
+        tx.send(SwarmStreamEvent::MissionCompleted {
+            mission_id: "m1".into(),
+            status: "running".into(),
+            summary: "before_lock".into(),
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while received.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*received.lock().unwrap(), vec!["before_lock".to_string()]);
+
+        // Bump epoch and lock; subsequent events must NOT be forwarded.
+        state.auth_epoch.fetch_add(1, Ordering::SeqCst);
+        let _ = tx.send(SwarmStreamEvent::MissionCompleted {
+            mission_id: "m1".into(),
+            status: "completed".into(),
+            summary: "after_epoch_bump".into(),
+        });
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(*received.lock().unwrap(), vec!["before_lock".to_string()]);
+
+        // Also verify locked phase stops forwarding even at the same epoch.
+        let same_epoch = Arc::new(AtomicU64::new(7));
+        perform_lock_workspace_sync(&state);
+        let (tx2, rx2) = tokio::sync::mpsc::unbounded_channel::<SwarmStreamEvent>();
+        let received2 = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recv2_c = Arc::clone(&received2);
+        let task2 = tokio::spawn(forward_events_while_unlocked(
+            rx2,
+            Arc::clone(&state.auth),
+            same_epoch,
+            7,
+            move |evt| {
+                if let SwarmStreamEvent::MissionCompleted { summary, .. } = evt {
+                    recv2_c.lock().unwrap().push(summary);
+                }
+                true
+            },
+        ));
+        let _ = tx2.send(SwarmStreamEvent::MissionCompleted {
+            mission_id: "m1".into(),
+            status: "completed".into(),
+            summary: "while_locked".into(),
+        });
+        drop(tx2);
+        task2.await.unwrap();
+        assert!(received2.lock().unwrap().is_empty());
     }
 }

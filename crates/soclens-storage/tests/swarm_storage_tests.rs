@@ -510,8 +510,34 @@ async fn swarm_v2_hypotheses_and_tasks_enforce_tenant_isolation_and_redaction() 
     let engine = StorageEngine::connect_sqlite_with_options(Path::new(":memory:"), false)
         .await
         .expect("sqlite memory");
+    seed_mission(&engine, "m_1", "ws_1", "tenant-a", "running").await;
+    seed_mission(&engine, "m_1_b", "ws_1", "tenant-b", "running").await;
     let now = Utc::now();
     let fake_sk = concat!("sk-proj-", "hyptasktest0000000000000");
+
+    // Cross-tenant initial insert of a new hypothesis ID targeting tenant-a's mission must fail closed.
+    let cross_hyp = SwarmHypothesis {
+        id: "hyp_cross_new".into(),
+        mission_id: "m_1".into(),
+        workspace_id: "ws_1".into(),
+        tenant_id: "tenant-b".into(),
+        statement: "Unauthorized cross-tenant hypothesis".into(),
+        kind: "attack".into(),
+        status: "open".into(),
+        confidence: 0.5,
+        supporting_evidence_ids: vec![],
+        refuting_evidence_ids: vec![],
+        verifier_note: String::new(),
+        updated_at: now,
+    };
+    assert!(matches!(
+        upsert_hypothesis(&engine.pool, &cross_hyp).await,
+        Err(StorageError::NotFound(_))
+    ));
+    assert!(list_hypotheses(&engine.pool, "m_1", "ws_1", "tenant-b")
+        .await
+        .expect("list cross hyp b")
+        .is_empty());
 
     let hyp = SwarmHypothesis {
         id: "hyp_1".into(),
@@ -541,12 +567,19 @@ async fn swarm_v2_hypotheses_and_tasks_enforce_tenant_isolation_and_redaction() 
         .expect("list hyp ws_other")
         .is_empty());
 
-    // Cross-tenant overwrite reusing ID must fail closed and leave tenant-a intact.
+    // Cross-tenant overwrite reusing ID on tenant-a's mission fails with NotFound;
+    // reusing ID on tenant-b's own mission fails with Forbidden, leaving tenant-a intact.
     let mut hijack_hyp = hyp.clone();
     hijack_hyp.tenant_id = "tenant-b".into();
     hijack_hyp.status = "refuted".into();
     assert!(matches!(
         upsert_hypothesis(&engine.pool, &hijack_hyp).await,
+        Err(StorageError::NotFound(_))
+    ));
+    let mut dup_hyp = hijack_hyp.clone();
+    dup_hyp.mission_id = "m_1_b".into();
+    assert!(matches!(
+        upsert_hypothesis(&engine.pool, &dup_hyp).await,
         Err(StorageError::Forbidden(_))
     ));
 
@@ -569,6 +602,31 @@ async fn swarm_v2_hypotheses_and_tasks_enforce_tenant_isolation_and_redaction() 
         .expect("list hyp a2");
     assert_eq!(hyps_a2[0].status, "confirmed");
     assert!((hyps_a2[0].confidence - 0.92).abs() < 1e-9);
+
+    // Cross-tenant initial insert of a new task ID targeting tenant-a's mission must fail closed.
+    let cross_task = SwarmTaskNode {
+        id: "task_cross_new".into(),
+        mission_id: "m_1".into(),
+        workspace_id: "ws_1".into(),
+        tenant_id: "tenant-b".into(),
+        phase_index: 1,
+        role: SwarmRole::EdrForensics,
+        worker_name: "@edr-forensics#cross".into(),
+        title: "Unauthorized cross-tenant task".into(),
+        instruction: "Must not attach".into(),
+        target_entities: vec![],
+        depends_on: vec![],
+        status: "pending".into(),
+        assigned_worker_id: None,
+        result_summary: String::new(),
+        retry_count: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    assert!(matches!(
+        upsert_task(&engine.pool, &cross_task).await,
+        Err(StorageError::NotFound(_))
+    ));
 
     let task = SwarmTaskNode {
         id: "task_1".into(),
@@ -601,6 +659,12 @@ async fn swarm_v2_hypotheses_and_tasks_enforce_tenant_isolation_and_redaction() 
     hijack_task.status = "cancelled".into();
     assert!(matches!(
         upsert_task(&engine.pool, &hijack_task).await,
+        Err(StorageError::NotFound(_))
+    ));
+    let mut dup_task = hijack_task.clone();
+    dup_task.mission_id = "m_1_b".into();
+    assert!(matches!(
+        upsert_task(&engine.pool, &dup_task).await,
         Err(StorageError::Forbidden(_))
     ));
 

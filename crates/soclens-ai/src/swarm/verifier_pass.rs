@@ -303,13 +303,11 @@ struct HypUpdateDraft {
     verifier_note: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct VerifierReport {
-    #[serde(default)]
     summary: String,
-    #[serde(default)]
     evidence_verdicts: Vec<VerdictDraft>,
-    #[serde(default)]
     hypothesis_updates: Vec<HypUpdateDraft>,
 }
 
@@ -324,17 +322,12 @@ fn build_verifier_instruction(
     hyps: &[SwarmHypothesis],
     workers: &[SwarmWorkerState],
 ) -> String {
+    let s = sanitize_seed_text;
     let hl: Vec<String> = hyps
         .iter()
         .map(|h| {
-            format!(
-                "- [{}] ({} | {} | {:.2}): {}",
-                h.id,
-                h.kind,
-                h.status,
-                h.confidence,
-                sanitize_seed_text(&h.statement)
-            )
+            let (id, k, st, stm) = (s(&h.id), s(&h.kind), s(&h.status), s(&h.statement));
+            format!("- [{id}] ({k} | {st} | {:.2}): {stm}", h.confidence)
         })
         .collect();
     let (mut seen, mut el) = (HashSet::new(), Vec::new());
@@ -346,21 +339,23 @@ fn build_verifier_instruction(
             if !seen.insert(ev.id.as_str()) {
                 continue;
             }
-            let snip: String = sanitize_seed_text(&ev.summary).chars().take(360).collect();
+            let snip: String = s(&ev.summary).chars().take(360).collect();
             let art = ev
                 .artifact_id
                 .as_deref()
-                .map(|a| format!(" artifact={a}"))
-                .unwrap_or_default();
-            let ents = if ev.entities.is_empty() {
-                String::new()
-            } else {
-                format!(" entities=[{}]", ev.entities.join(", "))
-            };
-            el.push(format!(
-                "- [{}] ({}{}{}): {}",
-                ev.id, ev.source, ents, art, snip
-            ));
+                .map_or_else(String::new, |a| format!(" artifact={}", s(a)));
+            let ce = ev
+                .entities
+                .iter()
+                .map(|e| s(e))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut ents = String::new();
+            if !ce.is_empty() {
+                ents = format!(" entities=[{ce}]");
+            }
+            let (eid, esrc) = (s(&ev.id), s(&ev.source));
+            el.push(format!("- [{eid}] ({esrc}{ents}{art}): {snip}"));
             if el.len() >= 40 {
                 break;
             }
@@ -379,14 +374,19 @@ fn build_verifier_instruction(
     )
 }
 
-fn dedup_merge(dst: &mut Vec<String>, src: &[String]) {
+const MAX_HYP_EVIDENCE_IDS: usize = 64;
+
+fn dedup_merge(dst: &mut Vec<String>, src: &[String], known: &HashSet<&str>) {
+    dst.truncate(MAX_HYP_EVIDENCE_IDS);
     let mut seen: HashSet<String> = dst.iter().cloned().collect();
-    for raw in src {
-        let t = raw.trim();
-        if !t.is_empty() && seen.insert(t.into()) {
-            dst.push(t.into());
-        }
-    }
+    let keep = src
+        .iter()
+        .map(|r| r.trim())
+        .filter(|t| !t.is_empty() && known.contains(t) && seen.insert((*t).into()));
+    dst.extend(
+        keep.take(MAX_HYP_EVIDENCE_IDS - dst.len())
+            .map(str::to_string),
+    );
 }
 
 pub(crate) async fn run_skeptic_verifier_pass(
@@ -433,13 +433,11 @@ pub(crate) async fn run_skeptic_verifier_pass(
                 let mut chg = false;
                 for ev in &mut w.evidence {
                     if let Some(&v) = vmap.get(ev.id.as_str()) {
-                        apply_evidence_metadata(
-                            ev,
-                            SwarmEvidenceMetadata {
-                                verdict: Some(v),
-                                ..Default::default()
-                            },
-                        );
+                        let m = SwarmEvidenceMetadata {
+                            verdict: Some(v),
+                            ..Default::default()
+                        };
+                        apply_evidence_metadata(ev, m);
                         stamped.push(ev.clone());
                         chg = true;
                     }
@@ -450,6 +448,12 @@ pub(crate) async fn run_skeptic_verifier_pass(
                 }
             }
         }
+        let known: HashSet<&str> = workers
+            .iter()
+            .flat_map(|w| &w.evidence)
+            .chain(&out.worker.evidence)
+            .map(|e| e.id.as_str())
+            .collect();
         let now = Utc::now();
         for u in &rep.hypothesis_updates {
             let Some(h) = hyps.iter_mut().find(|h| h.id == u.hypothesis_id.trim()) else {
@@ -466,8 +470,9 @@ pub(crate) async fn run_skeptic_verifier_pass(
             if let Some(c) = u.confidence.filter(|c| c.is_finite()) {
                 h.confidence = c.clamp(0.0, 1.0);
             }
-            dedup_merge(&mut h.supporting_evidence_ids, &u.supporting_evidence_ids);
-            dedup_merge(&mut h.refuting_evidence_ids, &u.refuting_evidence_ids);
+            let (ds, dr) = (&mut h.supporting_evidence_ids, &mut h.refuting_evidence_ids);
+            dedup_merge(ds, &u.supporting_evidence_ids, &known);
+            dedup_merge(dr, &u.refuting_evidence_ids, &known);
             if let Some(n) = u
                 .verifier_note
                 .as_deref()
@@ -483,14 +488,9 @@ pub(crate) async fn run_skeptic_verifier_pass(
     }
     let mut bev = out.worker.evidence.clone();
     bev.extend(stamped);
-    ctx.post_board(
-        &out.worker.name,
-        Some(SwarmRole::SkepticVerifier),
-        "verification",
-        &sum,
-        bev,
-    )
-    .await?;
+    let vn = &out.worker.name;
+    let role = Some(SwarmRole::SkepticVerifier);
+    ctx.post_board(vn, role, "verification", &sum, bev).await?;
     Ok(VerifierPassOutcome {
         worker: out.worker,
         summary: sum,

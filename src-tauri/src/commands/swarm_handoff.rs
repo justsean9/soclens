@@ -1,11 +1,11 @@
 //! Swarm v2 SOC closeout, dual-chat summary, and manual `/learn` handoff IPC commands.
 
 use crate::commands::auth::{ensure_still_unlocked_at_epoch, require_unlocked_epoch};
-use crate::commands::chat_core::ensure_scope_access;
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_swarm_operator,
 };
 use crate::commands::swarm_ops::collect_mission_evidence;
+use crate::commands::swarm_v2::load_authorized_mission;
 use crate::state::AppState;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -286,36 +286,10 @@ async fn load_mission(
     ctx: (&str, &str),
     ids: (&str, &str, &str),
 ) -> Result<MissionBundle, String> {
-    let ((act, actor), (ws, ten, id)) = (ctx, (ids.0.trim(), ids.1.trim(), ids.2.trim()));
-    if ws.is_empty() || ten.is_empty() || id.is_empty() {
-        return Err("Workspace ID, tenant ID, and mission ID are required.".into());
-    }
+    let (act, actor) = ctx;
+    let (m, scope) = load_authorized_mission(st, ep, act, actor, ids.0, ids.1, ids.2).await?;
+    let (ws, ten, mid) = (m.workspace_id.as_str(), m.tenant_id.as_str(), m.id.as_str());
     let p = st.pool();
-    let row = ok_r(sr::get_mission(&p, id, ws, ten).await)?;
-    let Some(m) = row.filter(|x| x.workspace_id == ws && x.tenant_id == ten) else {
-        return Err(format!("Swarm mission `{}` not found.", redact_secrets(id)));
-    };
-    let mid = m.id.as_str();
-    let sid = m.scope_id.as_str();
-    let scope = m.scope_type.trim().to_ascii_lowercase();
-    if scope != "channel" && scope != "queue" {
-        let rs = redact_secrets(&m.scope_type);
-        return Err(format!("Unsupported Swarm scope_type '{rs}'."));
-    }
-    if let Err(err) = ensure_scope_access(st, &scope, sid, actor).await {
-        audit(st, ep, act, actor, mid, false, &err).await;
-        return Err(err);
-    }
-    if scope == "queue" {
-        let Some(alert) = ok_r(qr::get_queue_item(&p, sid).await)? else {
-            return Err(format!("Queue alert '{}' not found.", redact_secrets(sid)));
-        };
-        if normalize_chat_tenant_id(&alert.tenant_id) != ten {
-            let err = "Permission denied: queue alert tenant does not match mission tenant.";
-            audit(st, ep, act, actor, mid, false, err).await;
-            return Err(err.into());
-        }
-    }
     let mut workers = ok_r(sr::list_mission_workers(&p, mid, ten).await)?;
     workers.retain(|w| w.workspace_id == ws);
     let mut events = ok_r(sr::list_board_events(&p, mid, ten, 500).await)?;

@@ -35,7 +35,7 @@ pub const MAX_SEED_ENTITY_EDGES: usize = 20;
 
 const TRUNC_MARK: &str = "\n...[truncated]";
 static SWARM_DELIM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)</?\s*(?:swarm_[a-z0-9_]*|analyst_steer|compacted_turn_checkpoint|developer|assistant|tool_call|tool_result|function_call)(?:\s[^>]*)?>").unwrap()
+    Regex::new(r"(?i)</?\s*(?:swarm_[a-z0-9_]*|analyst_steer|compacted_turn_checkpoint|coordinator_guidance|untrusted_context|developer|assistant|tool_call|tool_result|function_call)(?:\s[^>]*)?>").unwrap()
 });
 static SWARM_CLOSE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</\s*swarm_").unwrap());
 
@@ -163,11 +163,8 @@ fn score(exact: &[&[String]], hay: &str, ents: &[String], kws: &HashSet<String>)
     };
     let mut pts = kws.iter().filter(|k| hl.contains(k.as_str())).count() * 2;
     for e in ents {
-        pts += if has(e) {
-            12
-        } else {
-            usize::from(hl.contains(e.as_str())) * 6
-        };
+        let h = has(e);
+        pts += usize::from(h) * 12 + usize::from(!h && hl.contains(e.as_str())) * 6;
     }
     pts
 }
@@ -257,7 +254,7 @@ fn wrap_bounded(raw: &str, trunc: &mut bool, mk: impl Fn(&str, bool) -> Value) -
     loop {
         let w = wrap_untrusted_data("swarm_seed", &body);
         let sj = mk(&w, *trunc);
-        let jlen = serde_json::to_vec(&sj).map_or(usize::MAX, |v| v.len());
+        let jlen = serde_json::to_vec(&sj).map_or(usize::MAX, |b| b.len());
         let over = w.len().saturating_sub(lim).max(jlen.saturating_sub(lim));
         if over == 0 || body.is_empty() {
             return (w, sj);
@@ -449,32 +446,36 @@ pub async fn seed_swarm_mission_context(
     if let Some(a) = &alert_seed {
         secs.push(format!("Originating Alert:\n{a}"));
     }
+    let (sc, al, ee) = (&static_context, &approved_learnings, &entity_edges);
     push_sec(&mut secs, "Recent Channel Messages", &msgs, |m| {
         format!("- [{}|{}] {}", m.role, m.author, m.content)
     });
-    push_sec(&mut secs, "Static SOC Reference", &static_context, |s| {
+    push_sec(&mut secs, "Static SOC Reference", sc, |s| {
         let (tid, k, key, pr, b) = (&s.tenant_id, &s.kind, &s.key, &s.priority, &s.body);
         format!("- [{tid}|{k}] {key} ({pr}): {b}")
     });
-    push_sec(
-        &mut secs,
-        "Approved SOC Learnings",
-        &approved_learnings,
-        |l| {
-            let (tid, cat, ti, ls) = (&l.tenant_id, &l.category, &l.title, &l.lesson);
-            format!("- [{tid}|{cat}] {ti}: {ls}")
-        },
-    );
-    push_sec(&mut secs, "Entity Graph (1-hop)", &entity_edges, |e| {
+    push_sec(&mut secs, "Approved SOC Learnings", al, |l| {
+        let (tid, cat, ti, ls) = (&l.tenant_id, &l.category, &l.title, &l.lesson);
+        format!("- [{tid}|{cat}] {ti}: {ls}")
+    });
+    push_sec(&mut secs, "Entity Graph (1-hop)", ee, |e| {
         format!("- {} --[{}]--> {}", e.src, e.rel_type, e.dst)
     });
-
-    let (wrapped_context, seed_json) = wrap_bounded(&secs.join("\n\n"), t, |w, tr| {
+    let mk = |w: &str, tr: bool, n: usize| {
         json!({
             "workspace_id": ws, "resolved_tenant_id": tenant, "scope_type": scope, "scope_id": sid,
-            "sub_id": sub_id, "extracted_entities": entities, "truncated": tr, "wrapped_context": w,
+            "sub_id": sub_id, "extracted_entities": entities, "entity_edges": &entity_edges[..n],
+            "truncated": tr, "wrapped_context": w,
         })
-    });
+    };
+    let (ew, mut ne) = (wrap_untrusted_data("swarm_seed", ""), ee.len());
+    let lim = MAX_SWARM_SEED_CONTEXT_BYTES;
+    let jlen = |v: &Value| serde_json::to_vec(v).map_or(usize::MAX, |b| b.len());
+    while ne > 0 && jlen(&mk(&ew, true, ne)) > lim {
+        (*t, ne) = (true, ne - 1);
+    }
+    let raw = secs.join("\n\n");
+    let (wrapped_context, seed_json) = wrap_bounded(&raw, t, |w, tr| mk(w, tr, ne));
     let byte_len = wrapped_context.len();
     Ok(SwarmSeedContext {
         workspace_id: ws.into(),

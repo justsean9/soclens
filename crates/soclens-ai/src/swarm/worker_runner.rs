@@ -48,6 +48,31 @@ impl Drop for AbortHandle {
     }
 }
 
+fn zeroize_secrets_map(map: &mut std::collections::HashMap<String, String>) {
+    for (mut k, mut v) in map.drain() {
+        k.zeroize();
+        v.zeroize();
+    }
+}
+
+struct ZeroizeParams(crate::orchestrator::ChatTurnParams);
+impl std::ops::Deref for ZeroizeParams {
+    type Target = crate::orchestrator::ChatTurnParams;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for ZeroizeParams {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl Drop for ZeroizeParams {
+    fn drop(&mut self) {
+        zeroize_secrets_map(&mut self.0.secrets);
+    }
+}
+
 pub(crate) struct WorkerTaskInput {
     pub worker_id: String,
     pub worker_name: String,
@@ -90,10 +115,16 @@ async fn run_tool_call(
     if ctx.kill_switch.is_engaged() || sh.cancel.is_cancelled() {
         return status_out("cancelled", "Run cancelled");
     }
-    let mut wp = build_worker_chat_params(&ctx.cfg, role);
+    if let Err(e) = validate_tool_call_against_allowlist(role, &name, &decl, &args) {
+        return status_out("blocked", &e.to_string());
+    }
+    let mut wp = ZeroizeParams(build_worker_chat_params(&ctx.cfg, role));
     wp.tenant_id = ctx.tenant_id.clone();
+    if name == READ_SWARM_ARTIFACT_TOOL {
+        zeroize_secrets_map(&mut wp.secrets);
+    }
     if let Some(res) = &ctx.resolver {
-        wp.secrets.clear();
+        zeroize_secrets_map(&mut wp.secrets);
         let kr = resolve_provider_api_key(
             &prov,
             &ctx.cfg.settings,
@@ -118,9 +149,6 @@ async fn run_tool_call(
             }
         }
     }
-    if let Err(e) = validate_tool_call_against_allowlist(role, &name, &decl, &args) {
-        return status_out("blocked", &e.to_string());
-    }
     if !claim_tool_slot(&ctx.tool_calls_used, ctx.max_total_tool_calls) {
         return status_out("blocked", "Mission tool call budget exhausted.");
     }
@@ -143,6 +171,7 @@ async fn run_tool_call(
             r = execute_native_tool(&ctx.storage, &ctx.kill_switch, &wp, &ctx.cfg.effective_cfg, &name, &args) => r,
         }
     };
+    drop(wp);
     if let Some(ref w) = out.bisection_window {
         *sh.bis.lock().await = Some(w.clone());
     }
@@ -341,7 +370,7 @@ pub(crate) async fn execute_swarm_worker(
     let rem = ctx
         .max_total_tool_calls
         .saturating_sub(ctx.tool_calls_used.load(Ordering::SeqCst));
-    let mut wp = build_worker_chat_params(&ctx.cfg, inp.role);
+    let mut wp = ZeroizeParams(build_worker_chat_params(&ctx.cfg, inp.role));
     wp.tenant_id = ctx.tenant_id.clone();
     wp.provider_override = (!prov.is_empty()).then(|| prov.clone());
     wp.model_override = (!model.is_empty()).then(|| model.clone());

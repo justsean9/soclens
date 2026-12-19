@@ -350,17 +350,19 @@ pub(super) async fn stream_anthropic_with_options(
     options: &StreamExecutionOptions,
 ) -> Result<(), AiError> {
     let cancel = options.cancel_token.as_ref();
-    let base = if req.base_url.trim().is_empty() {
-        DEFAULT_ANTHROPIC_BASE_URL
-    } else {
-        req.base_url.trim_end_matches('/')
-    };
+    let base = Some(req.base_url.trim_end_matches('/'))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_ANTHROPIC_BASE_URL);
     super::validate_provider_gateway_base_url(base)?;
-    let model = if req.model.trim().is_empty() {
-        DEFAULT_ANTHROPIC_MODEL
-    } else {
-        req.model.trim()
-    };
+    let api_key = req.api_key.trim();
+    if api_key.is_empty() {
+        return Err(AiError::Provider(
+            "No external LLM API key configured".into(),
+        ));
+    }
+    let model = Some(req.model.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
 
     let sys_prompt = redact_secrets(&req.system_prompt);
     let mut messages: Vec<Value> =
@@ -389,12 +391,8 @@ pub(super) async fn stream_anthropic_with_options(
         };
         let est_before = estimate_turn_tokens(&sys_prompt, &messages, turn_tools);
         messages = maybe_compact_messages(messages, model, routing, est_before, options).await?;
-        let max_tokens = clamp_max_tokens(
-            model,
-            routing,
-            0,
-            estimate_turn_tokens(&sys_prompt, &messages, turn_tools),
-        );
+        let est_after = estimate_turn_tokens(&sys_prompt, &messages, turn_tools);
+        let max_tokens = clamp_max_tokens(model, routing, 0, est_after);
 
         let mut body = json!({
             "model": model,
@@ -413,7 +411,7 @@ pub(super) async fn stream_anthropic_with_options(
             cancel,
             client
                 .post(format!("{base}/messages"))
-                .header("x-api-key", &req.api_key)
+                .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .json(&body)
                 .send(),

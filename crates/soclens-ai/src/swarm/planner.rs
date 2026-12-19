@@ -22,7 +22,6 @@ use crate::providers::routing::{
     estimate_prompt_tokens, extract_json_object, load_admin_task_routing, resolve_routing_config,
 };
 use crate::providers::{is_embedding_model_id, resolve_provider_base_url, LlmStreamRequest};
-use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use chrono::Utc;
 use serde::Deserialize;
@@ -275,8 +274,7 @@ fn resolve_coordinator_pair(
 }
 
 fn sanitize_context_payload(raw: &str) -> String {
-    sanitize_untrusted_delimiters(&redact_secrets(raw))
-        .replace("</untrusted_context>", "<\\/untrusted_context>")
+    sanitize_seed_text(raw)
 }
 
 fn sanitize_worker_assignments(workers: Vec<SwarmWorkerAssignment>) -> Vec<SwarmWorkerAssignment> {
@@ -943,8 +941,7 @@ pub(crate) fn build_worker_prompt(
     let guide = instruction
         .or(custom)
         .map(|g| {
-            let s = sanitize_seed_text(&redact_secrets(g))
-                .replace("</coordinator_guidance>", "<\\/coordinator_guidance>");
+            let s = sanitize_seed_text(g);
             format!("\n<coordinator_guidance>\n{s}\n</coordinator_guidance>")
         })
         .unwrap_or_default();

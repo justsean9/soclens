@@ -8,7 +8,7 @@ use crate::commands::rbac::{
 use crate::commands::swarm_ops::resolve_cached_or_probe_swarm_models;
 use crate::state::AppState;
 use crate::swarm_supervisor::{
-    build_credential_lease, spawn_channel_forwarder, zeroize_secret_map, SpawnMissionParams,
+    build_credential_lease, spawn_channel_forwarder, SpawnMissionParams, ZeroizeMapGuard,
 };
 use chrono::Utc;
 use soclens_ai::compaction::build_swarm_prior_context;
@@ -22,7 +22,7 @@ use soclens_core::{
     normalize_chat_tenant_id, ChatToolConfig, SwarmArtifactRecord, SwarmMission,
     SwarmSequencedEvent, SwarmStreamEvent,
 };
-use soclens_storage::{audit_repo, queue_repo, swarm_repo, swarm_v2_repo};
+use soclens_storage::{audit_repo, channels_repo, queue_repo, swarm_repo, swarm_v2_repo};
 use std::sync::Arc;
 use tauri::ipc::{Channel, JavaScriptChannelId};
 use tauri::State;
@@ -45,7 +45,7 @@ async fn audit(
     }
 }
 
-async fn load_authorized_mission(
+pub(crate) async fn load_authorized_mission(
     state: &AppState,
     epoch: u64,
     action: &str,
@@ -85,8 +85,22 @@ async fn load_authorized_mission(
                     redact_secrets(&mission.scope_id)
                 )
             })?;
+        if alert.workspace_id.trim() != ws {
+            let err = "Permission denied: queue alert does not belong to the requested workspace.";
+            audit(state, epoch, action, actor, &mission.id, "denied", err).await;
+            return Err(err.into());
+        }
         if normalize_chat_tenant_id(&alert.tenant_id) != ten {
             let err = "Permission denied: queue alert tenant does not match mission tenant.";
+            audit(state, epoch, action, actor, &mission.id, "denied", err).await;
+            return Err(err.into());
+        }
+    } else if let Some(ch) = channels_repo::get_channel(&pool, &mission.scope_id)
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))?
+    {
+        if !ch.workspace_id.trim().eq_ignore_ascii_case(ws) {
+            let err = "Permission denied: channel does not belong to the requested workspace.";
             audit(state, epoch, action, actor, &mission.id, "denied", err).await;
             return Err(err.into());
         }
@@ -166,12 +180,6 @@ pub async fn resume_swarm_mission_inner(
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
 
     let settings = snap.settings.clone();
-    struct ZeroizeMapGuard(std::collections::HashMap<String, String>);
-    impl Drop for ZeroizeMapGuard {
-        fn drop(&mut self) {
-            zeroize_secret_map(&mut self.0);
-        }
-    }
     let raw_secrets = ZeroizeMapGuard(snap.effective_secrets.clone());
     let accessible = tokio::select! {
         biased;
@@ -309,10 +317,15 @@ pub async fn resume_swarm_mission<R: tauri::Runtime>(
     mission_id: String,
     on_event: Option<JavaScriptChannelId>,
 ) -> Result<SwarmMission, String> {
-    let _ = require_unlocked_epoch(&state)?;
+    let start_epoch = require_unlocked_epoch(&state)?;
     let tx = on_event.map(|id| {
         let ch: Channel<SwarmStreamEvent> = id.channel_on(webview.as_ref().clone());
-        spawn_channel_forwarder(ch)
+        spawn_channel_forwarder(
+            ch,
+            Arc::clone(&state.auth),
+            Arc::clone(&state.auth_epoch),
+            start_epoch,
+        )
     });
     resume_swarm_mission_inner(&state, workspace_id, tenant_id, mission_id, tx).await
 }
