@@ -39,6 +39,8 @@ pub struct AIPolicyConfig {
     pub max_identical_tool_calls: u32,
     #[serde(default = "default_max_same_tool_failures")]
     pub max_same_tool_failures: u32,
+    #[serde(default = "default_true")]
+    pub allow_background_swarm_while_locked: bool,
 }
 
 impl AIPolicyConfig {
@@ -65,6 +67,7 @@ impl Default for AIPolicyConfig {
             disabled_tools: Vec::new(),
             max_identical_tool_calls: default_max_identical_tool_calls(),
             max_same_tool_failures: default_max_same_tool_failures(),
+            allow_background_swarm_while_locked: true,
         }
     }
 }

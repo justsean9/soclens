@@ -79,6 +79,7 @@ pub async fn create_watch_schedule(
         next_run_at: Some(now + Duration::seconds(60)),
         created_by: redact_secrets(created_by),
         created_at: now,
+        ..Default::default()
     };
     swarm_repo::upsert_schedule(&storage.pool, &sched).await?;
     Ok(sched)
@@ -120,6 +121,7 @@ pub async fn create_cron_schedule(
         next_run_at: Some(next_run),
         created_by: redact_secrets(created_by),
         created_at: Utc::now(),
+        ..Default::default()
     };
     swarm_repo::upsert_schedule(&storage.pool, &sched).await?;
     Ok(sched)

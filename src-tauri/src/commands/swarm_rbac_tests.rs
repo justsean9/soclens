@@ -266,6 +266,7 @@ async fn tier2_analyst_can_operate_swarm_and_watch_but_cannot_manage_cron_or_pol
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
         completed_at: None,
+        ..Default::default()
     };
     swarm_repo::upsert_mission(&state.pool(), &other_mission)
         .await

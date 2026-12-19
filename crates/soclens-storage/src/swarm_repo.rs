@@ -52,6 +52,9 @@ fn redact_evidence(items: &[SwarmEvidenceItem]) -> Vec<SwarmEvidenceItem> {
             entities: item.entities.iter().map(|e| redact_secrets(e)).collect(),
             confidence: item.confidence,
             observed_at: item.observed_at,
+            verdict: item.verdict,
+            bisection_window: item.bisection_window.as_deref().map(redact_secrets),
+            artifact_id: item.artifact_id.clone(),
         })
         .collect()
 }
@@ -131,6 +134,7 @@ where
         created_at: parse_dt(&r.try_get::<String, _>("created_at")?),
         updated_at: parse_dt(&r.try_get::<String, _>("updated_at")?),
         completed_at: parse_opt_dt(r.try_get("completed_at")?),
+        ..Default::default()
     })
 }
 
@@ -223,6 +227,7 @@ where
         thinking_text: None,
         latency_ms: None,
         bisection_window: None,
+        ..Default::default()
     })
 }
 
@@ -367,6 +372,7 @@ where
         next_run_at: parse_opt_dt(r.try_get("next_run_at")?),
         created_by: r.try_get("created_by")?,
         created_at: parse_dt(&r.try_get::<String, _>("created_at")?),
+        ..Default::default()
     })
 }
 

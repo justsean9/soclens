@@ -533,6 +533,7 @@ async fn execute_swarm_worker(
         thinking_text,
         latency_ms: Some(elapsed_ms),
         bisection_window: None,
+        ..Default::default()
     };
     if cancel_token.is_cancelled() {
         return Err(AiError::Cancelled);
@@ -584,6 +585,7 @@ pub async fn run_swarm_mission(
         created_at: now,
         updated_at: now,
         completed_at: None,
+        ..Default::default()
     };
     swarm_repo::upsert_mission(&storage.pool, &mission).await?;
     emit_event(

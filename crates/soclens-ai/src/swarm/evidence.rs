@@ -57,6 +57,7 @@ impl EvidenceLedger {
             entities,
             confidence: confidence.clamp(0.0, 1.0),
             observed_at: Utc::now(),
+            ..Default::default()
         }
     }
 }

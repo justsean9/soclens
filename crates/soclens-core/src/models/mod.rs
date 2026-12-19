@@ -2,6 +2,7 @@ mod alert_source;
 pub mod compaction;
 mod policy_state;
 pub mod swarm;
+pub mod swarm_v2;
 
 pub use alert_source::*;
 pub use compaction::*;
@@ -129,7 +130,7 @@ pub struct Channel {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolTrace {
     pub tool_name: String,
     pub summary: String,

@@ -41,6 +41,7 @@ async fn swarm_repos_crud_tenant_isolation_and_redaction() {
         created_at: now,
         updated_at: now,
         completed_at: None,
+        ..Default::default()
     };
     upsert_mission(&engine.pool, &mission_a)
         .await
@@ -82,6 +83,7 @@ async fn swarm_repos_crud_tenant_isolation_and_redaction() {
             entities: vec!["win-01.example.com".into()],
             confidence: 0.9,
             observed_at: now,
+            ..Default::default()
         }],
         started_at: now,
         updated_at: now,
@@ -89,6 +91,7 @@ async fn swarm_repos_crud_tenant_isolation_and_redaction() {
         thinking_text: None,
         latency_ms: None,
         bisection_window: None,
+        ..Default::default()
     };
     upsert_worker(&engine.pool, &worker)
         .await
@@ -140,6 +143,7 @@ async fn swarm_repos_crud_tenant_isolation_and_redaction() {
         next_run_at: None,
         created_by: "analyst_a".into(),
         created_at: now,
+        ..Default::default()
     };
     upsert_schedule(&engine.pool, &sched)
         .await
