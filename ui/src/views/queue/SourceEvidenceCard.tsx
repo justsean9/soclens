@@ -8,6 +8,7 @@ import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { useProviderFieldMappings } from "../../hooks/useProviderFieldMappings";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
+import { formatBytes } from "../../lib/queueFormatters";
 import { cn } from "../../lib/utils";
 import type {
   AlertQueueItem, EmailEvidence, EndpointEvidence, NetworkEvidence, NormalizedObservable,
@@ -25,6 +26,9 @@ export interface SourceEvidenceCardProps {
   provider: ProviderDescriptor;
   mode?: "summary" | "full";
   isAdmin?: boolean;
+  timezone?: string | null;
+  configuredTenantField?: string | null;
+  tenantAliases?: readonly string[] | string | null;
   onPivotToHunt: (query: string) => void;
   onAskCopilot: (prompt: string) => void;
   onOpenInSource?: (alertId: string) => void;
@@ -62,12 +66,6 @@ function verdictTone(v?: string | null): "destructive" | "warn" | "ok" | "second
   if (l === "suspicious" || l === "warn") return "warn";
   if (l === "benign" || l === "clean" || l === "internal") return "ok";
   return "secondary";
-}
-
-function formatBytes(b?: number | null): string {
-  if (!b || b <= 0) return "";
-  if (b < 1024) return `${b} B`;
-  return b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`;
 }
 
 function copyText(text: string) {
@@ -282,7 +280,10 @@ function EndpointProcessPanel({ endpoint }: { endpoint: EndpointEvidence }) {
 }
 
 function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
-  if (!network.src_ip && !network.dest_ip && !(network.mitre_techniques && network.mitre_techniques.length > 0)) {
+  const bytesOutText = network.bytes_out != null ? formatBytes(network.bytes_out) : "";
+  const bytesInText = network.bytes_in != null ? formatBytes(network.bytes_in) : "";
+  const hasMitre = Boolean(network.mitre_techniques && network.mitre_techniques.length > 0);
+  if (!network.src_ip && !network.dest_ip && !hasMitre && !bytesOutText && !bytesInText) {
     return null;
   }
   return (
@@ -294,18 +295,26 @@ function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
           {network.protocol && <Badge variant="outline" className="font-mono text-[0.625rem]">{network.protocol}</Badge>}
         </div>
       </div>
-      {(network.src_ip || network.dest_ip) && (
+      {(network.src_ip || network.dest_ip || bytesOutText || bytesInText) && (
         <div className="flex flex-wrap items-center gap-2 border-b border-border/40 bg-surface/55 px-3 py-2 font-mono text-[0.71875rem]">
-          <span className="rounded bg-card px-2 py-0.5 text-bright">{network.src_ip || network.src_host || "?"}{network.src_port ? `:${network.src_port}` : ""}</span>
-          <ArrowRight className="h-3.5 w-3.5 text-dim" />
-          <span className="rounded bg-card px-2 py-0.5 text-bright">{network.dest_ip || network.dest_host || network.dest_domain || "?"}{network.dest_port ? `:${network.dest_port}` : ""}</span>
-          {network.event_count != null && <Badge variant="secondary" className="ml-auto font-mono text-[0.625rem]">{network.event_count} events</Badge>}
+          {(network.src_ip || network.dest_ip) && (
+            <>
+              <span className="rounded bg-card px-2 py-0.5 text-bright">{network.src_ip || network.src_host || "?"}{network.src_port ? `:${network.src_port}` : ""}</span>
+              <ArrowRight className="h-3.5 w-3.5 text-dim" />
+              <span className="rounded bg-card px-2 py-0.5 text-bright">{network.dest_ip || network.dest_host || network.dest_domain || "?"}{network.dest_port ? `:${network.dest_port}` : ""}</span>
+            </>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {bytesOutText && <Badge variant="outline" className="font-mono text-[0.625rem]" title={`${network.bytes_out} bytes out`}>↑ {bytesOutText}</Badge>}
+            {bytesInText && <Badge variant="outline" className="font-mono text-[0.625rem]" title={`${network.bytes_in} bytes in`}>↓ {bytesInText}</Badge>}
+            {network.event_count != null && <Badge variant="secondary" className="font-mono text-[0.625rem]">{network.event_count} events</Badge>}
+          </div>
         </div>
       )}
-      {network.mitre_techniques && network.mitre_techniques.length > 0 && (
+      {hasMitre && (
         <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
           <span className="text-[0.65625rem] font-semibold text-dim">MITRE:</span>
-          {network.mitre_techniques.map((t) => <Badge key={t} variant="purple" className="font-mono text-[0.625rem]">{t}</Badge>)}
+          {network.mitre_techniques!.map((t) => <Badge key={t} variant="purple" className="font-mono text-[0.625rem]">{t}</Badge>)}
         </div>
       )}
     </Card>
@@ -313,28 +322,23 @@ function NetworkFlowPanel({ network }: { network: NetworkEvidence }) {
 }
 
 export function SourceEvidenceCard({
-  alert,
-  provider,
-  mode = "summary",
-  isAdmin = true,
-  onPivotToHunt,
-  onAskCopilot,
-  onOpenInSource,
+  alert, provider, mode = "summary", isAdmin = true, timezone, configuredTenantField, tenantAliases,
+  onPivotToHunt, onAskCopilot, onOpenInSource,
 }: SourceEvidenceCardProps) {
   const [activeObsKey, setActiveObsKey] = useState<string | null>(null);
   const [copiedObs, setCopiedObs] = useState<string | null>(null);
   const scheduleTimeout = useSafeTimeout();
-  const [mappingTarget, setMappingTarget] = useState<{
-    fieldPath: string;
-    existing?: ProviderFieldMapping;
-  } | null>(null);
+  const [mappingTarget, setMappingTarget] = useState<{ fieldPath: string; existing?: ProviderFieldMapping } | null>(null);
   const [managerOpen, setManagerOpen] = useState(false);
 
   const { mappings, allMappings, upsertMapping, deleteMapping } = useProviderFieldMappings(provider.id);
 
   const evidence = alert.evidence ?? null;
   const cardType = evidence?.ui_card_type || provider.ui_card_type || "generic_kv";
-  const blueprint = useMemo(() => resolveProviderBlueprint(provider.id), [provider.id]);
+  const blueprint = useMemo(
+    () => resolveProviderBlueprint(provider.id, { configuredTenantField, tenantAliases }),
+    [provider.id, configuredTenantField, tenantAliases],
+  );
 
   const { fields: flattenedFields, truncated } = useMemo(
     () => flattenRawJson(alert.raw_json, provider.id, mappings),
@@ -394,13 +398,8 @@ export function SourceEvidenceCard({
       )}
 
       <ProviderNativeSections
-        alert={alert}
-        provider={provider}
-        blueprint={blueprint}
-        flattenedFields={flattenedFields}
-        onPivotToHunt={onPivotToHunt}
-        onAskCopilot={onAskCopilot}
-        onOpenInSource={onOpenInSource}
+        alert={alert} provider={provider} blueprint={blueprint} flattenedFields={flattenedFields} timezone={timezone}
+        onPivotToHunt={onPivotToHunt} onAskCopilot={onAskCopilot} onOpenInSource={onOpenInSource}
         onOpenMapField={(fieldPath, existing) => setMappingTarget({ fieldPath, existing })}
       />
 
@@ -461,40 +460,24 @@ export function SourceEvidenceCard({
         </Card>
       )}
       <DynamicFieldsExplorer
-        fields={flattenedFields}
-        claimedPaths={claimedPaths}
-        truncated={truncated}
-        tenantId={alert.tenant_id || "global"}
-        externalId={alert.external_id}
-        mode={mode}
-        onPivotToHunt={onPivotToHunt}
-        onAskCopilot={onAskCopilot}
+        fields={flattenedFields} claimedPaths={claimedPaths} truncated={truncated}
+        tenantId={alert.tenant_id || "global"} externalId={alert.external_id} mode={mode} timezone={timezone}
+        onPivotToHunt={onPivotToHunt} onAskCopilot={onAskCopilot}
         onOpenMapField={(fieldPath, existing) => setMappingTarget({ fieldPath, existing })}
         onOpenManageMappings={() => setManagerOpen(true)}
       />
 
       {mappingTarget && (
         <FieldMappingPopover
-          open
-          providerId={provider.id}
-          providerDisplayName={provider.display_name}
-          fieldPath={mappingTarget.fieldPath}
-          existing={mappingTarget.existing}
-          isAdmin={isAdmin}
-          onClose={() => setMappingTarget(null)}
-          onSave={upsertMapping}
+          open providerId={provider.id} providerDisplayName={provider.display_name}
+          fieldPath={mappingTarget.fieldPath} existing={mappingTarget.existing} isAdmin={isAdmin}
+          onClose={() => setMappingTarget(null)} onSave={upsertMapping}
         />
       )}
 
       <FieldMappingsManagerModal
-        open={managerOpen}
-        mappings={allMappings}
-        isAdmin={isAdmin}
-        onClose={() => setManagerOpen(false)}
-        onEdit={(m) => {
-          setManagerOpen(false);
-          setMappingTarget({ fieldPath: m.field_path, existing: m });
-        }}
+        open={managerOpen} mappings={allMappings} isAdmin={isAdmin} onClose={() => setManagerOpen(false)}
+        onEdit={(m) => { setManagerOpen(false); setMappingTarget({ fieldPath: m.field_path, existing: m }); }}
         onDelete={deleteMapping}
       />
     </div>

@@ -10,11 +10,17 @@ import {
   type AttackGraphNode,
 } from "../../lib/attackGraph";
 import { copyTextSafely } from "../../lib/clipboard";
+import {
+  formatHumanTimestamp,
+  formatRelativeTimestamp,
+  toIsoTimestamp,
+} from "../../lib/queueFormatters";
 import type { AlertQueueItem } from "../../types";
 
 export interface AttackGraphTimelineTabProps {
   alert: AlertQueueItem;
   similarAlerts: AlertQueueItem[];
+  timezone?: string | null;
   onPivotToHunt: (query: string) => Promise<void>;
   onPivotToOsint?: (indicator: string) => void;
   onSelectSimilarAlert: (alert: AlertQueueItem) => void;
@@ -37,6 +43,7 @@ const NODE_COLORS: Record<AttackGraphNode["kind"], string> = {
 export function AttackGraphTimelineTab({
   alert,
   similarAlerts,
+  timezone,
   onPivotToHunt,
   onPivotToOsint,
   onSelectSimilarAlert,
@@ -300,20 +307,35 @@ export function AttackGraphTimelineTab({
           <span>Unified Incident Timeline ({timeline.length} events)</span>
         </div>
         <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
-          {timeline.map((ev) => (
-            <div
-              key={ev.id}
-              className="flex items-start gap-2 rounded border border-border/40 bg-surface px-2.5 py-2 text-[0.6875rem]"
-            >
-              <span className="shrink-0 font-mono text-[0.625rem] text-dim">
-                {ev.timestamp.slice(0, 19).replace("T", " ")}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold text-bright">{ev.title}</div>
-                <div className="line-clamp-2 text-muted-foreground">{ev.detail}</div>
+          {timeline.map((ev) => {
+            const iso = toIsoTimestamp(ev.timestamp);
+            const humanTs = formatHumanTimestamp(ev.timestamp, timezone);
+            const relTs = formatRelativeTimestamp(ev.timestamp);
+            return (
+              <div
+                key={ev.id}
+                className="flex items-start gap-2 rounded border border-border/40 bg-surface px-2.5 py-2 text-[0.6875rem]"
+              >
+                {iso ? (
+                  <time
+                    dateTime={iso}
+                    title={`${iso} (${relTs})`}
+                    className="shrink-0 font-mono text-[0.625rem] text-dim"
+                  >
+                    {humanTs}
+                  </time>
+                ) : (
+                  <span className="shrink-0 font-mono text-[0.625rem] text-dim">
+                    {ev.timestamp}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-bright">{ev.title}</div>
+                  <div className="line-clamp-2 text-muted-foreground">{ev.detail}</div>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </Card>
     </div>

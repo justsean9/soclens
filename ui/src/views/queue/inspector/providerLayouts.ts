@@ -4,8 +4,24 @@ export interface NativeFieldSpec {
   label: string;
   paths: string[];
   group: string;
-  semantic?: "plain" | "badge" | "query" | "timestamp" | "ticket_ref" | "tenant" | "ioc";
+  semantic?:
+    | "plain"
+    | "badge"
+    | "query"
+    | "timestamp"
+    | "ticket_ref"
+    | "tenant"
+    | "ioc"
+    | "bytes"
+    | "duration"
+    | "status"
+    | "disposition";
   fallback?: string;
+}
+
+export interface ResolveBlueprintOptions {
+  configuredTenantField?: string | null;
+  tenantAliases?: readonly string[] | string | null;
 }
 
 export interface NativeKpiSpec {
@@ -58,9 +74,9 @@ const CORE_PROVIDER_LAYOUTS: Record<string, ProviderNativeBlueprint> = {
       { label: "Rule Name", paths: ["rule_name", "search_name"], group: "Finding metadata" },
       { label: "Rule Title", paths: ["rule_title", "orig_rule_title"], group: "Finding metadata" },
       { label: "Security Domain", paths: ["security_domain", "orig_security_domain"], group: "Finding metadata", semantic: "badge" },
-      { label: "Status", paths: ["status_label", "status_name"], group: "Finding metadata", semantic: "badge" },
+      { label: "Status", paths: ["status_label", "status_name", "status"], group: "Finding metadata", semantic: "status" },
       { label: "Status Description", paths: ["status_description"], group: "Finding metadata" },
-      { label: "Disposition", paths: ["disposition_label", "disposition_name"], group: "Finding metadata", semantic: "badge" },
+      { label: "Disposition", paths: ["disposition_label", "disposition_name", "disposition"], group: "Finding metadata", semantic: "disposition" },
       { label: "Owner", paths: ["owner_realname", "owner"], group: "Finding metadata" },
       { label: "Priority", paths: ["priority"], group: "Finding metadata", semantic: "badge" },
       { label: "Sensitivity", paths: ["sensitivity"], group: "Finding metadata", semantic: "badge" },
@@ -80,6 +96,11 @@ const CORE_PROVIDER_LAYOUTS: Record<string, ProviderNativeBlueprint> = {
       { label: "Findings", paths: ["count_findings"], group: "Additional fields" },
       { label: "Risk Events", paths: ["risk_event_count"], group: "Additional fields" },
       { label: "App", paths: ["app_name"], group: "Event" },
+      { label: "Event Time", paths: ["_time", "time"], group: "Event", semantic: "timestamp" },
+      { label: "Original Time", paths: ["orig_time"], group: "Event", semantic: "timestamp" },
+      { label: "Review Time", paths: ["review_time"], group: "Event", semantic: "timestamp" },
+      { label: "Created Time", paths: ["create_time"], group: "Event", semantic: "timestamp" },
+      { label: "Updated Time", paths: ["update_time"], group: "Event", semantic: "timestamp" },
       { label: "Event Type", paths: ["eventtype"], group: "Event" },
       { label: "Index", paths: ["index"], group: "Event" },
       { label: "Sourcetype", paths: ["sourcetype"], group: "Event" },
@@ -385,7 +406,55 @@ const ALL_LAYOUTS: Record<string, ProviderNativeBlueprint> = {
   ...PROVIDER_LAYOUTS_EXT,
 };
 
-export function resolveProviderBlueprint(providerId: string): ProviderNativeBlueprint {
+const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+
+function collectTenantPriorityPaths(options?: ResolveBlueprintOptions): string[] {
+  if (!options) return [];
+  const rawList: string[] = [];
+  if (typeof options.configuredTenantField === "string") {
+    rawList.push(options.configuredTenantField);
+  }
+  if (Array.isArray(options.tenantAliases)) {
+    for (const alias of options.tenantAliases) {
+      if (typeof alias === "string") rawList.push(alias);
+    }
+  } else if (typeof options.tenantAliases === "string") {
+    for (const part of options.tenantAliases.split(",")) {
+      rawList.push(part);
+    }
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const clean = item.trim();
+    if (!clean || clean.split(".").some((s) => FORBIDDEN_PATH_SEGMENTS.has(s))) continue;
+    const low = clean.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function resolveProviderBlueprint(
+  providerId: string,
+  options?: ResolveBlueprintOptions,
+): ProviderNativeBlueprint {
   const key = providerId.trim().toLowerCase();
-  return ALL_LAYOUTS[key] ?? GENERIC_LAYOUT;
+  const base = ALL_LAYOUTS[key] ?? GENERIC_LAYOUT;
+  const priorityPaths = collectTenantPriorityPaths(options);
+  if (priorityPaths.length === 0) return base;
+
+  return {
+    ...base,
+    fields: base.fields.map((field) => {
+      if (field.semantic !== "tenant") return field;
+      const seen = new Set(priorityPaths.map((p) => p.toLowerCase()));
+      const merged = [
+        ...priorityPaths,
+        ...field.paths.filter((p) => !seen.has(p.toLowerCase())),
+      ];
+      return { ...field, paths: merged };
+    }),
+  };
 }

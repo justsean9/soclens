@@ -1,3 +1,14 @@
+import {
+  decodeSafeHtmlEntities,
+  isBytesFieldKey,
+  isDurationFieldKey,
+  isTimestampFieldKey,
+  parseFlexibleTimestamp,
+  parseSplunkRawKvPairs,
+  summarizeStructuredValue,
+  tryParseSafeJsonString,
+} from "../../../lib/queueFormatters";
+import { hydrateQueueText } from "../../../lib/queueHydrate";
 import type { NormalizedObservable, ProviderFieldMapping } from "../../../types";
 
 export type FieldValueType = "str" | "num" | "bool" | "arr" | "obj" | "date" | "empty";
@@ -60,6 +71,8 @@ const COMMON_INTERNAL_KEYS = new Set([
   "sys_class_name",
   "etag",
   "@etag",
+  "_soclens_raw_rule_title",
+  "_soclens_raw_rule_description",
 ]);
 
 export function isInternalMetadataKey(providerId: string, fieldPath: string): boolean {
@@ -88,18 +101,45 @@ export function isInternalMetadataKey(providerId: string, fieldPath: string): bo
   return false;
 }
 
-export function classifyValueType(val: unknown): FieldValueType {
+export function classifyValueType(val: unknown, fieldPath?: string): FieldValueType {
   if (val === null || val === undefined) return "empty";
   if (typeof val === "string") {
     const t = val.trim();
     if (!t) return "empty";
+    const low = t.toLowerCase();
+    if (low === "true" || low === "false") return "bool";
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t)) return "date";
+    if (fieldPath && (isBytesFieldKey(fieldPath) || isDurationFieldKey(fieldPath))) {
+      return Number.isFinite(Number(t)) ? "num" : "str";
+    }
+    if (parseFlexibleTimestamp(t) !== null) {
+      if (!fieldPath || isTimestampFieldKey(fieldPath) || /^\d{10}\.\d+$/.test(t) || /^\d{13}$/.test(t)) {
+        return "date";
+      }
+    }
+    const parsed = tryParseSafeJsonString(t);
+    if (parsed.ok) {
+      return Array.isArray(parsed.value) ? "arr" : "obj";
+    }
     return "str";
   }
-  if (typeof val === "number") return Number.isFinite(val) ? "num" : "empty";
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return "empty";
+    if (fieldPath && (isBytesFieldKey(fieldPath) || isDurationFieldKey(fieldPath))) {
+      return "num";
+    }
+    if (parseFlexibleTimestamp(val) !== null) {
+      if (!fieldPath || isTimestampFieldKey(fieldPath) || !Number.isInteger(val) || val >= 1e11) {
+        return "date";
+      }
+    }
+    return "num";
+  }
   if (typeof val === "boolean") return "bool";
   if (Array.isArray(val)) return val.length === 0 ? "empty" : "arr";
-  if (typeof val === "object") return Object.keys(val as Record<string, unknown>).length === 0 ? "empty" : "obj";
+  if (typeof val === "object") {
+    return Object.keys(val as Record<string, unknown>).length === 0 ? "empty" : "obj";
+  }
   return "str";
 }
 
@@ -132,34 +172,35 @@ function extractAdfPlainText(
 
 export function unwrapDisplayValue(val: unknown): string {
   if (val === null || val === undefined) return "";
-  if (typeof val === "string") return val;
+  if (typeof val === "string") return decodeSafeHtmlEntities(val);
   if (typeof val === "number" || typeof val === "boolean") return String(val);
   if (Array.isArray(val)) {
     if (val.length === 0) return "";
-    const primitives = val.every((x) => x === null || ["string", "number", "boolean"].includes(typeof x));
-    if (primitives) return val.filter((x) => x !== null && x !== "").join(", ");
-    try {
-      return JSON.stringify(val);
-    } catch {
-      return "[Array]";
+    const primitives = val.every(
+      (x) => x === null || ["string", "number", "boolean"].includes(typeof x),
+    );
+    if (primitives) {
+      return val
+        .filter((x) => x !== null && x !== "")
+        .map((x) => decodeSafeHtmlEntities(String(x)))
+        .join(", ");
     }
+    return summarizeStructuredValue(val);
   }
   if (typeof val === "object") {
     const rec = val as Record<string, unknown>;
     if ("display_value" in rec && rec.display_value !== undefined && rec.display_value !== null) {
-      const dv = String(rec.display_value).trim();
+      const dv = decodeSafeHtmlEntities(String(rec.display_value).trim());
       if (dv) return dv;
-      if ("value" in rec && rec.value !== undefined && rec.value !== null) return String(rec.value);
+      if ("value" in rec && rec.value !== undefined && rec.value !== null) {
+        return decodeSafeHtmlEntities(String(rec.value));
+      }
       return "";
     }
     if (rec.type === "doc" && Array.isArray(rec.content)) {
       return extractAdfPlainText(rec);
     }
-    try {
-      return JSON.stringify(rec);
-    } catch {
-      return "[Object]";
-    }
+    return summarizeStructuredValue(rec);
   }
   return String(val);
 }
@@ -184,45 +225,16 @@ export function lookupJsonPath(root: unknown, dotPath: string): unknown {
   return cur;
 }
 
-export function lookupAnyPath(root: unknown, paths: readonly string[]): { path: string; value: string; raw: unknown } | null {
+export function lookupAnyPath(
+  root: unknown,
+  paths: readonly string[],
+): { path: string; value: string; raw: unknown } | null {
   for (const p of paths) {
     const raw = lookupJsonPath(root, p);
     const str = unwrapDisplayValue(raw).trim();
     if (str) return { path: p, value: str, raw };
   }
   return null;
-}
-
-function parseSplunkRawPairs(rawText: string): Array<[string, string]> {
-  const trimmed = rawText.trim();
-  if (!trimmed) return [];
-  const pairs: Array<[string, string]> = [];
-  if (trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const [k, v] of Object.entries(parsed as Record<string, unknown>).slice(0, 80)) {
-          if (!k.split(".").some((s) => FORBIDDEN_SEGMENTS.has(s))) {
-            const dv = unwrapDisplayValue(v).trim();
-            if (dv) pairs.push([k, dv]);
-          }
-        }
-        return pairs;
-      }
-    } catch {
-      // fall through to KV parse
-    }
-  }
-  const kvRegex = /(?:^|[,\s])([A-Za-z_][A-Za-z0-9_.:-]{0,63})=(?:"([^"]{0,512})"|([^\s,"]{1,256}))/g;
-  let m: RegExpExecArray | null;
-  while ((m = kvRegex.exec(trimmed)) !== null && pairs.length < 80) {
-    const key = m[1];
-    const val = m[2] ?? m[3];
-    if (key && !key.split(".").some((s) => FORBIDDEN_SEGMENTS.has(s)) && val !== undefined) {
-      pairs.push([key, val]);
-    }
-  }
-  return pairs;
 }
 
 export function resolveMappingMap(
@@ -263,8 +275,17 @@ export function flattenRawJson(
     if (seenPaths.has(lowPath)) return;
     seenPaths.add(lowPath);
 
-    const valType = classifyValueType(rawVal);
-    const displayValue = unwrapDisplayValue(rawVal).trim();
+    // Parse JSON-in-string fields (except _raw, handled via KV parser below)
+    let effectiveVal: unknown = rawVal;
+    if (typeof rawVal === "string" && lowPath !== "_raw") {
+      const parsed = tryParseSafeJsonString(rawVal);
+      if (parsed.ok) {
+        effectiveVal = parsed.value;
+      }
+    }
+
+    const valType = classifyValueType(effectiveVal, path);
+    const displayValue = unwrapDisplayValue(effectiveVal).trim();
     const isEmpty = valType === "empty" || displayValue === "";
     const mapping = mappingMap.get(lowPath);
     const isInternal =
@@ -275,7 +296,7 @@ export function flattenRawJson(
       path,
       key: path.split(".").pop() ?? path,
       displayValue,
-      rawValue: rawVal,
+      rawValue: effectiveVal,
       valueType: valType,
       isEmpty,
       isInternal,
@@ -309,7 +330,10 @@ export function flattenRawJson(
         if (prefix) pushField(prefix, node);
         return;
       }
-      if (prefix) pushField(prefix, node);
+      // Avoid duplicating object arrays as both raw blob + .0/.1 children unless explicitly mapped
+      if (prefix && mappingMap.has(prefix.toLowerCase())) {
+        pushField(prefix, node);
+      }
       node.slice(0, 10).forEach((item, idx) => {
         walk(item, `${prefix}.${idx}`, depth + 1);
       });
@@ -350,9 +374,17 @@ export function flattenRawJson(
     walk(rawJson, "", 0);
     const rawStr = lookupJsonPath(rawJson, "_raw");
     if (typeof rawStr === "string" && rawStr.trim()) {
-      for (const [k, v] of parseSplunkRawPairs(rawStr)) {
-        if (!seenPaths.has(k.toLowerCase())) {
-          pushField(`_raw.${k}`, v, true);
+      const parsedPairs = parseSplunkRawKvPairs(rawStr);
+      if (parsedPairs.length > 0) {
+        // Move raw _raw wall-of-text into collapsible System & Internal section once parsed into _raw.* fields
+        const rawEntry = fields.find((f) => f.path.toLowerCase() === "_raw");
+        if (rawEntry && (!rawEntry.mapping || rawEntry.mapping.target_section === "hidden_internal")) {
+          rawEntry.isInternal = true;
+        }
+        for (const [k, v] of parsedPairs) {
+          if (!seenPaths.has(k.toLowerCase())) {
+            pushField(`_raw.${k}`, v, true);
+          }
         }
       }
     }
@@ -362,14 +394,7 @@ export function flattenRawJson(
 }
 
 export function interpolateSplunkTokens(template: string, rawJson: unknown): string {
-  if (!template) return "";
-  const sanitized = template.replace(/[\r\n\0-\x1f]/g, " ").trim();
-  return sanitized.replace(/\$([A-Za-z0-9_.:-]+)\$/g, (full, tok: string) => {
-    const val = lookupJsonPath(rawJson, tok);
-    const str = unwrapDisplayValue(val).trim();
-    if (!str) return full;
-    return str.replace(/[\r\n\0-\x1f]/g, " ");
-  });
+  return hydrateQueueText(template, rawJson, undefined, { collapseWhitespace: true });
 }
 
 export function mappingSemanticToObservableKind(semanticType: string): string | null {
