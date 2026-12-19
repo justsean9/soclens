@@ -1,10 +1,17 @@
+pub mod dag;
 pub mod evidence;
 pub mod models;
 pub mod orchestrator;
 pub mod planner;
 pub mod roles;
 pub mod scheduler;
+pub mod seeder;
 
+pub use dag::{
+    is_budget_exhausted, mark_blocked_descendants, ready_tasks_for_wave,
+    validate_and_merge_dag_step, BudgetExhaustionReason, DagStepContext, MergedDagState,
+    VALID_HYPOTHESIS_KINDS, VALID_HYPOTHESIS_STATUSES, VALID_TASK_STATUSES,
+};
 pub use evidence::{
     extract_evidence_entities, EvidenceLedger, EVIDENCE_COMPACTION_THRESHOLD_BYTES,
 };
@@ -23,4 +30,11 @@ pub use roles::{
 pub use scheduler::{
     create_cron_schedule, create_watch_schedule, validate_cron_expression, validate_watch_ttl,
     MAX_WATCH_TTL_SECS,
+};
+pub use seeder::{
+    sanitize_seed_text, seed_swarm_mission_context, validate_tool_call_against_allowlist,
+    SeedChatMessage, SeedEntityEdge, SeedLearning, SeedStaticContext, SwarmSeedContext,
+    SwarmSeedRequest, MAX_SEED_APPROVED_LEARNINGS, MAX_SEED_CHANNEL_MESSAGES,
+    MAX_SEED_ENTITY_EDGES, MAX_SEED_STATIC_CONTEXT, MAX_SWARM_SEED_CONTEXT_BYTES,
+    READ_SWARM_ARTIFACT_TOOL,
 };
