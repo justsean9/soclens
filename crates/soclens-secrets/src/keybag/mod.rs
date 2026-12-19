@@ -1,9 +1,15 @@
 //! Encrypted 1-KEK keybag envelope (`soclens-keybag-v1`) and fail-closed atomic storage.
 
+pub mod session;
 #[cfg(test)]
 mod tests;
 
-use crate::fs_secure::write_private_atomic;
+pub use session::{
+    DisabledKeybagKeystore, KeybagKeystore, KeybagMode, KeybagSession, SystemKeybagKeystore,
+    PRIOR_KEYRING_SERVICE, PRIOR_MIGRATION_KEYS,
+};
+
+use crate::fs_secure::{write_private_atomic, write_private_atomic_if_absent};
 use crate::settings_store::crypto::canonical_json_bytes;
 use crate::SecretError;
 use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
@@ -66,9 +72,9 @@ struct BoundedZeroizingWriter {
 }
 
 impl BoundedZeroizingWriter {
-    fn new(initial_cap: usize, max_len: usize) -> Self {
+    fn new(max_len: usize) -> Self {
         Self {
-            buf: Zeroizing::new(Vec::with_capacity(initial_cap.min(max_len))),
+            buf: Zeroizing::new(Vec::with_capacity(max_len)),
             max_len,
             exceeded: false,
         }
@@ -215,19 +221,14 @@ impl KeybagStore {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let estimated_len = entries.iter().fold(16usize, |acc, (k, v)| {
-            acc.saturating_add(k.len() + v.len() + 8)
-        });
-        let mut writer = BoundedZeroizingWriter::new(estimated_len, MAX_KEYBAG_FILE_BYTES as usize);
-        if let Err(e) = serde_json::to_writer(&mut writer, &plain_map) {
+        let mut writer = BoundedZeroizingWriter::new(MAX_KEYBAG_FILE_BYTES as usize);
+        if serde_json::to_writer(&mut writer, &plain_map).is_err() {
             if writer.exceeded {
                 return Err(SecretError::Crypto(format!(
                     "Keybag payload exceeds {MAX_KEYBAG_FILE_BYTES} byte limit"
                 )));
             }
-            return Err(SecretError::Crypto(format!(
-                "Keybag serialization failed: {e}"
-            )));
+            return Err(SecretError::Crypto("Keybag serialization failed".into()));
         }
         let plaintext = writer.buf;
         ensure_size_within_limit(plaintext.len() as u64, "Keybag payload")?;
@@ -253,10 +254,10 @@ impl KeybagStore {
             nonce: STANDARD.encode(nonce_bytes),
             ciphertext: STANDARD.encode(ciphertext),
         };
-        let encoded =
-            Zeroizing::new(serde_json::to_vec(&envelope).map_err(|e| {
-                SecretError::Crypto(format!("Keybag envelope encoding failed: {e}"))
-            })?);
+        let encoded = Zeroizing::new(
+            serde_json::to_vec(&envelope)
+                .map_err(|_| SecretError::Crypto("Keybag envelope encoding failed".into()))?,
+        );
         ensure_size_within_limit(encoded.len() as u64, "Keybag envelope")?;
         Ok(encoded)
     }
@@ -275,16 +276,10 @@ impl KeybagStore {
             )));
         }
         if envelope.format != KEYBAG_FORMAT {
-            return Err(SecretError::Crypto(format!(
-                "Unsupported keybag format: {}",
-                envelope.format
-            )));
+            return Err(SecretError::Crypto("Unsupported keybag format".into()));
         }
         if envelope.cipher != KEYBAG_CIPHER {
-            return Err(SecretError::Crypto(format!(
-                "Unsupported keybag cipher: {}",
-                envelope.cipher
-            )));
+            return Err(SecretError::Crypto("Unsupported keybag cipher".into()));
         }
 
         let nonce = STANDARD
@@ -440,30 +435,52 @@ impl KeybagStore {
         Self::open_from_bytes(root_kek, bytes.as_slice()).map(Some)
     }
 
+    fn check_target_before_save(&self) -> Result<bool, SecretError> {
+        let _ = check_parent_dir(&self.path)?;
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) => {
+                if is_symlink_or_reparse_point(&meta) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Refusing to overwrite symlink at keybag path",
+                    )
+                    .into());
+                }
+                if meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Keybag target path is a directory",
+                    )
+                    .into());
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn save(
         &self,
         root_kek: &[u8; 32],
         entries: &BTreeMap<String, Zeroizing<String>>,
     ) -> Result<(), SecretError> {
-        let _ = check_parent_dir(&self.path)?;
-        if let Ok(meta) = fs::symlink_metadata(&self.path) {
-            if is_symlink_or_reparse_point(&meta) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Refusing to overwrite symlink at keybag path",
-                )
-                .into());
-            }
-            if meta.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Keybag target path is a directory",
-                )
-                .into());
-            }
-        }
+        let _ = self.check_target_before_save()?;
         let bytes = Self::seal_to_bytes(root_kek, entries)?;
         ensure_size_within_limit(bytes.len() as u64, "Keybag envelope")?;
         write_private_atomic(&self.path, bytes.as_slice())
+    }
+
+    pub fn save_if_absent(
+        &self,
+        root_kek: &[u8; 32],
+        entries: &BTreeMap<String, Zeroizing<String>>,
+    ) -> Result<bool, SecretError> {
+        if self.check_target_before_save()? {
+            return Ok(false);
+        }
+        let bytes = Self::seal_to_bytes(root_kek, entries)?;
+        ensure_size_within_limit(bytes.len() as u64, "Keybag envelope")?;
+        write_private_atomic_if_absent(&self.path, bytes.as_slice())
     }
 }

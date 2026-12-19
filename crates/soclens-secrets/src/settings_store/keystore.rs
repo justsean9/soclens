@@ -399,6 +399,9 @@ pub(crate) fn build_os_key_protection(
                 );
                 return Ok((kp, kp_type));
             }
+            Err(SecretError::LockedOrInvalidKey) => {
+                return Err(SecretError::LockedOrInvalidKey);
+            }
             Err(keystore_err) => {
                 if !is_local_keyfile_explicitly_allowed(policy) {
                     return Err(SecretError::Crypto(format!(
