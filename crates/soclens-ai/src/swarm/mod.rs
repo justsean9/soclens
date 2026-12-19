@@ -7,6 +7,9 @@ pub mod planner;
 pub mod roles;
 pub mod scheduler;
 pub mod seeder;
+pub mod synthesis;
+pub mod verifier_pass;
+pub mod worker_runner;
 
 pub use compaction::{
     compact_worker_messages_if_needed, execute_read_swarm_artifact_tool,
@@ -31,7 +34,10 @@ pub use models::{
     resolve_swarm_provider_api_key, swarm_models_cache_fingerprint, validate_swarm_assignments,
     SWARM_STREAMING_PROVIDERS,
 };
-pub use orchestrator::{run_swarm_mission, SwarmRunConfig, DEFAULT_MAX_CONCURRENT_WORKERS};
+pub use orchestrator::{
+    run_or_resume_swarm_mission, run_swarm_mission, SwarmExecutionOptions, SwarmRunConfig,
+    DEFAULT_MAX_CONCURRENT_WORKERS,
+};
 pub use planner::plan_swarm_conversation;
 pub use roles::{
     filter_tools_for_swarm_role, resolve_role_model, select_worker_roles_for_objective,
@@ -48,3 +54,4 @@ pub use seeder::{
     MAX_SEED_ENTITY_EDGES, MAX_SEED_STATIC_CONTEXT, MAX_SWARM_SEED_CONTEXT_BYTES,
     READ_SWARM_ARTIFACT_TOOL,
 };
+pub use synthesis::{StaticCredentialResolver, SwarmCredentialResolver};

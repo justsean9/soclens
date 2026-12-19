@@ -1,3 +1,4 @@
+use super::dag::{validate_and_merge_dag_step, DagStepContext};
 use super::models::{
     clamp_worker_assignments_to_accessible, discover_accessible_swarm_models,
     is_swarm_provider_configured, pick_accessible_model_for_role, resolve_swarm_ca_bundle,
@@ -6,24 +7,34 @@ use super::models::{
 use super::roles::{
     resolve_role_model, select_worker_roles_for_objective, spec_for_role, SwarmRunConfig,
 };
+use super::seeder::sanitize_seed_text;
+use super::synthesis::{
+    build_llm_request, has_worker_llm, resolve_provider_api_key, resolve_worker_target,
+    SwarmCredentialResolver,
+};
+use super::verifier_pass::WorkerExecContext;
 use crate::orchestrator::KillSwitchController;
+use crate::prompt_safety::wrap_untrusted_data;
 use crate::provider_helpers::{
     collect_bounded_llm_text, ensure_not_halted, MAX_INTERNAL_LLM_STREAM_BYTES,
 };
 use crate::providers::routing::{
-    extract_json_object, load_admin_task_routing, resolve_routing_config,
+    estimate_prompt_tokens, extract_json_object, load_admin_task_routing, resolve_routing_config,
 };
 use crate::providers::{is_embedding_model_id, resolve_provider_base_url, LlmStreamRequest};
 use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
+use chrono::Utc;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use soclens_core::integrations::list_enabled_integration_ids;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AccessibleSwarmModelsReport, AiTaskRoutingConfig, SwarmDraftPlan, SwarmPlanMessage, SwarmRole,
-    SwarmWorkerAssignment,
+    AccessibleSwarmModelsReport, AiTaskRoutingConfig, CoordinatorHypothesisDraft,
+    CoordinatorStepDecision, CoordinatorTaskDraft, SwarmDraftPlan, SwarmHypothesis,
+    SwarmPlanMessage, SwarmRole, SwarmTaskNode, SwarmWorkerAssignment,
 };
-use soclens_storage::StorageEngine;
+use soclens_storage::{swarm_v2_repo, StorageEngine};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -553,4 +564,395 @@ pub async fn plan_swarm_conversation(
     }
 
     Ok(draft)
+}
+
+pub(crate) fn is_role_disabled(cfg: &SwarmRunConfig, role: SwarmRole) -> bool {
+    cfg.worker_overrides
+        .iter()
+        .any(|ov| ov.role == role && !ov.enabled)
+}
+
+pub(crate) fn select_effective_worker_roles(
+    cfg: &SwarmRunConfig,
+    obj: &str,
+    max_w: usize,
+) -> Vec<SwarmRole> {
+    let mut roles = select_worker_roles_for_objective(obj, max_w);
+    for ov in &cfg.worker_overrides {
+        if ov.enabled
+            && !matches!(ov.role, SwarmRole::Coordinator | SwarmRole::SkepticVerifier)
+            && !roles.contains(&ov.role)
+        {
+            roles.push(ov.role);
+        }
+    }
+    roles.retain(|r| !is_role_disabled(cfg, *r));
+    roles.truncate(max_w.max(1));
+    roles
+}
+
+#[derive(Deserialize)]
+struct PivotFollowup {
+    role: String,
+    instruction: String,
+}
+
+#[derive(Deserialize)]
+struct PivotDecision {
+    #[serde(default)]
+    needs_pivot: bool,
+    #[serde(default)]
+    rationale: String,
+    #[serde(default)]
+    followups: Vec<PivotFollowup>,
+}
+
+fn parse_pivot_role(raw: &str) -> Option<SwarmRole> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "siem_hunter" | "@siem-hunter" | "siem-hunter" => Some(SwarmRole::SiemHunter),
+        "edr_forensics" | "@edr-forensics" | "edr-forensics" => Some(SwarmRole::EdrForensics),
+        "ti_osint" | "@ti-osint" | "ti-osint" => Some(SwarmRole::TiOsint),
+        "cloud_saas" | "@cloud-saas" | "cloud-saas" => Some(SwarmRole::CloudSaas),
+        "sigma_engineer" | "@sigma-engineer" | "sigma-engineer" => Some(SwarmRole::SigmaEngineer),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_coordinator_decision(
+    raw: &str,
+    phase: usize,
+    max_w: usize,
+) -> Option<CoordinatorStepDecision> {
+    let val: Value = serde_json::from_str(&extract_json_object(raw)?).ok()?;
+    let obj = val.as_object()?;
+    if [
+        "hypotheses",
+        "tasks",
+        "should_continue",
+        "converged",
+        "final_summary",
+    ]
+    .iter()
+    .any(|k| obj.contains_key(*k))
+    {
+        if let Ok(dec) = serde_json::from_value::<CoordinatorStepDecision>(val.clone()) {
+            return Some(dec);
+        }
+    }
+    if !obj.contains_key("needs_pivot") {
+        return None;
+    }
+    let piv = serde_json::from_value::<PivotDecision>(val).ok()?;
+    let reason = sanitize_seed_text(piv.rationale.trim());
+    if !piv.needs_pivot || piv.followups.is_empty() {
+        return Some(CoordinatorStepDecision {
+            converged: true,
+            reason,
+            ..Default::default()
+        });
+    }
+    let tasks = piv
+        .followups
+        .into_iter()
+        .filter_map(|f| {
+            let role = parse_pivot_role(&f.role)?;
+            let instruction = sanitize_seed_text(f.instruction.trim());
+            (!instruction.is_empty()).then(|| CoordinatorTaskDraft {
+                role,
+                title: format!("Phase {phase} pivot: {}", spec_for_role(role).display_name),
+                instruction,
+                ..Default::default()
+            })
+        })
+        .take(max_w.clamp(1, 8))
+        .collect();
+    Some(CoordinatorStepDecision {
+        tasks,
+        should_continue: true,
+        reason,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn build_deterministic_phase1_decision(
+    cfg: &SwarmRunConfig,
+    obj: &str,
+    ents: &[String],
+    max_w: usize,
+) -> CoordinatorStepDecision {
+    let tasks = select_effective_worker_roles(cfg, obj, max_w)
+        .into_iter()
+        .map(|role| {
+            let spec = spec_for_role(role);
+            let instr = cfg
+                .worker_overrides
+                .iter()
+                .find(|w| w.role == role)
+                .and_then(|w| w.instruction.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(redact_secrets)
+                .unwrap_or_else(|| format!("Investigate objective as {}.", spec.handle));
+            CoordinatorTaskDraft {
+                role,
+                title: format!("Initial {} sweep", spec.display_name),
+                instruction: instr,
+                target_entities: ents.iter().take(12).cloned().collect(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let short: String = obj.chars().take(160).collect();
+    let hyp = |kind: &str, stmt: String| CoordinatorHypothesisDraft {
+        id: None,
+        statement: stmt,
+        kind: kind.into(),
+        status: "open".into(),
+        confidence: 0.5,
+        ..Default::default()
+    };
+    CoordinatorStepDecision {
+        hypotheses: vec![
+            hyp("attack", format!("Malicious activity explains: {short}")),
+            hyp(
+                "benign_alternative",
+                format!("Benign activity explains: {short}"),
+            ),
+        ],
+        tasks,
+        should_continue: true,
+        reason: "Deterministic initial investigation wave.".into(),
+        ..Default::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn plan_coordinator_step(
+    cfg: &SwarmRunConfig,
+    rt: &AiTaskRoutingConfig,
+    resolver: Option<&dyn SwarmCredentialResolver>,
+    phase: usize,
+    max_phases: usize,
+    max_w: usize,
+    obj: &str,
+    seed_wrapped: &str,
+    hyps: &[SwarmHypothesis],
+    tasks: &[SwarmTaskNode],
+    board: &[String],
+    cancel: &CancellationToken,
+    ks: &KillSwitchController,
+) -> Result<(Option<CoordinatorStepDecision>, usize), AiError> {
+    if ks.is_engaged() || cfg.policy.kill_switch_engaged {
+        return Err(AiError::KillSwitchEngaged);
+    }
+    ensure_not_halted(ks, cancel)?;
+    let (prov, model, url, _) = resolve_worker_target(cfg, rt, SwarmRole::Coordinator);
+    let key = resolve_provider_api_key(&prov, &cfg.settings, &cfg.secrets, resolver).await?;
+    if !has_worker_llm(&prov, &url, &key) || model.trim().is_empty() {
+        return Ok((None, 0));
+    }
+    let hdr = match phase {
+        1 => format!("Plan Phase 1/{max_phases}. Provide >=1 `attack` and >=1 `benign_alternative` hypothesis and tasks."),
+        2 => "Evaluate Wave 1 findings and decide if a targeted Wave 2 specialist pivot is needed.".into(),
+        p => format!("Evaluate Phase {} findings and decide if a targeted Phase {p}/{max_phases} pivot is needed.", p - 1),
+    };
+    let hj = serde_json::to_string(hyps).unwrap_or_else(|_| "[]".into());
+    let tb: Vec<Value> = tasks
+        .iter()
+        .map(|t| {
+            json!({"id": t.id, "phase": t.phase_index, "role": t.role, "status": t.status, "title": t.title})
+        })
+        .collect();
+    let tj = serde_json::to_string(&tb).unwrap_or_else(|_| "[]".into());
+    let prior = cfg
+        .prior_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| {
+            format!(
+                "\n{}",
+                wrap_untrusted_data("prior_chat_context", &sanitize_seed_text(p))
+            )
+        })
+        .unwrap_or_default();
+    let seed = if seed_wrapped.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n{seed_wrapped}")
+    };
+    let prompt = format!(
+        "{hdr}\nReturn ONLY CoordinatorStepDecision JSON (hypotheses, tasks, should_continue, converged, reason, final_summary). Max tasks: {max_w}.\n{}\n{}\n{}{prior}{seed}",
+        wrap_untrusted_data("swarm_objective", &sanitize_seed_text(obj)),
+        wrap_untrusted_data("swarm_state", &sanitize_seed_text(&format!("hypotheses={hj}\ntasks={tj}"))),
+        wrap_untrusted_data("swarm_board", &sanitize_seed_text(&board.join("\n\n"))),
+    );
+    let sys = spec_for_role(SwarmRole::Coordinator)
+        .system_prompt
+        .to_string();
+    let pt = estimate_prompt_tokens(&sys, &prompt, &[]);
+    let req = build_llm_request(
+        &cfg.settings,
+        rt,
+        prov,
+        url,
+        key.as_str().into(),
+        model,
+        sys,
+        prompt,
+        Vec::new(),
+        Vec::new(),
+    );
+    let Some(raw) = collect_bounded_llm_text(
+        req,
+        rt.clone(),
+        Duration::from_secs(30),
+        MAX_INTERNAL_LLM_STREAM_BYTES,
+        cancel,
+        ks,
+    )
+    .await?
+    else {
+        return Ok((None, pt));
+    };
+    Ok((
+        parse_coordinator_decision(&raw, phase, max_w),
+        pt.saturating_add(raw.len() / 4),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn plan_and_merge_phase(
+    ctx: &WorkerExecContext,
+    phase: usize,
+    max_phases: usize,
+    max_w: usize,
+    clean_obj: &str,
+    seed_ents: &[String],
+    board: &[String],
+    hyps: &mut Vec<SwarmHypothesis>,
+    tasks: &mut Vec<SwarmTaskNode>,
+    est_tokens: &mut usize,
+    final_summary: &mut String,
+) -> Result<bool, AiError> {
+    let (dec_opt, used) = plan_coordinator_step(
+        &ctx.cfg,
+        &ctx.routing,
+        ctx.resolver.as_deref(),
+        phase,
+        max_phases,
+        max_w,
+        clean_obj,
+        &ctx.seed_wrapped,
+        hyps,
+        tasks,
+        board,
+        &ctx.cancel_token,
+        &ctx.kill_switch,
+    )
+    .await?;
+    *est_tokens = est_tokens.saturating_add(used);
+    let Some(mut dec) = dec_opt.or_else(|| {
+        (phase == 1)
+            .then(|| build_deterministic_phase1_decision(&ctx.cfg, clean_obj, seed_ents, max_w))
+    }) else {
+        return Ok(false);
+    };
+    dec.tasks.retain(|t| !is_role_disabled(&ctx.cfg, t.role));
+    if let Some(fs) = dec
+        .final_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        *final_summary = redact_secrets(fs);
+    }
+    let dctx = DagStepContext {
+        mission_id: &ctx.mission_id,
+        workspace_id: &ctx.workspace_id,
+        tenant_id: &ctx.tenant_id,
+        phase_index: phase,
+        require_competing_hypotheses: phase == 1 && hyps.is_empty(),
+        now: Utc::now(),
+    };
+    let merged = match validate_and_merge_dag_step(&dctx, hyps, tasks, &dec) {
+        Ok(m) => m,
+        Err(_) if phase == 1 && tasks.is_empty() => {
+            let fb = build_deterministic_phase1_decision(&ctx.cfg, clean_obj, seed_ents, max_w);
+            validate_and_merge_dag_step(&dctx, hyps, tasks, &fb)?
+        }
+        Err(_) => return Ok(false),
+    };
+    for h in &merged.hypotheses {
+        swarm_v2_repo::upsert_hypothesis(&ctx.storage.pool, h).await?;
+        ctx.emit_hyp(h).await;
+    }
+    for tid in &merged.new_task_ids {
+        if let Some(t) = merged.tasks.iter().find(|t| &t.id == tid) {
+            swarm_v2_repo::upsert_task(&ctx.storage.pool, t).await?;
+            ctx.emit_task(t).await;
+        }
+    }
+    *hyps = merged.hypotheses;
+    *tasks = merged.tasks;
+    if !merged.new_task_ids.is_empty() && phase >= 2 {
+        ensure_not_halted(&ctx.kill_switch, &ctx.cancel_token)?;
+        let msg = format!(
+            "Wave {phase} Pivot: {} ({} targeted follow-up(s))",
+            dec.reason.trim(),
+            merged.new_task_ids.len()
+        );
+        ctx.post_board(
+            "@coordinator",
+            Some(SwarmRole::Coordinator),
+            "pivot_plan",
+            &msg,
+            Vec::new(),
+        )
+        .await?;
+    }
+    Ok(!((dec.converged || !dec.should_continue) && merged.new_task_ids.is_empty()))
+}
+
+pub(crate) fn build_worker_prompt(
+    ctx: &WorkerExecContext,
+    board_context: &str,
+    instruction: Option<&str>,
+    handle: &str,
+    custom: Option<&str>,
+    steer: Option<String>,
+) -> String {
+    let prior = ctx
+        .cfg
+        .prior_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| {
+            format!(
+                "\n{}",
+                wrap_untrusted_data("prior_chat_context", &sanitize_seed_text(p))
+            )
+        })
+        .unwrap_or_default();
+    let seed = if ctx.seed_wrapped.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", ctx.seed_wrapped)
+    };
+    let guide = instruction
+        .or(custom)
+        .map(|g| {
+            let s = sanitize_seed_text(&redact_secrets(g))
+                .replace("</coordinator_guidance>", "<\\/coordinator_guidance>");
+            format!("\n<coordinator_guidance>\n{s}\n</coordinator_guidance>")
+        })
+        .unwrap_or_default();
+    let st = steer.map(|s| format!("\n{s}")).unwrap_or_default();
+    format!(
+        "Tenant: {}\nRole: {handle}\n{}\n{}{seed}{prior}{guide}{st}",
+        ctx.tenant_id,
+        wrap_untrusted_data("swarm_objective", &sanitize_seed_text(&ctx.cfg.objective)),
+        wrap_untrusted_data("swarm_board", &sanitize_seed_text(board_context)),
+    )
 }

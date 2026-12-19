@@ -27,6 +27,8 @@ pub enum AiError {
     KillSwitchEngaged,
     #[error("Run cancelled")]
     Cancelled,
+    #[error("Credentials unavailable: {0}")]
+    CredentialsUnavailable(String),
     #[error("Permission denied: {0}")]
     PermissionDenied(String),
     #[error("Provider error: {0}")]

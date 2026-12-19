@@ -561,7 +561,7 @@ pub fn pick_accessible_model_for_role(
             return Some((m.provider.clone(), m.model_id.clone()));
         }
     }
-    let needs_tools = !matches!(role, SwarmRole::Coordinator | SwarmRole::SkepticVerifier);
+    let needs_tools = super::roles::spec_for_role(role).allow_tools;
     if needs_tools {
         if let Some(m) = accessible
             .models
