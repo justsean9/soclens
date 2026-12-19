@@ -17,8 +17,19 @@ import {
   isAlertClosedStatus,
 } from "../queueSla";
 import {
+  buildQueueAutocomplete,
+  getQueryTokenValues,
+  matchesQueueQuery,
+  parseQueueQuery,
+  setQueryToken,
+} from "../queueQueryParser";
+import {
+  canonicalDispositionKeys,
+  canonicalStatusKeys,
   canQuickReopenInProgress,
   canQuickStartInProgress,
+  formatFallbackDispositionLabel,
+  formatFallbackStatusLabel,
   getAllowedTargetStatuses,
   getDispositionValidationError,
   getQuickCloseTargetStatuses,
@@ -537,6 +548,60 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
       expect(formatMinutesCompact(1440)).toBe("1d 0h");
       expect(formatMinutesCompact(48 * 60 + 15)).toBe("2d 0h");
       expect(formatMinutesCompact(50 * 60 + 20)).toBe("2d 2h");
+    });
+  });
+
+  describe("h) Object.prototype key hardening in workflow & queueQueryParser (Finding #7.3)", () => {
+    const PROTO_KEYS = ["toString", "constructor", "valueOf", "__proto__", "hasOwnProperty"] as const;
+
+    it("never resolves inherited Object.prototype properties in status/disposition label and canonical key helpers", () => {
+      const provider = makeEnforcedSplunkProvider();
+
+      for (const hostile of PROTO_KEYS) {
+        const statusLabel = formatFallbackStatusLabel(hostile);
+        expect(typeof statusLabel).toBe("string");
+        expect(statusLabel).not.toContain("[object Object]");
+        expect(statusLabel).not.toContain("function ");
+        expect(statusLabel).not.toContain("[native code]");
+
+        const dispLabel = formatFallbackDispositionLabel(hostile);
+        expect(typeof dispLabel).toBe("string");
+        expect(dispLabel).not.toContain("[object Object]");
+        expect(dispLabel).not.toContain("function ");
+        expect(dispLabel).not.toContain("[native code]");
+
+        const sKeys = canonicalStatusKeys(hostile);
+        expect(sKeys.every((k) => typeof k === "string" && !k.includes("[object Object]") && !k.includes("function "))).toBe(true);
+
+        const dKeys = canonicalDispositionKeys(hostile);
+        expect(dKeys.every((k) => typeof k === "string" && !k.includes("[object Object]") && !k.includes("function "))).toBe(true);
+
+        expect(getAllowedTargetStatuses(hostile, provider)).toEqual([]);
+        expect(isTransitionAllowed(hostile, "in_progress", provider)).toBe(false);
+        expect(isTransitionAllowed("new", hostile, provider)).toBe(false);
+      }
+    });
+
+    it("guards KEY_ALIAS_GROUP, SEV_ALIASES, and VERDICT_SYNONYMS in queueQueryParser against Object.prototype keys", () => {
+      const provider = makeEnforcedSplunkProvider();
+      const alert = makeAlert();
+
+      for (const hostile of PROTO_KEYS) {
+        expect(() => matchesQueueQuery(alert, parseQueueQuery(`${hostile}:sample`), { provider })).not.toThrow();
+        expect(matchesQueueQuery(alert, parseQueueQuery(`${hostile}:sample`), { provider })).toBe(false);
+
+        expect(() => matchesQueueQuery(alert, parseQueueQuery(`sev:${hostile}`), { provider })).not.toThrow();
+        expect(matchesQueueQuery(alert, parseQueueQuery(`sev:${hostile}`), { provider })).toBe(false);
+
+        expect(() => matchesQueueQuery(alert, parseQueueQuery(`verdict:${hostile}`), { provider })).not.toThrow();
+        expect(matchesQueueQuery(alert, parseQueueQuery(`verdict:${hostile}`), { provider })).toBe(false);
+
+        expect(getQueryTokenValues(`${hostile}:val1`, hostile)).toEqual(["val1"]);
+        expect(setQueryToken("sev:high", hostile, ["val2"])).toBe(`sev:high ${hostile}:val2`);
+        expect(() =>
+          buildQueueAutocomplete(`${hostile}:x`, hostile.length + 2, [alert], new Map(), [provider]),
+        ).not.toThrow();
+      }
     });
   });
 });

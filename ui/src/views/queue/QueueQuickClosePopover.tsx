@@ -137,6 +137,7 @@ export function QueueQuickClosePopover({
   const dispError = selectedTarget ? getDispositionValidationError(selectedTarget, disposition, provider) : null;
   const targetOpt: ProviderOption | undefined = closeTargets.all.find((t) => t.value === selectedTarget);
   const targetLabel = targetOpt?.label || formatFallbackStatusLabel(selectedTarget);
+  const submitLabel = submitting ? "Closing..." : `Close as ${targetLabel}`;
 
   const style: AnchorStyle | undefined = !nativePopover
     ? { display: "block" }
@@ -151,16 +152,17 @@ export function QueueQuickClosePopover({
         key={opt.value}
         type="button"
         data-testid={`quick-close-target-${opt.value}`}
+        title={opt.label}
         aria-pressed={active}
         onClick={() => setSelectedTarget(opt.value)}
         className={cn(
-          "flex w-full items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs transition-colors",
+          "flex w-full min-w-0 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs transition-colors",
           active
             ? "border-accent-brand bg-accent-active font-semibold text-bright"
             : "border-border/70 bg-deep/70 text-foreground hover:border-border-strong hover:bg-hover",
         )}
       >
-        <span className="truncate">{opt.label}</span>
+        <span className="min-w-0 truncate">{opt.label}</span>
         {active && <Check className="h-3 w-3 shrink-0 text-ok-bright" aria-hidden="true" />}
       </button>
     );
@@ -176,10 +178,10 @@ export function QueueQuickClosePopover({
       style={style}
       className={cn(
         !nativePopover && "absolute bottom-full right-0 z-50 mb-1.5",
-        "w-80 max-w-[calc(100vw-1rem)] rounded-md border border-border-strong bg-card p-3 shadow-2xl",
+        "w-80 max-w-[calc(100vw-1rem)] overflow-x-hidden rounded-md border border-border-strong bg-card p-3 shadow-2xl",
       )}
     >
-      <div className="space-y-2.5">
+      <div className="min-w-0 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[0.6875rem] font-bold uppercase tracking-wider text-dim">
             Quick Closeout · {provider.display_name}
@@ -248,7 +250,7 @@ export function QueueQuickClosePopover({
           />
         </div>
 
-        <div className="flex items-center justify-between gap-1.5 border-t border-border/60 pt-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-2">
           <Button
             type="button"
             size="xs"
@@ -258,25 +260,30 @@ export function QueueQuickClosePopover({
               onClose();
               onOpenFullCloseout({ status: selectedTarget, disposition, note: quickNote });
             }}
-            className="h-7 px-2 text-[0.6875rem]"
+            className="h-7 min-w-0 max-w-full shrink-0 px-2 text-[0.6875rem]"
           >
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            <span>Open Full Closeout…</span>
+            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">Open Full Closeout…</span>
           </Button>
           <Button
             type="button"
             size="xs"
             variant="ok"
             data-testid="quick-close-submit-btn"
+            title={submitLabel}
             disabled={submitting || !selectedTarget || Boolean(dispError)}
             onClick={async () => {
               const ok = await onQuickClose({ status: selectedTarget, disposition, comment: quickNote });
               if (ok !== false) onClose();
             }}
-            className="h-7 px-2.5 text-[0.6875rem]"
+            className="ml-auto h-7 min-w-0 max-w-full px-2.5 text-[0.6875rem]"
           >
-            {submitting ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Check className="h-3 w-3" aria-hidden="true" />}
-            <span className="max-w-[160px] truncate">{submitting ? "Closing..." : `Close as ${targetLabel}`}</span>
+            {submitting ? (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+            ) : (
+              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0 truncate">{submitLabel}</span>
           </Button>
         </div>
       </div>

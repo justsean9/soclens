@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviders";
 import type { AlertNote, AlertQueueItem, DiscoveredTenant, ProviderDescriptor } from "../types";
+import { QueueCloseoutDialog } from "../views/queue/QueueCloseoutDialog";
+import { QueueCloseoutModal } from "../views/queue/QueueCloseoutModal";
 import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
 
 const mockInvoke = vi.fn();
@@ -182,6 +184,7 @@ describe("Splunk ES Dynamic Workflow, Quick Actions, Notes, Hydration & Tenant G
           process: "powershell.exe",
           user: "alice.ops",
           dest: "ws-01.example.com",
+          owner: "j.smith",
           owner_realname: "Jordan Smith",
           _soclens_raw_rule_title: "[$org_fi$] Suspicious $process$ by $result.user$",
         },
@@ -508,6 +511,10 @@ describe("Splunk ES Dynamic Workflow, Quick Actions, Notes, Hydration & Tenant G
     await user.selectOptions(within(popover).getByLabelText("Quick Closeout Disposition"), "disposition:1");
     expect(submitBtn).toBeEnabled();
     expect(submitBtn).toHaveTextContent("Close as Closed - Escalated to Client");
+    expect(submitBtn).toHaveAttribute("title", "Close as Closed - Escalated to Client");
+    expect(submitBtn.className).toContain("min-w-0");
+    expect(submitBtn.className).toContain("max-w-full");
+    expect(submitBtn.parentElement?.className).toContain("flex-wrap");
     await user.type(within(popover).getByLabelText("Quick closeout note"), "Escalated to client IR contact.");
     await user.click(submitBtn);
 
@@ -737,5 +744,128 @@ describe("Splunk ES Dynamic Workflow, Quick Actions, Notes, Hydration & Tenant G
       );
     });
     expect(mockInvoke).not.toHaveBeenCalledWith("closeout_alert", expect.anything());
+  });
+
+  it("fails closed in QueueCloseoutDialog and QueueCloseoutModal when workflow_enforced has zero permitted transitions (Finding #7.5)", () => {
+    const noRoleProvider = makeWorkflowEnforcedEsProvider();
+    noRoleProvider.allowed_transitions = {
+      ...noRoleProvider.allowed_transitions,
+      "1": [],
+    };
+    const restrictedAlert = makeAlert({
+      id: "es_no_perm_1",
+      external_id: "ES-NOPERM-501",
+      title: "Restricted Finding",
+      status: "1",
+      status_label: "New",
+    });
+    const onApproveAndClose = vi.fn(async () => true);
+
+    const { unmount } = render(
+      <QueueCloseoutDialog
+        open
+        mode="closeout"
+        onModeChange={vi.fn()}
+        onOpenChange={vi.fn()}
+        alert={restrictedAlert}
+        provider={noRoleProvider}
+        closeoutNote=""
+        onCloseoutNoteChange={vi.fn()}
+        selectedActionId=""
+        onSelectActionId={vi.fn()}
+        selectedDisposition="disposition:1"
+        onSelectDisposition={vi.fn()}
+        selectedStatus=""
+        onSelectStatus={vi.fn()}
+        teachKnowledge={false}
+        onToggleTeachKnowledge={vi.fn()}
+        submitting={false}
+        onRefineNote={vi.fn(async () => {})}
+        onApproveAndClose={onApproveAndClose}
+      />,
+    );
+
+    const dialog = screen.getByTestId("queue-closeout-dialog");
+    const dialogSelect = within(dialog).getByLabelText("Inline Closeout Status") as HTMLSelectElement;
+    expect(dialogSelect).toBeDisabled();
+    const dialogOpts = Array.from(dialogSelect.options);
+    expect(dialogOpts).toHaveLength(1);
+    expect(dialogOpts[0].value).toBe("");
+    expect(dialogOpts[0].disabled).toBe(true);
+    expect(dialogOpts[0].textContent).toBe("No permitted transitions for your role");
+    expect(dialogOpts.map((o) => o.textContent)).not.toContain("Closed");
+    expect(dialogOpts.map((o) => o.textContent)).not.toContain("In-progress");
+
+    const dialogBanner = within(dialog).getByTestId("closeout-transition-error");
+    expect(dialogBanner).toHaveAttribute("role", "alert");
+    expect(dialogBanner).toHaveTextContent(/No permitted/i);
+
+    const dialogSubmitBtn = within(dialog).getByRole("button", { name: /No Permitted Transitions/i });
+    expect(dialogSubmitBtn).toBeDisabled();
+    unmount();
+
+    // Single-alert QueueCloseoutModal also fails closed without falling back to provider.statuses
+    const onConfirmCloseout = vi.fn(async () => {});
+    const { unmount: unmountSingleModal } = render(
+      <QueueCloseoutModal
+        open
+        targets={[restrictedAlert]}
+        providers={[noRoleProvider]}
+        messages={[]}
+        onOpenChange={vi.fn()}
+        onConfirmCloseout={onConfirmCloseout}
+      />,
+    );
+
+    const modal = screen.getByRole("dialog");
+    const modalSelect = within(modal).getByLabelText("Closeout Status") as HTMLSelectElement;
+    expect(modalSelect).toBeDisabled();
+    const modalOpts = Array.from(modalSelect.options);
+    expect(modalOpts).toHaveLength(1);
+    expect(modalOpts[0].value).toBe("");
+    expect(modalOpts[0].disabled).toBe(true);
+    expect(modalOpts[0].textContent).toBe("No permitted transitions for your role");
+    expect(modalOpts.map((o) => o.textContent)).not.toContain("Closed");
+    expect(modalOpts.map((o) => o.textContent)).not.toContain("In-progress");
+
+    const modalBanner = within(modal).getByTestId("closeout-modal-workflow-error");
+    expect(modalBanner).toHaveAttribute("role", "alert");
+    expect(modalBanner).toHaveTextContent(/No permitted transitions/i);
+
+    const modalSubmitBtn = within(modal).getByRole("button", { name: /No Permitted Transitions/i });
+    expect(modalSubmitBtn).toBeDisabled();
+    unmountSingleModal();
+
+    // Bulk QueueCloseoutModal with zero permitted transitions across all targets also fails closed
+    const restrictedAlert2 = makeAlert({
+      id: "es_no_perm_2",
+      external_id: "ES-NOPERM-502",
+      title: "Restricted Finding 2",
+      status: "1",
+      status_label: "New",
+    });
+    render(
+      <QueueCloseoutModal
+        open
+        targets={[restrictedAlert, restrictedAlert2]}
+        providers={[noRoleProvider]}
+        messages={[]}
+        onOpenChange={vi.fn()}
+        onConfirmCloseout={onConfirmCloseout}
+      />,
+    );
+
+    const bulkModal = screen.getByRole("dialog");
+    const bulkSelect = within(bulkModal).getByLabelText("Closeout Status") as HTMLSelectElement;
+    expect(bulkSelect).toBeDisabled();
+    const bulkOpts = Array.from(bulkSelect.options);
+    expect(bulkOpts).toHaveLength(1);
+    expect(bulkOpts[0].value).toBe("");
+    expect(bulkOpts[0].disabled).toBe(true);
+    expect(bulkOpts[0].textContent).toBe("No permitted transitions for your role");
+    expect(within(bulkModal).getByTestId("closeout-modal-workflow-error")).toHaveTextContent(
+      /No permitted transitions/i,
+    );
+    expect(within(bulkModal).getByRole("button", { name: /No Permitted Transitions/i })).toBeDisabled();
   });
 });

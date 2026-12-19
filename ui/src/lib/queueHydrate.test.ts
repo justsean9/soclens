@@ -105,10 +105,13 @@ describe("queueHydrate — hydrateQueueText", () => {
     expect(result.length).toBeLessThanOrEqual(8192);
   });
 
-  it("falls back to _raw KV pairs for benign fields but blocks _raw spoofing of tenant/status/disposition/identity", () => {
+  it("falls back to _raw KV pairs ONLY for allowlisted telemetry keys and blocks _raw spoofing of org/status/tenant/disposition/identity", () => {
     const raw = {
       _raw: [
+        'process="cmd.exe"',
         'custom_reason="Port scan detected"',
+        'org_code="SPOOF"',
+        'status_code="5"',
         'tenant_id="FI_ATTACKER"',
         'org_fi="FI_ATTACKER"',
         'custom_fi="FI_ATTACKER"',
@@ -120,18 +123,39 @@ describe("queueHydrate — hydrateQueueText", () => {
       ].join(", "),
     };
 
-    // Non-sensitive field in _raw resolves
-    expect(hydrateQueueText("Reason: $custom_reason$", raw)).toBe("Reason: Port scan detected");
+    // Allowlisted telemetry key in _raw resolves
+    expect(hydrateQueueText("Proc: $process$ ($result.process$)", raw)).toBe("Proc: cmd.exe (cmd.exe)");
 
-    // Protected fields MUST NOT resolve from _raw (remain unexpanded)
+    // Non-allowlisted keys MUST NOT resolve from _raw (remain unexpanded)
     expect(
       hydrateQueueText(
-        "t=$tenant_id$ fi=$org_fi$ cfi=$custom_fi$ st=$status$ d=$disposition$ o=$owner$ r=$owner_realname$ a=$assignee$",
+        "[$org_code$] $status_code$ $process$",
+        { _raw: "org_code=SPOOF status_code=5 process=cmd.exe" },
+      ),
+    ).toBe("[$org_code$] $status_code$ cmd.exe");
+
+    expect(
+      hydrateQueueText(
+        "r=$custom_reason$ t=$tenant_id$ fi=$org_fi$ cfi=$custom_fi$ st=$status$ d=$disposition$ o=$owner$ rn=$owner_realname$ a=$assignee$",
         raw,
       ),
     ).toBe(
-      "t=$tenant_id$ fi=$org_fi$ cfi=$custom_fi$ st=$status$ d=$disposition$ o=$owner$ r=$owner_realname$ a=$assignee$",
+      "r=$custom_reason$ t=$tenant_id$ fi=$org_fi$ cfi=$custom_fi$ st=$status$ d=$disposition$ o=$owner$ rn=$owner_realname$ a=$assignee$",
     );
+
+    // JSON _raw also enforces the strict allowlist
+    expect(
+      hydrateQueueText("[$org_code$] $status_code$ $host$ $command_line$", {
+        _raw: '{"org_code":"SPOOF","status_code":"5","host":"srv-01.example.com","command_line":"whoami"}',
+      }),
+    ).toBe("[$org_code$] $status_code$ srv-01.example.com whoami");
+
+    // Caller-supplied protectedFields still blocks even allowlisted _raw keys
+    expect(
+      hydrateQueueText("Proc: $process$ Host: $host$", { _raw: "process=cmd.exe host=srv-01.example.com" }, undefined, {
+        protectedFields: ["process"],
+      }),
+    ).toBe("Proc: $process$ Host: srv-01.example.com");
 
     // Top-level structured value STILL wins even when _raw has exact-case spoofed value
     const withStructured = {
@@ -139,6 +163,54 @@ describe("queueHydrate — hydrateQueueText", () => {
       _raw: 'tenant_code="FI_ATTACKER"',
     };
     expect(hydrateQueueText("[$tenant_code$]", withStructured)).toBe("[FI_1042]");
+  });
+
+  it("prioritizes authoritative extraFields ahead of stale rawJson values (exact and case-insensitive)", () => {
+    const staleRaw = {
+      tenant_id: "FI_STALE",
+      TENANT_ID: "FI_STALE_UPPER",
+      status: "1",
+      STATUS: "1",
+      disposition: "disposition:6",
+      assignee: "stale_analyst",
+      host: "wkstn-09.example.com",
+    };
+    const authoritativeExtras = {
+      tenant_id: "FI_CURRENT",
+      status: "5",
+      disposition: "disposition:1",
+      assignee: "alice.ops",
+    };
+
+    expect(
+      hydrateQueueText(
+        "[$tenant_id$] [$TENANT_ID$] status=$status$/$STATUS$ disp=$disposition$ owner=$assignee$ host=$host$",
+        staleRaw,
+        authoritativeExtras,
+      ),
+    ).toBe("[FI_CURRENT] [FI_CURRENT] status=5/5 disp=disposition:1 owner=alice.ops host=wkstn-09.example.com");
+
+    const updatedAlert = makeAlert({
+      title: "[$tenant_id$] Status=$status$ Owner=$assignee$ on $host$",
+      summary: "Disposition=$disposition$ Tenant=$result.tenant_id$",
+      tenant_id: "FI_UPDATED",
+      status: "5",
+      disposition: "disposition:2",
+      assignee: "jordan.ops",
+      raw_json: {
+        tenant_id: "FI_STALE",
+        status: "1",
+        disposition: "disposition:6",
+        assignee: "old_owner",
+        host: "wkstn-01.example.com",
+      },
+    });
+    expect(getHydratedAlertTitle(updatedAlert)).toBe(
+      "[FI_UPDATED] Status=5 Owner=jordan.ops on wkstn-01.example.com",
+    );
+    expect(getHydratedAlertDescription(updatedAlert)).toBe(
+      "Disposition=disposition:2 Tenant=FI_UPDATED",
+    );
   });
 
   it("decodes safe plain-text HTML entities in single pass and rejects prototype pollution keys", () => {
@@ -199,20 +271,20 @@ describe("queueHydrate — alert title/description/raw template helpers", () => 
 });
 
 describe("rawJsonExplorer.interpolateSplunkTokens & ProviderNativeSections hydration", () => {
-  it("delegates interpolateSplunkTokens to queueHydrate supporting $result.*$, case-insensitivity, nested fields, and anti-spoofing", () => {
+  it("delegates interpolateSplunkTokens to queueHydrate supporting $result.*$, case-insensitivity, nested fields, and strict _raw allowlist", () => {
     const raw = {
       TENANT_CODE: "FI_3195",
       scenario_title: "Lateral Movement Replay",
       fields: { asset_fqdn: "db-01.example" },
-      _raw: 'custom_note="verified", tenant_code="FI_ATTACKER"',
+      _raw: 'process="cmd.exe", custom_note="unlisted", tenant_code="FI_ATTACKER"',
     };
     expect(
       interpolateSplunkTokens(
-        "index=sec tenant=$tenant_code$ title=$result.scenario_title$ host=$asset_fqdn$ note=$custom_note$",
+        "index=sec tenant=$tenant_code$ title=$result.scenario_title$ host=$asset_fqdn$ proc=$process$ note=$custom_note$",
         raw,
       ),
     ).toBe(
-      "index=sec tenant=FI_3195 title=Lateral Movement Replay host=db-01.example note=verified",
+      "index=sec tenant=FI_3195 title=Lateral Movement Replay host=db-01.example proc=cmd.exe note=$custom_note$",
     );
   });
 

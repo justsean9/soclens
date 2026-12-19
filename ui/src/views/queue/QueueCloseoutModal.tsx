@@ -109,10 +109,13 @@ export function QueueCloseoutModal({
         if (!seen.has(opt.value)) seen.set(opt.value, opt);
       }
     }
-    return seen.size > 0 ? Array.from(seen.values()) : provider.statuses;
+    return Array.from(seen.values());
   }, [primary, provider, isBulk, targets, providers]);
 
-  const statusOptions = allowedStatuses.length > 0 ? allowedStatuses : provider.statuses;
+  const noPermittedTransitions = Boolean(primary && provider.workflow_enforced && allowedStatuses.length === 0);
+  const statusOptions = provider.workflow_enforced
+    ? allowedStatuses
+    : (allowedStatuses.length > 0 ? allowedStatuses : provider.statuses);
 
   useEffect(() => {
     if (!open || !primary) return;
@@ -122,8 +125,12 @@ export function QueueCloseoutModal({
       ? primary.status
       : primary.ai_triage?.recommended_status || "closed";
     let recStatus = matchProviderStatusValue(rawRecStatus, provider, "closed");
-    if (provider.workflow_enforced && statusOptions.length > 0 && !statusOptions.some((s) => s.value === recStatus)) {
-      recStatus = statusOptions[0].value;
+    if (provider.workflow_enforced) {
+      if (statusOptions.length === 0) {
+        recStatus = "";
+      } else if (!statusOptions.some((s) => s.value === recStatus)) {
+        recStatus = statusOptions[0].value;
+      }
     }
     const rawRecDisp = alreadyClosed && primary.disposition && primary.disposition !== "undetermined"
       ? primary.disposition
@@ -174,6 +181,7 @@ export function QueueCloseoutModal({
 
   const submitLabel = (() => {
     if (saving) return targetIsClosed ? "Closing..." : "Updating...";
+    if (noPermittedTransitions) return "No Permitted Transitions";
     if (!isBulk && primaryClosed && !targetIsClosed) return "Reopen Alert";
     if (!targetIsClosed) {
       const verb = targetIsInProgress ? "Move to In-progress" : `Move to ${targetStatusLabel}`;
@@ -313,15 +321,22 @@ export function QueueCloseoutModal({
               <select
                 id={statusId}
                 aria-label="Closeout Status"
-                value={status}
+                value={noPermittedTransitions ? "" : status}
+                disabled={noPermittedTransitions}
                 onChange={(e) => setStatus(e.target.value)}
-                className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {statusOptions.map((st) => (
-                  <option key={st.value} value={st.value}>
-                    {st.label}
+                {noPermittedTransitions ? (
+                  <option value="" disabled>
+                    No permitted transitions for your role
                   </option>
-                ))}
+                ) : (
+                  statusOptions.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -348,7 +363,14 @@ export function QueueCloseoutModal({
             </div>
           </div>
 
-          {blockedTargetCount > 0 && (
+          {noPermittedTransitions ? (
+            <div role="alert" data-testid="closeout-modal-workflow-error" className="flex items-start gap-1.5 rounded border border-destructive/70 bg-destructive-bg/45 px-2.5 py-1.5 text-xs text-destructive-bright">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                No permitted transitions for your role from the current status. Workflow policy blocks updating {isBulk ? "these alerts" : "this alert"}.
+              </span>
+            </div>
+          ) : blockedTargetCount > 0 && (
             <div role="alert" data-testid="closeout-modal-workflow-error" className="flex items-start gap-1.5 rounded border border-warn/60 bg-warn-bg/35 px-2.5 py-1.5 text-xs text-warn-bright">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>
@@ -414,9 +436,9 @@ export function QueueCloseoutModal({
           <Button
             variant="ok"
             size="sm"
-            disabled={saving || targets.length === 0 || isMultiTenant || blockedTargetCount > 0 || Boolean(dispositionError)}
+            disabled={saving || targets.length === 0 || isMultiTenant || noPermittedTransitions || blockedTargetCount > 0 || Boolean(dispositionError)}
             onClick={async () => {
-              if (isMultiTenant || blockedTargetCount > 0 || dispositionError) return;
+              if (isMultiTenant || noPermittedTransitions || blockedTargetCount > 0 || dispositionError) return;
               setSaving(true);
               setSaveError(null);
               try {

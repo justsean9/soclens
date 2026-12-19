@@ -128,13 +128,20 @@ export function QueueCloseoutDialog({
     () => getAllowedTargetStatuses(alert.status, provider),
     [alert.status, provider],
   );
-  const statusOptions = allowedStatuses.length > 0 ? allowedStatuses : provider.statuses;
+  const noPermittedTransitions = Boolean(provider.workflow_enforced && allowedStatuses.length === 0);
+  const statusOptions = provider.workflow_enforced
+    ? allowedStatuses
+    : (allowedStatuses.length > 0 ? allowedStatuses : provider.statuses);
 
   const transitionError = useMemo(() => {
-    if (!provider.workflow_enforced || !selectedStatus) return null;
+    if (!provider.workflow_enforced) return null;
+    if (noPermittedTransitions) {
+      return `No permitted transitions for your role from "${statusDisplayLabel}".`;
+    }
+    if (!selectedStatus) return null;
     if (isTransitionAllowed(alert.status, selectedStatus, provider)) return null;
     return `Cannot transition directly from "${statusDisplayLabel}" to "${formatFallbackStatusLabel(selectedStatus)}". Move to In-progress first.`;
-  }, [provider, selectedStatus, alert.status, statusDisplayLabel]);
+  }, [provider, selectedStatus, alert.status, statusDisplayLabel, noPermittedTransitions]);
 
   const dispositionRequired = isDispositionRequiredForTarget(selectedStatus, provider);
   const dispositionError = useMemo(
@@ -185,6 +192,7 @@ export function QueueCloseoutDialog({
       if (!targetIsClosed || isClosed) return "Updating...";
       return "Closing...";
     }
+    if (noPermittedTransitions) return "No Permitted Transitions";
     if (isClosed && !targetIsClosed) return "Reopen Alert";
     if (!isClosed && !targetIsClosed) {
       return targetIsInProgress ? "Move to In-progress" : `Move to ${targetStatusLabel}`;
@@ -200,6 +208,7 @@ export function QueueCloseoutDialog({
 
   const closeSubmitDisabled =
     submitting ||
+    noPermittedTransitions ||
     (safetyGateRequired && !safetyConfirmed) ||
     Boolean(transitionError) ||
     Boolean(dispositionError);
@@ -468,18 +477,27 @@ export function QueueCloseoutDialog({
                       ref={statusSelectRef}
                       id={`closeout-status-${alert.id}`}
                       aria-label="Inline Closeout Status"
-                      value={selectedStatus}
+                      value={noPermittedTransitions ? "" : selectedStatus}
+                      disabled={noPermittedTransitions}
                       onChange={(e) => onSelectStatus(e.target.value)}
-                      className={SELECT_CLS}
+                      className={cn(SELECT_CLS, noPermittedTransitions && "cursor-not-allowed opacity-60")}
                     >
-                      {hasCustomStatusOpt && (
-                        <option value={selectedStatus}>{alert.status_label || selectedStatus}</option>
-                      )}
-                      {statusOptions.map((st) => (
-                        <option key={st.value} value={st.value}>
-                          {st.label}
+                      {noPermittedTransitions ? (
+                        <option value="" disabled>
+                          No permitted transitions for your role
                         </option>
-                      ))}
+                      ) : (
+                        <>
+                          {hasCustomStatusOpt && (
+                            <option value={selectedStatus}>{alert.status_label || selectedStatus}</option>
+                          )}
+                          {statusOptions.map((st) => (
+                            <option key={st.value} value={st.value}>
+                              {st.label}
+                            </option>
+                          ))}
+                        </>
+                      )}
                     </select>
                   </div>
                   <div className="space-y-1">
@@ -660,6 +678,7 @@ export function QueueCloseoutDialog({
               size="sm"
               disabled={closeSubmitDisabled}
               onClick={async () => {
+                if (closeSubmitDisabled) return;
                 const ok = await onApproveAndClose(safetyConfirmed);
                 if (ok !== false) onOpenChange(false);
               }}

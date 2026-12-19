@@ -55,24 +55,24 @@ export interface QuerySuggestion {
   count?: number;
 }
 
-const KEY_ALIAS_GROUP: Readonly<Record<string, string>> = {
-  site: "site", tenant: "tenant", fi: "tenant", source: "source", src: "source",
-  sev: "sev", severity: "sev", verdict: "verdict", ai: "verdict", conf: "conf", confidence: "conf",
-  status: "status", owner: "owner", assignee: "owner", host: "host", ip: "ip",
-  user: "user", sender: "user", mitre: "mitre", id: "id", sla: "sla", has: "has", field: "field",
-};
+const KEY_ALIAS_GROUP: ReadonlyMap<string, string> = new Map([
+  ["site", "site"], ["tenant", "tenant"], ["fi", "tenant"], ["source", "source"], ["src", "source"],
+  ["sev", "sev"], ["severity", "sev"], ["verdict", "verdict"], ["ai", "verdict"], ["conf", "conf"], ["confidence", "conf"],
+  ["status", "status"], ["owner", "owner"], ["assignee", "owner"], ["host", "host"], ["ip", "ip"],
+  ["user", "user"], ["sender", "user"], ["mitre", "mitre"], ["id", "id"], ["sla", "sla"], ["has", "has"], ["field", "field"],
+]);
 
-const SEV_ALIASES: Readonly<Record<string, string>> = {
-  crit: "critical", critical: "critical", high: "high", med: "medium", medium: "medium", low: "low", info: "low",
-};
+const SEV_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["crit", "critical"], ["critical", "critical"], ["high", "high"], ["med", "medium"], ["medium", "medium"], ["low", "low"], ["info", "low"],
+]);
 
-const VERDICT_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
-  tp: ["true_positive", "threat"], true_positive: ["true_positive", "threat"], threat: ["true_positive", "threat"],
-  fp: ["false_positive", "clean"], false_positive: ["false_positive", "clean"], clean: ["false_positive", "clean"],
-  benign: ["benign_positive", "spam", "benign"], benign_positive: ["benign_positive", "spam", "benign"], spam: ["benign_positive", "spam", "benign"],
-  susp: ["suspicious"], suspicious: ["suspicious"],
-  untriaged: ["untriaged", "undetermined", "inconclusive", ""], undetermined: ["untriaged", "undetermined", "inconclusive", ""], inconclusive: ["untriaged", "undetermined", "inconclusive", ""],
-};
+const VERDICT_SYNONYMS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["tp", ["true_positive", "threat"]], ["true_positive", ["true_positive", "threat"]], ["threat", ["true_positive", "threat"]],
+  ["fp", ["false_positive", "clean"]], ["false_positive", ["false_positive", "clean"]], ["clean", ["false_positive", "clean"]],
+  ["benign", ["benign_positive", "spam", "benign"]], ["benign_positive", ["benign_positive", "spam", "benign"]], ["spam", ["benign_positive", "spam", "benign"]],
+  ["susp", ["suspicious"]], ["suspicious", ["suspicious"]],
+  ["untriaged", ["untriaged", "undetermined", "inconclusive", ""]], ["undetermined", ["untriaged", "undetermined", "inconclusive", ""]], ["inconclusive", ["untriaged", "undetermined", "inconclusive", ""]],
+]);
 
 /**
  * Iterative two-pointer case-insensitive glob matcher supporting `*` and `?`.
@@ -249,7 +249,7 @@ function evalStructuredToken(
   mapped: Array<{ slug: string; semanticType: string; value: string }>,
   leaves: Array<[string, string]>,
 ): boolean {
-  const canonicalKey = KEY_ALIAS_GROUP[token.key ?? ""] ?? token.key ?? "";
+  const canonicalKey = KEY_ALIAS_GROUP.get(token.key ?? "") ?? token.key ?? "";
   const resolvedSite = ctx.resolvedSite ?? ctx.siteByAlertId?.get(item.id) ?? item.evidence?.endpoint?.site_name ?? item.tenant_id;
 
   return token.values.some((val) => {
@@ -269,7 +269,7 @@ function evalStructuredToken(
       case "source":
         return [item.source, prov.short_badge, prov.display_name].some((c) => c && matchValue(val, c));
       case "sev": {
-        const target = SEV_ALIASES[vLower] ?? vLower;
+        const target = SEV_ALIASES.get(vLower) ?? vLower;
         return item.severity.toLowerCase() === target || (token.hasWildcard && globMatch(val, item.severity));
       }
       case "verdict": {
@@ -285,7 +285,7 @@ function evalStructuredToken(
             (isDefaultDisposition(item.disposition, prov) && item.ai_triage?.status !== "ready")
           );
         }
-        const syns = VERDICT_SYNONYMS[vLower];
+        const syns = VERDICT_SYNONYMS.get(vLower);
         if (syns) {
           if (syns.includes(eff) || dispKeys.some((k) => syns.includes(k))) return true;
           if ((vLower === "tp" || vLower === "true_positive" || vLower === "threat") && bucket === "tp") return true;
@@ -372,6 +372,7 @@ function extractPriorityRawStrings(rawJson: unknown): string[] {
   ];
   const out: string[] = [];
   for (const k of keys) {
+    if (!Object.prototype.hasOwnProperty.call(raw, k)) continue;
     const v = raw[k];
     if (typeof v === "string" && v.trim()) out.push(v.trim());
   }
@@ -422,7 +423,7 @@ export function matchesQueueQuery(item: AlertQueueItem, parsed: ParsedQueueQuery
   return true;
 }
 
-const canonicalTokenKey = (key: string) => KEY_ALIAS_GROUP[key.toLowerCase()] ?? key.toLowerCase();
+const canonicalTokenKey = (key: string) => KEY_ALIAS_GROUP.get(key.toLowerCase()) ?? key.toLowerCase();
 const formatTokenValue = (val: string) => (/\s/.test(val) ? `"${val}"` : val);
 
 export function getQueryTokenValues(raw: string, key: string): string[] {

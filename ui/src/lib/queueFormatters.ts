@@ -1,4 +1,5 @@
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 
 // Epoch bounds: 2000-01-01T00:00:00Z through 2100-01-01T00:00:00Z
 const MIN_EPOCH_SEC = 946_684_800;
@@ -42,23 +43,23 @@ export interface FormattedFieldValue {
   pairs?: Array<[string, string]>;
 }
 
-const ES_STATUS_FALLBACK: Record<string, string> = {
-  "0": "Unassigned", "1": "New", "2": "In Progress", "3": "Pending", "4": "Resolved", "5": "Closed",
-};
+const ES_STATUS_FALLBACK: ReadonlyMap<string, string> = new Map([
+  ["0", "Unassigned"], ["1", "New"], ["2", "In Progress"], ["3", "Pending"], ["4", "Resolved"], ["5", "Closed"],
+]);
 
-const ES_DISPOSITION_FALLBACK: Record<string, string> = {
-  "0": "Unassigned",
-  "1": "True Positive",
-  "2": "Benign Positive",
-  "3": "False Positive",
-  "4": "False Positive - Inaccurate Data",
-  "5": "Other",
-  "6": "Undetermined",
-};
+const ES_DISPOSITION_FALLBACK: ReadonlyMap<string, string> = new Map([
+  ["0", "Unassigned"],
+  ["1", "True Positive"],
+  ["2", "Benign Positive"],
+  ["3", "False Positive"],
+  ["4", "False Positive - Inaccurate Data"],
+  ["5", "Other"],
+  ["6", "Undetermined"],
+]);
 
-const SENTINEL_LABELS: Record<string, string> = {
-  unassigned: "Unassigned", unknown: "Unknown", none: "None", "n/a": "N/A", null: "Null",
-};
+const SENTINEL_LABELS: ReadonlyMap<string, string> = new Map([
+  ["unassigned", "Unassigned"], ["unknown", "Unknown"], ["none", "None"], ["n/a", "N/A"], ["null", "Null"],
+]);
 
 const EXACT_TIMESTAMP_KEYS = new Set([
   "_time", "time", "timestamp", "orig_time", "review_time", "create_time", "update_time",
@@ -321,36 +322,67 @@ function isBlankOrUnassigned(val: string): boolean {
   return !low || low === "unassigned" || low === "unknown" || low === "none" || low === "null" || low === "n/a";
 }
 
-function readRealnameCandidate(obj: Record<string, unknown> | undefined): string | null {
-  if (!obj) return null;
-  if (typeof obj.owner_realname === "string" && !isBlankOrUnassigned(obj.owner_realname)) {
-    return decodeSafeHtmlEntities(obj.owner_realname.trim());
+function readOwnerRecord(obj: Record<string, unknown> | undefined): { owner: string | null; realname: string | null } {
+  if (!obj) return { owner: null, realname: null };
+  let owner: string | null = null;
+  let realname: string | null = null;
+  if (hasOwn(obj, "owner_realname") && typeof obj.owner_realname === "string" && !isBlankOrUnassigned(obj.owner_realname)) {
+    realname = decodeSafeHtmlEntities(obj.owner_realname.trim());
   }
-  if (obj.owner && typeof obj.owner === "object" && !Array.isArray(obj.owner)) {
-    const rn = (obj.owner as Record<string, unknown>).realname;
-    if (typeof rn === "string" && !isBlankOrUnassigned(rn)) return decodeSafeHtmlEntities(rn.trim());
+  if (hasOwn(obj, "owner")) {
+    const rawOwner = obj.owner;
+    if (typeof rawOwner === "string" && !isBlankOrUnassigned(rawOwner)) {
+      owner = decodeSafeHtmlEntities(rawOwner.trim());
+    } else if (rawOwner && typeof rawOwner === "object" && !Array.isArray(rawOwner)) {
+      const ownerObj = rawOwner as Record<string, unknown>;
+      const rn = hasOwn(ownerObj, "realname") ? ownerObj.realname : undefined;
+      if (!realname && typeof rn === "string" && !isBlankOrUnassigned(rn)) {
+        realname = decodeSafeHtmlEntities(rn.trim());
+      }
+      const uname = hasOwn(ownerObj, "username")
+        ? ownerObj.username
+        : hasOwn(ownerObj, "name")
+          ? ownerObj.name
+          : undefined;
+      if (typeof uname === "string" && !isBlankOrUnassigned(uname)) {
+        owner = decodeSafeHtmlEntities(uname.trim());
+      }
+    }
   }
-  return null;
+  return { owner, realname };
 }
 
 export function formatOwnerDisplay(assignee: string | null | undefined, rawJson?: unknown): string {
+  let rawOwner: string | null = null;
+  let rawRealname: string | null = null;
   if (rawJson && typeof rawJson === "object" && !Array.isArray(rawJson)) {
     const rec = rawJson as Record<string, unknown>;
-    const containers = [rec, rec.fields, rec.additional_fields];
+    const containers = [
+      rec,
+      hasOwn(rec, "fields") ? rec.fields : undefined,
+      hasOwn(rec, "additional_fields") ? rec.additional_fields : undefined,
+    ];
     for (const c of containers) {
       if (c && typeof c === "object" && !Array.isArray(c)) {
-        const rn = readRealnameCandidate(c as Record<string, unknown>);
-        if (rn) return rn;
+        const parsed = readOwnerRecord(c as Record<string, unknown>);
+        if (!rawOwner && parsed.owner) rawOwner = parsed.owner;
+        if (!rawRealname && parsed.realname) rawRealname = parsed.realname;
       }
     }
   }
   const cleanAssignee = (assignee ?? "").trim();
-  if (!isBlankOrUnassigned(cleanAssignee)) return decodeSafeHtmlEntities(cleanAssignee);
-  if (rawJson && typeof rawJson === "object" && !Array.isArray(rawJson)) {
-    const rawOwner = (rawJson as Record<string, unknown>).owner;
-    if (typeof rawOwner === "string" && !isBlankOrUnassigned(rawOwner)) return decodeSafeHtmlEntities(rawOwner.trim());
+  if (isBlankOrUnassigned(cleanAssignee)) {
+    return rawRealname ?? rawOwner ?? "Unassigned";
   }
-  return "Unassigned";
+  const decodedAssignee = decodeSafeHtmlEntities(cleanAssignee);
+  if (
+    rawRealname &&
+    ((rawOwner && rawOwner.toLowerCase() === decodedAssignee.toLowerCase()) ||
+      rawRealname.toLowerCase() === decodedAssignee.toLowerCase())
+  ) {
+    return rawRealname;
+  }
+  return decodedAssignee;
 }
 
 const titleCaseSlug = (raw: string): string =>
@@ -361,7 +393,8 @@ export function formatStatusFallbackLabel(status: string | number | null | undef
   if (!clean) return "Unassigned";
   const low = clean.toLowerCase();
   const stripped = low.startsWith("investigation:") ? low.slice("investigation:".length) : low;
-  if (ES_STATUS_FALLBACK[stripped]) return ES_STATUS_FALLBACK[stripped];
+  const mappedStatus = ES_STATUS_FALLBACK.get(stripped);
+  if (mappedStatus) return mappedStatus;
   if (/^\d+$/.test(stripped)) return `Status #${stripped}`;
   if (low === "in_progress" || low === "in progress") return "In Progress";
   if (low === "in-progress") return "In-progress";
@@ -373,7 +406,8 @@ export function formatDispositionFallbackLabel(disposition: string | number | nu
   if (!clean) return "Undetermined";
   const low = clean.toLowerCase();
   const code = low.startsWith("disposition:") ? low.slice("disposition:".length) : low;
-  if (ES_DISPOSITION_FALLBACK[code]) return ES_DISPOSITION_FALLBACK[code];
+  const mappedDisposition = ES_DISPOSITION_FALLBACK.get(code);
+  if (mappedDisposition) return mappedDisposition;
   if (/^\d+$/.test(code)) return `Custom Disposition #${code}`;
   if (clean.includes("_") || clean.includes("-")) return titleCaseSlug(clean);
   return clean.charAt(0).toUpperCase() + clean.slice(1);
@@ -488,7 +522,7 @@ export function formatStructuredFieldValue(key: string, value: unknown, timezone
   if (Array.isArray(value)) return formatArrayField(value);
   if (typeof value === "object") {
     const rec = value as Record<string, unknown>;
-    if ("display_value" in rec && rec.display_value !== undefined && rec.display_value !== null) {
+    if (hasOwn(rec, "display_value") && rec.display_value !== undefined && rec.display_value !== null) {
       const dv = decodeSafeHtmlEntities(String(rec.display_value).trim());
       if (dv) return { kind: "text", text: dv, rawText: dv };
     }
@@ -508,8 +542,11 @@ export function formatStructuredFieldValue(key: string, value: unknown, timezone
   if (leaf === "disposition" && (low.startsWith("disposition:") || /^\d+$/.test(trimmed) || low.includes("_"))) {
     return { kind: "disposition", text: formatDispositionFallbackLabel(trimmed), rawText: trimmed };
   }
-  if (typeof value === "string" && SENTINEL_LABELS[low]) {
-    return { kind: "sentinel", text: SENTINEL_LABELS[low], rawText: trimmed };
+  if (typeof value === "string") {
+    const sentinelLabel = SENTINEL_LABELS.get(low);
+    if (sentinelLabel) {
+      return { kind: "sentinel", text: sentinelLabel, rawText: trimmed };
+    }
   }
   if (low === "true" || low === "false") {
     return { kind: "boolean", boolValue: low === "true", text: low === "true" ? "True" : "False", rawText: trimmed };

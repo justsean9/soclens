@@ -6,42 +6,50 @@ import type {
 } from "../../types";
 import { CLOSED_STATUS_VALUES } from "../alertProviderCatalog";
 
-export const ES_STATUS_ALIASES: Readonly<Record<string, string>> = {
-  unassigned: "0", new: "1", in_progress: "2", pending: "3", resolved: "4", closed: "5",
-};
+function ownGet<V>(record: Readonly<Record<string, V>>, key: string): V | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
 
-export const ES_DISPOSITION_ALIASES: Readonly<Record<string, string>> = {
-  true_positive: "disposition:1",
-  benign_positive: "disposition:2",
-  false_positive: "disposition:3",
-  other: "disposition:5",
-  undetermined: "disposition:6",
-};
+export const ES_STATUS_ALIASES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    unassigned: "0", new: "1", in_progress: "2", pending: "3", resolved: "4", closed: "5",
+  }),
+);
 
-const REVERSE_ES_STATUS_ALIASES: Readonly<Record<string, string>> = Object.fromEntries(
+export const ES_DISPOSITION_ALIASES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    true_positive: "disposition:1",
+    benign_positive: "disposition:2",
+    false_positive: "disposition:3",
+    other: "disposition:5",
+    undetermined: "disposition:6",
+  }),
+);
+
+const REVERSE_ES_STATUS_ALIASES: ReadonlyMap<string, string> = new Map(
   Object.entries(ES_STATUS_ALIASES).map(([slug, code]) => [code, slug]),
 );
-const REVERSE_ES_DISPOSITION_ALIASES: Readonly<Record<string, string>> = Object.fromEntries(
+const REVERSE_ES_DISPOSITION_ALIASES: ReadonlyMap<string, string> = new Map(
   Object.entries(ES_DISPOSITION_ALIASES).map(([slug, code]) => [code, slug]),
 );
 
-const BUILTIN_STATUS_LABELS: Readonly<Record<string, string>> = {
-  "0": "Unassigned", unassigned: "Unassigned",
-  "1": "New", new: "New",
-  "2": "In Progress", in_progress: "In Progress",
-  "3": "Pending", pending: "Pending",
-  "4": "Resolved", resolved: "Resolved",
-  "5": "Closed", closed: "Closed",
-};
+const BUILTIN_STATUS_LABELS: ReadonlyMap<string, string> = new Map([
+  ["0", "Unassigned"], ["unassigned", "Unassigned"],
+  ["1", "New"], ["new", "New"],
+  ["2", "In Progress"], ["in_progress", "In Progress"],
+  ["3", "Pending"], ["pending", "Pending"],
+  ["4", "Resolved"], ["resolved", "Resolved"],
+  ["5", "Closed"], ["closed", "Closed"],
+]);
 
-const BUILTIN_DISPOSITION_LABELS: Readonly<Record<string, string>> = {
-  "disposition:1": "True Positive", true_positive: "True Positive",
-  "disposition:2": "Benign Positive", benign_positive: "Benign Positive",
-  "disposition:3": "False Positive", false_positive: "False Positive",
-  "disposition:4": "False Positive - Inaccurate Data",
-  "disposition:5": "Other", other: "Other",
-  "disposition:6": "Undetermined", undetermined: "Undetermined",
-};
+const BUILTIN_DISPOSITION_LABELS: ReadonlyMap<string, string> = new Map([
+  ["disposition:1", "True Positive"], ["true_positive", "True Positive"],
+  ["disposition:2", "Benign Positive"], ["benign_positive", "Benign Positive"],
+  ["disposition:3", "False Positive"], ["false_positive", "False Positive"],
+  ["disposition:4", "False Positive - Inaccurate Data"],
+  ["disposition:5", "Other"], ["other", "Other"],
+  ["disposition:6", "Undetermined"], ["undetermined", "Undetermined"],
+]);
 
 export interface QuickCloseTargets {
   standard: ProviderOption[];
@@ -81,8 +89,10 @@ export function formatFallbackStatusLabel(raw?: string | null): string {
   if (!trimmed) return "Unknown";
   const lower = trimmed.toLowerCase();
   const norm = normalizeStatusKey(lower);
-  if (BUILTIN_STATUS_LABELS[lower]) return BUILTIN_STATUS_LABELS[lower];
-  if (BUILTIN_STATUS_LABELS[norm]) return BUILTIN_STATUS_LABELS[norm];
+  const direct = BUILTIN_STATUS_LABELS.get(lower);
+  if (direct) return direct;
+  const normalized = BUILTIN_STATUS_LABELS.get(norm);
+  if (normalized) return normalized;
   return /^\d+$/.test(trimmed) ? `Status ${trimmed}` : toTitleCaseLabel(trimmed);
 }
 
@@ -91,8 +101,10 @@ export function formatFallbackDispositionLabel(raw?: string | null): string {
   if (!trimmed) return "Undetermined";
   const lower = trimmed.toLowerCase();
   const norm = normalizeStatusKey(lower);
-  if (BUILTIN_DISPOSITION_LABELS[lower]) return BUILTIN_DISPOSITION_LABELS[lower];
-  if (BUILTIN_DISPOSITION_LABELS[norm]) return BUILTIN_DISPOSITION_LABELS[norm];
+  const direct = BUILTIN_DISPOSITION_LABELS.get(lower);
+  if (direct) return direct;
+  const normalized = BUILTIN_DISPOSITION_LABELS.get(norm);
+  if (normalized) return normalized;
   const dispMatch = /^disposition[:=](.+)$/i.exec(trimmed);
   if (dispMatch) {
     const suffix = dispMatch[1].trim();
@@ -104,7 +116,7 @@ export function formatFallbackDispositionLabel(raw?: string | null): string {
 function buildCanonicalKeys(
   raw: string | undefined | null,
   forward: Readonly<Record<string, string>>,
-  reverse: Readonly<Record<string, string>>,
+  reverse: ReadonlyMap<string, string>,
 ): string[] {
   const lower = (raw ?? "").trim().toLowerCase();
   if (!lower) return [];
@@ -115,8 +127,8 @@ function buildCanonicalKeys(
   };
   push(lower);
   push(norm);
-  push(forward[lower] ?? forward[norm]);
-  push(reverse[lower] ?? reverse[norm]);
+  push(ownGet(forward, lower) ?? ownGet(forward, norm));
+  push(reverse.get(lower) ?? reverse.get(norm));
   return keys;
 }
 
@@ -247,7 +259,7 @@ export function isAlertClosedByWorkflow(
   }
 
   const raw = alert.raw_json ?? {};
-  const statusEnd = raw.status_end;
+  const statusEnd = ownGet(raw, "status_end");
   if (
     statusEnd === true ||
     String(statusEnd ?? "").trim().toLowerCase() === "true" ||
@@ -255,7 +267,7 @@ export function isAlertClosedByWorkflow(
   ) {
     return true;
   }
-  return String(raw.status_group ?? "").trim().toLowerCase() === "closed";
+  return String(ownGet(raw, "status_group") ?? "").trim().toLowerCase() === "closed";
 }
 
 export function findInProgressStatusOption(provider?: ProviderDescriptor | null): ProviderOption | undefined {

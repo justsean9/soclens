@@ -141,6 +141,9 @@ describe("queueFormatters — bytes, durations, IDs, owners, entities, status/di
       formatOwnerDisplay("jsmith", { owner: "jsmith", owner_realname: "Jordan Smith" }),
     ).toBe("Jordan Smith");
     expect(
+      formatOwnerDisplay("JSMITH", { owner: "jsmith", owner_realname: "Jordan Smith" }),
+    ).toBe("Jordan Smith");
+    expect(
       formatOwnerDisplay("jsmith", { owner: "jsmith", owner_realname: "unassigned" }),
     ).toBe("jsmith");
     expect(formatOwnerDisplay("unassigned", { owner: "unassigned" })).toBe("Unassigned");
@@ -148,6 +151,16 @@ describe("queueFormatters — bytes, durations, IDs, owners, entities, status/di
     expect(
       formatOwnerDisplay("", { fields: { owner_realname: "Alex Rivera" } }),
     ).toBe("Alex Rivera");
+    // Reassigned assignee MUST take precedence over stale raw_json.owner_realname when assignee != raw_json.owner
+    expect(
+      formatOwnerDisplay("analyst.demo", { owner: "daniel.brooks", owner_realname: "Daniel Brooks" }),
+    ).toBe("analyst.demo");
+    expect(
+      formatOwnerDisplay("analyst.demo", { owner_realname: "Daniel Brooks" }),
+    ).toBe("analyst.demo");
+    expect(
+      formatOwnerDisplay("unassigned", { owner: "daniel.brooks", owner_realname: "Daniel Brooks" }),
+    ).toBe("Daniel Brooks");
   });
 
   it("decodes safe plain-text HTML entities in a single pass without double-decoding", () => {
@@ -172,6 +185,41 @@ describe("queueFormatters — bytes, durations, IDs, owners, entities, status/di
     expect(formatDispositionFallbackLabel("disposition:6")).toBe("Undetermined");
     expect(formatDispositionFallbackLabel("disposition:7")).toBe("Custom Disposition #7");
     expect(formatDispositionFallbackLabel("false_positive")).toBe("False Positive");
+  });
+
+  it("rejects Object.prototype keys in status, disposition, and sentinel dictionary lookups (Finding #7.3)", () => {
+    const hostileKeys = ["toString", "constructor", "valueOf", "__proto__", "hasOwnProperty"];
+
+    for (const key of hostileKeys) {
+      const statusRes = formatStatusFallbackLabel(key);
+      expect(typeof statusRes).toBe("string");
+      expect(statusRes).not.toContain("[object Object]");
+      expect(statusRes).not.toContain("function ");
+      expect(statusRes).not.toContain("[native code]");
+
+      const prefixedStatus = formatStatusFallbackLabel(`investigation:${key}`);
+      expect(typeof prefixedStatus).toBe("string");
+      expect(prefixedStatus).not.toContain("[object Object]");
+      expect(prefixedStatus).not.toContain("function ");
+
+      const dispRes = formatDispositionFallbackLabel(key);
+      expect(typeof dispRes).toBe("string");
+      expect(dispRes).not.toContain("[object Object]");
+      expect(dispRes).not.toContain("function ");
+      expect(dispRes).not.toContain("[native code]");
+
+      const prefixedDisp = formatDispositionFallbackLabel(`disposition:${key}`);
+      expect(typeof prefixedDisp).toBe("string");
+      expect(prefixedDisp).not.toContain("[object Object]");
+      expect(prefixedDisp).not.toContain("function ");
+
+      const structured = formatStructuredFieldValue("custom_note", key);
+      expect(structured.kind).toBe("text");
+      expect(typeof structured.text).toBe("string");
+      expect(structured.text).toBe(key);
+      expect(structured.text).not.toContain("[object Object]");
+      expect(structured.text).not.toContain("function ");
+    }
   });
 });
 

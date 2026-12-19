@@ -16,78 +16,32 @@ const UNSAFE_CONTROL_RE =
 const TOKEN_LINEBREAK_RE = /[\r\n]+/g;
 
 /**
- * Security anti-spoofing denylist for `_raw` KV fallback:
- * `_raw` text is attacker-controllable log payload and MUST NEVER populate
- * tenant, status, disposition, identity, ownership, or finding-id tokens.
+ * Strict allowlist of telemetry keys that may be opportunistically extracted from `_raw`
+ * when absent from structured containers. Matches Rust `ALLOWED_RAW_TELEMETRY_KEYS` 1:1
+ * (`crates/soclens-connectors/src/splunk/es_workflow/hydrate.rs`).
+ * Identity, tenant, status, disposition, and ownership fields are excluded by default
+ * to prevent `_raw` spoofing.
  */
-const PROTECTED_RAW_KEYS = new Set([
-  "tenant",
-  "tenant_id",
-  "tenant_code",
-  "tenant_name",
-  "org",
-  "org_id",
-  "org_fi",
-  "fi",
-  "fi_id",
-  "customer",
-  "customer_id",
-  "client",
-  "client_id",
-  "client_code",
-  "bunit",
-  "site",
-  "site_id",
-  "site_name",
-  "account",
-  "account_id",
-  "workspace_id",
-  "status",
-  "status_label",
-  "status_name",
-  "status_description",
-  "status_group",
-  "status_end",
-  "status_default",
-  "review_status",
-  "state",
-  "workflow_status",
-  "disposition",
-  "disposition_label",
-  "disposition_name",
-  "disposition_default",
-  "verdict",
-  "classification",
-  "resolution",
-  "owner",
-  "owner_realname",
-  "assignee",
-  "assigned_to",
-  "analyst",
-  "reviewer",
-  "actor",
-  "created_by",
-  "updated_by",
-  "closed_by",
-  "author",
-  "role",
-  "roles",
-  "caller_role",
-  "is_admin",
-  "event_id",
-  "finding_id",
-  "rule_id",
-  "notable_id",
-  "incident_id",
-  "external_id",
-  "urgency",
-  "severity",
-  "priority",
-  "sensitivity",
+export const ALLOWED_RAW_TELEMETRY_KEYS: ReadonlySet<string> = new Set([
+  "host",
+  "src",
+  "src_ip",
+  "dest",
+  "dest_ip",
+  "user",
+  "process",
+  "process_name",
+  "image",
+  "parent_process",
+  "parentimage",
+  "commandline",
+  "command_line",
+  "service_account",
+  "change_ticket",
+  "mitre_technique_id",
+  "events",
+  "payload",
 ]);
-
-const PROTECTED_RAW_PATTERN =
-  /(?:^|_)(?:tenant|org_fi|fi|fi_id|customer_id|client_id|workspace_id)$|^_?soclens_/;
 
 export interface HydrateQueueTextOptions {
   maxOutputLength?: number;
@@ -137,7 +91,7 @@ function formatTokenScalar(val: unknown): string | null {
     if (parts.length === 0) return null;
     return parts.join(", ").slice(0, MAX_TOKEN_VALUE_LENGTH);
   }
-  if (isPlainRecord(val) && "display_value" in val) {
+  if (isPlainRecord(val) && Object.prototype.hasOwnProperty.call(val, "display_value")) {
     return formatTokenScalar(val.display_value);
   }
   return null;
@@ -212,6 +166,7 @@ function extractNestedContainer(
   root: Record<string, unknown>,
   key: "fields" | "additional_fields",
 ): Record<string, unknown> | null {
+  if (!Object.prototype.hasOwnProperty.call(root, key)) return null;
   const val = root[key];
   if (isPlainRecord(val)) return val;
   if (typeof val === "string") {
@@ -221,25 +176,26 @@ function extractNestedContainer(
   return null;
 }
 
-function isProtectedRawKey(
+function isAllowedRawKey(
   token: string,
   extraProtected?: ReadonlySet<string>,
 ): boolean {
-  const stripped = token.toLowerCase().startsWith("result.") ? token.slice(7) : token;
-  const fullLow = stripped.toLowerCase();
-  const leafLow = (stripped.split(".").pop() ?? stripped).toLowerCase();
-  if (PROTECTED_RAW_KEYS.has(fullLow) || PROTECTED_RAW_KEYS.has(leafLow)) return true;
-  if (PROTECTED_RAW_PATTERN.test(fullLow) || PROTECTED_RAW_PATTERN.test(leafLow)) return true;
-  if (extraProtected && (extraProtected.has(fullLow) || extraProtected.has(leafLow))) return true;
-  return false;
+  const tokenLow = token.toLowerCase();
+  const strippedLow = tokenLow.startsWith("result.") ? tokenLow.slice(7) : tokenLow;
+  if (!ALLOWED_RAW_TELEMETRY_KEYS.has(strippedLow)) return false;
+  if (extraProtected && (extraProtected.has(strippedLow) || extraProtected.has(tokenLow))) {
+    return false;
+  }
+  return true;
 }
 
 /**
  * Single-pass O(n) non-recursive `$field$` and `$result.<field>$` token hydrator.
  * Lookup precedence:
- *   1. Exact match across trusted structured tiers (top-level `rawJson`, nested `fields`/`additional_fields`, `extraFields`)
- *   2. ASCII case-insensitive match across trusted structured tiers
- *   3. `_raw` KV/JSON fallback ONLY for non-protected keys (never spoofs tenant/status/disposition/identity)
+ *   1. Authoritative `extraFields` (exact, then ASCII case-insensitive) so updated item state overrides stale `rawJson`
+ *   2. Exact match across `rawJson` structured tiers (top-level `rawJson`, nested `fields`/`additional_fields`)
+ *   3. ASCII case-insensitive match across `rawJson` structured tiers
+ *   4. `_raw` KV/JSON fallback ONLY for strict `ALLOWED_RAW_TELEMETRY_KEYS` not in `options.protectedFields`
  */
 export function hydrateQueueText(
   template: string,
@@ -262,19 +218,17 @@ export function hydrateQueueText(
     return trimmed.length > maxOut ? trimmed.slice(0, maxOut) : trimmed;
   }
 
-  const trustedContainers: Record<string, unknown>[] = [];
+  const authoritativeContainer = isPlainRecord(extraFields) ? extraFields : null;
+  const rawContainers: Record<string, unknown>[] = [];
   let rawKvPairs: Array<[string, string]> | null = null;
   let rawKvLoaded = false;
 
   if (isPlainRecord(rawJson)) {
-    trustedContainers.push(rawJson);
+    rawContainers.push(rawJson);
     const fieldsObj = extractNestedContainer(rawJson, "fields");
-    if (fieldsObj) trustedContainers.push(fieldsObj);
+    if (fieldsObj) rawContainers.push(fieldsObj);
     const addObj = extractNestedContainer(rawJson, "additional_fields");
-    if (addObj) trustedContainers.push(addObj);
-  }
-  if (isPlainRecord(extraFields)) {
-    trustedContainers.push(extraFields);
+    if (addObj) rawContainers.push(addObj);
   }
 
   const extraProtected =
@@ -285,7 +239,12 @@ export function hydrateQueueText(
   const ensureRawKv = (): Array<[string, string]> => {
     if (!rawKvLoaded) {
       rawKvLoaded = true;
-      if (isPlainRecord(rawJson) && typeof rawJson._raw === "string" && rawJson._raw.trim()) {
+      if (
+        isPlainRecord(rawJson) &&
+        Object.prototype.hasOwnProperty.call(rawJson, "_raw") &&
+        typeof rawJson._raw === "string" &&
+        rawJson._raw.trim()
+      ) {
         rawKvPairs = parseSplunkRawKvPairs(rawJson._raw);
       } else {
         rawKvPairs = [];
@@ -296,46 +255,54 @@ export function hydrateQueueText(
 
   const resolveToken = (token: string): string | null => {
     if (!token || hasForbiddenSegment(token)) return null;
-    const candidates = token.toLowerCase().startsWith("result.")
-      ? [token, token.slice(7)]
-      : [token];
+    const stripped = token.toLowerCase().startsWith("result.") ? token.slice(7) : token;
+    const candidates = stripped !== token ? [token, stripped] : [token];
 
-    // 1. Exact match across trusted structured tiers
-    for (const container of trustedContainers) {
+    // 1. Authoritative extraFields tier (exact, then ASCII case-insensitive)
+    if (authoritativeContainer) {
+      for (const cand of candidates) {
+        const hit = lookupExactInObject(authoritativeContainer, cand);
+        if (hit !== null) return hit;
+      }
+      for (const cand of candidates) {
+        const hit = lookupCaseInsensitiveInObject(authoritativeContainer, cand);
+        if (hit !== null) return hit;
+      }
+    }
+
+    // 2. Exact match across rawJson structured tiers
+    for (const container of rawContainers) {
       for (const cand of candidates) {
         const hit = lookupExactInObject(container, cand);
         if (hit !== null) return hit;
       }
     }
 
-    // 2. ASCII case-insensitive match across trusted structured tiers
-    for (const container of trustedContainers) {
+    // 3. ASCII case-insensitive match across rawJson structured tiers
+    for (const container of rawContainers) {
       for (const cand of candidates) {
         const hit = lookupCaseInsensitiveInObject(container, cand);
         if (hit !== null) return hit;
       }
     }
 
-    // 3. _raw KV/JSON fallback (anti-spoofing protected)
-    if (isProtectedRawKey(token, extraProtected)) return null;
+    // 4. _raw KV/JSON fallback (strict telemetry allowlist + caller protectedFields)
+    if (!isAllowedRawKey(token, extraProtected)) return null;
     const kvPairs = ensureRawKv();
     if (kvPairs.length === 0) return null;
 
-    for (const cand of candidates) {
-      for (const [k, v] of kvPairs) {
-        if (k === cand) {
-          const s = formatTokenScalar(v);
-          if (s !== null) return s;
-        }
+    const strippedLow = stripped.toLowerCase();
+    for (const [k, v] of kvPairs) {
+      if (k === stripped && ALLOWED_RAW_TELEMETRY_KEYS.has(k.toLowerCase())) {
+        const s = formatTokenScalar(v);
+        if (s !== null) return s;
       }
     }
-    for (const cand of candidates) {
-      const candLow = cand.toLowerCase();
-      for (const [k, v] of kvPairs) {
-        if (k.toLowerCase() === candLow) {
-          const s = formatTokenScalar(v);
-          if (s !== null) return s;
-        }
+    for (const [k, v] of kvPairs) {
+      const kLow = k.toLowerCase();
+      if (kLow === strippedLow && ALLOWED_RAW_TELEMETRY_KEYS.has(kLow)) {
+        const s = formatTokenScalar(v);
+        if (s !== null) return s;
       }
     }
     return null;
@@ -401,7 +368,7 @@ export function buildAlertHydrationExtras(
 }
 
 function readRawString(raw: unknown, key: string): string | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, key)) return null;
   const v = raw[key];
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
@@ -423,7 +390,12 @@ function lookupLongStringPath(root: Record<string, unknown>, path: string): stri
     }
   }
   if (typeof cur === "string" && cur.trim()) return cur.trim();
-  if (isPlainRecord(cur) && typeof cur.display_value === "string" && cur.display_value.trim()) {
+  if (
+    isPlainRecord(cur) &&
+    Object.prototype.hasOwnProperty.call(cur, "display_value") &&
+    typeof cur.display_value === "string" &&
+    cur.display_value.trim()
+  ) {
     return cur.display_value.trim();
   }
   return null;
