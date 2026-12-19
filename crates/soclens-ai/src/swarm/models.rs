@@ -222,7 +222,6 @@ fn append_model_unique_with_tools(
     model_id: &str,
     source: &str,
     routing: &AiTaskRoutingConfig,
-    local_openai_compat: bool,
 ) {
     let prov = crate::providers::normalize_ai_provider_id(provider);
     let mid = model_id.trim().to_string();
@@ -233,7 +232,7 @@ fn append_model_unique_with_tools(
         return;
     }
     let provider_tool_capable =
-        matches!(prov.as_str(), "openai" | "gemini") || (prov == "ollama" && local_openai_compat);
+        matches!(prov.as_str(), "openai" | "anthropic" | "gemini" | "ollama");
     let supports_tools = provider_tool_capable && supports_native_tools(&mid, routing);
     out.push(AccessibleSwarmModel {
         label: format!("{prov} / {mid}"),
@@ -321,14 +320,6 @@ pub async fn discover_accessible_swarm_models(
                 .and_then(|b| b.as_bool())
                 .unwrap_or(false);
             if ok {
-                let local_compat = prov == "ollama"
-                    && (entry
-                        .and_then(|e| e.get("detected_dialect"))
-                        .and_then(|d| d.as_str())
-                        == Some("openai_compat")
-                        || crate::providers::is_local_openai_compat_target(
-                            &crate::providers::resolve_provider_base_url(&prov, settings),
-                        ));
                 if let Some(arr) = entry
                     .and_then(|e| e.get("models"))
                     .and_then(|m| m.as_array())
@@ -341,7 +332,6 @@ pub async fn discover_accessible_swarm_models(
                             m,
                             "live_probe",
                             routing,
-                            local_compat,
                         );
                     }
                 }
@@ -354,10 +344,6 @@ pub async fn discover_accessible_swarm_models(
             }
         }
     } else {
-        let local_compat = default_provider == "ollama"
-            && crate::providers::is_local_openai_compat_target(
-                &crate::providers::resolve_provider_base_url(&default_provider, settings),
-            );
         if !default_provider.is_empty() && !settings.llm_model.trim().is_empty() {
             append_model_unique_with_tools(
                 &mut models,
@@ -366,7 +352,6 @@ pub async fn discover_accessible_swarm_models(
                 settings.llm_model.trim(),
                 "configured_default",
                 routing,
-                local_compat,
             );
         }
         if !default_provider.is_empty() {
@@ -384,7 +369,6 @@ pub async fn discover_accessible_swarm_models(
                         slot_model,
                         "configured_default",
                         routing,
-                        local_compat,
                     );
                 }
             }

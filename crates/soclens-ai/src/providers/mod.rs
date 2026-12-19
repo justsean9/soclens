@@ -1,5 +1,7 @@
+pub mod anthropic;
 pub mod directline;
 mod discovery;
+pub mod gemini;
 mod local_llm;
 pub mod ollama;
 mod openai;
@@ -8,6 +10,7 @@ pub mod routing;
 mod streams;
 pub mod thinking_sanitizer;
 
+pub use anthropic::convert_declarations_to_anthropic_tools;
 pub use directline::{
     clear_directline_session_cache, validate_directline_base_url,
     validate_directline_token_endpoint, DEFAULT_DIRECTLINE_BASE_URL,
@@ -17,6 +20,7 @@ pub use discovery::{
     discover_ai_models_with_options, is_embedding_model_id, is_non_chat_modality_model_id,
     partition_chat_and_embedding_models, resolve_provider_base_url, AiModelsCatalog,
 };
+pub use gemini::build_gemini_stream_url;
 pub(crate) use local_llm::invalidate_cached_local_dialect;
 pub use local_llm::{
     invalidate_local_dialect_cache_url, is_local_openai_compat_target, normalize_ai_provider_id,
@@ -34,8 +38,9 @@ pub use openai_sse::{
     redact_json_value, AccumulatedToolCall, OpenAiSseStreamDecoder, MAX_SSE_STREAM_BYTES,
 };
 pub use streams::{
-    append_bounded_stream_chunk, build_gemini_generate_url, ToolLoopGuard, ToolLoopPolicy,
-    MAX_SSE_BUFFER_BYTES,
+    append_bounded_stream_chunk, build_gemini_generate_url, MessageCompactor,
+    StreamExecutionOptions, ToolLoopGuard, ToolLoopPolicy, COMPACTION_TRIGGER_PERCENT,
+    MAX_SSE_BUFFER_BYTES, MAX_SWARM_TOOL_STEPS,
 };
 
 use crate::tool_exec::ToolExecutionOutput;
@@ -407,6 +412,29 @@ pub async fn stream_llm_completion_with_routing(
         delta_tx,
         tool_executor,
         loop_policy,
+        StreamExecutionOptions::default(),
+    )
+    .await
+}
+
+/// Stream an LLM completion with explicit routing, optional mid-loop `MessageCompactor`
+/// (invoked when estimated prompt tokens reach `>= 70%` of `lookup_model_max_len`),
+/// and optional `CancellationToken` enforced via `biased` `tokio::select!`.
+pub async fn stream_llm_completion_with_options(
+    req: &LlmStreamRequest,
+    routing: &soclens_core::AiTaskRoutingConfig,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+    options: StreamExecutionOptions,
+) -> Result<(), AiError> {
+    stream_llm_completion_with_routing_inner(
+        req,
+        Some(routing),
+        delta_tx,
+        tool_executor,
+        loop_policy,
+        options,
     )
     .await
 }
@@ -417,7 +445,95 @@ async fn stream_llm_completion_with_policy_tx(
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
-    stream_llm_completion_with_routing_inner(req, None, delta_tx, tool_executor, loop_policy).await
+    stream_llm_completion_with_routing_inner(
+        req,
+        None,
+        delta_tx,
+        tool_executor,
+        loop_policy,
+        StreamExecutionOptions::default(),
+    )
+    .await
+}
+
+async fn stream_local_llm_with_options(
+    client: &reqwest::Client,
+    req: &LlmStreamRequest,
+    routing: &soclens_core::AiTaskRoutingConfig,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+    options: &StreamExecutionOptions,
+) -> Result<(), AiError> {
+    let plan = resolve_local_probe_plan(&req.base_url).map_err(AiError::Provider)?;
+    let shared_exec = tool_executor.map(std::sync::Arc::new);
+    let clone_exec = || -> Option<NativeToolExecutor> {
+        shared_exec.as_ref().map(|arc| {
+            let arc = std::sync::Arc::clone(arc);
+            Box::new(move |name, args| arc(name, args)) as NativeToolExecutor
+        })
+    };
+    let mut routed_req = req.clone();
+    let prefer_openai = is_local_openai_compat_target(&req.base_url);
+    let res = if prefer_openai {
+        routed_req.base_url = plan.openai_base.clone();
+        openai::stream_openai_compat_with_options(
+            client,
+            &routed_req,
+            routing,
+            delta_tx.clone(),
+            clone_exec(),
+            loop_policy,
+            true,
+            options,
+        )
+        .await
+    } else {
+        routed_req.base_url = plan.ollama_root.clone();
+        ollama::stream_ollama_with_options(
+            client,
+            &routed_req,
+            routing,
+            delta_tx.clone(),
+            clone_exec(),
+            loop_policy,
+            options,
+        )
+        .await
+    };
+    if let Err(ref e) = res {
+        let msg = e.to_string();
+        if msg.contains("HTTP 404") || msg.contains("HTTP 405") {
+            invalidate_cached_local_dialect(&plan);
+            return if prefer_openai {
+                routed_req.base_url = plan.ollama_root;
+                ollama::stream_ollama_with_options(
+                    client,
+                    &routed_req,
+                    routing,
+                    delta_tx,
+                    clone_exec(),
+                    loop_policy,
+                    options,
+                )
+                .await
+            } else {
+                routed_req.base_url = plan.openai_base;
+                openai::stream_openai_compat_with_options(
+                    client,
+                    &routed_req,
+                    routing,
+                    delta_tx,
+                    clone_exec(),
+                    loop_policy,
+                    true,
+                    options,
+                )
+                .await
+            };
+        }
+    }
+    res
 }
 
 async fn stream_llm_completion_with_routing_inner(
@@ -426,7 +542,9 @@ async fn stream_llm_completion_with_routing_inner(
     delta_tx: StreamDeltaTx,
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
+    options: StreamExecutionOptions,
 ) -> Result<(), AiError> {
+    streams::check_cancelled(options.cancel_token.as_ref())?;
     let safe_req = sanitize_llm_request(req);
     let provider = normalize_ai_provider_id(&safe_req.provider);
     if !matches!(
@@ -463,49 +581,80 @@ async fn stream_llm_completion_with_routing_inner(
     )
     .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
 
+    let default_routing = soclens_core::AiTaskRoutingConfig::default();
+    let eff_routing = routing.unwrap_or(&default_routing);
     match provider.as_str() {
-        "anthropic" => streams::stream_anthropic(&client, &safe_req, delta_tx).await,
-        "gemini" => {
-            streams::stream_gemini_with_tools(
+        "anthropic" => {
+            anthropic::stream_anthropic_with_options(
                 &client,
                 &safe_req,
+                eff_routing,
                 delta_tx,
                 tool_executor,
                 loop_policy,
+                &options,
+            )
+            .await
+        }
+        "gemini" => {
+            gemini::stream_gemini_with_options(
+                &client,
+                &safe_req,
+                eff_routing,
+                delta_tx,
+                tool_executor,
+                loop_policy,
+                &options,
             )
             .await
         }
         "ollama" => {
-            let default_routing = soclens_core::AiTaskRoutingConfig::default();
-            local_llm::stream_local_llm(
-                &client,
-                &safe_req,
-                routing.unwrap_or(&default_routing),
-                delta_tx,
-                tool_executor,
-                loop_policy,
-            )
-            .await
+            if options.is_default() {
+                local_llm::stream_local_llm(
+                    &client,
+                    &safe_req,
+                    eff_routing,
+                    delta_tx,
+                    tool_executor,
+                    loop_policy,
+                )
+                .await
+            } else {
+                stream_local_llm_with_options(
+                    &client,
+                    &safe_req,
+                    eff_routing,
+                    delta_tx,
+                    tool_executor,
+                    loop_policy,
+                    &options,
+                )
+                .await
+            }
         }
         "copilot_directline" => {
-            directline::stream_directline_with_tools(
-                &client,
-                &safe_req,
-                delta_tx,
-                tool_executor,
-                loop_policy,
+            streams::run_cancellable(
+                options.cancel_token.as_ref(),
+                directline::stream_directline_with_tools(
+                    &client,
+                    &safe_req,
+                    delta_tx,
+                    tool_executor,
+                    loop_policy,
+                ),
             )
-            .await
+            .await?
         }
         "openai" => {
-            let default_routing = soclens_core::AiTaskRoutingConfig::default();
-            openai::stream_openai_compat_with_routing(
+            openai::stream_openai_compat_with_options(
                 &client,
                 &safe_req,
-                routing.unwrap_or(&default_routing),
+                eff_routing,
                 delta_tx,
                 tool_executor,
                 loop_policy,
+                false,
+                &options,
             )
             .await
         }

@@ -1,9 +1,13 @@
 use super::openai_sse::{redact_json_value, MAX_SSE_STREAM_BYTES};
 use super::routing::{
-    compact_tool_result_for_llm, is_reasoning_model, lookup_discovered_model_context_len,
-    record_discovered_model_context_len, supports_native_tools,
+    compact_tool_result_for_llm, estimate_json_messages_tokens, is_reasoning_model,
+    lookup_discovered_model_context_len, record_discovered_model_context_len,
+    supports_native_tools,
 };
-use super::streams::read_bounded_body;
+use super::streams::{
+    check_cancelled, maybe_compact_messages, read_error_body_cancellable, run_cancellable,
+    run_tool_and_emit, StreamExecutionOptions, TurnRedactor, MAX_TOOL_RESULT_CHARS,
+};
 use super::thinking_sanitizer::{SanitizedSegment, ThinkingSanitizer};
 use super::{
     LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopGuard,
@@ -18,7 +22,7 @@ use soclens_connectors::http_client::{read_bounded_json, validate_ollama_base_ur
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{AiTaskRoutingConfig, ToolTrace};
 use std::collections::HashSet;
-use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_OLLAMA_MODEL: &str = "llama3.1";
 const DEFAULT_OLLAMA_NUM_CTX: usize = 32_768;
@@ -38,6 +42,7 @@ struct OllamaTurnAccumulator {
     emitted_text: bool,
     tool_calls: Vec<OllamaToolCall>,
     sanitizer: ThinkingSanitizer,
+    redactor: TurnRedactor,
 }
 
 /// Probe `POST {base}/api/show` for `*.context_length` and cache in `routing`.
@@ -47,19 +52,20 @@ async fn discover_ollama_num_ctx(
     model: &str,
     api_key: &str,
     routing: &AiTaskRoutingConfig,
-) -> usize {
+    cancel: Option<&CancellationToken>,
+) -> Result<usize, AiError> {
     let trimmed = model.trim();
     if let Some(&explicit) = routing.model_context_limits.get(trimmed) {
-        return explicit.clamp(4_096, 262_144);
+        return Ok(explicit.clamp(4_096, 262_144));
     }
     let low = trimmed.to_ascii_lowercase();
     for (k, &v) in &routing.model_context_limits {
         if k.trim().eq_ignore_ascii_case(&low) {
-            return v.clamp(4_096, 262_144);
+            return Ok(v.clamp(4_096, 262_144));
         }
     }
     if let Some(cached) = lookup_discovered_model_context_len(trimmed) {
-        return cached;
+        return Ok(cached);
     }
 
     let url = format!("{base}/api/show");
@@ -69,12 +75,14 @@ async fn discover_ollama_num_ctx(
     if !api_key.trim().is_empty() {
         show_req = show_req.bearer_auth(api_key.trim());
     }
-    if let Ok(resp) = show_req.send().await {
+    if let Ok(resp) = run_cancellable(cancel, show_req.send()).await? {
         if resp.status().is_success() {
-            if let Ok(json) = read_bounded_json(resp, MAX_OLLAMA_SHOW_BYTES).await {
+            if let Ok(json) =
+                run_cancellable(cancel, read_bounded_json(resp, MAX_OLLAMA_SHOW_BYTES)).await?
+            {
                 if let Some(ctx_len) = extract_context_length_from_show(&json) {
                     record_discovered_model_context_len(trimmed, ctx_len);
-                    return ctx_len.clamp(4_096, 262_144);
+                    return Ok(ctx_len.clamp(4_096, 262_144));
                 }
             }
         }
@@ -84,12 +92,12 @@ async fn discover_ollama_num_ctx(
         && !low.contains("e2b")
         && !low.contains("e4b")
     {
-        return 262_144;
+        return Ok(262_144);
     }
     if low.contains("inkling") {
-        return 262_144;
+        return Ok(262_144);
     }
-    DEFAULT_OLLAMA_NUM_CTX
+    Ok(DEFAULT_OLLAMA_NUM_CTX)
 }
 
 fn extract_context_length_from_show(json: &Value) -> Option<usize> {
@@ -168,9 +176,8 @@ async fn process_ollama_ndjson_line(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
     {
-        acc.turn_thinking.push_str(thinking);
-        delta_tx
-            .send(StreamDelta::Thinking(thinking.to_string()))
+        acc.redactor
+            .push_thinking(thinking, delta_tx, &mut acc.turn_thinking)
             .await;
     }
     if let Some(tok) = json
@@ -219,21 +226,17 @@ async fn emit_sanitized_segment(
     acc: &mut OllamaTurnAccumulator,
 ) {
     match seg {
-        SanitizedSegment::Thinking(t) => {
-            if !t.is_empty() {
-                acc.turn_thinking.push_str(&t);
-                delta_tx.send(StreamDelta::Thinking(t)).await;
-            }
+        SanitizedSegment::Thinking(t) if !t.is_empty() => {
+            acc.redactor
+                .push_thinking(&t, delta_tx, &mut acc.turn_thinking)
+                .await;
         }
-        SanitizedSegment::Content(c) => {
-            if !c.is_empty() {
-                if !c.trim().is_empty() {
-                    acc.emitted_text = true;
-                }
-                acc.turn_text.push_str(&c);
-                delta_tx.send(StreamDelta::Token(c)).await;
-            }
+        SanitizedSegment::Content(c) if !c.is_empty() => {
+            acc.redactor
+                .push_text(&c, delta_tx, &mut acc.turn_text, &mut acc.emitted_text)
+                .await;
         }
+        _ => {}
     }
 }
 
@@ -247,6 +250,32 @@ pub(super) async fn stream_ollama_with_tools(
     tool_executor: Option<NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
 ) -> Result<(), AiError> {
+    let default_options = StreamExecutionOptions::default();
+    stream_ollama_with_options(
+        client,
+        req,
+        routing,
+        delta_tx,
+        tool_executor,
+        loop_policy,
+        &default_options,
+    )
+    .await
+}
+
+/// Stream a native Ollama `/api/chat` completion with explicit `StreamExecutionOptions`
+/// (optional 70% context `MessageCompactor` and `CancellationToken`).
+pub(super) async fn stream_ollama_with_options(
+    client: &reqwest::Client,
+    req: &LlmStreamRequest,
+    routing: &AiTaskRoutingConfig,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+    options: &StreamExecutionOptions,
+) -> Result<(), AiError> {
+    let cancel = options.cancel_token.as_ref();
+    check_cancelled(cancel)?;
     let base = if req.base_url.trim().is_empty() {
         "http://127.0.0.1:11434"
     } else {
@@ -260,7 +289,8 @@ pub(super) async fn stream_ollama_with_tools(
         req.model.trim()
     };
 
-    let num_ctx = discover_ollama_num_ctx(client, base, model, &req.api_key, routing).await;
+    let num_ctx =
+        discover_ollama_num_ctx(client, base, model, &req.api_key, routing, cancel).await?;
     let mut messages = build_ollama_initial_messages(req);
 
     let has_configured_tools =
@@ -271,18 +301,21 @@ pub(super) async fn stream_ollama_with_tools(
         Vec::new()
     };
     let mut send_think = is_reasoning_model(model);
-    let max_turns = loop_policy.max_tool_steps.clamp(1, 16);
     let mut loop_guard = ToolLoopGuard::new(loop_policy);
+    let max_turns = loop_guard.max_tool_steps();
     let mut emitted_any_text = false;
     let mut retried_no_tools = false;
     let mut retried_no_think = false;
 
     for turn_idx in 0..=max_turns {
+        check_cancelled(cancel)?;
         let turn_tools: &[Value] = if turn_idx < max_turns {
             &active_tools
         } else {
             &[]
         };
+        let est_before = estimate_json_messages_tokens(&messages, turn_tools);
+        messages = maybe_compact_messages(messages, model, routing, est_before, options).await?;
         let mut body = serde_json::json!({
             "model": model,
             "stream": true,
@@ -302,14 +335,13 @@ pub(super) async fn stream_ollama_with_tools(
         if !req.api_key.trim().is_empty() {
             chat_req = chat_req.bearer_auth(req.api_key.trim());
         }
-        let resp = chat_req
-            .send()
-            .await
+        let resp = run_cancellable(cancel, chat_req.send())
+            .await?
             .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
+            let text = read_error_body_cancellable(resp, 64 * 1024, cancel).await?;
             let low_err = text.to_ascii_lowercase();
             if status.as_u16() == 400 && !emitted_any_text {
                 if !retried_no_tools
@@ -341,7 +373,7 @@ pub(super) async fn stream_ollama_with_tools(
         let mut raw_buf: Vec<u8> = Vec::new();
         let mut total_stream_bytes: usize = 0;
 
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = run_cancellable(cancel, stream.next()).await? {
             let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
             total_stream_bytes = total_stream_bytes.saturating_add(bytes.len());
             if total_stream_bytes > MAX_SSE_STREAM_BYTES {
@@ -378,6 +410,14 @@ pub(super) async fn stream_ollama_with_tools(
         for seg in trailing_segs {
             emit_sanitized_segment(seg, &delta_tx, &mut acc).await;
         }
+        acc.redactor
+            .flush(
+                &delta_tx,
+                &mut acc.turn_thinking,
+                &mut acc.turn_text,
+                &mut acc.emitted_text,
+            )
+            .await;
         if acc.emitted_text {
             emitted_any_text = true;
         }
@@ -438,8 +478,9 @@ pub(super) async fn stream_ollama_with_tools(
                 }));
                 continue;
             }
+            let clean_args = redact_json_value(&tc.args);
             if !allowed_names.contains(&norm_name) {
-                if let Err(reason) = loop_guard.check_before_call(&norm_name, &tc.args) {
+                if let Err(reason) = loop_guard.check_before_call(&norm_name, &clean_args) {
                     breaker_tripped = true;
                     let clean_reason = redact_secrets(&reason);
                     delta_tx
@@ -463,7 +504,7 @@ pub(super) async fn stream_ollama_with_tools(
                 }));
                 continue;
             }
-            if let Err(reason) = loop_guard.check_before_call(&norm_name, &tc.args) {
+            if let Err(reason) = loop_guard.check_before_call(&norm_name, &clean_args) {
                 breaker_tripped = true;
                 let clean_reason = redact_secrets(&reason);
                 delta_tx
@@ -485,32 +526,21 @@ pub(super) async fn stream_ollama_with_tools(
                 continue;
             }
 
-            delta_tx
-                .send(StreamDelta::Thinking(format!(
-                    "Executing tool `{safe_name}`...\n"
-                )))
-                .await;
-            let t0 = Instant::now();
-            let out = exec(norm_name.clone(), tc.args).await;
-            loop_guard.record_outcome(&norm_name, &out.status);
-            delta_tx
-                .send(StreamDelta::ToolTrace(ToolTrace {
-                    tool_name: safe_name.clone(),
-                    summary: redact_secrets(&out.summary),
-                    status: out.status.clone(),
-                    duration_ms: t0.elapsed().as_millis() as u64,
-                }))
-                .await;
-            for mf in out.matched_findings {
-                delta_tx
-                    .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
-                    .await;
-            }
-            if let Some(card) = out.sigma_card {
-                delta_tx.send(StreamDelta::SigmaCard(card)).await;
-            }
-            let raw_tool_json = redact_json_value(&out.result_json).to_string();
-            let tool_content = compact_tool_result_for_llm(&safe_name, &raw_tool_json, 12_288);
+            let (redacted_json, _) = run_tool_and_emit(
+                exec,
+                &norm_name,
+                &safe_name,
+                clean_args,
+                &mut loop_guard,
+                &delta_tx,
+                cancel,
+            )
+            .await?;
+            let tool_content = compact_tool_result_for_llm(
+                &safe_name,
+                &redacted_json.to_string(),
+                MAX_TOOL_RESULT_CHARS,
+            );
             messages.push(serde_json::json!({
                 "role": "tool",
                 "tool_name": safe_name,

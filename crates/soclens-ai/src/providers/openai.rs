@@ -4,7 +4,10 @@ use super::routing::{
     estimate_json_messages_tokens, is_reasoning_model, is_retryable_failover_error,
     supports_native_tools,
 };
-use super::streams::read_bounded_body;
+use super::streams::{
+    check_cancelled, maybe_compact_messages, read_error_body_cancellable, run_cancellable,
+    StreamExecutionOptions, TurnRedactor,
+};
 use super::{
     LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx, ToolLoopGuard, ToolLoopPolicy,
 };
@@ -18,6 +21,7 @@ use soclens_core::{AiTaskRoutingConfig, ToolTrace};
 use std::collections::HashSet;
 use std::time::Instant;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 pub use super::openai_sse::{
     parse_openai_sse_line, OpenAiSseDelta, OpenAiSseEvent, OpenAiToolCallAssembler,
@@ -305,10 +309,13 @@ pub async fn dispatch_openai_tool_calls(
         &tx,
         exec,
         loop_guard,
+        None,
     )
     .await
+    .unwrap_or(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_openai_tool_calls_tx(
     pending_calls: Vec<AccumulatedToolCall>,
     turn_text: &str,
@@ -317,10 +324,11 @@ async fn dispatch_openai_tool_calls_tx(
     delta_tx: &StreamDeltaTx,
     exec: &NativeToolExecutor,
     loop_guard: &mut ToolLoopGuard,
-) -> bool {
+    cancel: Option<&CancellationToken>,
+) -> Result<bool, AiError> {
     let allowed_names = extract_allowed_tool_names(active_tools);
     if allowed_names.is_empty() || pending_calls.is_empty() {
-        return false;
+        return Ok(false);
     }
     messages.push(build_openai_assistant_tool_call_message(
         turn_text,
@@ -404,7 +412,7 @@ async fn dispatch_openai_tool_calls_tx(
         }
 
         let args = match parse_tool_call_arguments(&safe_name, &tc.arguments) {
-            Ok(v) => v,
+            Ok(v) => redact_json_value(&v),
             Err(err_msg) => {
                 loop_guard.record_outcome(&norm_name, "error");
                 if loop_guard
@@ -456,7 +464,7 @@ async fn dispatch_openai_tool_calls_tx(
 
         if has_repeated_tool_name {
             let t0 = Instant::now();
-            let out = exec(norm_name.clone(), args).await;
+            let out = run_cancellable(cancel, exec(norm_name.clone(), args)).await?;
             loop_guard.record_outcome(&norm_name, &out.status);
             delta_tx
                 .send(StreamDelta::ToolTrace(ToolTrace {
@@ -493,16 +501,15 @@ async fn dispatch_openai_tool_calls_tx(
     }
 
     if !valid_calls.is_empty() {
-        let mut executed: Vec<(usize, ValidCall, crate::tool_exec::ToolExecutionOutput, u64)> =
-            futures::stream::iter(valid_calls.into_iter().map(|call| async move {
-                let t0 = Instant::now();
-                let out = exec(call.norm_name.clone(), call.args.clone()).await;
-                let elapsed = t0.elapsed().as_millis() as u64;
-                (call.idx, call, out, elapsed)
-            }))
-            .buffer_unordered(6)
-            .collect()
-            .await;
+        let exec_batch = futures::stream::iter(valid_calls.into_iter().map(|call| async move {
+            let t0 = Instant::now();
+            let out = exec(call.norm_name.clone(), call.args.clone()).await;
+            let elapsed = t0.elapsed().as_millis() as u64;
+            (call.idx, call, out, elapsed)
+        }))
+        .buffer_unordered(6)
+        .collect::<Vec<(usize, ValidCall, crate::tool_exec::ToolExecutionOutput, u64)>>();
+        let mut executed = run_cancellable(cancel, exec_batch).await?;
         executed.sort_by_key(|(idx, _, _, _)| *idx);
 
         for (_, call, out, elapsed_ms) in executed {
@@ -532,7 +539,7 @@ async fn dispatch_openai_tool_calls_tx(
             }));
         }
     }
-    breaker_tripped
+    Ok(breaker_tripped)
 }
 
 /// Stream an OpenAI-compatible chat completion with client-side failover ring,
@@ -557,6 +564,7 @@ pub async fn stream_openai_compat_with_routing(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_openai_compat_with_local_policy(
     client: &reqwest::Client,
     req: &LlmStreamRequest,
@@ -566,6 +574,34 @@ pub async fn stream_openai_compat_with_local_policy(
     loop_policy: ToolLoopPolicy,
     allow_local_http: bool,
 ) -> Result<(), AiError> {
+    let default_options = StreamExecutionOptions::default();
+    stream_openai_compat_with_options(
+        client,
+        req,
+        routing,
+        delta_tx,
+        tool_executor,
+        loop_policy,
+        allow_local_http,
+        &default_options,
+    )
+    .await
+}
+
+/// Stream an OpenAI-compatible chat completion with explicit `StreamExecutionOptions`
+/// (optional 70% context `MessageCompactor` and `CancellationToken`).
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_openai_compat_with_options(
+    client: &reqwest::Client,
+    req: &LlmStreamRequest,
+    routing: &AiTaskRoutingConfig,
+    delta_tx: StreamDeltaTx,
+    tool_executor: Option<NativeToolExecutor>,
+    loop_policy: ToolLoopPolicy,
+    allow_local_http: bool,
+    options: &StreamExecutionOptions,
+) -> Result<(), AiError> {
+    check_cancelled(options.cancel_token.as_ref())?;
     let base = normalize_openai_compat_base_url(&req.base_url);
     let validated = if allow_local_http {
         soclens_connectors::http_client::validate_ollama_base_url(&base)
@@ -595,6 +631,7 @@ pub async fn stream_openai_compat_with_local_policy(
             &delta_tx,
             tool_executor.as_ref(),
             loop_policy,
+            options,
         )
         .await;
         match res {
@@ -620,6 +657,27 @@ pub async fn stream_openai_compat_with_local_policy(
         .unwrap_or_else(|| AiError::Provider("OpenAI-compatible failover ring exhausted.".into())))
 }
 
+async fn drain_redacted_openai_deltas(
+    raw_rx: &mut mpsc::UnboundedReceiver<StreamDelta>,
+    redactor: &mut TurnRedactor,
+    delta_tx: &StreamDeltaTx,
+    think_buf: &mut String,
+    text_buf: &mut String,
+    emitted_text: &mut bool,
+) {
+    while let Ok(delta) = raw_rx.try_recv() {
+        match delta {
+            StreamDelta::Thinking(t) => redactor.push_thinking(&t, delta_tx, think_buf).await,
+            StreamDelta::Token(c) => {
+                redactor
+                    .push_text(&c, delta_tx, text_buf, emitted_text)
+                    .await
+            }
+            other => delta_tx.send(other).await,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stream_openai_compat_single_model(
     client: &reqwest::Client,
@@ -630,6 +688,7 @@ async fn stream_openai_compat_single_model(
     delta_tx: &StreamDeltaTx,
     tool_executor: Option<&NativeToolExecutor>,
     loop_policy: ToolLoopPolicy,
+    options: &StreamExecutionOptions,
 ) -> Result<(), (AiError, bool)> {
     let mut messages =
         vec![serde_json::json!({"role": "system", "content": redact_secrets(&req.system_prompt)})];
@@ -655,16 +714,22 @@ async fn stream_openai_compat_single_model(
     } else {
         req.response_format.as_ref()
     };
-    let max_turns = loop_policy.max_tool_steps.clamp(1, 16);
+    let cancel = options.cancel_token.as_ref();
     let mut loop_guard = ToolLoopGuard::new(loop_policy);
+    let max_turns = loop_guard.max_tool_steps();
     let mut emitted_text = false;
 
     for turn_idx in 0..=max_turns {
+        check_cancelled(cancel).map_err(|e| (e, emitted_text))?;
         let turn_tools: &[serde_json::Value] = if turn_idx < max_turns {
             &active_tools
         } else {
             &[]
         };
+        let est_before = estimate_json_messages_tokens(&messages, turn_tools);
+        messages = maybe_compact_messages(messages, model, routing, est_before, options)
+            .await
+            .map_err(|e| (e, emitted_text))?;
         let est_input = estimate_json_messages_tokens(&messages, turn_tools);
         let max_tokens = clamp_max_tokens(model, routing, 0, est_input);
         let body = build_openai_chat_request_body_with_max_tokens(
@@ -679,15 +744,20 @@ async fn stream_openai_compat_single_model(
         if !req.api_key.trim().is_empty() {
             req_builder = req_builder.bearer_auth(req.api_key.trim());
         }
-        let resp = req_builder.send().await.map_err(|e| {
-            (
-                AiError::Provider(redact_secrets(&e.to_string())),
-                emitted_text,
-            )
-        })?;
+        let resp = run_cancellable(cancel, req_builder.send())
+            .await
+            .map_err(|e| (e, emitted_text))?
+            .map_err(|e| {
+                (
+                    AiError::Provider(redact_secrets(&e.to_string())),
+                    emitted_text,
+                )
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
+            let text = read_error_body_cancellable(resp, 64 * 1024, cancel)
+                .await
+                .map_err(|e| (e, emitted_text))?;
             return Err((
                 AiError::Provider(extract_provider_error(status, &text)),
                 emitted_text,
@@ -696,25 +766,54 @@ async fn stream_openai_compat_single_model(
 
         let mut stream = resp.bytes_stream();
         let mut decoder = OpenAiSseStreamDecoder::default();
-        while let Some(chunk) = stream.next().await {
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel();
+        let raw_delta_tx = StreamDeltaTx::Unbounded(raw_tx);
+        let mut redactor = TurnRedactor::default();
+        let mut think_buf = String::new();
+        let mut text_buf = String::new();
+        while let Some(chunk) = run_cancellable(cancel, stream.next())
+            .await
+            .map_err(|e| (e, emitted_text))?
+        {
             let bytes = chunk.map_err(|e| {
                 (
                     AiError::Provider(redact_secrets(&e.to_string())),
                     emitted_text,
                 )
             })?;
-            if decoder
-                .push_chunk_tx(&bytes, delta_tx)
+            let done = decoder
+                .push_chunk_tx(&bytes, &raw_delta_tx)
                 .await
-                .map_err(|e| (e, emitted_text))?
-            {
+                .map_err(|e| (e, emitted_text))?;
+            drain_redacted_openai_deltas(
+                &mut raw_rx,
+                &mut redactor,
+                delta_tx,
+                &mut think_buf,
+                &mut text_buf,
+                &mut emitted_text,
+            )
+            .await;
+            if done {
                 break;
             }
         }
         decoder
-            .finish_tx(delta_tx)
+            .finish_tx(&raw_delta_tx)
             .await
             .map_err(|e| (e, emitted_text))?;
+        drain_redacted_openai_deltas(
+            &mut raw_rx,
+            &mut redactor,
+            delta_tx,
+            &mut think_buf,
+            &mut text_buf,
+            &mut emitted_text,
+        )
+        .await;
+        redactor
+            .flush(delta_tx, &mut think_buf, &mut text_buf, &mut emitted_text)
+            .await;
         if decoder.emitted_text {
             emitted_text = true;
         }
@@ -735,8 +834,10 @@ async fn stream_openai_compat_single_model(
             delta_tx,
             exec,
             &mut loop_guard,
+            cancel,
         )
-        .await;
+        .await
+        .map_err(|e| (e, emitted_text))?;
         if breaker_tripped {
             active_tools.clear();
         }

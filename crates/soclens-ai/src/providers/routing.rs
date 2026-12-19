@@ -277,15 +277,14 @@ pub fn estimate_messages_tokens(
     system_prompt: &str,
     user_prompt: &str,
 ) -> usize {
-    let history_bytes: usize = history
-        .iter()
-        .map(|m| {
+    let history_bytes: usize = history.iter().fold(0usize, |acc, m| {
+        acc.saturating_add(
             m.role
                 .len()
                 .saturating_add(m.content.len())
-                .saturating_add(16)
-        })
-        .sum();
+                .saturating_add(16),
+        )
+    });
     let total_chars = system_prompt
         .len()
         .saturating_add(user_prompt.len())
@@ -293,12 +292,27 @@ pub fn estimate_messages_tokens(
     (total_chars / 3).saturating_add(64)
 }
 
+/// Conservative character-to-token estimator over an optional separate `system_prompt`
+/// (for Anthropic `system` / Gemini `system_instruction`), serialized provider `messages`,
+/// and `tools` on every tool-loop iteration before `clamp_max_tokens` and compaction checks.
+pub fn estimate_turn_tokens(system_prompt: &str, messages: &[Value], tools: &[Value]) -> usize {
+    let msg_bytes = messages
+        .iter()
+        .fold(0usize, |acc, m| acc.saturating_add(m.to_string().len()));
+    let tools_bytes = tools
+        .iter()
+        .fold(0usize, |acc, t| acc.saturating_add(t.to_string().len()));
+    let total = system_prompt
+        .len()
+        .saturating_add(msg_bytes)
+        .saturating_add(tools_bytes);
+    (total / 3).saturating_add(64)
+}
+
 /// Conservative character-to-token estimator over serialized provider `messages` and `tools`
 /// on every tool-loop iteration before `clamp_max_tokens`.
 pub fn estimate_json_messages_tokens(messages: &[Value], tools: &[Value]) -> usize {
-    let msg_bytes: usize = messages.iter().map(|m| m.to_string().len()).sum();
-    let tools_bytes: usize = tools.iter().map(|t| t.to_string().len()).sum();
-    (msg_bytes.saturating_add(tools_bytes) / 3).saturating_add(64)
+    estimate_turn_tokens("", messages, tools)
 }
 
 /// Compact a large tool result payload for LLM consumption while preserving extracted IOCs

@@ -1,20 +1,69 @@
-use super::openai_sse::MAX_SSE_STREAM_BYTES;
-use super::routing::{compact_tool_result_for_llm, default_target_max_tokens};
-use super::{LlmHistoryMessage, LlmStreamRequest, NativeToolExecutor, StreamDelta, StreamDeltaTx};
-use crate::provider_helpers::{extract_provider_error, parse_gemini_response};
+pub use super::gemini::build_gemini_generate_url;
+
+use super::openai_sse::{redact_json_value, MAX_SSE_STREAM_BYTES};
+use super::routing::lookup_model_max_len;
+use super::{LlmHistoryMessage, NativeToolExecutor, StreamDelta, StreamDeltaTx};
 use crate::AiError;
 use futures::StreamExt;
-use soclens_connectors::http_client::validate_and_encode_path_segment;
-use soclens_core::redaction::redact_secrets;
-use soclens_core::ToolTrace;
+use serde_json::Value;
+use soclens_core::redaction::{redact_secrets, StreamingSecretRedactor};
+use soclens_core::{AiTaskRoutingConfig, ToolTrace};
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Instant;
-
-const MAX_GEMINI_TOOL_CALLS_PER_TURN: usize = 32;
+use tokio_util::sync::CancellationToken;
 
 /// Maximum buffered bytes allowed in a single SSE/NDJSON line buffer before aborting (256 KiB).
 pub const MAX_SSE_BUFFER_BYTES: usize = 256 * 1024;
-const MAX_GEMINI_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Upper clamp for multi-step native tool loops (interactive chat default remains `4`).
+pub const MAX_SWARM_TOOL_STEPS: usize = 24;
+/// Context-window fill percentage at which an attached `MessageCompactor` is invoked.
+pub const COMPACTION_TRIGGER_PERCENT: usize = 70;
+pub(super) const MAX_TOOL_RESULT_CHARS: usize = 12_288;
+
+/// Optional async hook invoked before a provider turn when estimated prompt+history+tool tokens
+/// reach `>= 70%` of `lookup_model_max_len`. Receives `(messages, est_tokens, model_max_len)`
+/// and returns compacted provider-native messages (re-redacted before egress).
+pub type MessageCompactor = Arc<
+    dyn Fn(Vec<Value>, usize, usize) -> Pin<Box<dyn Future<Output = Vec<Value>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Backwards-compatible execution hooks for streaming provider calls without altering
+/// existing `LlmStreamRequest` or `ToolLoopPolicy` struct layouts.
+#[derive(Clone, Default)]
+pub struct StreamExecutionOptions {
+    pub compactor: Option<MessageCompactor>,
+    pub cancel_token: Option<CancellationToken>,
+}
+
+impl StreamExecutionOptions {
+    pub fn with_compactor(mut self, compactor: MessageCompactor) -> Self {
+        self.compactor = Some(compactor);
+        self
+    }
+
+    pub fn with_cancel_token(mut self, cancel_token: CancellationToken) -> Self {
+        self.cancel_token = Some(cancel_token);
+        self
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.compactor.is_none() && self.cancel_token.is_none()
+    }
+}
+
+impl std::fmt::Debug for StreamExecutionOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamExecutionOptions")
+            .field("has_compactor", &self.compactor.is_some())
+            .field("has_cancel_token", &self.cancel_token.is_some())
+            .finish()
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolLoopPolicy {
@@ -33,8 +82,8 @@ impl Default for ToolLoopPolicy {
     }
 }
 
-/// Circuit breaker enforcing `max_identical_tool_calls` and `max_same_tool_failures`
-/// across multi-step native tool loops.
+/// Circuit breaker enforcing `max_tool_steps`, `max_identical_tool_calls`, and
+/// `max_same_tool_failures` across multi-step native tool loops.
 #[derive(Debug, Clone)]
 pub struct ToolLoopGuard {
     policy: ToolLoopPolicy,
@@ -46,7 +95,7 @@ impl ToolLoopGuard {
     pub fn new(policy: ToolLoopPolicy) -> Self {
         Self {
             policy: ToolLoopPolicy {
-                max_tool_steps: policy.max_tool_steps.clamp(1, 16),
+                max_tool_steps: policy.max_tool_steps.clamp(1, MAX_SWARM_TOOL_STEPS),
                 max_identical_tool_calls: policy.max_identical_tool_calls.max(1),
                 max_same_tool_failures: policy.max_same_tool_failures.max(1),
             },
@@ -55,11 +104,12 @@ impl ToolLoopGuard {
         }
     }
 
-    pub fn check_before_call(
-        &mut self,
-        tool_name: &str,
-        args: &serde_json::Value,
-    ) -> Result<(), String> {
+    /// Return the clamped `max_tool_steps` ceiling (`1..=MAX_SWARM_TOOL_STEPS`).
+    pub fn max_tool_steps(&self) -> usize {
+        self.policy.max_tool_steps
+    }
+
+    pub fn check_before_call(&mut self, tool_name: &str, args: &Value) -> Result<(), String> {
         let norm_name = tool_name.trim().to_ascii_lowercase();
         let failures = self.failure_counts.get(&norm_name).copied().unwrap_or(0);
         if failures >= self.policy.max_same_tool_failures {
@@ -111,30 +161,54 @@ pub fn append_bounded_stream_chunk(
     Ok(())
 }
 
-pub fn build_gemini_generate_url(base_url: &str, model: &str) -> Result<String, AiError> {
-    let base = if base_url.trim().is_empty() {
-        "https://generativelanguage.googleapis.com/v1beta"
+#[inline]
+pub(super) fn check_cancelled(cancel: Option<&CancellationToken>) -> Result<(), AiError> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        Err(AiError::Cancelled)
     } else {
-        base_url.trim_end_matches('/')
-    };
-    super::validate_provider_gateway_base_url(base)?;
-    let eff_model = if model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        model.trim()
-    };
-    let encoded_model = validate_and_encode_path_segment(eff_model)
-        .map_err(|e| AiError::Provider(format!("Invalid Gemini model name: {e}")))?;
-    Ok(format!("{base}/models/{encoded_model}:generateContent"))
+        Ok(())
+    }
 }
 
-pub(super) async fn read_bounded_body(
+pub(super) async fn wait_cancelled(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(tok) => tok.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+pub(super) async fn run_cancellable<T, F: Future<Output = T>>(
+    cancel: Option<&CancellationToken>,
+    fut: F,
+) -> Result<T, AiError> {
+    check_cancelled(cancel)?;
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => Err(AiError::Cancelled),
+        res = fut => Ok(res),
+    }
+}
+
+pub(super) async fn read_error_body_cancellable(
     resp: reqwest::Response,
     max_bytes: usize,
+    cancel: Option<&CancellationToken>,
+) -> Result<String, AiError> {
+    match read_bounded_body_cancellable(resp, max_bytes, cancel).await {
+        Ok(text) => Ok(text),
+        Err(AiError::Cancelled) => Err(AiError::Cancelled),
+        Err(_) => Ok(String::new()),
+    }
+}
+
+pub(super) async fn read_bounded_body_cancellable(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    cancel: Option<&CancellationToken>,
 ) -> Result<String, AiError> {
     let mut stream = resp.bytes_stream();
     let mut out = Vec::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = run_cancellable(cancel, stream.next()).await? {
         let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
         if out.len().saturating_add(bytes.len()) > max_bytes {
             return Err(AiError::Provider(format!(
@@ -146,36 +220,398 @@ pub(super) async fn read_bounded_body(
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
-async fn process_anthropic_sse_payload(
-    payload: &str,
-    delta_tx: &StreamDeltaTx,
-    emitted_text: &mut bool,
-) -> Result<(), AiError> {
-    let trimmed = payload.trim();
-    if trimmed.is_empty() || trimmed == "[DONE]" {
-        return Ok(());
+/// Invoke `options.compactor` when `est_tokens >= 70%` of `lookup_model_max_len`,
+/// redacting returned messages and preserving `messages` if the hook returns empty.
+pub(super) async fn maybe_compact_messages(
+    messages: Vec<Value>,
+    model: &str,
+    routing: &AiTaskRoutingConfig,
+    est_tokens: usize,
+    options: &StreamExecutionOptions,
+) -> Result<Vec<Value>, AiError> {
+    let cancel = options.cancel_token.as_ref();
+    check_cancelled(cancel)?;
+    let Some(compactor) = &options.compactor else {
+        return Ok(messages);
+    };
+    let model_max_len = lookup_model_max_len(model, routing);
+    if model_max_len == 0
+        || est_tokens.saturating_mul(100) < model_max_len.saturating_mul(COMPACTION_TRIGGER_PERCENT)
+    {
+        return Ok(messages);
     }
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if json.get("type").and_then(|v| v.as_str()) == Some("error") {
-            let msg = json
-                .pointer("/error/message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Anthropic stream error");
-            return Err(AiError::Provider(redact_secrets(msg)));
+    let was_empty = messages.is_empty();
+    let compacted = run_cancellable(
+        cancel,
+        compactor(messages.clone(), est_tokens, model_max_len),
+    )
+    .await?;
+    if !compacted.is_empty() || was_empty {
+        Ok(compacted
+            .into_iter()
+            .map(|v| redact_json_value(&v))
+            .collect())
+    } else {
+        Ok(messages)
+    }
+}
+
+pub(super) fn append_capped_buf(buf: &mut String, chunk: &str, max_bytes: usize) {
+    if chunk.is_empty() || buf.len() >= max_bytes {
+        return;
+    }
+    let remaining = max_bytes - buf.len();
+    if chunk.len() <= remaining {
+        buf.push_str(chunk);
+    } else {
+        let mut end = remaining;
+        while end > 0 && !chunk.is_char_boundary(end) {
+            end -= 1;
         }
-        if let Some(thinking) = json.pointer("/delta/thinking").and_then(|v| v.as_str()) {
-            delta_tx
-                .send(StreamDelta::Thinking(thinking.to_string()))
-                .await;
+        buf.push_str(&chunk[..end]);
+    }
+}
+
+/// Per-turn streaming redactor pair keeping `thinking` and `text` channels isolated so
+/// split-chunk secrets never leak across SSE/NDJSON boundaries before emission or storage.
+#[derive(Default)]
+pub(super) struct TurnRedactor {
+    thinking: StreamingSecretRedactor,
+    text: StreamingSecretRedactor,
+}
+
+impl TurnRedactor {
+    pub(super) async fn push_thinking(
+        &mut self,
+        chunk: &str,
+        delta_tx: &StreamDeltaTx,
+        out_buf: &mut String,
+    ) {
+        let clean = self.thinking.push(chunk);
+        if !clean.is_empty() {
+            append_capped_buf(out_buf, &clean, MAX_SSE_BUFFER_BYTES);
+            delta_tx.send(StreamDelta::Thinking(clean)).await;
         }
-        if let Some(tok) = json.pointer("/delta/text").and_then(|v| v.as_str()) {
-            if !tok.is_empty() {
+    }
+
+    pub(super) async fn push_text(
+        &mut self,
+        chunk: &str,
+        delta_tx: &StreamDeltaTx,
+        out_buf: &mut String,
+        emitted_text: &mut bool,
+    ) {
+        let clean = self.text.push(chunk);
+        if !clean.is_empty() {
+            if !clean.trim().is_empty() {
                 *emitted_text = true;
             }
-            delta_tx.send(StreamDelta::Token(tok.to_string())).await;
+            append_capped_buf(out_buf, &clean, MAX_SSE_BUFFER_BYTES);
+            delta_tx.send(StreamDelta::Token(clean)).await;
         }
     }
-    Ok(())
+
+    pub(super) async fn flush(
+        &mut self,
+        delta_tx: &StreamDeltaTx,
+        out_thinking: &mut String,
+        out_text: &mut String,
+        emitted_text: &mut bool,
+    ) {
+        let think_tail = self.thinking.finish();
+        if !think_tail.is_empty() {
+            append_capped_buf(out_thinking, &think_tail, MAX_SSE_BUFFER_BYTES);
+            delta_tx.send(StreamDelta::Thinking(think_tail)).await;
+        }
+        let text_tail = self.text.finish();
+        if !text_tail.is_empty() {
+            if !text_tail.trim().is_empty() {
+                *emitted_text = true;
+            }
+            append_capped_buf(out_text, &text_tail, MAX_SSE_BUFFER_BYTES);
+            delta_tx.send(StreamDelta::Token(text_tail)).await;
+        }
+    }
+}
+
+/// UTF-8-safe, strictly bounded SSE `data:` frame reader shared by Anthropic and Gemini streams.
+#[derive(Default)]
+pub(super) struct SseLineReader {
+    raw_buf: Vec<u8>,
+    data_lines: Vec<String>,
+    data_bytes: usize,
+    total_stream_bytes: usize,
+}
+
+impl SseLineReader {
+    pub(super) fn push_chunk(&mut self, bytes: &[u8]) -> Result<Vec<String>, AiError> {
+        self.total_stream_bytes = self.total_stream_bytes.saturating_add(bytes.len());
+        if self.total_stream_bytes > MAX_SSE_STREAM_BYTES {
+            return Err(AiError::Provider(format!(
+                "Streaming response exceeded maximum total size ({MAX_SSE_STREAM_BYTES} bytes)."
+            )));
+        }
+        let mut out = Vec::new();
+        let mut rest = bytes;
+        while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+            let segment = &rest[..pos];
+            if self.raw_buf.len().saturating_add(segment.len()) > MAX_SSE_BUFFER_BYTES {
+                return Err(AiError::Provider(format!(
+                    "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
+                )));
+            }
+            self.raw_buf.extend_from_slice(segment);
+            let line = String::from_utf8_lossy(&self.raw_buf).into_owned();
+            self.raw_buf.clear();
+            rest = &rest[pos + 1..];
+            self.ingest_line(&line, &mut out)?;
+        }
+        if self.raw_buf.len().saturating_add(rest.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(AiError::Provider(format!(
+                "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
+            )));
+        }
+        self.raw_buf.extend_from_slice(rest);
+        Ok(out)
+    }
+
+    pub(super) fn finish(&mut self) -> Result<Vec<String>, AiError> {
+        let mut out = Vec::new();
+        if !self.raw_buf.is_empty() {
+            let trailing = String::from_utf8_lossy(&std::mem::take(&mut self.raw_buf)).into_owned();
+            if !trailing.trim().is_empty() {
+                self.ingest_line(&trailing, &mut out)?;
+            }
+        }
+        if !self.data_lines.is_empty() {
+            self.data_bytes = 0;
+            out.push(std::mem::take(&mut self.data_lines).join("\n"));
+        }
+        Ok(out)
+    }
+
+    fn ingest_line(&mut self, raw_line: &str, out: &mut Vec<String>) -> Result<(), AiError> {
+        let trimmed = raw_line.trim_end_matches('\r');
+        if trimmed.trim().is_empty() {
+            if !self.data_lines.is_empty() {
+                self.data_bytes = 0;
+                out.push(std::mem::take(&mut self.data_lines).join("\n"));
+            }
+            return Ok(());
+        }
+        if trimmed.trim_start().starts_with(':') {
+            return Ok(());
+        }
+        if let Some(rest_data) = trimmed.trim_start().strip_prefix("data:") {
+            let part = rest_data.strip_prefix(' ').unwrap_or(rest_data).trim_end();
+            if self.data_lines.is_empty() && serde_json::from_str::<Value>(part).is_ok() {
+                out.push(part.to_string());
+            } else {
+                let next_bytes = self.data_bytes.saturating_add(part.len());
+                if next_bytes > MAX_SSE_BUFFER_BYTES {
+                    return Err(AiError::Provider(format!(
+                        "Streaming SSE data frame exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
+                    )));
+                }
+                self.data_bytes = next_bytes;
+                self.data_lines.push(part.to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Execute a validated, pre-redacted native tool call with `biased` cancellation,
+/// update `ToolLoopGuard`, emit redacted `ToolTrace`/`MatchedFinding`/`SigmaCard` deltas,
+/// and return `(redacted_result_json, is_error)`.
+pub(super) async fn run_tool_and_emit(
+    exec: &NativeToolExecutor,
+    norm_name: &str,
+    safe_name: &str,
+    clean_args: Value,
+    loop_guard: &mut ToolLoopGuard,
+    delta_tx: &StreamDeltaTx,
+    cancel: Option<&CancellationToken>,
+) -> Result<(Value, bool), AiError> {
+    check_cancelled(cancel)?;
+    delta_tx
+        .send(StreamDelta::Thinking(format!(
+            "Executing tool `{safe_name}`...\n"
+        )))
+        .await;
+    let t0 = Instant::now();
+    let out = run_cancellable(cancel, exec(norm_name.to_string(), clean_args)).await?;
+    let is_error =
+        out.status.eq_ignore_ascii_case("error") || out.status.eq_ignore_ascii_case("blocked");
+    loop_guard.record_outcome(norm_name, &out.status);
+    delta_tx
+        .send(StreamDelta::ToolTrace(ToolTrace {
+            tool_name: safe_name.to_string(),
+            summary: redact_secrets(&out.summary),
+            status: out.status,
+            duration_ms: t0.elapsed().as_millis() as u64,
+        }))
+        .await;
+    for mf in out.matched_findings {
+        delta_tx
+            .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
+            .await;
+    }
+    if let Some(card) = out.sigma_card {
+        delta_tx.send(StreamDelta::SigmaCard(card)).await;
+    }
+    Ok((redact_json_value(&out.result_json), is_error))
+}
+
+#[inline]
+pub(super) fn check_max_bytes(len: usize, max: usize, label: &str) -> Result<(), AiError> {
+    if len > max {
+        Err(AiError::Provider(format!(
+            "{label} exceeded maximum limit ({max} bytes)."
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn allowed_tool_names(active_tools: &[Value]) -> HashSet<String> {
+    active_tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub(super) async fn emit_guard_rejection(
+    delta_tx: &StreamDeltaTx,
+    tool_name: &str,
+    status: &str,
+    clean_reason: &str,
+) {
+    delta_tx
+        .send(StreamDelta::GuardRejection(ToolTrace {
+            tool_name: tool_name.to_string(),
+            summary: clean_reason.to_string(),
+            status: status.to_string(),
+            duration_ms: 0,
+        }))
+        .await;
+}
+
+pub(super) enum ToolDispatchResult {
+    Executed {
+        result_json: Value,
+        is_error: bool,
+    },
+    Rejected {
+        reason: String,
+        instruction: &'static str,
+    },
+}
+
+/// Fail-closed validation, `redact_json_value` scrubbing, `ToolLoopGuard` check, and
+/// cancellable execution for a single native tool call (shared by Anthropic and Gemini).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn evaluate_and_run_tool(
+    raw_name: &str,
+    parsed_args: Result<Value, String>,
+    allowed_names: &HashSet<String>,
+    breaker_tripped: &mut bool,
+    exec: &NativeToolExecutor,
+    loop_guard: &mut ToolLoopGuard,
+    delta_tx: &StreamDeltaTx,
+    cancel: Option<&CancellationToken>,
+) -> Result<ToolDispatchResult, AiError> {
+    let safe_name = redact_secrets(raw_name);
+    let display = if safe_name.trim().is_empty() {
+        "unknown"
+    } else {
+        safe_name.as_str()
+    };
+    if *breaker_tripped {
+        let reason = "Circuit breaker already tripped for this turn; remaining tool calls halted.";
+        emit_guard_rejection(delta_tx, display, "blocked", reason).await;
+        return Ok(ToolDispatchResult::Rejected {
+            reason: reason.into(),
+            instruction: "Stop invoking tools and summarize your findings with existing evidence.",
+        });
+    }
+    if raw_name.trim().is_empty() {
+        loop_guard.record_outcome("__empty_tool_name__", "error");
+        *breaker_tripped |= loop_guard
+            .check_before_call("__empty_tool_name__", &serde_json::json!({}))
+            .is_err();
+        let reason = "Model emitted a tool call with an empty tool name.";
+        emit_guard_rejection(delta_tx, "unknown", "error", reason).await;
+        return Ok(ToolDispatchResult::Rejected {
+            reason: reason.into(),
+            instruction: "Call a valid declared tool or summarize with existing evidence.",
+        });
+    }
+    let norm_name = raw_name.trim().to_ascii_lowercase();
+    if !allowed_names.contains(&norm_name) {
+        loop_guard.record_outcome(&norm_name, "blocked");
+        *breaker_tripped |= loop_guard
+            .check_before_call(&norm_name, &serde_json::json!({ "_undeclared": true }))
+            .is_err();
+        let reason = format!("Tool `{display}` is not in the active declared tool set.");
+        emit_guard_rejection(delta_tx, display, "blocked", &reason).await;
+        return Ok(ToolDispatchResult::Rejected {
+            reason,
+            instruction: "Use ONLY declared read-only tools or summarize with existing evidence.",
+        });
+    }
+    let clean_args = match parsed_args.map(|v| redact_json_value(&v)) {
+        Ok(v) if v.is_object() => v,
+        Ok(_) => {
+            loop_guard.record_outcome(&norm_name, "error");
+            *breaker_tripped |= loop_guard
+                .check_before_call(&norm_name, &serde_json::json!({ "_invalid_args": true }))
+                .is_err();
+            let reason = format!("Tool `{display}` arguments must be a JSON object.");
+            emit_guard_rejection(delta_tx, display, "error", &reason).await;
+            return Ok(ToolDispatchResult::Rejected {
+                reason,
+                instruction:
+                    "Provide valid JSON object arguments or summarize with existing evidence.",
+            });
+        }
+        Err(err_msg) => {
+            loop_guard.record_outcome(&norm_name, "error");
+            *breaker_tripped |= loop_guard
+                .check_before_call(&norm_name, &serde_json::json!({ "_invalid_args": true }))
+                .is_err();
+            let reason = redact_secrets(&err_msg);
+            emit_guard_rejection(delta_tx, display, "error", &reason).await;
+            return Ok(ToolDispatchResult::Rejected {
+                reason,
+                instruction:
+                    "Provide valid JSON object arguments or summarize with existing evidence.",
+            });
+        }
+    };
+    if let Err(reason) = loop_guard.check_before_call(&norm_name, &clean_args) {
+        *breaker_tripped = true;
+        let clean_reason = redact_secrets(&reason);
+        delta_tx
+            .send(StreamDelta::Thinking(format!("{clean_reason}\n")))
+            .await;
+        emit_guard_rejection(delta_tx, display, "blocked", &clean_reason).await;
+        return Ok(ToolDispatchResult::Rejected {
+            reason: clean_reason,
+            instruction:
+                "Stop invoking this tool and summarize your findings with existing evidence.",
+        });
+    }
+    let (result_json, is_error) = run_tool_and_emit(
+        exec, &norm_name, display, clean_args, loop_guard, delta_tx, cancel,
+    )
+    .await?;
+    Ok(ToolDispatchResult::Executed {
+        result_json,
+        is_error,
+    })
 }
 
 /// Build strictly alternating `(role, content)` message pairs for Anthropic (`"user"`/`"assistant"`)
@@ -220,400 +656,4 @@ pub(super) fn build_alternating_messages(
     }
     out.push(("user".to_string(), clean_user));
     out
-}
-
-pub(super) async fn stream_anthropic(
-    client: &reqwest::Client,
-    req: &LlmStreamRequest,
-    delta_tx: StreamDeltaTx,
-) -> Result<(), AiError> {
-    let base = if req.base_url.trim().is_empty() {
-        "https://api.anthropic.com/v1"
-    } else {
-        req.base_url.trim_end_matches('/')
-    };
-    super::validate_provider_gateway_base_url(base)?;
-    let model = if req.model.trim().is_empty() {
-        "claude-sonnet-4-20250514"
-    } else {
-        req.model.trim()
-    };
-    let messages: Vec<serde_json::Value> =
-        build_alternating_messages(&req.history, &req.user_prompt, "assistant")
-            .into_iter()
-            .map(|(role, content)| serde_json::json!({ "role": role, "content": content }))
-            .collect();
-    let max_tokens = default_target_max_tokens(model);
-    let resp = client
-        .post(format!("{base}/messages"))
-        .header("x-api-key", &req.api_key)
-        .header("anthropic-version", "2023-06-01")
-        .json(&serde_json::json!({
-            "model": model,
-            "max_tokens": max_tokens,
-            "stream": true,
-            "system": redact_secrets(&req.system_prompt),
-            "messages": messages
-        }))
-        .send()
-        .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = read_bounded_body(resp, 64 * 1024).await.unwrap_or_default();
-        return Err(AiError::Provider(extract_provider_error(status, &text)));
-    }
-
-    let mut stream = resp.bytes_stream();
-    let mut raw_buf: Vec<u8> = Vec::new();
-    let mut data_lines: Vec<String> = Vec::new();
-    let mut total_stream_bytes: usize = 0;
-    let mut emitted_text = false;
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-        total_stream_bytes = total_stream_bytes.saturating_add(bytes.len());
-        if total_stream_bytes > MAX_SSE_STREAM_BYTES {
-            return Err(AiError::Provider(format!(
-                "Streaming response exceeded maximum total size ({MAX_SSE_STREAM_BYTES} bytes)."
-            )));
-        }
-        let mut rest = &bytes[..];
-        while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
-            let segment = &rest[..pos];
-            if raw_buf.len().saturating_add(segment.len()) > MAX_SSE_BUFFER_BYTES {
-                return Err(AiError::Provider(format!(
-                    "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
-                )));
-            }
-            raw_buf.extend_from_slice(segment);
-            let line_str = String::from_utf8_lossy(&raw_buf).into_owned();
-            raw_buf.clear();
-            rest = &rest[pos + 1..];
-
-            let trimmed = line_str.trim_end_matches('\r');
-            if trimmed.trim().is_empty() {
-                if !data_lines.is_empty() {
-                    let payload = std::mem::take(&mut data_lines).join("\n");
-                    process_anthropic_sse_payload(&payload, &delta_tx, &mut emitted_text).await?;
-                }
-                continue;
-            }
-            if let Some(rest_data) = trimmed.trim_start().strip_prefix("data:") {
-                let part = rest_data.strip_prefix(' ').unwrap_or(rest_data).trim_end();
-                if data_lines.is_empty() && serde_json::from_str::<serde_json::Value>(part).is_ok()
-                {
-                    process_anthropic_sse_payload(part, &delta_tx, &mut emitted_text).await?;
-                } else {
-                    data_lines.push(part.to_string());
-                }
-            }
-        }
-        if raw_buf.len().saturating_add(rest.len()) > MAX_SSE_BUFFER_BYTES {
-            return Err(AiError::Provider(format!(
-                "Streaming response line buffer exceeded maximum limit ({MAX_SSE_BUFFER_BYTES} bytes)."
-            )));
-        }
-        raw_buf.extend_from_slice(rest);
-    }
-    if !raw_buf.is_empty() {
-        let trailing = String::from_utf8_lossy(&raw_buf);
-        let trimmed = trailing.trim_end_matches('\r');
-        if let Some(rest_data) = trimmed.trim_start().strip_prefix("data:") {
-            let part = rest_data.strip_prefix(' ').unwrap_or(rest_data).trim_end();
-            data_lines.push(part.to_string());
-        }
-    }
-    if !data_lines.is_empty() {
-        let payload = std::mem::take(&mut data_lines).join("\n");
-        process_anthropic_sse_payload(&payload, &delta_tx, &mut emitted_text).await?;
-    }
-    if !emitted_text {
-        return Err(AiError::Provider(
-            "Anthropic returned an empty response.".into(),
-        ));
-    }
-    Ok(())
-}
-
-async fn call_gemini_generate(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: &str,
-    system_prompt: &str,
-    contents: &[serde_json::Value],
-    tools: &[serde_json::Value],
-) -> Result<serde_json::Value, AiError> {
-    let mut body = serde_json::json!({
-        "system_instruction": {"parts": [{"text": redact_secrets(system_prompt)}]},
-        "contents": contents,
-    });
-    if !tools.is_empty() {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert(
-                "tools".into(),
-                serde_json::json!([{ "functionDeclarations": tools }]),
-            );
-        }
-    }
-    let resp = client
-        .post(url)
-        .header("x-goog-api-key", api_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| AiError::Provider(redact_secrets(&e.to_string())))?;
-    let status = resp.status();
-    let raw_body = read_bounded_body(resp, MAX_GEMINI_RESPONSE_BYTES).await?;
-    if !status.is_success() {
-        return Err(AiError::Provider(extract_provider_error(status, &raw_body)));
-    }
-    serde_json::from_str(&raw_body)
-        .map_err(|e| AiError::Provider(redact_secrets(&format!("Invalid JSON from Gemini: {e}"))))
-}
-
-pub(super) async fn stream_gemini_with_tools(
-    client: &reqwest::Client,
-    req: &LlmStreamRequest,
-    delta_tx: StreamDeltaTx,
-    tool_executor: Option<NativeToolExecutor>,
-    loop_policy: ToolLoopPolicy,
-) -> Result<(), AiError> {
-    let url = build_gemini_generate_url(&req.base_url, &req.model)?;
-    let api_key = req.api_key.trim();
-
-    let mut contents: Vec<serde_json::Value> =
-        build_alternating_messages(&req.history, &req.user_prompt, "model")
-            .into_iter()
-            .map(|(role, content)| {
-                serde_json::json!({
-                    "role": role,
-                    "parts": [{"text": content}]
-                })
-            })
-            .collect();
-    let mut active_tools = if tool_executor.is_some() {
-        req.tools.clone()
-    } else {
-        Vec::new()
-    };
-    let mut sys_prompt = redact_secrets(&req.system_prompt);
-    let max_turns = loop_policy.max_tool_steps.clamp(1, 16);
-    let mut loop_guard = ToolLoopGuard::new(loop_policy);
-    let mut emitted_text = false;
-    let mut retried_without_tools = false;
-
-    for turn_idx in 0..=max_turns {
-        let turn_tools: &[serde_json::Value] = if turn_idx == max_turns {
-            &[]
-        } else {
-            &active_tools
-        };
-        let json =
-            call_gemini_generate(client, &url, api_key, &sys_prompt, &contents, turn_tools).await?;
-
-        let parsed = match parse_gemini_response(&json) {
-            Ok(p) => p,
-            Err(AiError::Provider(msg))
-                if msg.contains("MALFORMED_FUNCTION_CALL") && !retried_without_tools =>
-            {
-                retried_without_tools = true;
-                active_tools.clear();
-                sys_prompt = format!(
-                    "{sys_prompt}\n\n[Do not invoke any function calls; answer directly in plain Markdown text.]"
-                );
-                delta_tx
-                    .send(StreamDelta::Thinking(
-                        "Gemini returned MALFORMED_FUNCTION_CALL; retrying once in plain-text mode...\n"
-                            .into(),
-                    ))
-                    .await;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-
-        for t in &parsed.thinking {
-            let line = if t.ends_with('\n') {
-                t.clone()
-            } else {
-                format!("{t}\n")
-            };
-            delta_tx.send(StreamDelta::Thinking(line)).await;
-        }
-        for tok in &parsed.text {
-            if !tok.trim().is_empty() {
-                emitted_text = true;
-            }
-            delta_tx.send(StreamDelta::Token(tok.clone())).await;
-        }
-
-        if parsed.function_calls.is_empty() || turn_idx >= max_turns || active_tools.is_empty() {
-            break;
-        }
-
-        let Some(exec) = &tool_executor else {
-            break;
-        };
-
-        let allowed_names: HashSet<String> = active_tools
-            .iter()
-            .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
-            .map(|s| s.trim().to_ascii_lowercase())
-            .collect();
-
-        if let Some(raw_model_content) = parsed.raw_model_content {
-            contents.push(super::redact_json_value(&raw_model_content));
-        }
-
-        let mut response_parts = Vec::new();
-        let mut breaker_tripped = false;
-        for (call_idx, fc) in parsed.function_calls.into_iter().enumerate() {
-            let clean_fc_name = redact_secrets(&fc.name);
-            if call_idx >= MAX_GEMINI_TOOL_CALLS_PER_TURN {
-                breaker_tripped = true;
-                let msg = format!(
-                    "Exceeded maximum tool calls per turn ({MAX_GEMINI_TOOL_CALLS_PER_TURN})."
-                );
-                delta_tx
-                    .send(StreamDelta::GuardRejection(ToolTrace {
-                        tool_name: clean_fc_name.clone(),
-                        summary: msg.clone(),
-                        status: "blocked".into(),
-                        duration_ms: 0,
-                    }))
-                    .await;
-                response_parts.push(serde_json::json!({
-                    "functionResponse": {
-                        "name": clean_fc_name,
-                        "response": { "result": { "error": msg } }
-                    }
-                }));
-                break;
-            }
-            if breaker_tripped {
-                response_parts.push(serde_json::json!({
-                    "functionResponse": {
-                        "name": clean_fc_name,
-                        "response": {
-                            "result": {
-                                "error": "Tool circuit breaker tripped earlier in this turn.",
-                                "instruction": "Stop invoking tools and summarize your findings with existing evidence."
-                            }
-                        }
-                    }
-                }));
-                continue;
-            }
-            let norm_name = fc.name.trim().to_ascii_lowercase();
-            if !allowed_names.contains(&norm_name) {
-                loop_guard.record_outcome(&norm_name, "blocked");
-                let msg = format!("Tool `{clean_fc_name}` is not in the active declared tool set.");
-                delta_tx
-                    .send(StreamDelta::GuardRejection(ToolTrace {
-                        tool_name: clean_fc_name.clone(),
-                        summary: msg.clone(),
-                        status: "blocked".into(),
-                        duration_ms: 0,
-                    }))
-                    .await;
-                response_parts.push(serde_json::json!({
-                    "functionResponse": {
-                        "name": clean_fc_name,
-                        "response": {
-                            "result": {
-                                "error": msg,
-                                "instruction": "Use ONLY declared read-only tools or summarize with existing evidence."
-                            }
-                        }
-                    }
-                }));
-                continue;
-            }
-            if let Err(reason) = loop_guard.check_before_call(&fc.name, &fc.args) {
-                breaker_tripped = true;
-                let clean_reason = redact_secrets(&reason);
-                delta_tx
-                    .send(StreamDelta::Thinking(format!("{clean_reason}\n")))
-                    .await;
-                delta_tx
-                    .send(StreamDelta::GuardRejection(ToolTrace {
-                        tool_name: clean_fc_name.clone(),
-                        summary: clean_reason.clone(),
-                        status: "blocked".into(),
-                        duration_ms: 0,
-                    }))
-                    .await;
-                response_parts.push(serde_json::json!({
-                    "functionResponse": {
-                        "name": clean_fc_name,
-                        "response": {
-                            "result": {
-                                "error": clean_reason,
-                                "instruction": "Stop invoking this tool and summarize your findings with existing evidence."
-                            }
-                        }
-                    }
-                }));
-                continue;
-            }
-
-            delta_tx
-                .send(StreamDelta::Thinking(format!(
-                    "Executing tool `{}`...\n",
-                    clean_fc_name
-                )))
-                .await;
-            let t0 = Instant::now();
-            let out = exec(fc.name.clone(), fc.args.clone()).await;
-            loop_guard.record_outcome(&fc.name, &out.status);
-            delta_tx
-                .send(StreamDelta::ToolTrace(ToolTrace {
-                    tool_name: clean_fc_name.clone(),
-                    summary: redact_secrets(&out.summary),
-                    status: out.status.clone(),
-                    duration_ms: t0.elapsed().as_millis() as u64,
-                }))
-                .await;
-            for mf in out.matched_findings {
-                delta_tx
-                    .send(StreamDelta::MatchedFinding(redact_secrets(&mf)))
-                    .await;
-            }
-            if let Some(card) = out.sigma_card {
-                delta_tx.send(StreamDelta::SigmaCard(card)).await;
-            }
-            let redacted_json = super::redact_json_value(&out.result_json);
-            let raw_str = redacted_json.to_string();
-            let result_val = if raw_str.chars().count() > 12_288 {
-                serde_json::Value::String(compact_tool_result_for_llm(
-                    &clean_fc_name,
-                    &raw_str,
-                    12_288,
-                ))
-            } else {
-                redacted_json
-            };
-            response_parts.push(serde_json::json!({
-                "functionResponse": {
-                    "name": clean_fc_name,
-                    "response": { "result": result_val }
-                }
-            }));
-        }
-
-        if breaker_tripped {
-            active_tools.clear();
-        }
-        contents.push(serde_json::json!({
-            "role": "user",
-            "parts": response_parts
-        }));
-    }
-
-    if !emitted_text {
-        return Err(AiError::Provider(
-            "Gemini returned an empty response (no text candidates).".into(),
-        ));
-    }
-    Ok(())
 }
