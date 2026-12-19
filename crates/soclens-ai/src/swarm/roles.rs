@@ -1,15 +1,47 @@
+use super::dag::READ_SWARM_ARTIFACT_TOOL;
 use crate::orchestrator::ChatTurnParams;
-use serde_json::Value;
+use serde_json::{json, Value};
+use soclens_core::tools::{is_forbidden_mutating_method, is_known_readonly_tool};
 use soclens_core::{
     AIPolicyConfig, AccessibleSwarmModelsReport, AiTaskRoutingConfig, ChatToolConfig,
     ConnectorSettings, SwarmRole, SwarmWorkerAssignment,
 };
 use soclens_sigma::SigmaConversionProfile;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub const DEFAULT_MAX_CONCURRENT_WORKERS: usize = 4;
 pub const DEFAULT_SWARM_MAX_WAVES: usize = 2;
+
+/// Curated canonical read-only verification subset permitted for `SwarmRole::SkepticVerifier`
+/// (in addition to the mission-scoped virtual `read_swarm_artifact` tool).
+pub const SKEPTIC_VERIFIER_ALLOWED_TOOLS: &[&str] = &[
+    "local_lookup_static_context",
+    "local_search_soc_knowledge",
+    "local_lookup_entity_graph",
+    "local_search_alerts_history",
+    "splunk_search",
+    "s1_dv_query",
+    "osint_lookup_ioc",
+];
+
+/// Canonical Gemini-compatible declaration for the virtual mission-scoped `read_swarm_artifact` tool.
+pub fn read_swarm_artifact_tool_declaration() -> Value {
+    json!({
+        "name": READ_SWARM_ARTIFACT_TOOL,
+        "description": "Read a paginated or line-filtered slice of a redacted offloaded swarm artifact strictly scoped to the active mission and tenant.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "artifact_id": { "type": "STRING", "description": "Artifact ID starting with art_." },
+                "offset_chars": { "type": "INTEGER", "description": "Zero-based char offset (default 0)." },
+                "max_chars": { "type": "INTEGER", "description": "Max chars (clamped 1..=8192, default 4096)." },
+                "contains_filter": { "type": "STRING", "description": "Optional case-insensitive line filter." }
+            },
+            "required": ["artifact_id"]
+        }
+    })
+}
 
 #[derive(Clone)]
 pub struct SwarmRunConfig {
@@ -154,8 +186,8 @@ pub fn spec_for_role(role: SwarmRole) -> SwarmAgentSpec {
             handle: "@skeptic-verifier",
             display_name: "Skeptic Verifier",
             default_model: "",
-            allow_tools: false,
-            system_prompt: "You are @skeptic-verifier. Challenge unverified claims, check for false positives or missing evidence, and produce a concise, factual verification verdict. Do NOT invent tool calls.",
+            allow_tools: true,
+            system_prompt: "You are @skeptic-verifier. Challenge unverified claims, execute read-only counter-queries using only your curated verification tools and read_swarm_artifact, check for false positives or missing evidence, and stamp a concise, factual verification verdict (confirmed, disputed, or inconclusive).",
         },
     }
 }
@@ -205,12 +237,15 @@ pub fn select_worker_roles_for_objective(objective: &str, max_workers: usize) ->
     roles
 }
 
-/// Filter tool declarations to the specialist domain of `role` plus core local correlation tools,
-/// sorted alphabetically for vLLM Automatic Prefix Caching.
+/// Filter tool declarations to the specialist domain of `role` plus core local correlation tools
+/// (or the curated verification allowlist for `SkepticVerifier`), append the canonical virtual
+/// `read_swarm_artifact` declaration for all tool-enabled roles, and sort alphabetically for
+/// vLLM Automatic Prefix Caching.
 pub fn filter_tools_for_swarm_role(role: SwarmRole, mut decls: Vec<Value>) -> Vec<Value> {
-    if matches!(role, SwarmRole::Coordinator | SwarmRole::SkepticVerifier) {
+    if !spec_for_role(role).allow_tools {
         return Vec::new();
     }
+    let mut seen = HashSet::new();
     decls.retain(|decl| {
         let name = decl
             .get("name")
@@ -218,58 +253,71 @@ pub fn filter_tools_for_swarm_role(role: SwarmRole, mut decls: Vec<Value>) -> Ve
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if name.is_empty() {
+        if name.is_empty()
+            || name == READ_SWARM_ARTIFACT_TOOL
+            || is_forbidden_mutating_method(&name)
+            || !is_known_readonly_tool(&name)
+        {
             return false;
         }
-        let is_core = name.starts_with("local_")
-            || name.starts_with("knowledge_")
-            || name == "ioc_extract"
-            || name == "spl_readonly_guard";
-        if is_core {
-            return true;
-        }
-        match role {
-            SwarmRole::SiemHunter => {
-                name.starts_with("splunk_")
-                    || name.starts_with("grafana_")
-                    || name.starts_with("loki_")
-                    || name.starts_with("promql_")
-                    || name.starts_with("elastic_")
-                    || name.starts_with("siem_")
+        let allowed = match role {
+            SwarmRole::SkepticVerifier => SKEPTIC_VERIFIER_ALLOWED_TOOLS.contains(&name.as_str()),
+            SwarmRole::Coordinator => false,
+            _ => {
+                let is_core = name.starts_with("local_")
+                    || name.starts_with("knowledge_")
+                    || name == "ioc_extract"
+                    || name == "spl_readonly_guard";
+                if is_core {
+                    true
+                } else {
+                    match role {
+                        SwarmRole::SiemHunter => {
+                            name.starts_with("splunk_")
+                                || name.starts_with("grafana_")
+                                || name.starts_with("loki_")
+                                || name.starts_with("promql_")
+                                || name.starts_with("elastic_")
+                                || name.starts_with("siem_")
+                        }
+                        SwarmRole::EdrForensics => {
+                            name.starts_with("s1_")
+                                || name.starts_with("sentinelone_")
+                                || name.starts_with("crowdstrike_")
+                                || name.starts_with("defender_")
+                                || name.starts_with("endpoint_")
+                        }
+                        SwarmRole::TiOsint => {
+                            name.starts_with("osint_")
+                                || name.starts_with("rf_")
+                                || name.starts_with("recorded_future_")
+                                || name == "unified_research_target"
+                        }
+                        SwarmRole::CloudSaas => {
+                            name.starts_with("okta_")
+                                || name.starts_with("entra_")
+                                || name.starts_with("m365_")
+                                || name.starts_with("wiz_")
+                                || name.starts_with("defender_")
+                                || name.starts_with("servicenow_")
+                                || name.starts_with("salesforce_")
+                                || name.starts_with("slack_")
+                                || name.contains("email")
+                        }
+                        SwarmRole::SigmaEngineer => {
+                            name.starts_with("sigma_")
+                                || name == "spl_readonly_guard"
+                                || name.starts_with("logql_")
+                                || name.starts_with("promql_")
+                        }
+                        SwarmRole::Coordinator | SwarmRole::SkepticVerifier => false,
+                    }
+                }
             }
-            SwarmRole::EdrForensics => {
-                name.starts_with("s1_")
-                    || name.starts_with("sentinelone_")
-                    || name.starts_with("crowdstrike_")
-                    || name.starts_with("defender_")
-                    || name.starts_with("endpoint_")
-            }
-            SwarmRole::TiOsint => {
-                name.starts_with("osint_")
-                    || name.starts_with("rf_")
-                    || name.starts_with("recorded_future_")
-                    || name == "unified_research_target"
-            }
-            SwarmRole::CloudSaas => {
-                name.starts_with("okta_")
-                    || name.starts_with("entra_")
-                    || name.starts_with("m365_")
-                    || name.starts_with("wiz_")
-                    || name.starts_with("defender_")
-                    || name.starts_with("servicenow_")
-                    || name.starts_with("salesforce_")
-                    || name.starts_with("slack_")
-                    || name.contains("email")
-            }
-            SwarmRole::SigmaEngineer => {
-                name.starts_with("sigma_")
-                    || name == "spl_readonly_guard"
-                    || name.starts_with("logql_")
-                    || name.starts_with("promql_")
-            }
-            SwarmRole::Coordinator | SwarmRole::SkepticVerifier => false,
-        }
+        };
+        allowed && seen.insert(name)
     });
+    decls.push(read_swarm_artifact_tool_declaration());
     decls.sort_by(|a, b| {
         let na = a.get("name").and_then(Value::as_str).unwrap_or("");
         let nb = b.get("name").and_then(Value::as_str).unwrap_or("");

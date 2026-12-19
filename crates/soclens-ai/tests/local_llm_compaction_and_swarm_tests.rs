@@ -290,7 +290,21 @@ async fn multi_wave_pivot_swarm_executes_wave2_and_filters_domain_tools() {
     assert!(siem_names.contains(&"local_search_soc_knowledge"));
     assert!(!siem_names.contains(&"s1_list_threats"));
     assert!(!siem_names.contains(&"okta_list_users"));
-    assert!(filter_tools_for_swarm_role(SwarmRole::SkepticVerifier, sample_tools).is_empty());
+    assert!(siem_names.contains(&"read_swarm_artifact"));
+    let skeptic_tools = filter_tools_for_swarm_role(SwarmRole::SkepticVerifier, sample_tools);
+    let skeptic_names: Vec<&str> = skeptic_tools
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .collect();
+    assert_eq!(
+        skeptic_names,
+        vec![
+            "local_search_soc_knowledge",
+            "osint_lookup_ioc",
+            "read_swarm_artifact",
+            "splunk_search",
+        ]
+    );
 
     // 2. Multi-wave Pivot Swarm (`Wave 1 -> Wave 2 @coordinator pivot -> @skeptic-verifier`)
     let (engine, dir) = setup_test_storage("swarm_pivot").await;

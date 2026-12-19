@@ -1,3 +1,4 @@
+pub mod compaction;
 pub mod dag;
 pub mod evidence;
 pub mod models;
@@ -7,13 +8,22 @@ pub mod roles;
 pub mod scheduler;
 pub mod seeder;
 
+pub use compaction::{
+    compact_worker_messages_if_needed, execute_read_swarm_artifact_tool,
+    is_valid_swarm_artifact_id, persist_and_summarize_tool_output,
+    read_swarm_artifact_tool_declaration, PersistedToolOutput, SwarmArtifactContext,
+    SWARM_ARTIFACT_FILTER_MAX_LEN, SWARM_ARTIFACT_ID_MAX_LEN, SWARM_ARTIFACT_INLINE_MAX_BYTES,
+    SWARM_ARTIFACT_READ_DEFAULT_MAX_CHARS, SWARM_ARTIFACT_READ_MAX_CHARS,
+    SWARM_COMPACTION_TRIGGER_PERCENT,
+};
 pub use dag::{
     is_budget_exhausted, mark_blocked_descendants, ready_tasks_for_wave,
     validate_and_merge_dag_step, BudgetExhaustionReason, DagStepContext, MergedDagState,
     VALID_HYPOTHESIS_KINDS, VALID_HYPOTHESIS_STATUSES, VALID_TASK_STATUSES,
 };
 pub use evidence::{
-    extract_evidence_entities, EvidenceLedger, EVIDENCE_COMPACTION_THRESHOLD_BYTES,
+    apply_evidence_metadata, extract_evidence_entities, EvidenceLedger, SwarmEvidenceMetadata,
+    EVIDENCE_COMPACTION_THRESHOLD_BYTES,
 };
 pub use models::{
     clamp_worker_assignments_to_accessible, discover_accessible_swarm_models,
@@ -25,7 +35,7 @@ pub use orchestrator::{run_swarm_mission, SwarmRunConfig, DEFAULT_MAX_CONCURRENT
 pub use planner::plan_swarm_conversation;
 pub use roles::{
     filter_tools_for_swarm_role, resolve_role_model, select_worker_roles_for_objective,
-    spec_for_role, SwarmAgentSpec,
+    spec_for_role, SwarmAgentSpec, SKEPTIC_VERIFIER_ALLOWED_TOOLS,
 };
 pub use scheduler::{
     create_cron_schedule, create_watch_schedule, validate_cron_expression, validate_watch_ttl,
