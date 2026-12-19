@@ -19,6 +19,21 @@ fn is_es_inline_id(id: &str) -> bool {
     id.trim().starts_with("es_inline_")
 }
 
+fn can_merge_by_signature(existing_id: &str, incoming_id: &str) -> bool {
+    is_synthetic_note_id(existing_id) || is_synthetic_note_id(incoming_id)
+}
+
+fn push_sig_index(
+    by_sig: &mut HashMap<(String, String), Vec<usize>>,
+    sig: (String, String),
+    idx: usize,
+) {
+    let entry = by_sig.entry(sig).or_default();
+    if !entry.contains(&idx) {
+        entry.push(idx);
+    }
+}
+
 fn canonical_body_for_dedupe(title: &str, text: &str) -> String {
     let clean_title = title.trim();
     let mut clean_text = text.trim();
@@ -115,14 +130,15 @@ fn merge_duplicate_note(slot: &mut AlertNote, candidate: AlertNote) {
 }
 
 /// Merge incoming and existing alert notes, redacting secrets, deduplicating by
-/// BOTH note ID and `(canonical_body, utc_timestamp_minute)` while preserving
-/// authoritative remote metadata, and sorting newest-first.
+/// note ID and — when at least one side has an empty or synthetic local/inline ID —
+/// by `(canonical_body, utc_timestamp_minute)` while preserving distinct non-synthetic
+/// remote IDs and authoritative remote metadata, and sorting newest-first.
 pub(crate) fn merge_and_dedupe_notes(
     incoming: &[AlertNote],
     existing: &[AlertNote],
 ) -> Vec<AlertNote> {
     let mut by_id: HashMap<String, usize> = HashMap::new();
-    let mut by_sig: HashMap<(String, String), usize> = HashMap::new();
+    let mut by_sig: HashMap<(String, String), Vec<usize>> = HashMap::new();
     let mut out: Vec<AlertNote> = Vec::new();
 
     for raw in incoming.iter().chain(existing.iter()) {
@@ -155,7 +171,14 @@ pub(crate) fn merge_and_dedupe_notes(
         let matched_idx = (!note.id.is_empty())
             .then(|| by_id.get(&note.id).copied())
             .flatten()
-            .or_else(|| by_sig.get(&sig).copied())
+            .or_else(|| {
+                by_sig.get(&sig).and_then(|indices| {
+                    indices
+                        .iter()
+                        .copied()
+                        .find(|&idx| can_merge_by_signature(&out[idx].id, &note.id))
+                })
+            })
             .or_else(|| {
                 out.iter().position(|existing_note| {
                     let existing_body =
@@ -176,18 +199,18 @@ pub(crate) fn merge_and_dedupe_notes(
             if !out[idx].id.is_empty() {
                 by_id.insert(out[idx].id.clone(), idx);
             }
-            by_sig.insert(sig, idx);
+            push_sig_index(&mut by_sig, sig, idx);
             let merged_sig = (
                 canonical_body_for_dedupe(&out[idx].title, &out[idx].text),
                 timestamp_minute_bucket(&out[idx].created_at),
             );
-            by_sig.insert(merged_sig, idx);
+            push_sig_index(&mut by_sig, merged_sig, idx);
         } else {
             let idx = out.len();
             if !note.id.is_empty() {
                 by_id.insert(note.id.clone(), idx);
             }
-            by_sig.insert(sig, idx);
+            push_sig_index(&mut by_sig, sig, idx);
             out.push(note);
         }
     }
@@ -422,5 +445,45 @@ mod tests {
         assert!(!merged[2]
             .text
             .starts_with(&format!("{}\n", merged[2].title)));
+    }
+
+    #[test]
+    fn preserves_distinct_remote_note_ids_with_identical_text_in_same_minute() {
+        let first = note(
+            "note-1",
+            "",
+            "Investigating host",
+            "alice",
+            "2026-12-19T12:00:10Z",
+            "elastic",
+            "comment",
+        );
+        let second = note(
+            "note-2",
+            "",
+            "Investigating host",
+            "bob",
+            "2026-12-19T12:00:45Z",
+            "elastic",
+            "comment",
+        );
+        let synthetic_dup = note(
+            "local_note_7788",
+            "",
+            "Investigating host",
+            "alice",
+            "2026-12-19T12:00:20Z",
+            "elastic",
+            "comment",
+        );
+
+        let merged = merge_and_dedupe_notes(&[first, second], &[synthetic_dup]);
+        assert_eq!(
+            merged.len(),
+            2,
+            "two distinct non-synthetic remote IDs must both be preserved while synthetic duplicate merges"
+        );
+        assert_eq!(merged[0].id, "note-2");
+        assert_eq!(merged[1].id, "note-1");
     }
 }

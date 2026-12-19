@@ -1,4 +1,4 @@
-import { resolveProviderDescriptor } from "../../lib/alertProviders";
+import { isAlertClosed, resolveProviderDescriptor } from "../../lib/alertProviders";
 import { isInProgressStatus, isStatusClosed } from "../../lib/esWorkflow/workflow";
 import type { QueueSlaConfig } from "../../lib/queueSla";
 import type {
@@ -108,8 +108,11 @@ export function QueueCloseoutModals({
                   const target = closeTargets.find((t) => t.id === id) ?? items.find((i) => i.id === id);
                   const prov = target ? resolveProviderDescriptor(target.source, providers) : null;
                   const closing = isStatusClosed(status, prov);
+                  const wasClosed = target ? isAlertClosed(target, prov) : false;
                   const actionId = !closing && isInProgressStatus(status, prov)
-                    ? "mark_in_progress"
+                    ? wasClosed
+                      ? "reopen_in_progress"
+                      : "mark_in_progress"
                     : prov?.actions.find((a) => a.id === `close_es_status_${status.trim()}`)?.id ??
                       prov?.actions.find((a) => a.default_status === status)?.id ??
                       "closeout";

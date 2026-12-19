@@ -20,7 +20,7 @@ pub const POSTGRES_UPDATE_ALERT_CLOSEOUT_SQL: &str = "UPDATE queue_items
  WHERE id = $10";
 
 /// Fallback closed-status heuristic used ONLY when callers omit an explicit `is_closing` decision.
-/// Legacy hardcoded Splunk ES custom code `"9"` is intentionally excluded.
+/// Prior hardcoded Splunk ES custom code `"9"` is intentionally excluded.
 pub(crate) fn is_closed_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),

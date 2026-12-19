@@ -34,6 +34,8 @@ const PROTECTED_RAW_KEYS = new Set([
   "customer_id",
   "client",
   "client_id",
+  "client_code",
+  "bunit",
   "site",
   "site_id",
   "site_name",

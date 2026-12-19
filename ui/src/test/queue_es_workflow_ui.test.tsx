@@ -723,7 +723,7 @@ describe("Splunk ES Dynamic Workflow, Quick Actions, Notes, Hydration & Tenant G
     expect(screen.getByTestId("card-status-es_new_1")).toHaveTextContent("New");
     expect(screen.getByTestId("card-status-es_inprog_1")).toHaveTextContent("In-progress");
 
-    // Single-alert modal closeout routes through execute_provider_action (never legacy closeout_alert)
+    // Single-alert modal closeout routes through execute_provider_action (never prior closeout_alert)
     const betaCardGroup = await screen.findByTestId("queue-card-group-fi_beta");
     await user.click(within(betaCardGroup).getByTestId("group-close-fi_beta"));
     const modal = await screen.findByRole("dialog");

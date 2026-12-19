@@ -274,7 +274,7 @@ async fn hardcoded_status_nine_is_not_treated_as_closed_without_explicit_is_clos
         "hardcoded '9' must NOT set closed_by when is_closing is None"
     );
 
-    // Via legacy helper update_alert_closeout_with_note (delegates with is_closing = None).
+    // Via prior helper update_alert_closeout_with_note (delegates with is_closing = None).
     let updated_note = queue_repo::update_alert_closeout_with_note(
         &engine.pool,
         "es_nine_none",
@@ -536,7 +536,7 @@ fn postgres_and_sqlite_sql_query_parity_for_upsert_and_closeout() {
 
 #[test]
 fn provider_workflow_metadata_serde_defaults_and_round_trip() {
-    let legacy_json = serde_json::json!({
+    let prior_json = serde_json::json!({
         "id": "splunk_es",
         "display_name": "Splunk ES",
         "short_badge": "SPLUNK",
@@ -551,16 +551,16 @@ fn provider_workflow_metadata_serde_defaults_and_round_trip() {
         ]
     });
 
-    let legacy: ProviderDescriptor =
-        serde_json::from_value(legacy_json).expect("legacy ProviderDescriptor must deserialize");
-    assert!(!legacy.statuses[0].is_default);
-    assert_eq!(legacy.statuses[0].description, "");
-    assert!(!legacy.dispositions[0].is_default);
-    assert_eq!(legacy.dispositions[0].description, "");
-    assert!(legacy.allowed_transitions.is_empty());
-    assert!(!legacy.require_disposition_on_close);
-    assert_eq!(legacy.default_disposition, "");
-    assert!(!legacy.workflow_enforced);
+    let prior: ProviderDescriptor =
+        serde_json::from_value(prior_json).expect("prior ProviderDescriptor must deserialize");
+    assert!(!prior.statuses[0].is_default);
+    assert_eq!(prior.statuses[0].description, "");
+    assert!(!prior.dispositions[0].is_default);
+    assert_eq!(prior.dispositions[0].description, "");
+    assert!(prior.allowed_transitions.is_empty());
+    assert!(!prior.require_disposition_on_close);
+    assert_eq!(prior.default_disposition, "");
+    assert!(!prior.workflow_enforced);
 
     let mut allowed_transitions = BTreeMap::new();
     allowed_transitions.insert("new".to_string(), vec!["in_progress".to_string()]);

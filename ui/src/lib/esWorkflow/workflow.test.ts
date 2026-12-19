@@ -287,8 +287,8 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
     });
   });
 
-  describe("c) isStatusClosed honors explicit provider is_closed flag and removes legacy hardcoded '9'", () => {
-    it("removes legacy hardcoded '9' from fallback closed status sets", () => {
+  describe("c) isStatusClosed honors explicit provider is_closed flag and removes prior hardcoded '9'", () => {
+    it("removes prior hardcoded '9' from fallback closed status sets", () => {
       expect(CLOSED_STATUS_VALUES.has("9")).toBe(false);
       expect(isStatusClosed("9")).toBe(false);
       expect(isStatusClosed("9", null)).toBe(false);
@@ -373,7 +373,7 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
         status_label: "Closed - Tuning Needed",
         closed_at: null,
       });
-      const openLegacyNine = makeAlert({
+      const openPriorNine = makeAlert({
         id: "al_es_9",
         status: "9",
         status_label: "Custom Open 9",
@@ -382,7 +382,7 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
 
       expect(isAlertClosedStatus("6", provider)).toBe(true);
       expect(computeAlertSla(customClosed, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("closed");
-      expect(computeAlertSla(openLegacyNine, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("breached");
+      expect(computeAlertSla(openPriorNine, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("breached");
     });
 
     it("marks alerts with non-empty closed_at as SLA closed even when provider descriptor is omitted", () => {
