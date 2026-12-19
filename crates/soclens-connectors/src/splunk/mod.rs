@@ -622,6 +622,37 @@ pub fn build_mc_bulk_update_payload(
     mc_body
 }
 
+fn is_explicit_false_flag(val: Option<&serde_json::Value>) -> bool {
+    match val {
+        Some(serde_json::Value::Bool(false)) => true,
+        Some(serde_json::Value::Number(n)) => n.as_i64() == Some(0),
+        Some(serde_json::Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no")
+        }
+        _ => false,
+    }
+}
+
+fn is_failure_status_str(val: Option<&serde_json::Value>) -> bool {
+    val.and_then(serde_json::Value::as_str).is_some_and(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "failed" | "failure" | "error"
+        )
+    })
+}
+
+fn is_nonempty_error_value(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+        serde_json::Value::Bool(true) => true,
+        serde_json::Value::Number(n) => n.as_i64() != Some(0),
+        serde_json::Value::String(s) => !s.trim().is_empty(),
+        serde_json::Value::Array(a) => !a.is_empty(),
+        serde_json::Value::Object(o) => !o.is_empty(),
+    }
+}
+
 pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
@@ -630,23 +661,29 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
     let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         return Ok(());
     };
-    if val.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+    let reject = |detail: String| -> ConnectorError {
+        ConnectorError::Upstream {
+            status: 400,
+            detail: redact_secrets(&detail),
+        }
+    };
+    if is_explicit_false_flag(val.get("success")) {
         let msg = val
             .get("message")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("Splunk MC bulk_update reported success=false");
-        return Err(ConnectorError::Upstream {
-            status: 400,
-            detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
-        });
+        return Err(reject(format!("Splunk MC bulk_update error: {msg}")));
     }
-    if let Some(errs) = val.get("errors").and_then(serde_json::Value::as_array) {
-        if !errs.is_empty() {
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update error: {errs:?}")),
-            });
-        }
+    if is_failure_status_str(val.get("status")) {
+        let msg = val
+            .get("message")
+            .or_else(|| val.get("error"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Splunk MC bulk_update reported failed status");
+        return Err(reject(format!("Splunk MC bulk_update error: {msg}")));
+    }
+    if let Some(errs) = val.get("errors").filter(|e| is_nonempty_error_value(e)) {
+        return Err(reject(format!("Splunk MC bulk_update error: {errs}")));
     }
     let items: &[serde_json::Value] = if let Some(arr) = val.as_array() {
         arr.as_slice()
@@ -657,81 +694,75 @@ pub fn validate_mc_bulk_update_response(body: &str) -> Result<(), ConnectorError
     };
     for item in items {
         if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update error: {s}")),
-            });
+            return Err(reject(format!("Splunk MC bulk_update error: {s}")));
         }
-        if item.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+        if is_explicit_false_flag(item.get("success")) {
             let msg = item
                 .get("message")
                 .or_else(|| item.get("error"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("item update failed");
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
-            });
+            return Err(reject(format!("Splunk MC bulk_update error: {msg}")));
         }
-        if let Some(err) = item.get("error").filter(|e| !e.is_null()) {
+        if let Some(err) = item.get("error").filter(|e| is_nonempty_error_value(e)) {
             let msg = err
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| err.to_string());
-            if !msg.trim().is_empty() {
-                return Err(ConnectorError::Upstream {
-                    status: 400,
-                    detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
-                });
-            }
+            return Err(reject(format!("Splunk MC bulk_update error: {msg}")));
         }
-        if item
-            .get("status")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| {
-                matches!(
-                    s.trim().to_ascii_lowercase().as_str(),
-                    "failed" | "failure" | "error"
-                )
-            })
-        {
+        if is_failure_status_str(item.get("status")) {
             let msg = item
                 .get("message")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("item update failed");
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
-            });
+            return Err(reject(format!("Splunk MC bulk_update error: {msg}")));
         }
     }
-    if let Some(failed) = val.get("failed").and_then(serde_json::Value::as_array) {
-        if !failed.is_empty() {
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update failed items: {failed:?}")),
-            });
+    for key in ["failed", "failed_count", "failure_count"] {
+        if let Some(fv) = val.get(key) {
+            let nonzero_num = fv.as_u64().is_some_and(|n| n > 0)
+                || fv.as_i64().is_some_and(|n| n > 0)
+                || fv.as_f64().is_some_and(|n| n.is_finite() && n > 0.0)
+                || fv
+                    .as_str()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .is_some_and(|n| n > 0);
+            if nonzero_num
+                || fv.as_array().is_some_and(|a| !a.is_empty())
+                || fv.as_object().is_some_and(|o| !o.is_empty())
+            {
+                return Err(reject(format!("Splunk MC bulk_update {key}: {fv}")));
+            }
         }
     }
-    if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+    if let Some(err) = val.get("error").filter(|e| is_nonempty_error_value(e)) {
         let msg = err
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| err.to_string());
-        if !msg.trim().is_empty() {
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update error: {msg}")),
-            });
+        return Err(reject(format!("Splunk MC bulk_update error: {msg}")));
+    }
+    if let Some(messages) = val.get("messages").and_then(serde_json::Value::as_array) {
+        for m in messages {
+            if m.get("type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|t| {
+                    matches!(t.trim().to_ascii_lowercase().as_str(), "error" | "fatal")
+                })
+            {
+                let text = m
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Splunk update error");
+                return Err(reject(format!("Splunk MC bulk_update error: {text}")));
+            }
         }
     }
     if let Some(msg) = val.get("message").and_then(serde_json::Value::as_str) {
         let low = msg.trim().to_ascii_lowercase();
-        if low == "failure" || low == "partial failure" {
-            return Err(ConnectorError::Upstream {
-                status: 400,
-                detail: redact_secrets(&format!("Splunk MC bulk_update failed: {msg}")),
-            });
+        if low.starts_with("failed") || low.contains("failure") || low.contains(" failed") {
+            return Err(reject(format!("Splunk MC bulk_update failed: {msg}")));
         }
     }
     Ok(())

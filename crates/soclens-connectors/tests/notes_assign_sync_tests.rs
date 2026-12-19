@@ -850,14 +850,15 @@ async fn grafana_list_notes_sends_alert_tag_query_param() {
 }
 
 #[tokio::test]
-async fn splunk_bulk_update_success_false_falls_back_to_classic_es() {
-    let srv = MockServer::start().await;
+async fn splunk_bulk_update_success_false_fails_closed_and_404_falls_back_to_classic_es() {
+    let srv_fail = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path(
             "/servicesNS/nobody/missioncontrol/public/v2/investigations/n-1/notes",
         ))
         .respond_with(ResponseTemplate::new(404))
-        .mount(&srv)
+        .expect(1)
+        .mount(&srv_fail)
         .await;
     Mock::given(method("POST"))
         .and(path(
@@ -867,23 +868,63 @@ async fn splunk_bulk_update_success_false_falls_back_to_classic_es() {
             "success": false,
             "message": "Investigation not found"
         })))
-        .mount(&srv)
+        .expect(1)
+        .mount(&srv_fail)
         .await;
     Mock::given(method("POST"))
         .and(path("/services/notable_update"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "success": true })))
-        .mount(&srv)
+        .expect(0)
+        .mount(&srv_fail)
         .await;
 
-    let conn = SplunkConnector {
-        base_url: srv.uri(),
+    let conn_fail = SplunkConnector {
+        base_url: srv_fail.uri(),
         token: "tok".into(),
         ..Default::default()
     };
-    let note = conn
+    let err = conn_fail
         .add_note_only_with_http_options("n-1", "Fallback note", None, None, None)
         .await
-        .unwrap();
+        .expect_err(
+            "HTTP 200 bulk_update success=false must fail closed without notable_update fallback",
+        );
+    assert!(matches!(err, ConnectorError::Upstream { status: 400, .. }));
+
+    // Older ES returning 404 on both /notes and /bulk_update still falls back to /services/notable_update.
+    let srv_old = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/n-1/notes",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&srv_old)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&srv_old)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/services/notable_update"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "success": true })))
+        .expect(1)
+        .mount(&srv_old)
+        .await;
+
+    let conn_old = SplunkConnector {
+        base_url: srv_old.uri(),
+        token: "tok".into(),
+        ..Default::default()
+    };
+    let note = conn_old
+        .add_note_only_with_http_options("n-1", "Fallback note", None, None, None)
+        .await
+        .expect("404 on /notes and /bulk_update should fall back to /services/notable_update");
     assert_eq!(note.source, "splunk_es");
 }
 

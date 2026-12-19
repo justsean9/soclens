@@ -3,6 +3,7 @@ use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
 
 pub const MAX_HYDRATED_TEXT_BYTES: usize = 4_096;
+const MAX_PRE_REDACTION_BYTES: usize = MAX_HYDRATED_TEXT_BYTES * 4;
 pub const MAX_TOKEN_KEY_LEN: usize = 128;
 pub const MAX_RAW_JSON_BYTES: usize = 262_144;
 pub const MAX_RAW_JSON_KEYS: usize = 128;
@@ -289,14 +290,46 @@ pub fn hydrate_tokens_with_limit(
     out
 }
 
-/// Hydrate a Splunk ES finding title/description in a single pass and apply
-/// post-hydration `redact_secrets`. Returns `raw_template = Some(redacted_raw)`
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut cut = 0;
+    for (idx, ch) in text.char_indices() {
+        let end = idx + ch.len_utf8();
+        if end > max_bytes {
+            break;
+        }
+        cut = end;
+    }
+    &text[..cut]
+}
+
+fn redact_and_cap_text(raw: &str, max_bytes: usize) -> String {
+    let window = truncate_utf8_bytes(raw, MAX_PRE_REDACTION_BYTES);
+    let redacted = redact_secrets(window);
+    if redacted.len() <= max_bytes {
+        return redacted;
+    }
+    let truncated = truncate_utf8_bytes(&redacted, max_bytes);
+    let post = redact_secrets(truncated);
+    if post.len() <= max_bytes {
+        post
+    } else {
+        truncate_utf8_bytes(&post, max_bytes).to_string()
+    }
+}
+
+/// Hydrate a Splunk ES finding title/description in a single pass, redacting secrets
+/// before UTF-8 safe capping to `MAX_HYDRATED_TEXT_BYTES` so secrets straddling byte 4,096
+/// cannot leak partial prefixes. Returns `raw_template = Some(capped_redacted_raw)`
 /// strictly when token hydration changed the text.
 pub fn expand_finding_text(template: &str, fields: &TokenFieldMap) -> HydratedText {
-    let hydrated = hydrate_tokens(template, fields);
-    let changed = hydrated != template;
-    let text = redact_secrets(&hydrated);
-    let raw_template = changed.then(|| redact_secrets(template));
+    let template_window = truncate_utf8_bytes(template, MAX_PRE_REDACTION_BYTES);
+    let hydrated_wide = hydrate_tokens_with_limit(template, fields, MAX_PRE_REDACTION_BYTES);
+    let changed = hydrated_wide != template_window;
+    let text = redact_and_cap_text(&hydrated_wide, MAX_HYDRATED_TEXT_BYTES);
+    let raw_template = changed.then(|| redact_and_cap_text(template, MAX_HYDRATED_TEXT_BYTES));
     HydratedText {
         text,
         changed,

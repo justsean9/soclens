@@ -135,9 +135,10 @@ pub fn parse_transitioners_payload(
     let Some(entries) = json.get("entry").and_then(Value::as_array) else {
         return BTreeMap::new();
     };
-    type RoleEdgeMap = BTreeMap<(String, String), (bool, bool)>;
-    let mut disabled_roles: HashSet<String> = HashSet::new();
-    let mut role_edges: BTreeMap<String, RoleEdgeMap> = BTreeMap::new();
+    let mut sa_ti_roles: HashSet<String> = HashSet::new();
+    let mut sa_ti_disabled: HashSet<String> = HashSet::new();
+    let mut other_disabled: HashSet<String> = HashSet::new();
+    let mut role_edges: BTreeMap<String, BTreeMap<(String, String), bool>> = BTreeMap::new();
 
     for entry in entries {
         let name = entry
@@ -159,19 +160,44 @@ pub fn parse_transitioners_payload(
         let Some(content) = entry.get("content").and_then(Value::as_object) else {
             continue;
         };
-        if truthy_flag(content.get("disabled")) || falsy_flag(content.get("enabled")) {
-            disabled_roles.insert(role.clone());
-            role_edges.remove(&role);
-            continue;
-        }
-        if disabled_roles.contains(&role) {
-            continue;
-        }
         let from_sa_ti = entry
             .pointer("/acl/app")
             .and_then(Value::as_str)
             .is_some_and(|a| a.eq_ignore_ascii_case("SA-ThreatIntelligence"));
-        let mut parsed_rules: Vec<((String, String), bool)> = Vec::new();
+        let stanza_disabled =
+            truthy_flag(content.get("disabled")) || falsy_flag(content.get("enabled"));
+
+        if !from_sa_ti {
+            // Authoritative SA-ThreatIntelligence stanzas own the role; ignore all non-SA-TI stanzas.
+            if sa_ti_roles.contains(&role) {
+                continue;
+            }
+            if stanza_disabled {
+                other_disabled.insert(role.clone());
+                role_edges.remove(&role);
+                continue;
+            }
+            if other_disabled.contains(&role) {
+                continue;
+            }
+        } else {
+            if sa_ti_roles.insert(role.clone()) {
+                // First SA-TI stanza clears any prior non-SA-TI edges or disabled flags.
+                other_disabled.remove(&role);
+                role_edges.remove(&role);
+            }
+            if stanza_disabled {
+                sa_ti_disabled.insert(role.clone());
+                role_edges.remove(&role);
+                continue;
+            }
+            if sa_ti_disabled.contains(&role) {
+                continue;
+            }
+        }
+
+        // Retain the role entry even when all rules are disabled or omitted so workflow_enforced() stays true.
+        let slot = role_edges.entry(role).or_default();
         for (key, val) in content {
             let key_low = key.trim().to_ascii_lowercase();
             let Some(rest) = key_low.strip_prefix("transition_reviewstatus-") else {
@@ -180,41 +206,21 @@ pub fn parse_transitioners_payload(
             let Some((from_raw, to_raw)) = rest.split_once("_to_") else {
                 continue;
             };
-            let from_code = from_raw.trim();
-            let to_code = to_raw.trim();
+            let (from_code, to_code) = (from_raw.trim(), to_raw.trim());
             if !is_valid_transition_code(from_code) || !is_valid_transition_code(to_code) {
                 continue;
             }
-            parsed_rules.push((
-                (from_code.to_string(), to_code.to_string()),
-                is_transition_enabled(Some(val)),
-            ));
-        }
-        if !parsed_rules.is_empty() {
-            let slot = role_edges.entry(role).or_default();
-            for (edge, allowed) in parsed_rules {
-                // Threat T-05: SA-ThreatIntelligence takes precedence over non-SA-TI stanzas;
-                // equal-tier duplicate stanzas fail closed (deny wins in either order).
-                slot.entry(edge)
-                    .and_modify(|(existing_sa_ti, existing_allowed)| {
-                        if *existing_sa_ti && !from_sa_ti {
-                            // Keep authoritative SA-ThreatIntelligence decision intact.
-                        } else if !*existing_sa_ti && from_sa_ti {
-                            *existing_sa_ti = true;
-                            *existing_allowed = allowed;
-                        } else {
-                            *existing_allowed = *existing_allowed && allowed;
-                        }
-                    })
-                    .or_insert((from_sa_ti, allowed));
-            }
+            let allowed = is_transition_enabled(Some(val));
+            slot.entry((from_code.to_string(), to_code.to_string()))
+                .and_modify(|existing| *existing = *existing && allowed)
+                .or_insert(allowed);
         }
     }
 
     let mut out: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for (role, edges) in role_edges {
         let mut from_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for ((from_code, to_code), (_, allowed)) in edges {
+        for ((from_code, to_code), allowed) in edges {
             if allowed {
                 let targets = from_map.entry(from_code).or_default();
                 if !targets.iter().any(|t| t == &to_code) {
@@ -357,7 +363,7 @@ pub fn validate_transition_and_disposition(
     disposition: &str,
 ) -> Result<ValidatedEsTransition, EsWorkflowViolation> {
     let target_trimmed = target_status.trim();
-    let target = if !schema.status_entries.is_empty() {
+    let target = if !schema.status_entries.is_empty() || schema.has_status_catalog {
         schema.find_status(target_trimmed).cloned().ok_or_else(|| {
             EsWorkflowViolation::DisabledOrUnknownStatus {
                 status: target_trimmed.to_string(),
@@ -413,7 +419,7 @@ pub fn validate_transition_and_disposition(
             });
         }
         (None, None, None)
-    } else if !schema.disposition_entries.is_empty() {
+    } else if !schema.disposition_entries.is_empty() || schema.has_disposition_catalog {
         let found = schema.find_disposition(disp_trimmed).ok_or_else(|| {
             EsWorkflowViolation::UnknownDisposition {
                 disposition: disp_trimmed.to_string(),

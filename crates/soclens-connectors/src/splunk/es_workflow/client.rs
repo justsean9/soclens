@@ -200,12 +200,21 @@ impl SplunkConnector {
                         });
                         continue;
                     }
-                    if let Ok(json) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-                        let parsed = parse_reviewstatuses_workflow_payload(&json, &app_label);
-                        if !parsed.statuses.is_empty() || !parsed.dispositions.is_empty() {
-                            schema = Some(parsed);
-                            break;
+                    match read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
+                        Ok(json) => {
+                            let parsed = parse_reviewstatuses_workflow_payload(&json, &app_label);
+                            if !parsed.statuses.is_empty()
+                                || !parsed.dispositions.is_empty()
+                                || parsed.has_status_catalog
+                                || parsed.has_disposition_catalog
+                                || parsed.workflow_enforced()
+                            {
+                                schema = Some(parsed);
+                                break;
+                            }
                         }
+                        Err(err @ ConnectorError::GuardBlocked(_)) => return Err(err),
+                        Err(err) => last_err = Some(err),
                     }
                 }
             }
@@ -218,6 +227,9 @@ impl SplunkConnector {
         })?;
 
         let (mut saw_comment, mut saw_disposition) = (false, false);
+        let (mut comment_verified, mut disposition_verified) = (false, false);
+        let mut comment_hard_err: Option<ConnectorError> = None;
+        let mut disposition_hard_err: Option<ConnectorError> = None;
         let policy_endpoints: [(&str, Option<&str>); 5] = [
             (
                 "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition?output_mode=json",
@@ -240,25 +252,109 @@ impl SplunkConnector {
                 None,
             ),
         ];
+        let record_policy_err = |covers_disp: bool,
+                                 covers_comm: bool,
+                                 disp_err: &mut Option<ConnectorError>,
+                                 comm_err: &mut Option<ConnectorError>,
+                                 err: ConnectorError| {
+            let duplicate = match &err {
+                ConnectorError::NotConfigured(s) => ConnectorError::NotConfigured(s.clone()),
+                ConnectorError::GuardBlocked(s) => ConnectorError::GuardBlocked(s.clone()),
+                ConnectorError::Http(s) => ConnectorError::Http(s.clone()),
+                ConnectorError::Upstream { status, detail } => ConnectorError::Upstream {
+                    status: *status,
+                    detail: detail.clone(),
+                },
+            };
+            if covers_disp && disp_err.is_none() {
+                *disp_err = Some(err);
+            }
+            if covers_comm && comm_err.is_none() {
+                *comm_err = Some(duplicate);
+            }
+        };
         for (suffix, default_stanza) in policy_endpoints {
             if saw_comment && saw_disposition {
                 break;
             }
+            let covers_disposition =
+                default_stanza.is_none() || default_stanza == Some("disposition");
+            let covers_comment = default_stanza.is_none() || default_stanza == Some("comment");
             let url = format!("{base}{suffix}");
-            if let Ok(res) = self.apply_auth(client.get(&url)).send().await {
-                let status = res.status().as_u16();
-                ensure_no_redirect_status(status, "Splunk ES log_review policy")?;
-                if (200..300).contains(&status) {
-                    if let Ok(json) = read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
-                        merge_log_review_policy_payload(
-                            &mut out.comment_policy,
-                            &json,
-                            default_stanza,
-                            &mut saw_comment,
-                            &mut saw_disposition,
+            match self.apply_auth(client.get(&url)).send().await {
+                Err(e) => {
+                    record_policy_err(
+                        covers_disposition,
+                        covers_comment,
+                        &mut disposition_hard_err,
+                        &mut comment_hard_err,
+                        ConnectorError::Http(redact_secrets(&e.to_string())),
+                    );
+                }
+                Ok(res) => {
+                    let status = res.status().as_u16();
+                    ensure_no_redirect_status(status, "Splunk ES log_review policy")?;
+                    if (200..300).contains(&status) {
+                        match read_bounded_json(res, MAX_PAYLOAD_BYTES).await {
+                            Ok(json) => {
+                                merge_log_review_policy_payload(
+                                    &mut out.comment_policy,
+                                    &json,
+                                    default_stanza,
+                                    &mut saw_comment,
+                                    &mut saw_disposition,
+                                );
+                                if covers_disposition {
+                                    disposition_verified = true;
+                                }
+                                if covers_comment {
+                                    comment_verified = true;
+                                }
+                            }
+                            Err(err @ ConnectorError::GuardBlocked(_)) => return Err(err),
+                            Err(err) => {
+                                record_policy_err(
+                                    covers_disposition,
+                                    covers_comment,
+                                    &mut disposition_hard_err,
+                                    &mut comment_hard_err,
+                                    err,
+                                );
+                            }
+                        }
+                    } else if status != 404 {
+                        let detail = redact_secrets(
+                            &read_bounded_text(res, MAX_ERROR_BODY_BYTES)
+                                .await
+                                .unwrap_or_default(),
+                        );
+                        let err = ConnectorError::Upstream {
+                            status,
+                            detail: if detail.is_empty() {
+                                format!("Splunk ES log_review policy HTTP {status}")
+                            } else {
+                                detail
+                            },
+                        };
+                        record_policy_err(
+                            covers_disposition,
+                            covers_comment,
+                            &mut disposition_hard_err,
+                            &mut comment_hard_err,
+                            err,
                         );
                     }
                 }
+            }
+        }
+        if !disposition_verified {
+            if let Some(err) = disposition_hard_err {
+                return Err(err);
+            }
+        }
+        if !comment_verified {
+            if let Some(err) = comment_hard_err {
+                return Err(err);
             }
         }
 

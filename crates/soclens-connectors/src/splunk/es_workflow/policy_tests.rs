@@ -623,3 +623,214 @@ fn duplicate_transitioners_prefer_sa_threat_intelligence_and_fail_closed_on_equa
     let conflict_map = allowed_transitions_for_roles(&schema, &["conflict_role".into()]);
     assert!(conflict_map.is_empty());
 }
+
+#[test]
+fn non_sa_ti_disabled_stanza_cannot_disable_or_weaken_sa_ti_transitioner_in_either_order() {
+    let sa_ti_stanza = json!({
+        "name": "transitioner:ess_analyst",
+        "acl": { "app": "SA-ThreatIntelligence" },
+        "content": {
+            "disabled": false,
+            "transition_reviewstatus-1_to_2": "1"
+        }
+    });
+    let non_sa_ti_disabled = json!({
+        "name": "transitioner:ess_analyst",
+        "acl": { "app": "missioncontrol" },
+        "content": {
+            "disabled": "1"
+        }
+    });
+    let non_sa_ti_enabled_zero = json!({
+        "name": "transitioner:ess_analyst",
+        "acl": { "app": "SplunkEnterpriseSecuritySuite" },
+        "content": {
+            "enabled": "0"
+        }
+    });
+
+    for entries in [
+        vec![sa_ti_stanza.clone(), non_sa_ti_disabled.clone()],
+        vec![non_sa_ti_disabled, sa_ti_stanza.clone()],
+        vec![sa_ti_stanza.clone(), non_sa_ti_enabled_zero.clone()],
+        vec![non_sa_ti_enabled_zero, sa_ti_stanza],
+    ] {
+        let mut all_entries = vec![
+            json!({"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "end": "0"}}),
+            json!({"name": "2", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "In-progress", "end": "0"}}),
+            json!({"name": "5", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Closed", "end": "1"}}),
+        ];
+        all_entries.extend(entries);
+        let payload = json!({ "entry": all_entries });
+
+        let mut schema = parse_reviewstatuses_workflow_payload(&payload, "all");
+        schema.caller_roles = vec!["ess_analyst".into()];
+
+        assert!(
+            schema.workflow_enforced(),
+            "non-SA-TI disabled stanza must never disarm SA-ThreatIntelligence workflow enforcement"
+        );
+        assert!(
+            schema.validate_transition("1", "2", "").is_ok(),
+            "SA-TI 1 -> 2 transition must remain allowed"
+        );
+        assert!(
+            matches!(
+                schema.validate_transition("1", "5", "disposition:1"),
+                Err(EsWorkflowViolation::TransitionNotAllowed { .. })
+            ),
+            "omitted SA-TI 1 -> 5 transition must remain rejected"
+        );
+    }
+}
+
+#[test]
+fn non_sa_ti_stanza_cannot_inject_omitted_edges_into_sa_ti_transitioner_in_either_order() {
+    let sa_ti_stanza = json!({
+        "name": "transitioner:ess_analyst",
+        "acl": { "app": "SA-ThreatIntelligence" },
+        "content": {
+            "disabled": false,
+            "transition_reviewstatus-1_to_2": "1"
+        }
+    });
+    let non_sa_ti_inject = json!({
+        "name": "transitioner:ess_analyst",
+        "acl": { "app": "missioncontrol" },
+        "content": {
+            "disabled": false,
+            "transition_reviewstatus-1_to_5": "1"
+        }
+    });
+
+    for (label, entries) in [
+        (
+            "sa_ti_first",
+            vec![sa_ti_stanza.clone(), non_sa_ti_inject.clone()],
+        ),
+        ("non_sa_ti_first", vec![non_sa_ti_inject, sa_ti_stanza]),
+    ] {
+        let mut all_entries = vec![
+            json!({"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "end": "0"}}),
+            json!({"name": "2", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "In-progress", "end": "0"}}),
+            json!({"name": "5", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Closed", "end": "1"}}),
+        ];
+        all_entries.extend(entries);
+        let payload = json!({ "entry": all_entries });
+
+        let mut schema = parse_reviewstatuses_workflow_payload(&payload, "all");
+        schema.caller_roles = vec!["ess_analyst".into()];
+
+        assert!(schema.workflow_enforced(), "{label}: workflow enforced");
+        assert!(
+            schema.validate_transition("1", "2", "").is_ok(),
+            "{label}: 1 -> 2 must remain allowed"
+        );
+        assert!(
+            matches!(
+                schema.validate_transition("1", "5", "disposition:1"),
+                Err(EsWorkflowViolation::TransitionNotAllowed { .. })
+            ),
+            "{label}: non-SA-TI must never inject omitted edge 1 -> 5"
+        );
+    }
+}
+
+#[test]
+fn enabled_transitioner_with_no_allowed_edges_retains_role_and_keeps_workflow_enforced() {
+    for stanza in [
+        json!({
+            "name": "transitioner:ess_analyst",
+            "acl": { "app": "SA-ThreatIntelligence" },
+            "content": { "disabled": false }
+        }),
+        json!({
+            "name": "transitioner:ess_analyst",
+            "acl": { "app": "SA-ThreatIntelligence" },
+            "content": {
+                "disabled": false,
+                "transition_reviewstatus-1_to_2": "0",
+                "transition_reviewstatus-1_to_5": "disabled"
+            }
+        }),
+    ] {
+        let payload = json!({
+            "entry": [
+                {"name": "1", "content": {"status_type": "notable", "label": "New", "end": "0"}},
+                {"name": "2", "content": {"status_type": "notable", "label": "In-progress", "end": "0"}},
+                {"name": "5", "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+                stanza
+            ]
+        });
+        let mut schema = parse_reviewstatuses_workflow_payload(&payload, "SA-ThreatIntelligence");
+        schema.caller_roles = vec!["ess_analyst".into()];
+
+        assert!(
+            schema.workflow_enforced(),
+            "enabled transitioner with zero allowed edges must keep workflow_enforced() == true"
+        );
+        assert!(schema.transitions_by_role.contains_key("ess_analyst"));
+        assert!(matches!(
+            schema.validate_transition("1", "2", ""),
+            Err(EsWorkflowViolation::TransitionNotAllowed { .. })
+        ));
+    }
+}
+
+#[test]
+fn non_sa_ti_cannot_disable_sa_ti_statuses_and_all_disabled_statuses_never_fallback_to_builtins() {
+    // 1. SA-TI defines active statuses/dispositions; non-SA-TI disables them in BOTH orders -> SA-TI must win!
+    let sa_ti_new = json!({"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "end": "0"}});
+    let sa_ti_disp = json!({"name": "disposition:1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "disposition", "label": "True Positive"}});
+    let non_sa_ti_disable_new = json!({"name": "1", "acl": {"app": "missioncontrol"}, "content": {"status_type": "notable", "label": "New", "disabled": "1"}});
+    let non_sa_ti_disable_disp = json!({"name": "disposition:1", "acl": {"app": "missioncontrol"}, "content": {"status_type": "disposition", "label": "True Positive", "disabled": "1"}});
+
+    for entries in [
+        vec![
+            sa_ti_new.clone(),
+            non_sa_ti_disable_new.clone(),
+            sa_ti_disp.clone(),
+            non_sa_ti_disable_disp.clone(),
+        ],
+        vec![
+            non_sa_ti_disable_new,
+            sa_ti_new,
+            non_sa_ti_disable_disp,
+            sa_ti_disp,
+        ],
+    ] {
+        let schema = parse_reviewstatuses_workflow_payload(&json!({ "entry": entries }), "all");
+        assert!(
+            schema.find_status("1").is_some(),
+            "non-SA-TI disabled=1 must never remove SA-TI status 1"
+        );
+        assert!(
+            schema.find_disposition("disposition:1").is_some(),
+            "non-SA-TI disabled=1 must never remove SA-TI disposition:1"
+        );
+    }
+
+    // 2. Non-SA-TI disabling ALL statuses (0 active statuses left) MUST NOT fall back to builtins re-enabling Pending/Resolved!
+    let all_disabled_payload = json!({
+        "entry": [
+            {"name": "1", "acl": {"app": "missioncontrol"}, "content": {"status_type": "notable", "label": "New", "disabled": "1"}},
+            {"name": "2", "acl": {"app": "missioncontrol"}, "content": {"status_type": "notable", "label": "In-progress", "disabled": "1"}},
+            {"name": "3", "acl": {"app": "missioncontrol"}, "content": {"status_type": "notable", "label": "Pending", "disabled": "1"}},
+            {"name": "4", "acl": {"app": "missioncontrol"}, "content": {"status_type": "notable", "label": "Resolved", "disabled": "1", "end": "1"}},
+            {"name": "5", "acl": {"app": "missioncontrol"}, "content": {"status_type": "notable", "label": "Closed", "disabled": "1", "end": "1"}}
+        ]
+    });
+    let schema = parse_reviewstatuses_workflow_payload(&all_disabled_payload, "all");
+    assert!(schema.status_entries.is_empty());
+    for forbidden in [
+        "Pending", "pending", "3", "Resolved", "resolved", "4", "New", "Closed",
+    ] {
+        assert!(
+            matches!(
+                schema.validate_transition("1", forbidden, "disposition:1"),
+                Err(EsWorkflowViolation::DisabledOrUnknownStatus { .. })
+            ),
+            "all-disabled catalog must never fall back to builtins for status {forbidden:?}"
+        );
+    }
+}

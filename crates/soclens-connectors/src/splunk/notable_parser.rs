@@ -266,6 +266,9 @@ fn merge_raw_json_fields(row: &serde_json::Value) -> std::borrow::Cow<'_, serde_
         {
             continue;
         }
+        if get_field_ci(row, &k).is_some() {
+            continue;
+        }
         let existing_ci = merged
             .iter()
             .find(|(mk, _)| mk.eq_ignore_ascii_case(&k))

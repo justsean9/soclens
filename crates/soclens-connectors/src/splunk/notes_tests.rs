@@ -584,3 +584,100 @@ async fn add_note_fails_closed_on_403_and_422_and_bulk_fetch_blocks_redirects() 
         .expect_err("301 redirect on bulk mc_notes must fail closed");
     assert!(matches!(bulk_err, ConnectorError::GuardBlocked(_)));
 }
+
+#[tokio::test]
+async fn add_note_bulk_update_http_200_failure_fails_closed_without_notable_update_fallback() {
+    let srv = MockServer::start().await;
+    let finding_id = "77777777-8888-4999-8aaa-bbbbbbbbbbbb@@notable@@time1797643932";
+    let encoded_path = "/servicesNS/nobody/missioncontrol/public/v2/investigations/77777777-8888-4999-8aaa-bbbbbbbbbbbb%40%40notable%40%40time1797643932/notes";
+
+    Mock::given(method("POST"))
+        .and(path(encoded_path))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": "Failure",
+            "results": [{ "error": "denied" }]
+        })))
+        .expect(1)
+        .mount(&srv)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/services/notable_update"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "success": true })))
+        .expect(0)
+        .mount(&srv)
+        .await;
+
+    let conn = SplunkConnector {
+        base_url: srv.uri(),
+        token: "tok-splunk-test".into(),
+        username: Some("alice".into()),
+        ..Default::default()
+    };
+    let err = conn
+        .add_note_only_with_http_options(finding_id, "Analyst note", None, None, None)
+        .await
+        .expect_err("HTTP 200 bulk_update Failure must return Err immediately without fallback");
+    assert!(matches!(err, ConnectorError::Upstream { status: 400, .. }));
+}
+
+#[tokio::test]
+async fn add_note_classic_notable_update_rejects_http_200_failure_shapes() {
+    let finding_id = "88888888-9999-4aaa-8bbb-cccccccccccc@@notable@@time1797643932";
+    let encoded_path = "/servicesNS/nobody/missioncontrol/public/v2/investigations/88888888-9999-4aaa-8bbb-cccccccccccc%40%40notable%40%40time1797643932/notes";
+
+    for body in [
+        json!({ "success": "false", "message": "Comment policy violation" }),
+        json!({ "error": "Permission denied" }),
+        json!({ "message": "Failure" }),
+        json!({ "message": "Failed to update notable event" }),
+        json!({ "status": "failed" }),
+        json!({ "failed_count": 1 }),
+        json!({ "errors": { "comment": "minimum length 15" } }),
+    ] {
+        let srv = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(encoded_path))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&srv)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+            ))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&srv)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/services/notable_update"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+            .expect(1)
+            .mount(&srv)
+            .await;
+
+        let conn = SplunkConnector {
+            base_url: srv.uri(),
+            token: "tok-splunk-test".into(),
+            username: Some("alice".into()),
+            ..Default::default()
+        };
+        let err = conn
+            .add_note_only_with_http_options(finding_id, "Short", None, None, None)
+            .await
+            .expect_err(&format!(
+                "classic /services/notable_update failure body must reject: {body}"
+            ));
+        assert!(matches!(err, ConnectorError::Upstream { status: 400, .. }));
+    }
+}

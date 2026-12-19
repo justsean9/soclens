@@ -61,6 +61,10 @@ pub struct EsClosingSchema {
     pub default_disposition: Option<String>,
     #[serde(default)]
     pub default_status: Option<String>,
+    #[serde(default)]
+    pub has_status_catalog: bool,
+    #[serde(default)]
+    pub has_disposition_catalog: bool,
 }
 
 pub fn builtin_status_value_for_code(code: &str) -> String {
@@ -209,10 +213,16 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut status_map: HashMap<String, (bool, EsStatusMeta)> = HashMap::new();
-    let mut disp_map: HashMap<String, (bool, EsDispositionMeta)> = HashMap::new();
-    let mut disabled_statuses: HashSet<String> = HashSet::new();
-    let mut disabled_dispositions: HashSet<String> = HashSet::new();
+    let mut status_map: HashMap<String, EsStatusMeta> = HashMap::new();
+    let mut disp_map: HashMap<String, EsDispositionMeta> = HashMap::new();
+    let mut sa_ti_statuses: HashSet<String> = HashSet::new();
+    let mut sa_ti_disabled_statuses: HashSet<String> = HashSet::new();
+    let mut other_disabled_statuses: HashSet<String> = HashSet::new();
+    let mut sa_ti_dispositions: HashSet<String> = HashSet::new();
+    let mut sa_ti_disabled_dispositions: HashSet<String> = HashSet::new();
+    let mut other_disabled_dispositions: HashSet<String> = HashSet::new();
+    let mut has_status_catalog = false;
+    let mut has_disposition_catalog = false;
 
     for entry in &entries {
         let name = entry
@@ -261,15 +271,32 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
                 continue;
             }
             let id = format!("disposition:{suffix}");
-            if disabled {
-                disabled_dispositions.insert(id.clone());
-                disp_map.remove(&id);
-                continue;
-            }
-            if disabled_dispositions.contains(&id)
-                || disp_map.get(&id).is_some_and(|(sa, _)| *sa && !from_sa_ti)
-            {
-                continue;
+            has_disposition_catalog = true;
+            if !from_sa_ti {
+                if sa_ti_dispositions.contains(&id) {
+                    continue;
+                }
+                if disabled {
+                    other_disabled_dispositions.insert(id.clone());
+                    disp_map.remove(&id);
+                    continue;
+                }
+                if other_disabled_dispositions.contains(&id) {
+                    continue;
+                }
+            } else {
+                if sa_ti_dispositions.insert(id.clone()) {
+                    other_disabled_dispositions.remove(&id);
+                    disp_map.remove(&id);
+                }
+                if disabled {
+                    sa_ti_disabled_dispositions.insert(id.clone());
+                    disp_map.remove(&id);
+                    continue;
+                }
+                if sa_ti_disabled_dispositions.contains(&id) {
+                    continue;
+                }
             }
             let raw_lbl = content_str(content, &["label", "status_name", "name"]);
             let label = if raw_lbl.is_empty() {
@@ -279,19 +306,16 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
             };
             disp_map.insert(
                 id.clone(),
-                (
-                    from_sa_ti,
-                    EsDispositionMeta {
-                        value: builtin_disposition_value_for_id(&id),
-                        tone: infer_disposition_tone(&id, &label),
-                        is_custom: !matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6"),
-                        is_default: truthy_flag(content.get("default")),
-                        description: redact_secrets(&content_str(content, &["description"])),
-                        rank: parse_rank(content),
-                        id,
-                        label,
-                    },
-                ),
+                EsDispositionMeta {
+                    value: builtin_disposition_value_for_id(&id),
+                    tone: infer_disposition_tone(&id, &label),
+                    is_custom: !matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6"),
+                    is_default: truthy_flag(content.get("default")),
+                    description: redact_secrets(&content_str(content, &["description"])),
+                    rank: parse_rank(content),
+                    id,
+                    label,
+                },
             );
             continue;
         }
@@ -313,17 +337,32 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
         if code.is_empty() {
             continue;
         }
-        if disabled {
-            disabled_statuses.insert(code.clone());
-            status_map.remove(&code);
-            continue;
-        }
-        if disabled_statuses.contains(&code)
-            || status_map
-                .get(&code)
-                .is_some_and(|(sa, _)| *sa && !from_sa_ti)
-        {
-            continue;
+        has_status_catalog = true;
+        if !from_sa_ti {
+            if sa_ti_statuses.contains(&code) {
+                continue;
+            }
+            if disabled {
+                other_disabled_statuses.insert(code.clone());
+                status_map.remove(&code);
+                continue;
+            }
+            if other_disabled_statuses.contains(&code) {
+                continue;
+            }
+        } else {
+            if sa_ti_statuses.insert(code.clone()) {
+                other_disabled_statuses.remove(&code);
+                status_map.remove(&code);
+            }
+            if disabled {
+                sa_ti_disabled_statuses.insert(code.clone());
+                status_map.remove(&code);
+                continue;
+            }
+            if sa_ti_disabled_statuses.contains(&code) {
+                continue;
+            }
         }
         let raw_lbl = content_str(content, &["label", "status_name", "name"]);
         let label = if !raw_lbl.is_empty() {
@@ -342,28 +381,23 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
         };
         status_map.insert(
             code.clone(),
-            (
-                from_sa_ti,
-                EsStatusMeta {
-                    value: builtin_status_value_for_code(&code),
-                    is_closed,
-                    is_custom: !matches!(code.as_str(), "0" | "1" | "2" | "3" | "4" | "5"),
-                    is_default: truthy_flag(content.get("default")),
-                    description: redact_secrets(&content_str(content, &["description"])),
-                    rank: parse_rank(content),
-                    code,
-                    label,
-                },
-            ),
+            EsStatusMeta {
+                value: builtin_status_value_for_code(&code),
+                is_closed,
+                is_custom: !matches!(code.as_str(), "0" | "1" | "2" | "3" | "4" | "5"),
+                is_default: truthy_flag(content.get("default")),
+                description: redact_secrets(&content_str(content, &["description"])),
+                rank: parse_rank(content),
+                code,
+                label,
+            },
         );
     }
 
-    let mut status_entries: Vec<EsStatusMeta> =
-        status_map.into_values().map(|(_, meta)| meta).collect();
+    let mut status_entries: Vec<EsStatusMeta> = status_map.into_values().collect();
     status_entries.sort_by(|a, b| cmp_rank_then_code(a.rank, &a.code, b.rank, &b.code));
 
-    let mut disposition_entries: Vec<EsDispositionMeta> =
-        disp_map.into_values().map(|(_, meta)| meta).collect();
+    let mut disposition_entries: Vec<EsDispositionMeta> = disp_map.into_values().collect();
     disposition_entries.sort_by(|a, b| {
         let ca = a.id.strip_prefix("disposition:").unwrap_or(&a.id);
         let cb = b.id.strip_prefix("disposition:").unwrap_or(&b.id);
@@ -409,6 +443,8 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
         caller_roles: Vec::new(),
         default_disposition,
         default_status,
+        has_status_catalog,
+        has_disposition_catalog,
     }
 }
 
@@ -521,9 +557,13 @@ impl EsClosingSchema {
         if t.is_empty() {
             return (String::new(), String::new());
         }
-        self.find_status(t)
-            .map(|e| (e.label.clone(), e.code.clone()))
-            .unwrap_or_else(|| resolve_builtin_status(t))
+        if let Some(e) = self.find_status(t) {
+            return (e.label.clone(), e.code.clone());
+        }
+        if self.has_status_catalog {
+            return (String::new(), String::new());
+        }
+        resolve_builtin_status(t)
     }
 
     pub fn resolve_disposition(&self, input: &str) -> (String, String) {

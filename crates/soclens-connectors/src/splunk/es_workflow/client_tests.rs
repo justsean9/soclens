@@ -575,3 +575,290 @@ fn notable_parser_prevents_bracket_token_and_severity_tenant_poisoning_and_parse
     let item_direct = parse_es_notable_row(&raw_direct_field_spoof, "ws_default", &["host".into()]);
     assert_eq!(item_direct.tenant_id, "global");
 }
+
+#[tokio::test]
+async fn log_review_policy_auth_5xx_and_redirect_errors_fail_closed_while_404_only_falls_back() {
+    let reviewstatuses_body = json!({
+        "entry": [
+            {"name": "1", "content": {"status_type": "notable", "label": "New", "default": "1", "end": "0"}},
+            {"name": "2", "content": {"status_type": "notable", "label": "In-progress", "end": "0"}},
+            {"name": "5", "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+            {"name": "disposition:1", "content": {"status_type": "disposition", "label": "True Positive"}}
+        ]
+    });
+    let policy_paths = [
+        "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition",
+        "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/comment",
+        "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-incident_review",
+    ];
+
+    // 1. Auth (401/403) and server (500/503) failures across policy endpoints MUST fail closed (Err).
+    for fail_status in [401u16, 403u16, 500u16, 503u16] {
+        let srv = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reviewstatuses_body.clone()))
+            .mount(&srv)
+            .await;
+        for p in policy_paths {
+            Mock::given(method("GET"))
+                .and(path(p))
+                .respond_with(ResponseTemplate::new(fail_status).set_body_string("policy error"))
+                .mount(&srv)
+                .await;
+        }
+        let err = test_connector(srv.uri())
+            .fetch_es_closing_schema_with_http_options(None, None)
+            .await
+            .expect_err(&format!(
+                "policy endpoints returning HTTP {fail_status} must fail closed"
+            ));
+        assert!(
+            matches!(err, ConnectorError::Upstream { status, .. } if status == fail_status),
+            "expected Upstream {fail_status}, got {err:?}"
+        );
+    }
+
+    // 2. Partial failure: comment policy returns 200, but every disposition policy endpoint returns 500 -> MUST fail closed!
+    let srv_partial = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reviewstatuses_body.clone()))
+        .mount(&srv_partial)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/comment",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "entry": [{"name": "comment", "content": {"disabled": false, "is_required": "1", "minimum_length": "10"}}]
+        })))
+        .mount(&srv_partial)
+        .await;
+    for p in [
+        "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition",
+        "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-log_review",
+        "/servicesNS/-/-/configs/conf-incident_review",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(500).set_body_string("disposition policy down"))
+            .mount(&srv_partial)
+            .await;
+    }
+    let err_partial = test_connector(srv_partial.uri())
+        .fetch_es_closing_schema_with_http_options(None, None)
+        .await
+        .expect_err("unverifiable disposition policy must fail closed");
+    assert!(matches!(
+        err_partial,
+        ConnectorError::Upstream { status: 500, .. }
+    ));
+
+    // 3. HTTP 302 redirect on a policy endpoint MUST immediately return GuardBlocked.
+    let srv_redir = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reviewstatuses_body.clone()))
+        .mount(&srv_redir)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/alerts/log_review/disposition",
+        ))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "https://evil.example"))
+        .mount(&srv_redir)
+        .await;
+    let err_redir = test_connector(srv_redir.uri())
+        .fetch_es_closing_schema_with_http_options(None, None)
+        .await
+        .expect_err("302 on log_review policy must fail closed");
+    assert!(matches!(err_redir, ConnectorError::GuardBlocked(_)));
+
+    // 4. Older ES without log_review: all policy endpoints return HTTP 404 -> cleanly succeeds with default policy.
+    let srv_404 = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reviewstatuses_body))
+        .mount(&srv_404)
+        .await;
+    for p in policy_paths {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&srv_404)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/services/authentication/current-context"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "entry": [{"content": {"username": "analyst", "roles": ["ess_analyst"]}}]
+        })))
+        .mount(&srv_404)
+        .await;
+    let schema_404 = test_connector(srv_404.uri())
+        .fetch_es_closing_schema_with_http_options(None, None)
+        .await
+        .expect("404-only log_review fallback must succeed for older ES");
+    assert!(!schema_404.comment_policy.require_disposition);
+    assert!(!schema_404.comment_policy.is_required);
+    assert_eq!(schema_404.status_entries.len(), 3);
+}
+
+#[test]
+fn raw_json_never_shadows_nested_fields_or_additional_fields() {
+    let row = json!({
+        "event_id": "evt-nested-shadow-1",
+        "rule_title": "Suspicious $process$ by $user$ from $src_ip$",
+        "rule_description": "Observed $user$ at $src_ip$ running $process$",
+        "urgency": "high",
+        "status": "1",
+        "fields": {
+            "user": "real.admin"
+        },
+        "additional_fields": {
+            "src_ip": "192.0.2.1"
+        },
+        "_raw": json!({
+            "user": "decoy.user",
+            "src_ip": "203.0.113.9",
+            "process": "cmd.exe"
+        }).to_string()
+    });
+
+    let item = parse_es_notable_row(&row, "ws_default", &[]);
+    assert_eq!(
+        item.title,
+        "Suspicious cmd.exe by real.admin from 192.0.2.1"
+    );
+    assert_eq!(
+        item.summary,
+        "Observed real.admin at 192.0.2.1 running cmd.exe"
+    );
+    assert!(!item.title.contains("decoy.user"));
+    assert!(!item.title.contains("203.0.113.9"));
+
+    assert!(item.entities.iter().any(|e| e == "real.admin"));
+    assert!(item.entities.iter().any(|e| e == "192.0.2.1"));
+    assert!(item.entities.iter().any(|e| e == "cmd.exe"));
+    assert!(!item.entities.iter().any(|e| e == "decoy.user"));
+    assert!(!item.entities.iter().any(|e| e == "203.0.113.9"));
+
+    let ev = item.evidence.as_ref().expect("evidence");
+    assert_eq!(
+        ev.network.as_ref().map(|n| n.src_ip.as_str()),
+        Some("192.0.2.1")
+    );
+    let ep = ev.endpoint.as_ref().expect("endpoint");
+    assert_eq!(ep.username, "real.admin");
+    assert_eq!(ep.process_name, "cmd.exe");
+
+    assert!(ev
+        .observables
+        .iter()
+        .any(|o| o.kind == "ip" && o.value == "192.0.2.1"));
+    assert!(ev
+        .observables
+        .iter()
+        .any(|o| o.kind == "user" && o.value == "real.admin"));
+    assert!(ev
+        .observables
+        .iter()
+        .any(|o| o.kind == "process" && o.value == "cmd.exe"));
+    assert!(!ev
+        .observables
+        .iter()
+        .any(|o| o.value == "decoy.user" || o.value == "203.0.113.9"));
+
+    assert!(
+        item.raw_json.get("user").is_none(),
+        "_raw.user must not be promoted to top-level raw_json over fields.user"
+    );
+    assert!(
+        item.raw_json.get("src_ip").is_none(),
+        "_raw.src_ip must not be promoted to top-level raw_json over additional_fields.src_ip"
+    );
+    assert_eq!(
+        item.raw_json
+            .pointer("/fields/user")
+            .and_then(Value::as_str),
+        Some("real.admin")
+    );
+    assert_eq!(
+        item.raw_json
+            .pointer("/additional_fields/src_ip")
+            .and_then(Value::as_str),
+        Some("192.0.2.1")
+    );
+    assert_eq!(
+        item.raw_json.get("process").and_then(Value::as_str),
+        Some("cmd.exe")
+    );
+}
+
+#[tokio::test]
+async fn validate_mc_bulk_update_response_rejects_extended_http_200_failure_shapes() {
+    use crate::splunk::validate_mc_bulk_update_response;
+
+    for failing_body in [
+        r#"{"status":"failed","message":"transition blocked"}"#,
+        r#"{"status":"FAILURE"}"#,
+        r#"{"status":"Error","message":"denied"}"#,
+        r#"{"success":"false","message":"invalid status"}"#,
+        r#"{"success":"FALSE"}"#,
+        r#"{"failed":1}"#,
+        r#"{"failed_count":2}"#,
+        r#"{"failure_count":1}"#,
+        r#"{"errors":{"status":"Transition not allowed"}}"#,
+        r#"{"message":"Failed to update status from New to Closed"}"#,
+        r#"{"message":"Bulk update failure: policy rejected"}"#,
+    ] {
+        let err = validate_mc_bulk_update_response(failing_body)
+            .expect_err(&format!("expected failure body rejected: {failing_body}"));
+        assert!(
+            err.is_client_rejection(),
+            "expected client rejection for {failing_body}, got {err:?}"
+        );
+    }
+
+    for ok_body in [
+        "",
+        r#"{"status":"success","failed":0,"failed_count":0,"failure_count":0,"errors":{},"results":[{"id":"e1","status":"Closed"}]}"#,
+        r#"{"success":"true","message":"1 event updated successfully"}"#,
+    ] {
+        assert!(
+            validate_mc_bulk_update_response(ok_body).is_ok(),
+            "expected valid body accepted: {ok_body}"
+        );
+    }
+
+    // End-to-end wiremock check on update_notable for extended HTTP 200 failure shape.
+    let srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": "failed",
+            "failed_count": 1,
+            "errors": { "disposition": "Undetermined not allowed" }
+        })))
+        .mount(&srv)
+        .await;
+    let err = test_connector(srv.uri())
+        .update_notable("evt-1", "closed", "disposition:6", "test")
+        .await
+        .expect_err("extended HTTP 200 bulk_update failure must reject");
+    assert!(err.is_client_rejection());
+}

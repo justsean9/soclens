@@ -738,15 +738,13 @@ impl SplunkConnector {
                                 kind: "note".into(),
                             });
                         }
-                        Err(ConnectorError::Upstream { status, detail }) => {
-                            last_status = status;
-                            last_detail = detail;
-                        }
-                        Err(e) => {
-                            last_status = 400;
-                            last_detail = e.to_string();
-                        }
+                        Err(
+                            err @ (ConnectorError::Upstream { .. }
+                            | ConnectorError::GuardBlocked(_)),
+                        ) => return Err(err),
+                        Err(e) => return Err(e),
                     },
+                    Err(err @ ConnectorError::GuardBlocked(_)) => return Err(err),
                     Err(e) => {
                         last_status = bulk_code;
                         last_detail = e.to_string();
@@ -782,26 +780,17 @@ impl SplunkConnector {
             let classic_code = classic_res.status().as_u16();
             ensure_no_redirect_status(classic_code, "Splunk notable_update")?;
             if (200..300).contains(&classic_code) {
-                let body = read_bounded_text(classic_res, MAX_PAYLOAD_BYTES)
-                    .await
-                    .unwrap_or_default();
-                let ok_flag = serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("success").and_then(Value::as_bool))
-                    .unwrap_or(true);
-                if ok_flag {
-                    return Ok(AlertNote {
-                        id: String::new(),
-                        text: clean_content,
-                        title: clean_title,
-                        author: safe_author,
-                        created_at: Utc::now().to_rfc3339(),
-                        source: "splunk_es".into(),
-                        kind: "comment".into(),
-                    });
-                }
-                last_status = 400;
-                last_detail = body;
+                let body = read_bounded_text(classic_res, MAX_PAYLOAD_BYTES).await?;
+                crate::splunk::validate_mc_bulk_update_response(&body)?;
+                return Ok(AlertNote {
+                    id: String::new(),
+                    text: clean_content,
+                    title: clean_title,
+                    author: safe_author,
+                    created_at: Utc::now().to_rfc3339(),
+                    source: "splunk_es".into(),
+                    kind: "comment".into(),
+                });
             } else {
                 last_status = classic_code;
                 last_detail = read_bounded_text(classic_res, MAX_ERROR_BODY_BYTES)

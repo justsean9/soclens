@@ -231,3 +231,59 @@ fn strips_result_prefix_with_exact_match_priority_and_blocks_raw_spoofing() {
         "[FI_1042] Encoded PowerShell Replay (run-42) key=exact_prefixed_val proc=powershell.exe spoof=$result.tenant_id$"
     );
 }
+
+#[test]
+fn caps_raw_template_and_redacts_secrets_straddling_max_hydrated_boundary() {
+    let p1 = "sk-proj-";
+    let p2 = "abcdefghijklmnopqrstuvwxyz1234";
+    let full_secret = [p1, p2].concat();
+    let row = json!({
+        "user": "alex.rivera",
+        "p1": p1,
+        "p2": p2
+    });
+    let fields = build_token_field_map(&row);
+
+    // 1. Secret assembled across tokens straddling byte 4,096 must NEVER leak partial prefix.
+    let prefix_len = MAX_HYDRATED_TEXT_BYTES - 11;
+    let boundary_template = format!("{} $p1$$p2$ observed for $user$", "A".repeat(prefix_len));
+    let res = expand_finding_text(&boundary_template, &fields);
+    assert!(res.changed);
+    assert!(res.text.len() <= MAX_HYDRATED_TEXT_BYTES);
+    assert!(
+        !res.text.contains("sk-proj-"),
+        "secret straddling MAX_HYDRATED_TEXT_BYTES must be redacted before truncation"
+    );
+    assert!(!res.text.contains(&full_secret));
+    assert!(std::str::from_utf8(res.text.as_bytes()).is_ok());
+
+    // 2. Persisted raw_template must be UTF-8 safely capped to MAX_HYDRATED_TEXT_BYTES and
+    //    must redact a secret straddling byte 4,096 inside the raw template itself.
+    let huge_template = format!(
+        "{}\u{00E9}\u{00E9} {full_secret} user=$user$ {}",
+        "B".repeat(MAX_HYDRATED_TEXT_BYTES - 15),
+        "C".repeat(MAX_HYDRATED_TEXT_BYTES)
+    );
+    assert!(huge_template.len() > MAX_HYDRATED_TEXT_BYTES * 2);
+    let huge_res = expand_finding_text(&huge_template, &fields);
+    assert!(huge_res.changed);
+    assert!(huge_res.text.len() <= MAX_HYDRATED_TEXT_BYTES);
+    assert!(!huge_res.text.contains("sk-proj-"));
+    assert!(!huge_res.text.contains(&full_secret));
+
+    let raw_tpl = huge_res
+        .raw_template
+        .as_deref()
+        .expect("changed template should return capped raw_template");
+    assert!(
+        raw_tpl.len() <= MAX_HYDRATED_TEXT_BYTES,
+        "persisted raw_template must be capped to MAX_HYDRATED_TEXT_BYTES, got {}",
+        raw_tpl.len()
+    );
+    assert!(std::str::from_utf8(raw_tpl.as_bytes()).is_ok());
+    assert!(
+        !raw_tpl.contains("sk-proj-"),
+        "secret straddling boundary in raw_template must be redacted before capping"
+    );
+    assert!(!raw_tpl.contains(&full_secret));
+}
