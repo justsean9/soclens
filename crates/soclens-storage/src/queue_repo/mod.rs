@@ -1,5 +1,10 @@
+mod closeout;
 mod triage_threads;
 
+pub use closeout::{
+    update_alert_closeout, update_alert_closeout_with_labels, update_alert_closeout_with_note,
+    POSTGRES_UPDATE_ALERT_CLOSEOUT_SQL, SQLITE_UPDATE_ALERT_CLOSEOUT_SQL,
+};
 pub use triage_threads::{
     auto_update_triage_thread_name, create_triage_thread, delete_triage_thread,
     ensure_default_triage_thread, force_auto_update_triage_thread_name, get_triage_thread,
@@ -36,22 +41,134 @@ const SIMILAR_TITLE_STOPWORDS: &[&str] = &[
     "possible",
 ];
 
-fn is_closed_status(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "closed"
-            | "resolved"
-            | "mitigated"
-            | "quarantined"
-            | "remediated"
-            | "done"
-            | "dismissed"
-            | "no-action"
-            | "4"
-            | "5"
-            | "9"
-    )
-}
+/// SQLite queue upsert statement (kept in semantic parity with `POSTGRES_UPSERT_QUEUE_ITEM_SQL`).
+///
+/// Protects any locally closed item (`closed_at IS NOT NULL`) — including arbitrary custom End
+/// Status codes — from regressing to initial open states, while accepting an explicit upstream
+/// reopen (`in_progress` / `in-progress` / `in progress` / `2` / `reopened`) and clearing
+/// `closed_at` and `closed_by` to `NULL`.
+pub const SQLITE_UPSERT_QUEUE_ITEM_SQL: &str = "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name)
+ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+ ON CONFLICT(id) DO UPDATE SET
+    source=excluded.source,
+    title=excluded.title,
+    status=CASE
+        WHEN queue_items.closed_at IS NOT NULL
+         AND LOWER(TRIM(excluded.status)) IN ('new', 'open', 'active', 'acknowledged', 'unassigned', '0', '1')
+        THEN queue_items.status
+        ELSE excluded.status
+    END,
+    disposition=CASE
+        WHEN LOWER(TRIM(excluded.disposition)) NOT IN ('', 'undetermined')
+        THEN excluded.disposition
+        ELSE queue_items.disposition
+    END,
+    assignee=CASE WHEN excluded.assignee <> '' OR ?30 = 1 THEN excluded.assignee ELSE queue_items.assignee END,
+    severity=excluded.severity,
+    tenant_id=excluded.tenant_id,
+    entities_json=excluded.entities_json,
+    summary=excluded.summary,
+    raw_json=excluded.raw_json,
+    updated_at=excluded.updated_at,
+    unread=excluded.unread,
+    source_label=CASE WHEN excluded.source_label <> '' THEN excluded.source_label ELSE queue_items.source_label END,
+    source_category=CASE WHEN excluded.source_category <> '' THEN excluded.source_category ELSE queue_items.source_category END,
+    ai_triage_json=CASE WHEN excluded.ai_triage_json <> '' THEN excluded.ai_triage_json ELSE queue_items.ai_triage_json END,
+    evidence_json=CASE WHEN excluded.evidence_json <> '' THEN excluded.evidence_json ELSE queue_items.evidence_json END,
+    closeout_note=CASE WHEN excluded.closeout_note <> '' THEN excluded.closeout_note ELSE queue_items.closeout_note END,
+    closed_at=CASE
+        WHEN excluded.closed_at IS NULL
+         AND LOWER(TRIM(excluded.status)) IN ('in_progress', 'in-progress', 'in progress', '2', 'reopened')
+        THEN NULL
+        ELSE COALESCE(excluded.closed_at, queue_items.closed_at)
+    END,
+    closed_by=CASE
+        WHEN excluded.closed_at IS NULL
+         AND LOWER(TRIM(excluded.status)) IN ('in_progress', 'in-progress', 'in progress', '2', 'reopened')
+        THEN NULL
+        ELSE COALESCE(excluded.closed_by, queue_items.closed_by)
+    END,
+    fingerprint=CASE WHEN excluded.fingerprint <> '' THEN excluded.fingerprint ELSE queue_items.fingerprint END,
+    status_label=CASE
+        WHEN queue_items.closed_at IS NOT NULL
+         AND LOWER(TRIM(excluded.status)) IN ('new', 'open', 'active', 'acknowledged', 'unassigned', '0', '1')
+        THEN queue_items.status_label
+        WHEN excluded.status_label <> ''
+        THEN excluded.status_label
+        WHEN LOWER(TRIM(excluded.status)) = LOWER(TRIM(queue_items.status))
+        THEN queue_items.status_label
+        ELSE excluded.status_label
+    END,
+    disposition_label=CASE
+        WHEN LOWER(TRIM(excluded.disposition)) NOT IN ('', 'undetermined') AND excluded.disposition_label <> ''
+        THEN excluded.disposition_label
+        ELSE queue_items.disposition_label
+    END,
+    notes_json=CASE WHEN excluded.notes_json <> '' AND excluded.notes_json <> '[]' THEN excluded.notes_json ELSE queue_items.notes_json END,
+    instance_id=CASE WHEN excluded.instance_id <> '' THEN excluded.instance_id ELSE queue_items.instance_id END,
+    instance_name=CASE WHEN excluded.instance_name <> '' THEN excluded.instance_name ELSE queue_items.instance_name END";
+
+/// PostgreSQL queue upsert statement (kept in semantic parity with `SQLITE_UPSERT_QUEUE_ITEM_SQL`).
+pub const POSTGRES_UPSERT_QUEUE_ITEM_SQL: &str = "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
+ ON CONFLICT(id) DO UPDATE SET
+    source=EXCLUDED.source,
+    title=EXCLUDED.title,
+    status=CASE
+        WHEN queue_items.closed_at IS NOT NULL
+         AND LOWER(TRIM(EXCLUDED.status)) IN ('new', 'open', 'active', 'acknowledged', 'unassigned', '0', '1')
+        THEN queue_items.status
+        ELSE EXCLUDED.status
+    END,
+    disposition=CASE
+        WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('', 'undetermined')
+        THEN EXCLUDED.disposition
+        ELSE queue_items.disposition
+    END,
+    assignee=CASE WHEN EXCLUDED.assignee <> '' OR $30 THEN EXCLUDED.assignee ELSE queue_items.assignee END,
+    severity=EXCLUDED.severity,
+    tenant_id=EXCLUDED.tenant_id,
+    entities_json=EXCLUDED.entities_json,
+    summary=EXCLUDED.summary,
+    raw_json=EXCLUDED.raw_json,
+    updated_at=EXCLUDED.updated_at,
+    unread=EXCLUDED.unread,
+    source_label=CASE WHEN EXCLUDED.source_label <> '' THEN EXCLUDED.source_label ELSE queue_items.source_label END,
+    source_category=CASE WHEN EXCLUDED.source_category <> '' THEN EXCLUDED.source_category ELSE queue_items.source_category END,
+    ai_triage_json=CASE WHEN EXCLUDED.ai_triage_json <> '' THEN EXCLUDED.ai_triage_json ELSE queue_items.ai_triage_json END,
+    evidence_json=CASE WHEN EXCLUDED.evidence_json <> '' THEN EXCLUDED.evidence_json ELSE queue_items.evidence_json END,
+    closeout_note=CASE WHEN EXCLUDED.closeout_note <> '' THEN EXCLUDED.closeout_note ELSE queue_items.closeout_note END,
+    closed_at=CASE
+        WHEN EXCLUDED.closed_at IS NULL
+         AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress', 'in-progress', 'in progress', '2', 'reopened')
+        THEN NULL
+        ELSE COALESCE(EXCLUDED.closed_at, queue_items.closed_at)
+    END,
+    closed_by=CASE
+        WHEN EXCLUDED.closed_at IS NULL
+         AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress', 'in-progress', 'in progress', '2', 'reopened')
+        THEN NULL
+        ELSE COALESCE(EXCLUDED.closed_by, queue_items.closed_by)
+    END,
+    fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,
+    status_label=CASE
+        WHEN queue_items.closed_at IS NOT NULL
+         AND LOWER(TRIM(EXCLUDED.status)) IN ('new', 'open', 'active', 'acknowledged', 'unassigned', '0', '1')
+        THEN queue_items.status_label
+        WHEN EXCLUDED.status_label <> ''
+        THEN EXCLUDED.status_label
+        WHEN LOWER(TRIM(EXCLUDED.status)) = LOWER(TRIM(queue_items.status))
+        THEN queue_items.status_label
+        ELSE EXCLUDED.status_label
+    END,
+    disposition_label=CASE
+        WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('', 'undetermined') AND EXCLUDED.disposition_label <> ''
+        THEN EXCLUDED.disposition_label
+        ELSE queue_items.disposition_label
+    END,
+    notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,
+    instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,
+    instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END";
 
 fn normalized_tenant(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -137,88 +254,39 @@ pub async fn upsert_queue_item_with_assignee_clear(
                 .await?
                 .0
             };
-            sqlx::query(
-                "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
-                 ON CONFLICT(id) DO UPDATE SET
-                    source=excluded.source,
-                    title=excluded.title,
-                    status=CASE
-                        WHEN queue_items.closed_at IS NOT NULL
-                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
-                         AND LOWER(excluded.status) IN ('new', 'open', 'active', 'acknowledged')
-                        THEN queue_items.status
-                        ELSE excluded.status
-                    END,
-                    disposition=CASE
-                        WHEN LOWER(excluded.disposition) NOT IN ('', 'undetermined')
-                        THEN excluded.disposition
-                        ELSE queue_items.disposition
-                    END,
-                    assignee=CASE WHEN excluded.assignee <> '' OR ?30 = 1 THEN excluded.assignee ELSE queue_items.assignee END,
-                    severity=excluded.severity,
-                    tenant_id=excluded.tenant_id,
-                    entities_json=excluded.entities_json,
-                    summary=excluded.summary,
-                    raw_json=excluded.raw_json,
-                    updated_at=excluded.updated_at,
-                    unread=excluded.unread,
-                    source_label=CASE WHEN excluded.source_label <> '' THEN excluded.source_label ELSE queue_items.source_label END,
-                    source_category=CASE WHEN excluded.source_category <> '' THEN excluded.source_category ELSE queue_items.source_category END,
-                    ai_triage_json=CASE WHEN excluded.ai_triage_json <> '' THEN excluded.ai_triage_json ELSE queue_items.ai_triage_json END,
-                    evidence_json=CASE WHEN excluded.evidence_json <> '' THEN excluded.evidence_json ELSE queue_items.evidence_json END,
-                    closeout_note=CASE WHEN excluded.closeout_note <> '' THEN excluded.closeout_note ELSE queue_items.closeout_note END,
-                    closed_at=COALESCE(excluded.closed_at, queue_items.closed_at),
-                    closed_by=COALESCE(excluded.closed_by, queue_items.closed_by),
-                    fingerprint=CASE WHEN excluded.fingerprint <> '' THEN excluded.fingerprint ELSE queue_items.fingerprint END,
-                    status_label=CASE
-                        WHEN queue_items.closed_at IS NOT NULL
-                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
-                         AND LOWER(excluded.status) IN ('new', 'open', 'active', 'acknowledged')
-                        THEN queue_items.status_label
-                        ELSE excluded.status_label
-                    END,
-                    disposition_label=CASE
-                        WHEN LOWER(excluded.disposition) NOT IN ('', 'undetermined') AND excluded.disposition_label <> ''
-                        THEN excluded.disposition_label
-                        ELSE queue_items.disposition_label
-                    END,
-                    notes_json=CASE WHEN excluded.notes_json <> '' AND excluded.notes_json <> '[]' THEN excluded.notes_json ELSE queue_items.notes_json END,
-                    instance_id=CASE WHEN excluded.instance_id <> '' THEN excluded.instance_id ELSE queue_items.instance_id END,
-                    instance_name=CASE WHEN excluded.instance_name <> '' THEN excluded.instance_name ELSE queue_items.instance_name END",
-            )
-            .bind(&item.id)
-            .bind(&item.workspace_id)
-            .bind(source_str)
-            .bind(&item.external_id)
-            .bind(&item.title)
-            .bind(&item.severity)
-            .bind(&item.status)
-            .bind(&item.disposition)
-            .bind(&item.assignee)
-            .bind(&item.tenant_id)
-            .bind(&entities_json)
-            .bind(&item.summary)
-            .bind(&raw_json)
-            .bind(&occurred)
-            .bind(&updated)
-            .bind(unread_i)
-            .bind(&source_label)
-            .bind(&source_category)
-            .bind(&ai_triage_json)
-            .bind(&evidence_json)
-            .bind(&item.closeout_note)
-            .bind(&closed_at)
-            .bind(&closed_by)
-            .bind(&item.fingerprint)
-            .bind(&item.status_label)
-            .bind(&item.disposition_label)
-            .bind(&notes_json)
-            .bind(item.instance_id.trim())
-            .bind(item.instance_name.trim())
-            .bind(clear_assignee_i)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query(SQLITE_UPSERT_QUEUE_ITEM_SQL)
+                .bind(&item.id)
+                .bind(&item.workspace_id)
+                .bind(source_str)
+                .bind(&item.external_id)
+                .bind(&item.title)
+                .bind(&item.severity)
+                .bind(&item.status)
+                .bind(&item.disposition)
+                .bind(&item.assignee)
+                .bind(&item.tenant_id)
+                .bind(&entities_json)
+                .bind(&item.summary)
+                .bind(&raw_json)
+                .bind(&occurred)
+                .bind(&updated)
+                .bind(unread_i)
+                .bind(&source_label)
+                .bind(&source_category)
+                .bind(&ai_triage_json)
+                .bind(&evidence_json)
+                .bind(&item.closeout_note)
+                .bind(&closed_at)
+                .bind(&closed_by)
+                .bind(&item.fingerprint)
+                .bind(&item.status_label)
+                .bind(&item.disposition_label)
+                .bind(&notes_json)
+                .bind(item.instance_id.trim())
+                .bind(item.instance_name.trim())
+                .bind(clear_assignee_i)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
         }
         DbPool::Postgres(pg) => {
@@ -234,88 +302,39 @@ pub async fn upsert_queue_item_with_assignee_clear(
                 .await?
                 .0
             };
-            sqlx::query(
-                "INSERT INTO queue_items (id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, raw_json, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, evidence_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
-                 ON CONFLICT(id) DO UPDATE SET
-                    source=EXCLUDED.source,
-                    title=EXCLUDED.title,
-                    status=CASE
-                        WHEN queue_items.closed_at IS NOT NULL
-                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
-                         AND LOWER(EXCLUDED.status) IN ('new', 'open', 'active', 'acknowledged')
-                        THEN queue_items.status
-                        ELSE EXCLUDED.status
-                    END,
-                    disposition=CASE
-                        WHEN LOWER(EXCLUDED.disposition) NOT IN ('', 'undetermined')
-                        THEN EXCLUDED.disposition
-                        ELSE queue_items.disposition
-                    END,
-                    assignee=CASE WHEN EXCLUDED.assignee <> '' OR $30 THEN EXCLUDED.assignee ELSE queue_items.assignee END,
-                    severity=EXCLUDED.severity,
-                    tenant_id=EXCLUDED.tenant_id,
-                    entities_json=EXCLUDED.entities_json,
-                    summary=EXCLUDED.summary,
-                    raw_json=EXCLUDED.raw_json,
-                    updated_at=EXCLUDED.updated_at,
-                    unread=EXCLUDED.unread,
-                    source_label=CASE WHEN EXCLUDED.source_label <> '' THEN EXCLUDED.source_label ELSE queue_items.source_label END,
-                    source_category=CASE WHEN EXCLUDED.source_category <> '' THEN EXCLUDED.source_category ELSE queue_items.source_category END,
-                    ai_triage_json=CASE WHEN EXCLUDED.ai_triage_json <> '' THEN EXCLUDED.ai_triage_json ELSE queue_items.ai_triage_json END,
-                    evidence_json=CASE WHEN EXCLUDED.evidence_json <> '' THEN EXCLUDED.evidence_json ELSE queue_items.evidence_json END,
-                    closeout_note=CASE WHEN EXCLUDED.closeout_note <> '' THEN EXCLUDED.closeout_note ELSE queue_items.closeout_note END,
-                    closed_at=COALESCE(EXCLUDED.closed_at, queue_items.closed_at),
-                    closed_by=COALESCE(EXCLUDED.closed_by, queue_items.closed_by),
-                    fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,
-                    status_label=CASE
-                        WHEN queue_items.closed_at IS NOT NULL
-                         AND LOWER(queue_items.status) IN ('closed', 'resolved', 'dismissed')
-                         AND LOWER(EXCLUDED.status) IN ('new', 'open', 'active', 'acknowledged')
-                        THEN queue_items.status_label
-                        ELSE EXCLUDED.status_label
-                    END,
-                    disposition_label=CASE
-                        WHEN LOWER(EXCLUDED.disposition) NOT IN ('', 'undetermined') AND EXCLUDED.disposition_label <> ''
-                        THEN EXCLUDED.disposition_label
-                        ELSE queue_items.disposition_label
-                    END,
-                    notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,
-                    instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,
-                    instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END",
-            )
-            .bind(&item.id)
-            .bind(&item.workspace_id)
-            .bind(source_str)
-            .bind(&item.external_id)
-            .bind(&item.title)
-            .bind(&item.severity)
-            .bind(&item.status)
-            .bind(&item.disposition)
-            .bind(&item.assignee)
-            .bind(&item.tenant_id)
-            .bind(&entities_json)
-            .bind(&item.summary)
-            .bind(&raw_json)
-            .bind(&occurred)
-            .bind(&updated)
-            .bind(unread_i)
-            .bind(&source_label)
-            .bind(&source_category)
-            .bind(&ai_triage_json)
-            .bind(&evidence_json)
-            .bind(&item.closeout_note)
-            .bind(&closed_at)
-            .bind(&closed_by)
-            .bind(&item.fingerprint)
-            .bind(&item.status_label)
-            .bind(&item.disposition_label)
-            .bind(&notes_json)
-            .bind(item.instance_id.trim())
-            .bind(item.instance_name.trim())
-            .bind(clear_empty_assignee)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query(POSTGRES_UPSERT_QUEUE_ITEM_SQL)
+                .bind(&item.id)
+                .bind(&item.workspace_id)
+                .bind(source_str)
+                .bind(&item.external_id)
+                .bind(&item.title)
+                .bind(&item.severity)
+                .bind(&item.status)
+                .bind(&item.disposition)
+                .bind(&item.assignee)
+                .bind(&item.tenant_id)
+                .bind(&entities_json)
+                .bind(&item.summary)
+                .bind(&raw_json)
+                .bind(&occurred)
+                .bind(&updated)
+                .bind(unread_i)
+                .bind(&source_label)
+                .bind(&source_category)
+                .bind(&ai_triage_json)
+                .bind(&evidence_json)
+                .bind(&item.closeout_note)
+                .bind(&closed_at)
+                .bind(&closed_by)
+                .bind(&item.fingerprint)
+                .bind(&item.status_label)
+                .bind(&item.disposition_label)
+                .bind(&notes_json)
+                .bind(item.instance_id.trim())
+                .bind(item.instance_name.trim())
+                .bind(clear_empty_assignee)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
         }
     }
@@ -640,18 +659,6 @@ pub async fn update_alert_ai_triage(
     get_queue_item(pool, alert_id).await
 }
 
-pub async fn update_alert_closeout(
-    pool: &DbPool,
-    alert_id: &str,
-    status: &str,
-    disposition: &str,
-    assignee: &str,
-) -> Result<(), StorageError> {
-    update_alert_closeout_with_note(pool, alert_id, status, disposition, assignee, "", None)
-        .await?;
-    Ok(())
-}
-
 pub async fn replace_alert_notes(
     pool: &DbPool,
     alert_id: &str,
@@ -675,102 +682,6 @@ pub async fn replace_alert_notes(
                 .bind(alert_id)
                 .execute(pg)
                 .await?;
-        }
-    }
-    get_queue_item(pool, alert_id).await
-}
-
-pub async fn update_alert_closeout_with_note(
-    pool: &DbPool,
-    alert_id: &str,
-    status: &str,
-    disposition: &str,
-    assignee: &str,
-    closeout_note: &str,
-    closed_by: Option<&str>,
-) -> Result<Option<AlertQueueItem>, StorageError> {
-    update_alert_closeout_with_labels(
-        pool,
-        alert_id,
-        status,
-        "",
-        disposition,
-        "",
-        assignee,
-        closeout_note,
-        closed_by,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn update_alert_closeout_with_labels(
-    pool: &DbPool,
-    alert_id: &str,
-    status: &str,
-    status_label: &str,
-    disposition: &str,
-    disposition_label: &str,
-    assignee: &str,
-    closeout_note: &str,
-    closed_by: Option<&str>,
-) -> Result<Option<AlertQueueItem>, StorageError> {
-    let now = Utc::now().to_rfc3339();
-    let clean_note = closeout_note.trim();
-    let explicit_actor = closed_by.map(str::trim).filter(|s| !s.is_empty());
-    let fallback_actor = (!assignee.trim().is_empty()).then_some(assignee.trim());
-    let closing = is_closed_status(status) || explicit_actor.is_some();
-    let closed_at_val = if closing { Some(now.clone()) } else { None };
-    let closed_by_val = if closing {
-        explicit_actor.or(fallback_actor).map(str::to_string)
-    } else {
-        None
-    };
-
-    match pool {
-        DbPool::Sqlite(sq) => {
-            sqlx::query(
-                "UPDATE queue_items
-                 SET status = ?1, status_label = ?2, disposition = ?3, disposition_label = ?4,
-                     assignee = ?5, updated_at = ?6, unread = 0,
-                     closeout_note = CASE WHEN ?7 <> '' THEN ?7 ELSE closeout_note END,
-                     closed_at = ?8, closed_by = ?9
-                 WHERE id = ?10",
-            )
-            .bind(status)
-            .bind(status_label.trim())
-            .bind(disposition)
-            .bind(disposition_label.trim())
-            .bind(assignee)
-            .bind(&now)
-            .bind(clean_note)
-            .bind(&closed_at_val)
-            .bind(&closed_by_val)
-            .bind(alert_id)
-            .execute(sq)
-            .await?;
-        }
-        DbPool::Postgres(pg) => {
-            sqlx::query(
-                "UPDATE queue_items
-                 SET status = $1, status_label = $2, disposition = $3, disposition_label = $4,
-                     assignee = $5, updated_at = $6, unread = 0,
-                     closeout_note = CASE WHEN $7 <> '' THEN $7 ELSE closeout_note END,
-                     closed_at = $8, closed_by = $9
-                 WHERE id = $10",
-            )
-            .bind(status)
-            .bind(status_label.trim())
-            .bind(disposition)
-            .bind(disposition_label.trim())
-            .bind(assignee)
-            .bind(&now)
-            .bind(clean_note)
-            .bind(&closed_at_val)
-            .bind(&closed_by_val)
-            .bind(alert_id)
-            .execute(pg)
-            .await?;
         }
     }
     get_queue_item(pool, alert_id).await

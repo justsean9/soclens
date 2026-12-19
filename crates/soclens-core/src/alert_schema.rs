@@ -1,6 +1,7 @@
 use crate::models::AlertQueueItem;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct TriageReasoningStep {
@@ -252,6 +253,10 @@ pub struct ProviderOption {
     pub is_closed: bool,
     #[serde(default)]
     pub is_custom: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -260,6 +265,10 @@ pub struct ProviderDispositionOption {
     pub label: String,
     #[serde(default)]
     pub tone: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -305,6 +314,14 @@ pub struct ProviderDescriptor {
     pub dispositions: Vec<ProviderDispositionOption>,
     #[serde(default)]
     pub actions: Vec<ProviderActionSpec>,
+    #[serde(default)]
+    pub allowed_transitions: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub require_disposition_on_close: bool,
+    #[serde(default)]
+    pub default_disposition: String,
+    #[serde(default)]
+    pub workflow_enforced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
