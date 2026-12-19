@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { ipcListen } from "../ipc/client";
+import { isImeComposing, resolveViewShortcutDigit } from "../lib/keyboard";
 import { VIEW_SHORTCUT_KEYS } from "../lib/navigation";
 import { DEFAULT_UI_ZOOM, stepUiZoom } from "../lib/uiZoom";
 import type { ViewId } from "../types";
@@ -24,7 +26,19 @@ export function useAppKeyboardShortcuts(opts: UseAppKeyboardShortcutsOpts) {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (isImeComposing(e)) return;
       const cur = optsRef.current;
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === ","
+      ) {
+        if (cur.killSwitchOpenRef?.current) return;
+        e.preventDefault();
+        cur.onSelectView("settings");
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "l") {
         if (cur.onLockWorkspace) {
           e.preventDefault();
@@ -71,13 +85,40 @@ export function useAppKeyboardShortcuts(opts: UseAppKeyboardShortcutsOpts) {
         cur.onToggleShortcuts();
         return;
       }
-      if (e.altKey && VIEW_SHORTCUT_KEYS[e.key]) {
-        e.preventDefault();
-        cur.onSelectView(VIEW_SHORTCUT_KEYS[e.key]);
+      if (!inInput && e.altKey && !e.ctrlKey && !e.metaKey) {
+        const digit = resolveViewShortcutDigit(e);
+        if (digit && VIEW_SHORTCUT_KEYS[digit]) {
+          e.preventDefault();
+          cur.onSelectView(VIEW_SHORTCUT_KEYS[digit]);
+        }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void ipcListen<unknown>("app:open-settings", () => {
+      if (disposed || optsRef.current.killSwitchOpenRef?.current) return;
+      optsRef.current.onSelectView("settings");
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Ignore listener setup errors outside the Tauri runtime.
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
   }, []);
 }
 

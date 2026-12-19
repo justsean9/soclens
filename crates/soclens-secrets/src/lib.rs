@@ -4,6 +4,7 @@
 
 pub mod fs_secure;
 pub mod http;
+pub mod keybag;
 pub mod local_vault;
 pub mod os_auth;
 pub mod pam;

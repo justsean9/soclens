@@ -3,6 +3,7 @@ import {
   ArrowLeft, Bookmark, BookOpen, Crosshair, Inbox, Lock, Network,
   PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen, Wrench,
 } from "lucide-react";
+import { isMacPlatform } from "../../lib/keyboard";
 import type { SettingsSectionId } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import type {
@@ -120,7 +121,7 @@ export function AppSidebar(props: AppSidebarProps) {
   }
 
   const effRole = callerRbacRole ?? (isAdmin ? "admin" : "analyst");
-  const kbdSearch = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K";
+  const kbdSearch = isMacPlatform() ? "⌘K" : "Ctrl+K";
   const closeNarrow = () => { if (isNarrow) setNarrowOverlayOpen(false); };
   const backTarget: ViewId = previousNonSettingsView === "settings" ? "free-chat" : previousNonSettingsView;
   const clampedWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));

@@ -3,6 +3,7 @@ import {
   ChevronDown, Keyboard, KeyRound, Lock, LogOut,
   Search, Settings, Shield, ShieldAlert, User,
 } from "lucide-react";
+import { isMacPlatform } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import type {
   ActiveRunInfo, AnalystIdentity, AuthStatusPayload,
@@ -117,7 +118,7 @@ export function Topbar({
   }
 
   const userBadgeText = roleLabel || (identity.source === "manual" ? "MANUAL" : "AUTO");
-  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const isMac = isMacPlatform();
   const effRole = authStatus?.role_elevation.effective_role ?? callerRbacRole ?? (isAdmin ? "admin" : "analyst");
   const shortRole = effRole === "admin" ? "ADM" : effRole === "tier2_analyst" || effRole === "tier2" ? "T2" : "T1";
   const elevated = authStatus?.role_elevation.elevated_until_epoch_ms != null;

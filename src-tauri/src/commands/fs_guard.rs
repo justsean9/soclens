@@ -184,6 +184,122 @@ pub(crate) fn windows_path_starts_with_ci(candidate: &Path, root: &Path) -> bool
     cand_prefix == root_prefix && cand_segs.starts_with(&root_segs)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MACOS_SENSITIVE_LIBRARY_DIRS: &[&str] = &[
+    "keychains",
+    "cookies",
+    "safari",
+    "mail",
+    "messages",
+    "group containers",
+    "containers",
+    "accounts",
+    "httpstorages",
+    "preferences",
+    "calendars",
+    "contacts",
+    "biome",
+    "identityservices",
+    "webkit",
+];
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_forbidden_macos_char(c: char) -> bool {
+    c == '\0'
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200D}'
+                | '\u{2060}'
+                | '\u{FEFF}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_fold_lower(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            let mapped = if c == '\u{017F}' { 's' } else { c };
+            mapped.to_lowercase()
+        })
+        .collect()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_macos_abs_segments(path: &Path) -> Option<Vec<String>> {
+    let raw = path.to_str()?;
+    if raw.is_empty() || raw.chars().any(is_forbidden_macos_char) {
+        return None;
+    }
+    let mut comps = path.components();
+    if !matches!(comps.next(), Some(Component::RootDir)) {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for comp in comps {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(seg) => {
+                let seg_str = seg.to_str()?;
+                if seg_str.is_empty() {
+                    return None;
+                }
+                segments.push(macos_fold_lower(seg_str));
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    Some(segments)
+}
+
+/// Case-insensitive APFS containment check for absolute Unix paths rejecting traversal and sibling prefixes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn macos_path_starts_with_ci(candidate: &Path, root: &Path) -> bool {
+    let (Some(cand_segs), Some(root_segs)) = (
+        parse_macos_abs_segments(candidate),
+        parse_macos_abs_segments(root),
+    ) else {
+        return false;
+    };
+    cand_segs.len() >= root_segs.len()
+        && cand_segs.iter().zip(root_segs.iter()).all(|(a, b)| a == b)
+}
+
+/// Fail-closed check blocking sensitive macOS `Library` subpaths while allowing SOCLens app data.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn is_forbidden_macos_sensitive_library_path(path: &Path) -> bool {
+    let Some(raw) = path.to_str() else {
+        return true;
+    };
+    if raw.chars().any(is_forbidden_macos_char) {
+        return true;
+    }
+    let mut segments = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let Some(seg_str) = seg.to_str() else {
+                    return true;
+                };
+                segments.push(macos_fold_lower(seg_str));
+            }
+            Component::ParentDir => return true,
+            _ => {}
+        }
+    }
+    segments.windows(2).any(|pair| {
+        pair[0] == "library" && MACOS_SENSITIVE_LIBRARY_DIRS.contains(&pair[1].as_str())
+    }) || segments.windows(3).any(|triple| {
+        triple[0] == "library" && triple[1] == "application support" && triple[2] == "com.apple.tcc"
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn is_macos_user_temp_dir(canonical: &Path) -> bool {
     let Ok(canon_tmp) = dunce::canonicalize(std::env::temp_dir()) else {
@@ -194,7 +310,7 @@ fn is_macos_user_temp_dir(canonical: &Path) -> bool {
         .replace('\\', "/")
         .to_ascii_lowercase();
     tmp_norm.starts_with("/private/var/folders/")
-        && (canonical == canon_tmp || canonical.starts_with(&canon_tmp))
+        && macos_path_starts_with_ci(canonical, &canon_tmp)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -235,6 +351,13 @@ fn is_forbidden_system_or_sensitive_path(canonical: &Path) -> bool {
                     return true;
                 }
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if is_forbidden_macos_sensitive_library_path(canonical) {
+            return true;
         }
     }
 
@@ -331,7 +454,11 @@ pub(crate) fn is_path_contained_in(candidate: &Path, root: &Path) -> bool {
     {
         windows_path_starts_with_ci(candidate, root)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_path_starts_with_ci(candidate, root)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         candidate.starts_with(root)
     }
@@ -698,3 +825,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "fs_guard_macos_tests.rs"]
+mod macos_tests;

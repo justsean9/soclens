@@ -28,6 +28,7 @@ import {
   isTransitionAllowed,
   statusValuesEqual,
 } from "../../lib/esWorkflow/workflow";
+import { formatSubmitShortcut } from "../../lib/keyboard";
 import { formatCompactExternalId } from "../../lib/queueFormatters";
 import { getHydratedAlertTitle, getRawAlertTitleTemplate } from "../../lib/queueHydrate";
 import { cn } from "../../lib/utils";
@@ -686,7 +687,7 @@ export function QueueCloseoutDialog({
               {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
               <span>{submitLabel}</span>
               <kbd className="ml-1 rounded border border-primary-foreground/30 bg-primary-foreground/15 px-1 py-0 font-mono text-[9.5px]">
-                {typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘↵" : "Ctrl+↵"}
+                {formatSubmitShortcut()}
               </kbd>
             </Button>
           )}

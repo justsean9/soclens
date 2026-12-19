@@ -270,7 +270,7 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
               </div>
 
               <div className="flex flex-wrap gap-1.5 border-t border-border pt-2">
-                <Button type="button" size="xs" variant="cyan" onClick={() => { setActionsOpen(false); onOpenView("tools"); }}>Sigma Studio (Alt+6)</Button>
+                <Button type="button" size="xs" variant="cyan" onClick={() => { setActionsOpen(false); onOpenView("tools"); }}>Sigma Studio (Alt+4)</Button>
                 {onInspectRunInLogs && <Button type="button" size="xs" variant="outline" onClick={() => { setActionsOpen(false); onInspectRunInLogs(latestRunId); }}>Inspect Logs →</Button>}
               </div>
             </div>
