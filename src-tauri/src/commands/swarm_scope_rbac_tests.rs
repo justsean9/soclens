@@ -215,6 +215,14 @@ async fn queue_scoped_swarm_ipc_binds_tenant_and_validates_scope_and_sub_id() {
     .await
     .unwrap();
     assert_eq!(mission_mixed.scope_type, "queue");
+    assert_eq!(mission_mixed.status, "running");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (state.swarm_supervisor.is_mission_running(&mission.id)
+        || state.swarm_supervisor.is_mission_running(&mission_mixed.id))
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let msgs = soclens_storage::channels_repo::list_chat_messages_for_tenant(
         &state.pool(),
         "queue",

@@ -1,6 +1,8 @@
 //! Helper operations and inner implementations for Swarm IPC commands.
 
-use crate::commands::auth::require_unlocked;
+use crate::commands::auth::{
+    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
+};
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, require_swarm_operator,
     CallerRole,
@@ -187,7 +189,9 @@ pub async fn steer_swarm_worker_inner(
     worker_role: String,
     instruction: String,
 ) -> Result<(), String> {
+    let start_epoch = require_unlocked_epoch(state)?;
     let (actor, caller_role) = require_swarm_operator(state, "steer_swarm_worker").await?;
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let clean_ws = workspace_id.trim();
     let clean_tenant = tenant_id.trim();
     let clean_id = mission_id.trim();
@@ -234,6 +238,7 @@ pub async fn steer_swarm_worker_inner(
         evidence: Vec::new(),
         created_at: Utc::now(),
     };
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     swarm_repo::append_board_event(&state.pool(), &evt)
         .await
         .map_err(|e| e.to_string())?;
@@ -257,7 +262,9 @@ pub async fn stop_swarm_mission_inner(
     tenant_id: String,
     mission_id: String,
 ) -> Result<(), String> {
+    let start_epoch = require_unlocked_epoch(state)?;
     let (actor, role) = require_swarm_operator(state, "stop_swarm_mission").await?;
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let clean_ws = workspace_id.trim();
     let clean_tenant = tenant_id.trim();
     let clean_id = mission_id.trim();
@@ -289,11 +296,8 @@ pub async fn stop_swarm_mission_inner(
         );
     }
 
-    if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
-        if let Some(tok) = tokens.remove(&mission.id) {
-            tok.cancel();
-        }
-    }
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    state.swarm_supervisor.stop_mission(state, &mission.id);
     if mission.status == "running" {
         let now = Utc::now();
         mission.status = "cancelled".to_string();
@@ -302,6 +306,12 @@ pub async fn stop_swarm_mission_inner(
         swarm_repo::upsert_mission(&state.pool(), &mission)
             .await
             .map_err(|e| e.to_string())?;
+        state.storage().emit_sync(
+            "swarm_mission_updated",
+            &mission.scope_type,
+            &mission.scope_id,
+            &mission.id,
+        );
     }
     let _ = audit_repo::append_audit_log(
         &state.pool(),
@@ -334,7 +344,7 @@ pub async fn create_swarm_schedule_inner(
         let (actor, _role) = require_swarm_operator(state, "create_swarm_schedule").await?;
         let ttl = i64::try_from(ttl_secs.unwrap_or(3600))
             .map_err(|_| "Watch TTL exceeds maximum supported duration.".to_string())?;
-        let sched = create_watch_schedule(
+        let mut sched = create_watch_schedule(
             &state.storage(),
             workspace_id.trim(),
             tenant_id.trim(),
@@ -344,6 +354,12 @@ pub async fn create_swarm_schedule_inner(
         )
         .await
         .map_err(|e| e.to_string())?;
+        if sched.expires_at.is_none() {
+            sched.expires_at = Some(sched.created_at + chrono::Duration::seconds(ttl));
+            swarm_repo::upsert_schedule(&state.pool(), &sched)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         (actor, sched)
     } else if clean_kind == "cron" {
         let actor = require_admin(state, "create_swarm_schedule").await?;

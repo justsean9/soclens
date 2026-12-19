@@ -346,10 +346,22 @@ pub(crate) async fn execute_swarm_worker(
     wp.provider_override = (!prov.is_empty()).then(|| prov.clone());
     wp.model_override = (!model.is_empty()).then(|| model.clone());
     let tools = if spec.allow_tools && supports_native_tools(&model, &ctx.routing) && rem > 0 {
-        filter_tools_for_swarm_role(
+        if let Some(res) = &ctx.resolver {
+            wp.secrets.clear();
+            for k in ctx.cfg.secrets.keys() {
+                if res.resolve(k).await.is_ok_and(|v| !v.trim().is_empty()) {
+                    wp.secrets.insert(k.clone(), "[present]".into());
+                }
+            }
+        }
+        let decls = filter_tools_for_swarm_role(
             inp.role,
             build_native_tool_declarations(&wp, &ctx.cfg.effective_cfg),
-        )
+        );
+        if ctx.resolver.is_some() {
+            wp.secrets.clear();
+        }
+        decls
     } else {
         Vec::new()
     };

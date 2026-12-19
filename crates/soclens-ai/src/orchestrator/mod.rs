@@ -120,6 +120,16 @@ impl KillSwitchController {
         }
     }
 
+    pub fn cancel_runs_except_scope(&self, excluded_scope_type: &str) {
+        if let Ok(guard) = self.runs.lock() {
+            for (info, tok) in guard.values() {
+                if !info.scope_type.eq_ignore_ascii_case(excluded_scope_type) {
+                    tok.cancel();
+                }
+            }
+        }
+    }
+
     pub fn list_active_runs(&self) -> Vec<ActiveRunInfo> {
         self.runs
             .lock()

@@ -14,6 +14,8 @@ mod pam_auto_tests;
 pub mod secret_keys;
 pub mod state;
 pub mod state_persistence;
+pub mod swarm_scheduler;
+pub mod swarm_supervisor;
 pub mod tray;
 
 use state::AppState;
@@ -221,6 +223,9 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::swarm::start_swarm_mission,
             $crate::commands::swarm::steer_swarm_worker,
             $crate::commands::swarm::stop_swarm_mission,
+            $crate::commands::swarm_v2::resume_swarm_mission,
+            $crate::commands::swarm_v2::get_swarm_events_since,
+            $crate::commands::swarm_v2::get_swarm_artifact,
             $crate::commands::swarm::create_swarm_schedule,
             $crate::commands::swarm::list_swarm_schedules,
             $crate::commands::swarm::delete_swarm_schedule,
@@ -350,6 +355,15 @@ pub fn run() {
             });
 
             // PAM hydration is deferred until unlock_workspace / complete_onboarding succeeds.
+            let swarm_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(st) = swarm_handle.try_state::<AppState>() {
+                    let _ =
+                        crate::swarm_supervisor::recover_orphaned_swarm_missions(&st.storage())
+                            .await;
+                }
+                crate::swarm_scheduler::run_scheduler_daemon(swarm_handle).await;
+            });
 
             if let Some(win) = handle.get_webview_window("main") {
                 let close_app = handle.clone();
@@ -399,11 +413,13 @@ pub fn run() {
             }
             if let Some(st) = app_handle.try_state::<AppState>() {
                 st.clear_pam_secrets();
+                st.swarm_supervisor.shutdown_all_for_exit();
             }
         }
         RunEvent::Exit => {
             if let Some(st) = app_handle.try_state::<AppState>() {
                 st.clear_pam_secrets();
+                st.swarm_supervisor.shutdown_all_for_exit();
             }
         }
         _ => {}

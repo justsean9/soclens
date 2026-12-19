@@ -128,6 +128,7 @@ pub struct AppState {
     pub runtime_commit_gate: tokio::sync::Mutex<()>,
     pub ui_prefs_gate: tokio::sync::Mutex<()>,
     pub swarm_cancel_tokens: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
+    pub swarm_supervisor: crate::swarm_supervisor::SwarmSupervisor,
     pub swarm_models_cache: Arc<
         Mutex<
             Option<(
@@ -959,6 +960,7 @@ impl AppState {
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            swarm_supervisor: crate::swarm_supervisor::SwarmSupervisor::default(),
             swarm_models_cache: Arc::new(Mutex::new(None)),
         })
     }
@@ -1023,6 +1025,7 @@ impl AppState {
             runtime_commit_gate: tokio::sync::Mutex::new(()),
             ui_prefs_gate: tokio::sync::Mutex::new(()),
             swarm_cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            swarm_supervisor: crate::swarm_supervisor::SwarmSupervisor::default(),
             swarm_models_cache: Arc::new(Mutex::new(None)),
         }
     }

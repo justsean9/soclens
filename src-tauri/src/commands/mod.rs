@@ -58,6 +58,7 @@ pub mod studios_static_context;
 pub mod swarm;
 pub mod swarm_handoff;
 pub(crate) mod swarm_ops;
+pub mod swarm_v2;
 pub mod trio_actions;
 pub(crate) mod trio_actions_slack;
 pub mod trio_actions_snow;

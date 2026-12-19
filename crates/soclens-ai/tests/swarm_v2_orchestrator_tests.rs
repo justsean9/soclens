@@ -876,3 +876,144 @@ async fn skeptic_verifier_prefers_tool_capable_model_and_queue_scope_enforces_t0
             .is_none()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_declares_secret_only_tools_via_resolver_presence_without_plaintext_cfg() {
+    use soclens_core::SwarmWorkerAssignment;
+
+    let fake_llm = ["test-", "openai-key-presence"].concat();
+    let fake_rf = ["test-", "rf-token-presence-999"].concat();
+
+    async fn run_case(
+        case_id: &str,
+        fake_llm: &str,
+        rf_value: Option<&str>,
+    ) -> (Vec<String>, Vec<String>) {
+        let server = MockServer::start().await;
+        let seen_tools: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let seen_bodies: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let tools_c = Arc::clone(&seen_tools);
+        let bodies_c = Arc::clone(&seen_bodies);
+        let plan_json = json!({
+            "hypotheses": [
+                { "statement": "Suspicious C2 IOC 198.51.100.77", "kind": "attack", "status": "open", "confidence": 0.6 },
+                { "statement": "Benign CDN edge node", "kind": "benign_alternative", "status": "open", "confidence": 0.4 }
+            ],
+            "tasks": [
+                {
+                    "role": "ti_osint",
+                    "worker_name": "@ti-osint",
+                    "title": "Enrich 198.51.100.77",
+                    "instruction": "Inspect threat intelligence for 198.51.100.77.",
+                    "target_entities": ["198.51.100.77"],
+                    "depends_on": []
+                }
+            ],
+            "should_continue": false,
+            "converged": true,
+            "reason": "Single TI pass"
+        })
+        .to_string();
+
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |req: &Request| {
+                let raw = String::from_utf8_lossy(&req.body).to_string();
+                bodies_c.lock().unwrap().push(raw.clone());
+                let val: Value = serde_json::from_str(&raw).unwrap_or_default();
+                if let Some(arr) = val.get("tools").and_then(Value::as_array) {
+                    let mut guard = tools_c.lock().unwrap();
+                    for item in arr {
+                        if let Some(name) = item.pointer("/function/name").and_then(Value::as_str) {
+                            if !guard.iter().any(|x| x == name) {
+                                guard.push(name.to_string());
+                            }
+                        }
+                    }
+                    sse_text("Completed threat intel review for 198.51.100.77.")
+                } else {
+                    sse_text(&plan_json)
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let storage = StorageEngine::connect_sqlite(Path::new(":memory:"))
+            .await
+            .expect("sqlite");
+        let ks = KillSwitchController::default();
+        let cancel = CancellationToken::new();
+
+        // Placeholder-only `cfg.secrets` (no plaintext secret values, no `*_enabled` flag).
+        let placeholder_secrets = HashMap::from([
+            ("openai_api_key".to_string(), String::new()),
+            ("rf_token".to_string(), String::new()),
+        ]);
+        let mut lease_map = HashMap::from([("openai_api_key".to_string(), fake_llm.to_string())]);
+        if let Some(rf) = rf_value {
+            lease_map.insert("rf_token".to_string(), rf.to_string());
+        }
+        let resolver = Arc::new(StaticCredentialResolver::from_map(&lease_map));
+
+        let cfg = SwarmRunConfig {
+            mission_id: format!("swarm_presence_{case_id}"),
+            workspace_id: "ws_default".into(),
+            tenant_id: "global".into(),
+            scope_type: "channel".into(),
+            scope_id: "ch_general_hunt".into(),
+            objective: "Enrich 198.51.100.77".into(),
+            max_concurrent_workers: 1,
+            settings: openai_settings(&server.uri()),
+            secrets: placeholder_secrets,
+            worker_overrides: vec![SwarmWorkerAssignment {
+                role: SwarmRole::SkepticVerifier,
+                name: None,
+                provider: None,
+                model_id: None,
+                enabled: false,
+                task_summary: None,
+                instruction: None,
+            }],
+            ..Default::default()
+        };
+        let opts = SwarmExecutionOptions {
+            budget: Some(SwarmBudgetConfig {
+                max_phases: 1,
+                ..Default::default()
+            }),
+            credential_resolver: Some(resolver),
+            ..Default::default()
+        };
+        let m = run_or_resume_swarm_mission(&storage, &ks, &cancel, cfg, opts)
+            .await
+            .expect("mission completes");
+        assert_eq!(m.status, "completed");
+        let tools = seen_tools.lock().unwrap().clone();
+        let bodies = seen_bodies.lock().unwrap().clone();
+        (tools, bodies)
+    }
+
+    let (tools_present, bodies_present) = run_case("present", &fake_llm, Some(&fake_rf)).await;
+    assert!(
+        tools_present.iter().any(|t| t == "rf_lookup_ioc_or_cve"),
+        "expected rf_lookup_ioc_or_cve declared when resolver has non-empty rf_token; got {tools_present:?}"
+    );
+    assert!(
+        bodies_present
+            .iter()
+            .all(|b| !b.contains(&fake_rf) && !b.contains("[present]")),
+        "secret value or sentinel must never leak into outbound LLM request bodies"
+    );
+
+    let (tools_empty, _) = run_case("empty", &fake_llm, Some("")).await;
+    assert!(
+        !tools_empty.iter().any(|t| t == "rf_lookup_ioc_or_cve"),
+        "expected rf_lookup_ioc_or_cve omitted when resolver rf_token is empty; got {tools_empty:?}"
+    );
+
+    let (tools_missing, _) = run_case("missing", &fake_llm, None).await;
+    assert!(
+        !tools_missing.iter().any(|t| t == "rf_lookup_ioc_or_cve"),
+        "expected rf_lookup_ioc_or_cve omitted when resolver rf_token is missing; got {tools_missing:?}"
+    );
+}

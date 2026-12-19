@@ -625,6 +625,12 @@ async fn plan_swarm_mission_and_multi_provider_worker_overrides_work_for_tier2()
     )
     .await
     .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.swarm_supervisor.is_mission_running(&mission.id)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
     let detail =
         get_swarm_mission_detail_inner(&state, "ws_default".into(), "global".into(), mission.id)
             .await
@@ -929,8 +935,24 @@ async fn live_postgres_and_gemini_swarm_e2e() {
     .expect("start_swarm_mission_inner must succeed on live AI + Postgres");
 
     let mut events = Vec::new();
-    while let Ok(ev) = rx.try_recv() {
-        events.push(ev);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while std::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await {
+            Ok(Some(ev)) => {
+                let done = matches!(
+                    ev,
+                    SwarmStreamEvent::MissionCompleted { .. }
+                        | SwarmStreamEvent::MissionError { .. }
+                );
+                events.push(ev);
+                if done {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) if !state.swarm_supervisor.is_mission_running(&mission.id) => break,
+            Err(_) => {}
+        }
     }
     assert!(events
         .iter()
@@ -2006,5 +2028,920 @@ mod swarm_handoff_tests {
             2
         );
         assert!(!stix.content.contains("swarm_exp_beta"));
+    }
+}
+
+mod swarm_supervisor_v2_tests {
+    use super::seed_team_channel;
+    use crate::commands::auth::perform_lock_workspace_sync;
+    use crate::commands::rbac::CallerRole;
+    use crate::commands::swarm::{
+        get_swarm_mission_detail_inner, start_swarm_mission_with_budget_inner,
+        steer_swarm_worker_inner, stop_swarm_mission_inner,
+    };
+    use crate::commands::swarm_v2::{
+        get_swarm_artifact_inner, get_swarm_events_since_inner, resume_swarm_mission_inner,
+    };
+    use crate::commands::test_support::{set_analyst, set_role, TestWorkspace};
+    use crate::swarm_scheduler::run_scheduler_tick;
+    use crate::swarm_supervisor::recover_orphaned_swarm_missions;
+    use chrono::{Duration as ChronoDuration, Utc};
+    use soclens_ai::orchestrator::ActiveRunInfo;
+    use soclens_core::{
+        AlertQueueItem, AlertSource, Channel, ChannelKind, ChatToolConfig, ShareScope,
+        SwarmArtifactRecord, SwarmBudgetConfig, SwarmHypothesis, SwarmMission, SwarmRole,
+        SwarmSchedule, SwarmStreamEvent, SwarmTaskNode,
+    };
+    use soclens_storage::{
+        audit_repo, channels_repo, queue_repo, swarm_repo, swarm_v2_repo, StorageEngine,
+    };
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use zeroize::Zeroizing;
+
+    async fn wait_until_not_running(
+        state: &crate::state::AppState,
+        mission_id: &str,
+        max: Duration,
+    ) {
+        let deadline = Instant::now() + max;
+        while state.swarm_supervisor.is_mission_running(mission_id) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            !state.swarm_supervisor.is_mission_running(mission_id),
+            "mission `{mission_id}` remained running past {max:?}"
+        );
+    }
+
+    async fn seed_private_channel(state: &crate::state::AppState, id: &str, owner: &str) {
+        let ch = Channel {
+            id: id.into(),
+            workspace_id: "ws_default".into(),
+            slug: id.into(),
+            name: "Private Hunt".into(),
+            kind: ChannelKind::PersonaDm,
+            is_shared: false,
+            share_scope: ShareScope::Private,
+            shared_with: vec![],
+            group_id: None,
+            sort_order: 0,
+            is_pinned: false,
+            auto_named: false,
+            title_locked: false,
+            tool_config: ChatToolConfig::default(),
+            owner: owner.into(),
+            topic: String::new(),
+            persona_id: None,
+            unread_count: 0,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        channels_repo::upsert_channel(&state.pool(), &ch)
+            .await
+            .unwrap();
+    }
+
+    fn make_mission(
+        id: &str,
+        tenant: &str,
+        scope_type: &str,
+        scope_id: &str,
+        status: &str,
+        created_by: &str,
+    ) -> SwarmMission {
+        let now = Utc::now();
+        SwarmMission {
+            id: id.into(),
+            workspace_id: "ws_default".into(),
+            tenant_id: tenant.into(),
+            scope_type: scope_type.into(),
+            scope_id: scope_id.into(),
+            sub_id: "default".into(),
+            title: format!("Mission {id}"),
+            objective: "Investigate suspicious kerberos activity on 198.51.100.10".into(),
+            status: status.into(),
+            coordinator_model: "model-a".into(),
+            created_by: created_by.into(),
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+            budget: SwarmBudgetConfig {
+                max_phases: 1,
+                ..Default::default()
+            },
+            max_phases: 1,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn t_tier1_rejected_and_tier2_cannot_resume_or_steer_peer_mission() {
+        let ws = TestWorkspace::new("swarm_sup_rbac");
+        let state = ws.state().await;
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.owner");
+        seed_team_channel(&state, "ch_sup_team").await;
+        seed_private_channel(&state, "ch_sup_priv", "tier2.owner").await;
+
+        let alert_alpha = AlertQueueItem {
+            id: "alert_sup_alpha".into(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            source: AlertSource::SplunkEs,
+            external_id: "ext-sup-a".into(),
+            title: "Alpha alert".into(),
+            severity: "high".into(),
+            status: "new".into(),
+            ..Default::default()
+        };
+        queue_repo::upsert_queue_item(&state.pool(), &alert_alpha)
+            .await
+            .unwrap();
+
+        let own = make_mission(
+            "swarm_rbac_own",
+            "tenant-alpha",
+            "channel",
+            "ch_sup_team",
+            "paused_checkpoint",
+            "tier2.owner",
+        );
+        let priv_m = make_mission(
+            "swarm_rbac_priv",
+            "tenant-alpha",
+            "channel",
+            "ch_sup_priv",
+            "paused_checkpoint",
+            "tier2.owner",
+        );
+        let q_mismatch = make_mission(
+            "swarm_rbac_q_mismatch",
+            "tenant-beta",
+            "queue",
+            "alert_sup_alpha",
+            "paused_checkpoint",
+            "tier2.owner",
+        );
+        let err_m = make_mission(
+            "swarm_rbac_err",
+            "tenant-alpha",
+            "channel",
+            "ch_sup_team",
+            "error",
+            "tier2.owner",
+        );
+        for m in [&own, &priv_m, &q_mismatch, &err_m] {
+            swarm_repo::upsert_mission(&state.pool(), m).await.unwrap();
+        }
+        for bad_st in ["completed", "aborted", "cancelled"] {
+            let m = make_mission(
+                &format!("swarm_rbac_{bad_st}"),
+                "tenant-alpha",
+                "channel",
+                "ch_sup_team",
+                bad_st,
+                "tier2.owner",
+            );
+            swarm_repo::upsert_mission(&state.pool(), &m).await.unwrap();
+        }
+
+        swarm_v2_repo::upsert_hypothesis(
+            &state.pool(),
+            &SwarmHypothesis {
+                id: "hyp_sup_1".into(),
+                mission_id: own.id.clone(),
+                workspace_id: "ws_default".into(),
+                tenant_id: "tenant-alpha".into(),
+                statement: "Kerberoasting from 198.51.100.10".into(),
+                kind: "attack".into(),
+                status: "open".into(),
+                confidence: 0.7,
+                supporting_evidence_ids: vec![],
+                refuting_evidence_ids: vec![],
+                verifier_note: String::new(),
+                updated_at: Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+        swarm_v2_repo::upsert_task(
+            &state.pool(),
+            &SwarmTaskNode {
+                id: "task_sup_1".into(),
+                mission_id: own.id.clone(),
+                workspace_id: "ws_default".into(),
+                tenant_id: "tenant-alpha".into(),
+                phase_index: 1,
+                role: SwarmRole::SiemHunter,
+                worker_name: "@siem-hunter".into(),
+                title: "Query 4769".into(),
+                instruction: "Inspect RC4 tickets".into(),
+                target_entities: vec!["198.51.100.10".into()],
+                depends_on: vec![],
+                status: "completed".into(),
+                assigned_worker_id: None,
+                result_summary: "Found 3 RC4 tickets".into(),
+                retry_count: 0,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+        let seq_ev = swarm_v2_repo::append_sequenced_event(
+            &state.pool(),
+            &own.id,
+            "ws_default",
+            "tenant-alpha",
+            &SwarmStreamEvent::PhaseStarted {
+                mission_id: own.id.clone(),
+                phase_index: 1,
+                max_phases: 1,
+                label: "Phase 1".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let art_own = SwarmArtifactRecord {
+            id: "art_sup_alpha_1".into(),
+            mission_id: own.id.clone(),
+            workspace_id: "ws_default".into(),
+            tenant_id: "tenant-alpha".into(),
+            worker_id: "wrk_1".into(),
+            tool_name: "splunk_search".into(),
+            summary: "RC4 ticket dump".into(),
+            redacted_payload: "host=198.51.100.10 code=4769".into(),
+            byte_len: 28,
+            entities: vec!["198.51.100.10".into()],
+            bisection_window: None,
+            created_at: Utc::now(),
+        };
+        swarm_v2_repo::insert_artifact(&state.pool(), &art_own)
+            .await
+            .unwrap();
+        let art_priv = SwarmArtifactRecord {
+            id: "art_sup_priv_1".into(),
+            mission_id: priv_m.id.clone(),
+            ..art_own.clone()
+        };
+        swarm_v2_repo::insert_artifact(&state.pool(), &art_priv)
+            .await
+            .unwrap();
+        let art_q_mis = SwarmArtifactRecord {
+            id: "art_sup_q_mismatch".into(),
+            mission_id: q_mismatch.id.clone(),
+            tenant_id: "tenant-beta".into(),
+            ..art_own.clone()
+        };
+        swarm_v2_repo::insert_artifact(&state.pool(), &art_q_mis)
+            .await
+            .unwrap();
+
+        // 1. Non-blocking start returns status == "running" immediately & detail exposes v2 fields.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data":[{"id":"gpt-4o"}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(600))
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            )
+            .mount(&server)
+            .await;
+        let fake_key = ["test-", "openai-key-sup-rbac"].concat();
+        state
+            .update_snapshot(|snap| {
+                snap.settings.llm_provider = "openai".into();
+                snap.settings.llm_base_url = format!("{}/v1", server.uri());
+                snap.settings.llm_model = "gpt-4o".into();
+                snap.secrets
+                    .insert("openai_api_key".into(), Zeroizing::new(fake_key.clone()));
+            })
+            .unwrap();
+        let t0 = Instant::now();
+        let started = start_swarm_mission_with_budget_inner(
+            &state,
+            "ws_default".into(),
+            "channel".into(),
+            "ch_sup_team".into(),
+            None,
+            "tenant-alpha".into(),
+            "Non-blocking launch check".into(),
+            Some(1),
+            None,
+            None,
+            Some(SwarmBudgetConfig {
+                max_phases: 1,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.status, "running");
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "start_swarm_mission must return without blocking on LLM completion (elapsed={:?})",
+            t0.elapsed()
+        );
+        // Duplicate resume while already running must be rejected.
+        assert!(resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            started.id.clone(),
+            None,
+        )
+        .await
+        .is_err());
+        stop_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            started.id.clone(),
+        )
+        .await
+        .unwrap();
+        wait_until_not_running(&state, &started.id, Duration::from_secs(2)).await;
+        assert!(state.swarm_supervisor.is_mission_lease_revoked(&started.id));
+
+        let detail = get_swarm_mission_detail_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.hypotheses.len(), 1);
+        assert_eq!(detail.tasks.len(), 1);
+        assert_eq!(detail.last_seq_id, seq_ev.seq_id);
+        let detail_json = serde_json::to_value(&detail).unwrap();
+        assert_eq!(detail_json["last_seq_id"].as_i64(), Some(seq_ev.seq_id));
+        assert!(detail_json.get("lastSeqId").is_none());
+
+        // Clear LLM so offline resume completes deterministically and rapidly.
+        state
+            .update_snapshot(|snap| {
+                snap.settings.llm_provider.clear();
+                snap.settings.llm_base_url.clear();
+                snap.settings.llm_model.clear();
+                snap.secrets.clear();
+            })
+            .unwrap();
+
+        // 2. Tier-1 analyst is rejected on resume, steer, and stop (and audited).
+        set_role(&state, CallerRole::Analyst);
+        set_analyst(&state, "tier1.viewer");
+        assert!(resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            None,
+        )
+        .await
+        .is_err());
+        assert!(steer_swarm_worker_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            "siem_hunter".into(),
+            "steer".into(),
+        )
+        .await
+        .is_err());
+        assert!(stop_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+        )
+        .await
+        .is_err());
+        let logs = audit_repo::list_audit_logs(&state.pool(), 50)
+            .await
+            .unwrap();
+        assert!(logs
+            .iter()
+            .any(|l| l.action == "resume_swarm_mission" && l.status == "denied"));
+
+        // 3. Peer Tier-2 cannot resume, steer, or stop owner's mission; cannot read private channel or wrong tenant.
+        set_role(&state, CallerRole::Tier2Analyst);
+        set_analyst(&state, "tier2.peer");
+        assert!(resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            None,
+        )
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+        assert!(steer_swarm_worker_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            "siem_hunter".into(),
+            "peer steer".into(),
+        )
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+        assert!(stop_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+        )
+        .await
+        .unwrap_err()
+        .contains("Permission denied"));
+
+        // 4. Scope + tenant isolation on get_swarm_events_since and get_swarm_artifact.
+        let evs = get_swarm_events_since_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            0,
+            Some(50),
+        )
+        .await
+        .unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].seq_id, seq_ev.seq_id);
+        let tail = get_swarm_events_since_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            seq_ev.seq_id,
+            Some(50),
+        )
+        .await
+        .unwrap();
+        assert!(tail.is_empty());
+        assert!(get_swarm_events_since_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            own.id.clone(),
+            0,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(get_swarm_events_since_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            priv_m.id.clone(),
+            0,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(get_swarm_events_since_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            q_mismatch.id.clone(),
+            0,
+            None,
+        )
+        .await
+        .is_err());
+
+        let got_art = get_swarm_artifact_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            art_own.id.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got_art.id, art_own.id);
+        assert_eq!(got_art.redacted_payload, art_own.redacted_payload);
+
+        for (ws_id, ten_id, bad_id) in [
+            ("ws_default", "tenant-alpha", "../bad"),
+            ("ws_default", "tenant-alpha", "not_art_1"),
+            ("ws_default", "tenant-alpha", "art_missing"),
+            ("ws_default", "tenant-beta", "art_sup_alpha_1"),
+            ("ws_other", "tenant-alpha", "art_sup_alpha_1"),
+            ("ws_default", "tenant-alpha", "art_sup_priv_1"),
+            ("ws_default", "tenant-beta", "art_sup_q_mismatch"),
+        ] {
+            let res =
+                get_swarm_artifact_inner(&state, ws_id.into(), ten_id.into(), bad_id.into()).await;
+            let err = match res {
+                Err(e) => e,
+                Ok(_) => panic!("expected failure for ({ws_id}, {ten_id}, {bad_id})"),
+            };
+            assert_eq!(err, "Artifact not found or access denied.");
+        }
+        let art_logs = audit_repo::list_audit_logs(&state.pool(), 50)
+            .await
+            .unwrap();
+        assert!(art_logs
+            .iter()
+            .any(|l| l.action == "get_swarm_artifact" && l.status == "ok"));
+
+        // 5. Creator resumes paused_checkpoint (rejecting terminal statuses & queue mismatch); Admin resumes error.
+        set_analyst(&state, "tier2.owner");
+        for bad_st in ["completed", "aborted", "cancelled"] {
+            assert!(resume_swarm_mission_inner(
+                &state,
+                "ws_default".into(),
+                "tenant-alpha".into(),
+                format!("swarm_rbac_{bad_st}"),
+                None,
+            )
+            .await
+            .is_err());
+        }
+        assert!(resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-beta".into(),
+            q_mismatch.id.clone(),
+            None,
+        )
+        .await
+        .is_err());
+        let resumed = resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.status, "running");
+        wait_until_not_running(&state, &own.id, Duration::from_secs(5)).await;
+
+        set_role(&state, CallerRole::Admin);
+        set_analyst(&state, "admin.root");
+        let resumed_err = resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            err_m.id.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed_err.status, "running");
+        wait_until_not_running(&state, &err_m.id, Duration::from_secs(5)).await;
+
+        // 6. Locked workspace rejects all three v2 commands.
+        perform_lock_workspace_sync(&state);
+        assert!(resume_swarm_mission_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            None,
+        )
+        .await
+        .unwrap_err()
+        .contains("locked"));
+        assert!(get_swarm_events_since_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            own.id.clone(),
+            0,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .contains("locked"));
+        assert!(get_swarm_artifact_inner(
+            &state,
+            "ws_default".into(),
+            "tenant-alpha".into(),
+            art_own.id.clone(),
+        )
+        .await
+        .unwrap_err()
+        .contains("locked"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn t_concurrent_scheduler_ticks_claim_single_lease_and_lock_honors_policy() {
+        let ws = TestWorkspace::new("swarm_sup_sched");
+        let state = Arc::new(ws.state().await);
+        set_role(&state, CallerRole::Admin);
+        set_analyst(&state, "admin.sched");
+
+        // 1. Orphan recovery pauses running missions on SQLite and skips PostgreSQL.
+        let orphan = make_mission(
+            "swarm_orphan_1",
+            "global",
+            "channel",
+            "ch_general_hunt",
+            "running",
+            "admin.sched",
+        );
+        let done = make_mission(
+            "swarm_done_1",
+            "global",
+            "channel",
+            "ch_general_hunt",
+            "completed",
+            "admin.sched",
+        );
+        swarm_repo::upsert_mission(&state.pool(), &orphan)
+            .await
+            .unwrap();
+        swarm_repo::upsert_mission(&state.pool(), &done)
+            .await
+            .unwrap();
+        let recovered = recover_orphaned_swarm_missions(&state.storage())
+            .await
+            .unwrap();
+        assert_eq!(recovered, 1);
+        assert_eq!(
+            swarm_repo::get_mission(&state.pool(), "swarm_orphan_1", "ws_default", "global")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "paused_checkpoint"
+        );
+        assert_eq!(
+            swarm_repo::get_mission(&state.pool(), "swarm_done_1", "ws_default", "global")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "completed"
+        );
+        let lazy_pg = StorageEngine::new_lazy_postgres_for_test(state.events_tx.clone());
+        assert_eq!(recover_orphaned_swarm_missions(&lazy_pg).await.unwrap(), 0);
+
+        // 2. Concurrent run_scheduler_tick claims exactly 1 lease & disables expired watch.
+        let now = Utc::now();
+        let due_cron = SwarmSchedule {
+            id: "sched_due_cron".into(),
+            kind: "cron".into(),
+            cron_expr: "*/5 * * * *".into(),
+            timezone: "UTC".into(),
+            ttl_secs: None,
+            enabled: true,
+            approved_by: Some("admin.sched".into()),
+            workspace_id: "ws_default".into(),
+            tenant_id: "global".into(),
+            prompt: "Scheduled hunt 198.51.100.20".into(),
+            last_run_at: None,
+            next_run_at: Some(now - ChronoDuration::seconds(30)),
+            created_by: "admin.sched".into(),
+            created_at: now - ChronoDuration::hours(1),
+            leased_by: None,
+            lease_until: None,
+            expires_at: None,
+        };
+        let expired_watch = SwarmSchedule {
+            id: "sched_expired_watch".into(),
+            kind: "watch".into(),
+            cron_expr: String::new(),
+            timezone: "UTC".into(),
+            ttl_secs: Some(60),
+            enabled: true,
+            approved_by: None,
+            workspace_id: "ws_default".into(),
+            tenant_id: "global".into(),
+            prompt: "Expired watch".into(),
+            last_run_at: None,
+            next_run_at: Some(now - ChronoDuration::seconds(10)),
+            created_by: "tier2.bob".into(),
+            created_at: now - ChronoDuration::seconds(120),
+            leased_by: None,
+            lease_until: None,
+            expires_at: Some(now - ChronoDuration::seconds(10)),
+        };
+        let future_cron = SwarmSchedule {
+            id: "sched_future_cron".into(),
+            next_run_at: Some(now + ChronoDuration::hours(2)),
+            ..due_cron.clone()
+        };
+        for s in [&due_cron, &expired_watch, &future_cron] {
+            swarm_repo::upsert_schedule(&state.pool(), s).await.unwrap();
+        }
+        let activity_before = state.auth.lock().unwrap().last_activity_at;
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let st = Arc::clone(&state);
+            handles.push(tokio::spawn(async move {
+                run_scheduler_tick(&st, &format!("node_{i}"), now).await
+            }));
+        }
+        let mut total_claimed = 0usize;
+        for h in handles {
+            total_claimed += h.await.unwrap();
+        }
+        assert_eq!(
+            total_claimed, 1,
+            "exactly one concurrent tick must win the lease"
+        );
+        assert_eq!(
+            state.auth.lock().unwrap().last_activity_at,
+            activity_before,
+            "scheduler tick must not reset idle auto-lock last_activity_at"
+        );
+        let scheds = swarm_repo::list_schedules(&state.pool(), "ws_default", "global")
+            .await
+            .unwrap();
+        let after_cron = scheds.iter().find(|s| s.id == "sched_due_cron").unwrap();
+        assert!(after_cron.leased_by.is_some());
+        assert_eq!(after_cron.last_run_at, Some(now));
+        assert!(after_cron.next_run_at.is_some_and(|n| n > now));
+        let after_watch = scheds
+            .iter()
+            .find(|s| s.id == "sched_expired_watch")
+            .unwrap();
+        assert!(!after_watch.enabled);
+        let after_future = scheds.iter().find(|s| s.id == "sched_future_cron").unwrap();
+        assert!(after_future.leased_by.is_none());
+
+        // Scheduler skips when kill switch is engaged or workspace is locked.
+        let due_2 = SwarmSchedule {
+            id: "sched_due_2".into(),
+            ..due_cron.clone()
+        };
+        swarm_repo::upsert_schedule(&state.pool(), &due_2)
+            .await
+            .unwrap();
+        state.kill_switch.set_engaged(true);
+        assert_eq!(run_scheduler_tick(&state, "node_ks", now).await, 0);
+        state.kill_switch.set_engaged(false);
+
+        // 3. Lock with allow_background_swarm_while_locked == false wipes lease & pauses mission.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data":[{"id":"gpt-4o"}]})),
+            )
+            .mount(&server)
+            .await;
+        let (hit_tx, mut hit_rx) = tokio::sync::mpsc::channel::<()>(8);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |_req: &wiremock::Request| {
+                let _ = hit_tx.try_send(());
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(5))
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"slow\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            })
+            .mount(&server)
+            .await;
+
+        let ws_f = TestWorkspace::new("swarm_lock_false");
+        let st_f = ws_f.state().await;
+        set_role(&st_f, CallerRole::Tier2Analyst);
+        set_analyst(&st_f, "tier2.lockf");
+        seed_team_channel(&st_f, "ch_lock").await;
+        let key_f = ["test-", "openai-lock-false"].concat();
+        st_f.update_snapshot(|snap| {
+            snap.policy.allow_background_swarm_while_locked = false;
+            snap.settings.llm_provider = "openai".into();
+            snap.settings.llm_base_url = format!("{}/v1", server.uri());
+            snap.settings.llm_model = "gpt-4o".into();
+            snap.secrets
+                .insert("openai_api_key".into(), Zeroizing::new(key_f.clone()));
+        })
+        .unwrap();
+        let m_f = start_swarm_mission_with_budget_inner(
+            &st_f,
+            "ws_default".into(),
+            "channel".into(),
+            "ch_lock".into(),
+            None,
+            "global".into(),
+            "Lock false test".into(),
+            Some(1),
+            None,
+            None,
+            Some(SwarmBudgetConfig {
+                max_phases: 1,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), hit_rx.recv())
+            .await
+            .expect("LLM hit")
+            .expect("channel open");
+        assert!(!st_f.swarm_supervisor.is_mission_lease_revoked(&m_f.id));
+        let lock_t0 = Instant::now();
+        perform_lock_workspace_sync(&st_f);
+        assert!(st_f.swarm_supervisor.is_mission_lease_revoked(&m_f.id));
+        wait_until_not_running(&st_f, &m_f.id, Duration::from_secs(2)).await;
+        assert!(lock_t0.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            swarm_repo::get_mission(&st_f.pool(), &m_f.id, "ws_default", "global")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "paused_checkpoint"
+        );
+        // Also verify locked workspace skips scheduler tick.
+        assert_eq!(run_scheduler_tick(&st_f, "node_locked", now).await, 0);
+
+        // 4. Lock with allow_background_swarm_while_locked == true preserves lease; kill switch aborts it.
+        while hit_rx.try_recv().is_ok() {}
+        let ws_t = TestWorkspace::new("swarm_lock_true");
+        let st_t = ws_t.state().await;
+        set_role(&st_t, CallerRole::Tier2Analyst);
+        set_analyst(&st_t, "tier2.lockt");
+        seed_team_channel(&st_t, "ch_lock").await;
+        let key_t = ["test-", "openai-lock-true"].concat();
+        st_t.update_snapshot(|snap| {
+            snap.policy.allow_background_swarm_while_locked = true;
+            snap.settings.llm_provider = "openai".into();
+            snap.settings.llm_base_url = format!("{}/v1", server.uri());
+            snap.settings.llm_model = "gpt-4o".into();
+            snap.secrets
+                .insert("openai_api_key".into(), Zeroizing::new(key_t.clone()));
+        })
+        .unwrap();
+        let non_swarm_tok = st_t.kill_switch.register_run(ActiveRunInfo {
+            run_id: "chat_run_1".into(),
+            scope_type: "channel".into(),
+            scope_id: "ch_lock".into(),
+            sub_id: "default".into(),
+            analyst: "tier2.lockt".into(),
+        });
+        let m_t = start_swarm_mission_with_budget_inner(
+            &st_t,
+            "ws_default".into(),
+            "channel".into(),
+            "ch_lock".into(),
+            None,
+            "global".into(),
+            "Lock true test".into(),
+            Some(1),
+            None,
+            None,
+            Some(SwarmBudgetConfig {
+                max_phases: 1,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), hit_rx.recv())
+            .await
+            .expect("LLM hit")
+            .expect("channel open");
+        perform_lock_workspace_sync(&st_t);
+        assert!(
+            non_swarm_tok.is_cancelled(),
+            "non-swarm runs must still cancel on workspace lock"
+        );
+        assert!(
+            st_t.swarm_supervisor.is_mission_running(&m_t.id),
+            "detached swarm must stay running when allow_background_swarm_while_locked == true"
+        );
+        assert!(
+            !st_t.swarm_supervisor.is_mission_lease_revoked(&m_t.id),
+            "credential lease must remain active when allow_background_swarm_while_locked == true"
+        );
+
+        let ks_t0 = Instant::now();
+        st_t.kill_switch.set_engaged(true);
+        wait_until_not_running(&st_t, &m_t.id, Duration::from_secs(2)).await;
+        assert!(ks_t0.elapsed() < Duration::from_secs(2));
+        assert!(st_t.swarm_supervisor.is_mission_lease_revoked(&m_t.id));
+        assert_eq!(
+            swarm_repo::get_mission(&st_t.pool(), &m_t.id, "ws_default", "global")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "aborted"
+        );
     }
 }

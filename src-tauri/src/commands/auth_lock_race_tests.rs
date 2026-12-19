@@ -1057,42 +1057,93 @@ async fn r9_swarm_lock_before_summary_write_rejects_and_persists_zero_messages()
         })
         .unwrap();
 
-    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<SwarmStreamEvent>();
-    let st_run = Arc::clone(&state);
-    let ch_id = ch.id.clone();
-    let swarm_task = tokio::spawn(async move {
+    // (a) Lock firing before the detached mission spawns rejects `start_swarm_mission_with_sub_id_inner`
+    // and persists zero mission or summary rows.
+    let (pre_entered_rx, pre_release_tx) = crate::commands::test_support::arm_pause_gate(format!(
+        "swarm_pre_spawn:{}",
+        ws.path().display()
+    ));
+    let st_pre = Arc::clone(&state);
+    let ch_pre = ch.id.clone();
+    let pre_task = tokio::spawn(async move {
         start_swarm_mission_with_sub_id_inner(
-            &st_run,
+            &st_pre,
             "ws_default".into(),
             "channel".into(),
-            ch_id,
+            ch_pre,
             None,
             "global".into(),
-            "Verify post-mission lock-epoch gate".into(),
+            "Verify pre-spawn lock-epoch gate".into(),
             Some(1),
             None,
-            Some(ev_tx),
+            None,
         )
         .await
     });
+    tokio::time::timeout(Duration::from_secs(10), pre_entered_rx)
+        .await
+        .expect("pre-spawn gate timeout")
+        .expect("pre-spawn gate channel open");
+    perform_lock_workspace_sync(&state);
+    let _ = pre_release_tx.send(());
+    let pre_res = pre_task.await.expect("pre-spawn task join");
+    assert!(
+        pre_res.is_err(),
+        "start_swarm_mission_with_sub_id_inner must reject when locked before spawn, got: {pre_res:?}"
+    );
+    assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
+    assert!(
+        soclens_storage::swarm_repo::list_missions(&state.pool(), "ws_default", "global", 20)
+            .await
+            .expect("list missions after pre-spawn lock")
+            .is_empty(),
+        "pre-spawn lock must persist zero swarm missions"
+    );
 
-    // Wait for `run_swarm_mission` to enter its first LLM call (after `state.storage()` cloned the
-    // engine), then acquire a write guard on `storage_cell` so `start_swarm_mission_with_sub_id_inner`
-    // parks deterministically right at `state.pool()` after `run_swarm_mission` returns `Ok(mission)`.
+    // (b) Re-unlock and pause deterministically right before the detached post-run chat summary write
+    // (after `MissionCompleted` has been emitted): lock must prevent any `SOCLens Swarm` summary message
+    // from persisting to `chat_messages`.
+    unlock_workspace_inner(&state, Some(pass.to_string()))
+        .await
+        .expect("re-unlock");
+    set_role(&state, CallerRole::Tier2Analyst);
+    set_analyst(&state, "tier2.race");
+    state
+        .update_snapshot(|snap| {
+            snap.settings.llm_provider = "openai".into();
+            snap.settings.llm_base_url = format!("{}/v1", server.uri());
+            snap.settings.llm_model = "gpt-4o".into();
+            snap.secrets
+                .insert("openai_api_key".into(), fake_key.clone().into());
+            snap.effective_secrets
+                .insert("openai_api_key".into(), fake_key.clone());
+        })
+        .unwrap();
+
+    let (post_entered_rx, post_release_tx) = crate::commands::test_support::arm_pause_gate(
+        format!("swarm_post_summary:{}", ws.path().display()),
+    );
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<SwarmStreamEvent>();
+    let launched = start_swarm_mission_with_sub_id_inner(
+        &state,
+        "ws_default".into(),
+        "channel".into(),
+        ch.id.clone(),
+        None,
+        "global".into(),
+        "Verify post-mission lock-epoch gate".into(),
+        Some(1),
+        None,
+        Some(ev_tx),
+    )
+    .await
+    .expect("detached start returns immediately");
+    assert_eq!(launched.status, "running");
+
     tokio::time::timeout(Duration::from_secs(10), hit_rx.recv())
         .await
         .expect("LLM hit timeout")
         .expect("LLM hit channel open");
-
-    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let st_hold = Arc::clone(&state);
-    let holder = std::thread::spawn(move || {
-        let _wg = st_hold.storage_cell.write().unwrap();
-        let _ = held_tx.send(());
-        let _ = release_rx.blocking_recv();
-    });
-    held_rx.await.unwrap();
 
     let mut saw_completed = false;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1106,20 +1157,21 @@ async fn r9_swarm_lock_before_summary_write_rejects_and_persists_zero_messages()
     }
     assert!(
         saw_completed,
-        "expected run_swarm_mission to emit MissionCompleted before injecting post-run lock"
+        "expected detached mission to emit MissionCompleted before injecting post-run lock"
     );
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::timeout(Duration::from_secs(10), post_entered_rx)
+        .await
+        .expect("post-summary gate timeout")
+        .expect("post-summary gate channel open");
 
-    // Lock the workspace right after `run_swarm_mission` finishes, before `append_chat_message`.
+    // Lock the workspace right before `append_chat_message`.
     perform_lock_workspace_sync(&state);
-    let _ = release_tx.send(());
-    holder.join().unwrap();
+    let _ = post_release_tx.send(());
 
-    let res = swarm_task.await.expect("swarm task join");
-    assert!(
-        res.is_err(),
-        "start_swarm_mission_with_sub_id_inner must reject when locked before persisting summary, got: {res:?}"
-    );
+    let settle = Instant::now() + Duration::from_secs(5);
+    while state.swarm_supervisor.is_mission_running(&launched.id) && Instant::now() < settle {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
     assert_eq!(state.auth.lock().unwrap().phase, AuthPhase::Locked);
 
     let fresh = StorageEngine::connect_sqlite(&ws.path().join("soclens.db"))

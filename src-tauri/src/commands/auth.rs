@@ -59,13 +59,7 @@ fn lock_workspace_sync_with_epoch(state: &AppState) -> u64 {
     } else {
         state.auth_epoch.fetch_add(1, Ordering::SeqCst) + 1
     };
-    state.kill_switch.cancel_all_runs();
-    soclens_ai::providers::clear_directline_session_cache();
-    if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
-        for (_, tok) in tokens.drain() {
-            tok.cancel();
-        }
-    }
+    crate::swarm_supervisor::on_workspace_locked(state);
     if let Ok(mut vk) = state.vault_master_key.lock() {
         *vk = None;
     }
