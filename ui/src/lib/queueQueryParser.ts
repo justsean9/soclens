@@ -1,6 +1,19 @@
 import type { AlertQueueItem, ProviderDescriptor, ProviderFieldMapping } from "../types";
 import { lookupJsonPath } from "../views/queue/inspector/rawJsonExplorer";
-import { isAlertClosed, resolveProviderDescriptor, resolveStatusDisplayLabel } from "./alertProviders";
+import {
+  isAlertClosed,
+  resolveDispositionDisplayLabel,
+  resolveProviderDescriptor,
+  resolveStatusDisplayLabel,
+} from "./alertProviders";
+import {
+  canonicalDispositionKeys,
+  findProviderDispositionOption,
+  isDefaultDisposition,
+  normalizeStatusKey,
+  statusValuesEqual,
+} from "./esWorkflow/workflow";
+import { classifyAlertVerdict, pickPreferredTenantLabel } from "./queueGrouping";
 import { computeAlertSla } from "./queueSla";
 
 export const MAX_QUERY_LENGTH = 512;
@@ -244,8 +257,15 @@ function evalStructuredToken(
     switch (canonicalKey) {
       case "site":
         return [resolvedSite, ctx.sitePrefix ?? "", item.evidence?.endpoint?.site_name ?? "", ...mapped.filter((m) => /\bsite\b/i.test(m.slug)).map((m) => m.value)].some((c) => c && matchValue(val, c));
-      case "tenant":
-        return [item.tenant_id, ...mapped.filter((m) => m.semanticType === "tenant").map((m) => m.value)].some((c) => c && matchValue(val, c));
+      case "tenant": {
+        const candidates = [item.tenant_id, ...mapped.filter((m) => m.semanticType === "tenant").map((m) => m.value)]
+          .map((c) => (c ?? "").trim())
+          .filter(Boolean);
+        if (vLower === "unscoped" || vLower === "unassigned" || vLower === "none") {
+          return candidates.length === 0;
+        }
+        return candidates.some((c) => matchValue(val, c));
+      }
       case "source":
         return [item.source, prov.short_badge, prov.display_name].some((c) => c && matchValue(val, c));
       case "sev": {
@@ -254,9 +274,27 @@ function evalStructuredToken(
       }
       case "verdict": {
         const eff = (item.ai_triage?.status === "ready" ? item.ai_triage.verdict : item.disposition || "undetermined").toLowerCase();
+        const dispLabel = resolveDispositionDisplayLabel(item, prov);
+        const dispOpt = findProviderDispositionOption(item.disposition, prov);
+        const dispKeys = canonicalDispositionKeys(item.disposition);
+        const bucket = classifyAlertVerdict(item, prov);
+        if (vLower === "untriaged" || vLower === "undetermined" || vLower === "inconclusive") {
+          return (
+            bucket === "untriaged" ||
+            (vLower === "inconclusive" && eff === "inconclusive") ||
+            (isDefaultDisposition(item.disposition, prov) && item.ai_triage?.status !== "ready")
+          );
+        }
         const syns = VERDICT_SYNONYMS[vLower];
-        if (syns) return (vLower === "untriaged" && item.ai_triage?.status !== "ready") || syns.includes(eff);
-        return matchValue(val, eff);
+        if (syns) {
+          if (syns.includes(eff) || dispKeys.some((k) => syns.includes(k))) return true;
+          if ((vLower === "tp" || vLower === "true_positive" || vLower === "threat") && bucket === "tp") return true;
+          if ((vLower === "fp" || vLower === "false_positive" || vLower === "clean") && bucket === "fp") return true;
+          if ((vLower === "benign" || vLower === "benign_positive" || vLower === "spam") && bucket === "benign") return true;
+          if ((vLower === "susp" || vLower === "suspicious") && bucket === "suspicious") return true;
+        }
+        return [eff, item.disposition, item.disposition_label ?? "", dispLabel, dispOpt?.label ?? ""]
+          .some((c) => c && matchValue(val, c));
       }
       case "conf":
         return evalConfidence(item, val);
@@ -264,7 +302,11 @@ function evalStructuredToken(
         const closed = isAlertClosed(item, prov);
         if (vLower === "open") return !closed;
         if (vLower === "closed") return closed;
-        return [item.status, item.status_label ?? "", resolveStatusDisplayLabel(item, prov)].some((c) => c && matchValue(val, c));
+        if (!token.hasWildcard && statusValuesEqual(item.status, val, prov)) return true;
+        const resolvedLabel = resolveStatusDisplayLabel(item, prov);
+        const normVal = normalizeStatusKey(val);
+        if (!token.hasWildcard && normVal && normalizeStatusKey(resolvedLabel) === normVal) return true;
+        return [item.status, item.status_label ?? "", resolvedLabel].some((c) => c && matchValue(val, c));
       }
       case "owner": {
         const assignee = (item.assignee || "").trim();
@@ -316,6 +358,26 @@ function evalStructuredToken(
   });
 }
 
+function extractPriorityRawStrings(rawJson: unknown): string[] {
+  if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) return [];
+  const raw = rawJson as Record<string, unknown>;
+  const keys = [
+    "_soclens_raw_rule_title",
+    "_soclens_raw_rule_description",
+    "rule_title",
+    "rule_description",
+    "description",
+    "orig_rule_title",
+    "orig_rule_description",
+  ];
+  const out: string[] = [];
+  for (const k of keys) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim()) out.push(v.trim());
+  }
+  return out;
+}
+
 function evalBareTerm(
   term: string,
   hasWildcard: boolean,
@@ -325,9 +387,12 @@ function evalBareTerm(
   mapped: Array<{ slug: string; semanticType: string; value: string }>,
   leaves: Array<[string, string]>,
 ): boolean {
+  const priorityRaw = extractPriorityRawStrings(item.raw_json);
   const fields: string[] = [
     item.title, item.external_id, resolvedSite, item.tenant_id, item.assignee, item.summary, item.source,
-    prov.short_badge, prov.display_name, ...item.entities, ...(item.evidence?.observables ?? []).map((o) => o.value),
+    prov.short_badge, prov.display_name, item.evidence?.network?.rule_name ?? "",
+    ...priorityRaw,
+    ...item.entities, ...(item.evidence?.observables ?? []).map((o) => o.value),
     item.evidence?.email?.sender_email ?? "", item.evidence?.email?.subject ?? "",
     item.evidence?.endpoint?.hostname ?? "", item.evidence?.endpoint?.site_name ?? "", item.evidence?.endpoint?.process_name ?? "",
     ...mapped.map((m) => m.value), ...leaves.map(([, v]) => v),
@@ -337,7 +402,7 @@ function evalBareTerm(
     return fields.some((f) => f && f.toLowerCase().includes(q));
   }
   if (fields.some((f) => f && globMatch(term, f))) return true;
-  return `${item.title} ${item.summary}`.split(/[\s,;:()[\]{}]+/).some((w) => w && globMatch(term, w));
+  return `${item.title} ${item.summary} ${priorityRaw.join(" ")}`.split(/[\s,;:()[\]{}]+/).some((w) => w && globMatch(term, w));
 }
 
 export function matchesQueueQuery(item: AlertQueueItem, parsed: ParsedQueueQuery, ctx: QueueQueryEvalContext = {}): boolean {
@@ -406,6 +471,7 @@ export function buildQueueAutocomplete(
   items: AlertQueueItem[],
   siteByAlertId: Map<string, string>,
   providers: ProviderDescriptor[],
+  extraTenants?: readonly string[],
 ): QuerySuggestion[] {
   const safeCursor = Math.max(0, Math.min(cursor, raw.length));
   const before = raw.slice(0, safeCursor);
@@ -429,18 +495,50 @@ export function buildQueueAutocomplete(
   };
 
   if (key === "site") for (const i of items) bump(siteByAlertId.get(i.id) ?? i.evidence?.endpoint?.site_name ?? i.tenant_id);
-  else if (key === "tenant") for (const i of items) bump(i.tenant_id);
-  else if (key === "source") {
+  else if (key === "tenant") {
+    const byNorm = new Map<string, { label: string; count: number }>();
+    for (const t of extraTenants ?? []) {
+      const clean = (t ?? "").trim();
+      if (clean && !byNorm.has(clean.toLowerCase())) byNorm.set(clean.toLowerCase(), { label: clean, count: 0 });
+    }
+    for (const i of items) {
+      const clean = (i.tenant_id ?? "").trim();
+      if (!clean) continue;
+      const norm = clean.toLowerCase();
+      const prev = byNorm.get(norm);
+      if (prev) {
+        prev.count += 1;
+        prev.label = pickPreferredTenantLabel(prev.label, clean);
+      } else {
+        byNorm.set(norm, { label: clean, count: 1 });
+      }
+    }
+    for (const { label, count } of byNorm.values()) counts.set(label, count);
+  } else if (key === "source") {
     for (const i of items) bump(i.source);
     for (const p of providers) if (!counts.has(p.id) && p.configured) counts.set(p.id, 0);
+  } else if (key === "status") {
+    counts.set("open", 0);
+    counts.set("closed", 0);
+    for (const i of items) {
+      const prov = resolveProviderDescriptor(i.source, providers);
+      const label = resolveStatusDisplayLabel(i, prov);
+      if (label) bump(label);
+    }
   } else if (key === "owner") {
     counts.set("me", items.length);
     counts.set("unassigned", items.filter((i) => !i.assignee.trim()).length);
     for (const i of items) bump(i.assignee);
   } else if (key === "sev") {
     for (const s of ["critical", "high", "medium", "low"]) counts.set(s, items.filter((i) => i.severity.toLowerCase() === s).length);
-  } else if (key === "verdict") for (const v of ["tp", "fp", "benign", "susp", "untriaged"]) counts.set(v, 0);
-  else if (key === "sla") for (const v of ["breached", "at_risk", "ok"]) counts.set(v, 0);
+  } else if (key === "verdict") {
+    for (const v of ["tp", "fp", "benign", "susp", "untriaged"]) counts.set(v, 0);
+    for (const i of items) {
+      const prov = resolveProviderDescriptor(i.source, providers);
+      const label = resolveDispositionDisplayLabel(i, prov);
+      if (label && label !== "Undetermined") bump(label);
+    }
+  } else if (key === "sla") for (const v of ["breached", "at_risk", "ok"]) counts.set(v, 0);
   else if (key === "has") for (const v of ["cluster", "notes", "ai", "similar"]) counts.set(v, 0);
 
   return Array.from(counts.entries())

@@ -243,6 +243,7 @@ export const INTEGRATION_FIELD_SPECS: Record<string, readonly IntegrationFieldSp
     { key: "splunk_username", label: "Username (Basic Fallback)", kind: "text", placeholder: "Optional if using Bearer token" },
     { key: "splunk_password", label: "Password (Basic Fallback)", kind: "secret", secret: true, placeholder: "Optional password" },
     { key: "splunk_es_tenant_field", label: "ES Tenant Field", kind: "text", defaultValue: "tenant_id" },
+    { key: "splunk_es_tenant_aliases", label: "ES Tenant Aliases", kind: "text", defaultValue: "org_id,client_code,customer_id", placeholder: "tenant,tenant_id,org_id", description: "Fallback tenant field aliases (CSV)." },
     { key: "splunk_verify_ssl", label: "SSL Verification", kind: "verify_ssl", defaultValue: "true" },
   ],
   recorded_future: [

@@ -1,22 +1,28 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import {
-  Activity, ArrowDown, ArrowUp, BookmarkPlus, Check, ChevronDown,
-  ClipboardList, Columns3, FastForward, Layers, RotateCcw, Search,
-  SlidersHorizontal, X,
+  BookmarkPlus, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns3,
+  Layers, Search, SlidersHorizontal, X,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { normalizeQueueColumnOrder } from "../../lib/alertProviders";
 import { isImeComposing } from "../../lib/keyboard";
+import { setQueryToken } from "../../lib/queueQueryParser";
 import { cn } from "../../lib/utils";
-import type { QueueColKey, QueueDensity } from "../../types";
-import { QUEUE_COLUMN_DEFS } from "./QueueHeaderBar";
+import type { QueueColKey, QueueDensity, QueueGroupBy } from "../../types";
+import {
+  GROUP_OPTIONS,
+  QueueDisplayPopover,
+  QueueFiltersPopover,
+  QueueGroupPopover,
+  TIMEFRAME_OPTIONS,
+  anchorTriggerStyle,
+  supportsNativePopoverApi,
+} from "./QueueCommandPopovers";
 
-export type QueueGroupByValue =
-  | "none" | "clusters" | "site" | "site_prefix" | "tenant"
-  | "source" | "severity" | "verdict" | "rule" | "owner";
+export { GROUP_OPTIONS, TIMEFRAME_OPTIONS };
+export type QueueGroupByValue = QueueGroupBy;
 
 export interface QueueAutocompleteSuggestion {
   token: string;
@@ -34,6 +40,8 @@ export interface QueueCommandBarProps {
   onSaveView: (label: string) => void;
   groupBy: QueueGroupByValue;
   onGroupByChange: (next: QueueGroupByValue) => void;
+  onExpandAllGroups?: () => void;
+  onCollapseAllGroups?: () => void;
   selectedSeverities: string[];
   onToggleSeverity: (severity: string) => void;
   selectedVerdicts: string[];
@@ -41,6 +49,10 @@ export interface QueueCommandBarProps {
   availableSites: string[];
   selectedSites: string[];
   onToggleSite: (site: string) => void;
+  tenants?: readonly string[];
+  tenantFilter?: string;
+  onTenantFilterChange?: (tenantId: string) => void;
+  selectedTenants?: string[];
   timeframe: string;
   customFrom?: string;
   customTo?: string;
@@ -63,34 +75,6 @@ export interface QueueCommandBarProps {
   onOpenShiftHandoff?: () => void;
 }
 
-const GROUP_OPTIONS: { value: QueueGroupByValue; label: string }[] = [
-  { value: "none", label: "None" }, { value: "clusters", label: "Auto-Clusters" },
-  { value: "site", label: "Site" }, { value: "site_prefix", label: "Site Prefix" },
-  { value: "tenant", label: "Tenant" }, { value: "source", label: "Source" },
-  { value: "severity", label: "Severity" }, { value: "verdict", label: "AI Verdict" },
-  { value: "rule", label: "Rule / Title" }, { value: "owner", label: "Owner" },
-];
-const SEVERITY_OPTIONS = [
-  { value: "critical", label: "Critical" }, { value: "high", label: "High" },
-  { value: "medium", label: "Medium" }, { value: "low", label: "Low" },
-];
-const VERDICT_OPTIONS = [
-  { value: "true_positive", label: "True Positive" }, { value: "false_positive", label: "False Positive" },
-  { value: "benign_positive", label: "Benign / Spam" }, { value: "suspicious", label: "Suspicious" },
-  { value: "untriaged", label: "Untriaged" },
-];
-const TIMEFRAME_OPTIONS = [
-  { value: "last_15m", label: "Last 15m" }, { value: "last_1h", label: "Last 1h" },
-  { value: "last_4h", label: "Last 4h" }, { value: "last_24h", label: "Last 24h" },
-  { value: "last_48h", label: "Last 48h" }, { value: "last_7d", label: "Last 7d" },
-  { value: "last_30d", label: "Last 30d" }, { value: "custom", label: "Custom Range" },
-];
-
-const DENSITIES: QueueDensity[] = ["compact", "comfortable", "spacious"];
-const COL_DEF_BY_KEY = Object.fromEntries(
-  QUEUE_COLUMN_DEFS.map((c) => [c.key, c]),
-) as Record<QueueColKey, (typeof QUEUE_COLUMN_DEFS)[number]>;
-
 type OpenPopover = "group" | "filters" | "display" | null;
 
 function replaceTrailingToken(query: string, token: string): string {
@@ -105,17 +89,27 @@ function replaceTrailingToken(query: string, token: string): string {
 
 export function QueueCommandBar({
   query, onQueryChange, searchInputRef: externalInputRef, suggestions = [],
-  onApplySuggestion, onSaveView, groupBy, onGroupByChange,
+  onApplySuggestion, onSaveView, groupBy, onGroupByChange, onExpandAllGroups, onCollapseAllGroups,
   selectedSeverities, onToggleSeverity, selectedVerdicts, onToggleVerdict,
-  availableSites, selectedSites, onToggleSite, timeframe, customFrom = "", customTo = "",
+  availableSites, selectedSites, onToggleSite, tenants, tenantFilter = "__all__",
+  onTenantFilterChange, selectedTenants = [], timeframe, customFrom = "", customTo = "",
   onTimeframeChange, onCustomFromChange, onCustomToChange, onResetFilters,
   viewMode, visibleCols, columnOrder, onToggleColumn, onMoveColumn, onResetColumns,
   density, onDensityChange, autoAdvance, onToggleAutoAdvance,
   showSparkline, onToggleSparkline, onOpenShiftHandoff,
 }: QueueCommandBarProps) {
+  const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const groupPopoverId = `qcmd-group-${baseId}`;
+  const filtersPopoverId = `qcmd-filters-${baseId}`;
+  const displayPopoverId = `qcmd-display-${baseId}`;
+
   const internalInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = externalInputRef ?? internalInputRef;
   const barRef = useRef<HTMLDivElement | null>(null);
+  const groupBtnRef = useRef<HTMLButtonElement | null>(null);
+  const filtersBtnRef = useRef<HTMLButtonElement | null>(null);
+  const displayBtnRef = useRef<HTMLButtonElement | null>(null);
+  const suppressNextClickRef = useRef<OpenPopover>(null);
 
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [acOpen, setAcOpen] = useState(false);
@@ -124,22 +118,63 @@ export function QueueCommandBar({
   const [viewNameDraft, setViewNameDraft] = useState("");
   const orderedColKeys = useMemo(() => normalizeQueueColumnOrder(columnOrder), [columnOrder]);
   const activeGroupLabel = GROUP_OPTIONS.find((g) => g.value === groupBy)?.label ?? "None";
-  const activeFilterCount = selectedSeverities.length + selectedVerdicts.length + selectedSites.length + (timeframe && timeframe !== "last_7d" ? 1 : 0);
+
+  const hasActiveTenantFilter = Boolean(tenantFilter && tenantFilter !== "__all__");
+  const tenantFilterCount = selectedTenants.length > 0 ? selectedTenants.length : hasActiveTenantFilter ? 1 : 0;
+  const activeFilterCount =
+    selectedSeverities.length +
+    selectedVerdicts.length +
+    selectedSites.length +
+    tenantFilterCount +
+    (timeframe && timeframe !== "any" ? 1 : 0);
+
+  const handleTenantDropdownChange = useCallback(
+    (nextTenant: string) => {
+      if (onTenantFilterChange) {
+        onTenantFilterChange(nextTenant);
+      } else {
+        onQueryChange(setQueryToken(query, "tenant", nextTenant === "__all__" ? [] : [nextTenant === "__unscoped__" ? "unscoped" : nextTenant]));
+      }
+    },
+    [onTenantFilterChange, onQueryChange, query],
+  );
+
+  const handleTriggerPointerDown = useCallback(
+    (id: Exclude<OpenPopover, null>) => {
+      if (supportsNativePopoverApi() && openPopover === id) {
+        suppressNextClickRef.current = id;
+      }
+    },
+    [openPopover],
+  );
+
+  const handleTriggerClick = useCallback((id: Exclude<OpenPopover, null>) => {
+    if (suppressNextClickRef.current === id) {
+      suppressNextClickRef.current = null;
+      setOpenPopover(null);
+      return;
+    }
+    suppressNextClickRef.current = null;
+    setOpenPopover((p) => (p === id ? null : id));
+  }, []);
+
+  const closePopover = useCallback(() => setOpenPopover(null), []);
 
   useEffect(() => { if (acIndex >= suggestions.length) setAcIndex(0); }, [acIndex, suggestions.length]);
 
   useEffect(() => {
     if (!openPopover && !acOpen) return;
+    const nativePopover = supportsNativePopoverApi();
     const onMouseDown = (e: MouseEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setOpenPopover(null);
+        if (!nativePopover) setOpenPopover(null);
         setAcOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (acOpen) { e.stopPropagation(); setAcOpen(false); return; }
-      if (openPopover) { e.stopPropagation(); setOpenPopover(null); }
+      if (openPopover && !nativePopover) { e.stopPropagation(); setOpenPopover(null); }
     };
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
@@ -208,7 +243,7 @@ export function QueueCommandBar({
               }
               if (e.key === "Escape" && acOpen) { e.preventDefault(); e.stopPropagation(); setAcOpen(false); }
             }}
-            placeholder="Filter queue: mdr-*, site:globex-*, sev:crit,high -verdict:fp ... (/)"
+            placeholder="Filter queue: tenant:fi_*, site:mdr-*, sev:crit,high status:open -verdict:fp ... (/)"
             aria-label="Filter queue alerts"
             aria-autocomplete="list"
             aria-expanded={acOpen && suggestions.length > 0}
@@ -294,45 +329,71 @@ export function QueueCommandBar({
         {/* Group By Selector */}
         <div className="relative">
           <Button
+            ref={groupBtnRef}
             type="button" size="sm" variant={groupBy !== "none" ? "secondary" : "ghost"}
-            aria-expanded={openPopover === "group"} aria-label="Group alerts by"
-            onClick={() => setOpenPopover((p) => (p === "group" ? null : "group"))}
+            aria-expanded={openPopover === "group"} aria-controls={groupPopoverId} aria-label="Group alerts by"
+            style={anchorTriggerStyle(`--${groupPopoverId}`)}
+            onPointerDown={() => handleTriggerPointerDown("group")}
+            onClick={() => handleTriggerClick("group")}
             className="h-7 gap-1 px-2 text-[0.6875rem]"
           >
             <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden @[620px]:inline">Group:</span>
-            <span className="max-w-[84px] truncate font-semibold">{activeGroupLabel}</span>
+            <span className="max-w-[92px] truncate font-semibold">{activeGroupLabel}</span>
             <ChevronDown className="h-3 w-3 shrink-0 text-dim" aria-hidden="true" />
           </Button>
 
           {openPopover === "group" && (
-            <div role="listbox" aria-label="Group by options" className="absolute right-0 top-full z-40 mt-1 w-44 rounded-md border border-border bg-card p-1 shadow-lg">
-              {GROUP_OPTIONS.map((opt) => {
-                const selected = groupBy === opt.value;
-                return (
-                  <button
-                    key={opt.value} type="button" role="option" aria-selected={selected}
-                    onClick={() => { onGroupByChange(opt.value); setOpenPopover(null); }}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs",
-                      selected ? "bg-accent-active font-semibold text-bright" : "text-foreground hover:bg-hover/70",
-                    )}
-                  >
-                    <Check className={cn("h-3 w-3 shrink-0", selected ? "opacity-100" : "opacity-0")} aria-hidden="true" />
-                    <span className="truncate">{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <QueueGroupPopover
+              id={groupPopoverId}
+              anchorName={`--${groupPopoverId}`}
+              triggerRef={groupBtnRef}
+              groupBy={groupBy}
+              onSelect={onGroupByChange}
+              onClose={closePopover}
+            />
           )}
         </div>
+
+        {/* Expand / Collapse All Groups (shown only when grouped and wired) */}
+        {groupBy !== "none" && (onExpandAllGroups || onCollapseAllGroups) && (
+          <div className="flex items-center gap-0.5">
+            {onExpandAllGroups && (
+              <Button
+                type="button" size="sm" variant="ghost"
+                data-testid="queue-expand-all-groups"
+                aria-label="Expand all groups"
+                title="Expand all groups"
+                onClick={onExpandAllGroups}
+                className="h-7 w-7 px-0 text-dim hover:text-bright"
+              >
+                <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
+            {onCollapseAllGroups && (
+              <Button
+                type="button" size="sm" variant="ghost"
+                data-testid="queue-collapse-all-groups"
+                aria-label="Collapse all groups"
+                title="Collapse all groups"
+                onClick={onCollapseAllGroups}
+                className="h-7 w-7 px-0 text-dim hover:text-bright"
+              >
+                <ChevronsDownUp className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* Filters Popover */}
         <div className="relative">
           <Button
+            ref={filtersBtnRef}
             type="button" size="sm" variant={activeFilterCount > 0 ? "secondary" : "ghost"}
-            aria-expanded={openPopover === "filters"}
-            onClick={() => setOpenPopover((p) => (p === "filters" ? null : "filters"))}
+            aria-expanded={openPopover === "filters"} aria-controls={filtersPopoverId}
+            style={anchorTriggerStyle(`--${filtersPopoverId}`)}
+            onPointerDown={() => handleTriggerPointerDown("filters")}
+            onClick={() => handleTriggerClick("filters")}
             className="h-7 gap-1 px-2 text-[0.6875rem]"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -341,80 +402,41 @@ export function QueueCommandBar({
           </Button>
 
           {openPopover === "filters" && (
-            <div data-testid="queue-filters-popover" className="sl-scroll-thin absolute right-0 top-full z-40 mt-1 max-h-[75vh] w-72 overflow-y-auto rounded-md border border-border bg-card p-3 shadow-lg">
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <div className="text-[0.625rem] font-bold uppercase tracking-wider text-dim">Severity</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {SEVERITY_OPTIONS.map((sev) => (
-                      <label key={sev.value} className="flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-hover/60">
-                        <Checkbox checked={selectedSeverities.includes(sev.value)} onChange={() => onToggleSeverity(sev.value)} />
-                        <span>{sev.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 border-t border-border/60 pt-2">
-                  <div className="text-[0.625rem] font-bold uppercase tracking-wider text-dim">AI Verdict</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {VERDICT_OPTIONS.map((v) => (
-                      <label key={v.value} className="flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-hover/60">
-                        <Checkbox checked={selectedVerdicts.includes(v.value)} onChange={() => onToggleVerdict(v.value)} />
-                        <span className="truncate">{v.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {availableSites.length > 0 && (
-                  <div className="space-y-1.5 border-t border-border/60 pt-2">
-                    <div className="text-[0.625rem] font-bold uppercase tracking-wider text-dim">Site / Tenant</div>
-                    <div className="sl-scroll-thin max-h-28 space-y-1 overflow-y-auto pr-1">
-                      {availableSites.map((site) => (
-                        <label key={site} className="flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-hover/60">
-                          <Checkbox checked={selectedSites.includes(site)} onChange={() => onToggleSite(site)} />
-                          <span className="truncate font-mono text-[0.6875rem]">{site}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-1.5 border-t border-border/60 pt-2">
-                  <label htmlFor="queue-timeframe-select" className="block text-[0.625rem] font-bold uppercase tracking-wider text-dim">
-                    Timeframe
-                  </label>
-                  <select
-                    id="queue-timeframe-select" value={timeframe} onChange={(e) => onTimeframeChange(e.target.value)}
-                    className="h-7 w-full rounded border border-input bg-deep px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    {TIMEFRAME_OPTIONS.map((tf) => <option key={tf.value} value={tf.value}>{tf.label}</option>)}
-                  </select>
-                  {timeframe === "custom" && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      <Input type="datetime-local" value={customFrom} aria-label="Custom start time" onChange={(e) => onCustomFromChange?.(e.target.value)} className="h-6 px-1.5 text-[0.625rem]" />
-                      <Input type="datetime-local" value={customTo} aria-label="Custom end time" onChange={(e) => onCustomToChange?.(e.target.value)} className="h-6 px-1.5 text-[0.625rem]" />
-                    </div>
-                  )}
-                </div>
-
-                <div className="border-t border-border/60 pt-2">
-                  <Button type="button" variant="secondary" size="sm" onClick={() => { onResetFilters(); setOpenPopover(null); }} className="h-7 w-full gap-1.5 text-xs font-semibold">
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Reset Filters
-                  </Button>
-                </div>
-              </div>
-            </div>
+            <QueueFiltersPopover
+              id={filtersPopoverId}
+              anchorName={`--${filtersPopoverId}`}
+              triggerRef={filtersBtnRef}
+              selectedSeverities={selectedSeverities}
+              onToggleSeverity={onToggleSeverity}
+              selectedVerdicts={selectedVerdicts}
+              onToggleVerdict={onToggleVerdict}
+              availableSites={availableSites}
+              selectedSites={selectedSites}
+              onToggleSite={onToggleSite}
+              tenants={tenants}
+              tenantFilter={tenantFilter}
+              onTenantChange={tenants?.length ? handleTenantDropdownChange : undefined}
+              timeframe={timeframe}
+              customFrom={customFrom}
+              customTo={customTo}
+              onTimeframeChange={onTimeframeChange}
+              onCustomFromChange={onCustomFromChange}
+              onCustomToChange={onCustomToChange}
+              onResetFilters={onResetFilters}
+              onClose={closePopover}
+            />
           )}
         </div>
 
         {/* Display Popover */}
         <div className="relative">
           <Button
-            type="button" size="sm" variant="ghost" aria-expanded={openPopover === "display"}
-            onClick={() => setOpenPopover((p) => (p === "display" ? null : "display"))}
+            ref={displayBtnRef}
+            type="button" size="sm" variant="ghost"
+            aria-expanded={openPopover === "display"} aria-controls={displayPopoverId}
+            style={anchorTriggerStyle(`--${displayPopoverId}`)}
+            onPointerDown={() => handleTriggerPointerDown("display")}
+            onClick={() => handleTriggerClick("display")}
             className="h-7 gap-1 px-2 text-[0.6875rem]"
           >
             <Columns3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -423,74 +445,25 @@ export function QueueCommandBar({
           </Button>
 
           {openPopover === "display" && (
-            <div data-testid="queue-display-popover" className="sl-scroll-thin absolute right-0 top-full z-40 mt-1 max-h-[75vh] w-72 overflow-y-auto rounded-md border border-border bg-card p-3 shadow-lg">
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <div className="text-[0.625rem] font-bold uppercase tracking-wider text-dim">Density</div>
-                  <div className="grid grid-cols-3 gap-1 rounded bg-deep p-0.5">
-                    {DENSITIES.map((d) => (
-                      <button
-                        key={d} type="button" aria-pressed={density === d} onClick={() => onDensityChange(d)}
-                        className={cn("rounded px-1.5 py-1 text-[0.6875rem] capitalize transition-colors", density === d ? "bg-accent-active font-semibold text-bright" : "text-muted-foreground hover:text-bright")}
-                      >
-                        {d}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 border-t border-border/60 pt-2">
-                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-1 py-1 text-xs hover:bg-hover/60">
-                    <span className="flex items-center gap-1.5"><FastForward className="h-3.5 w-3.5 text-dim" aria-hidden="true" />Auto-Advance on Close</span>
-                    <Checkbox checked={autoAdvance} onChange={onToggleAutoAdvance} />
-                  </label>
-                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-1 py-1 text-xs hover:bg-hover/60">
-                    <span className="flex items-center gap-1.5"><Activity className="h-3.5 w-3.5 text-dim" aria-hidden="true" />Show 24h Activity Bar</span>
-                    <Checkbox checked={showSparkline} onChange={onToggleSparkline} />
-                  </label>
-                </div>
-
-                <div className="space-y-1.5 border-t border-border/60 pt-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[0.625rem] font-bold uppercase tracking-wider text-dim">
-                      Columns {viewMode === "split" && "(table mode)"}
-                    </span>
-                    <button type="button" onClick={onResetColumns} className="text-[0.625rem] text-accent-bright hover:underline">Reset</button>
-                  </div>
-                  <div className="sl-scroll-thin max-h-40 space-y-0.5 overflow-y-auto pr-1">
-                    {orderedColKeys.map((key, idx) => {
-                      const def = COL_DEF_BY_KEY[key];
-                      if (!def) return null;
-                      return (
-                        <div key={key} className="flex items-center gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-hover/60">
-                          <Checkbox checked={visibleCols[key] !== false} onChange={() => onToggleColumn(key)} />
-                          <span className="min-w-0 flex-1 truncate text-[0.6875rem]">{def.label}</span>
-                          {onMoveColumn && (
-                            <div className="flex items-center gap-0.5">
-                              <button type="button" disabled={idx === 0} aria-label={`Move ${def.label} up`} onClick={() => onMoveColumn(key, -1)} className="rounded p-0.5 text-dim hover:bg-bar hover:text-bright disabled:opacity-30">
-                                <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                              <button type="button" disabled={idx === orderedColKeys.length - 1} aria-label={`Move ${def.label} down`} onClick={() => onMoveColumn(key, 1)} className="rounded p-0.5 text-dim hover:bg-bar hover:text-bright disabled:opacity-30">
-                                <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {onOpenShiftHandoff && (
-                  <div className="border-t border-border/60 pt-2">
-                    <Button type="button" variant="ghost" size="sm" onClick={() => { setOpenPopover(null); onOpenShiftHandoff(); }} className="h-7 w-full justify-start gap-1.5 px-2 text-xs">
-                      <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
-                      Shift Handoff Summary
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
+            <QueueDisplayPopover
+              id={displayPopoverId}
+              anchorName={`--${displayPopoverId}`}
+              triggerRef={displayBtnRef}
+              viewMode={viewMode}
+              visibleCols={visibleCols}
+              orderedColKeys={orderedColKeys}
+              onToggleColumn={onToggleColumn}
+              onMoveColumn={onMoveColumn}
+              onResetColumns={onResetColumns}
+              density={density}
+              onDensityChange={onDensityChange}
+              autoAdvance={autoAdvance}
+              onToggleAutoAdvance={onToggleAutoAdvance}
+              showSparkline={showSparkline}
+              onToggleSparkline={onToggleSparkline}
+              onOpenShiftHandoff={onOpenShiftHandoff}
+              onClose={closePopover}
+            />
           )}
         </div>
       </div>

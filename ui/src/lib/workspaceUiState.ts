@@ -4,6 +4,7 @@ import type {
   ChatTilePane,
   OsintLookupBundle,
   QueueGroupBy,
+  QueueSortBy,
   QueueViewMode,
   TileLayoutPreset,
   ViewId,
@@ -153,7 +154,16 @@ export interface EphemeralUiState {
 const VALID_VIEWS = new Set<ViewId>(["free-chat", "queue-chat", "swarm", "settings", "logs", "knowledge", "tools"]);
 const VALID_PRESETS = new Set<TileLayoutPreset>(["auto", "1", "2", "4", "6"]);
 const VALID_SCOPES = new Set<"all" | "mine" | "shared">(["all", "mine", "shared"]);
-const VALID_SORT_KEYS = new Set<QueueSortKey>(["time", "source", "severity", "tenant", "rule"]);
+const VALID_SORT_KEYS = new Set<QueueSortBy>([
+  "time",
+  "source",
+  "severity",
+  "tenant",
+  "rule",
+  "status",
+  "assignee",
+  "verdict",
+]);
 const VALID_QUEUE_VIEW_MODES = new Set<QueueViewMode>(["table", "split"]);
 const VALID_QUEUE_GROUP_BY = new Set<QueueGroupBy>([
   "none",
@@ -163,6 +173,8 @@ const VALID_QUEUE_GROUP_BY = new Set<QueueGroupBy>([
   "tenant",
   "source",
   "severity",
+  "status",
+  "entity",
   "verdict",
   "rule",
   "owner",
@@ -423,7 +435,7 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
       severity: strOr(own(q, "severity"), def.queue.severity, 32),
       lifecycle: strOr(own(q, "lifecycle"), def.queue.lifecycle, 32),
       verdictFilter: strOr(own(q, "verdictFilter"), def.queue.verdictFilter, 64),
-      sortKey: enumOr(own(q, "sortKey"), VALID_SORT_KEYS, def.queue.sortKey),
+      sortKey: enumOr(own(q, "sortKey") ?? own(q, "sortBy"), VALID_SORT_KEYS, def.queue.sortKey) as QueueSortKey,
       sortDir: own(q, "sortDir") === "asc" ? "asc" : "desc",
       viewMode: enumOr(own(q, "viewMode"), VALID_QUEUE_VIEW_MODES, def.queue.viewMode),
       groupBy: enumOr(own(q, "groupBy"), VALID_QUEUE_GROUP_BY, def.queue.groupBy),
@@ -549,9 +561,14 @@ export function loadWorkspaceUiState(): WorkspaceUiState {
   return cachedState;
 }
 
+export type WorkspaceUiSectionPatch<K extends WorkspaceUiSectionKey> =
+  K extends "queue"
+    ? Partial<Omit<QueueUiState, "sortKey"> & { sortKey: QueueSortBy }>
+    : Partial<WorkspaceUiState[K]>;
+
 export function saveWorkspaceUiStatePatch<K extends WorkspaceUiSectionKey>(
   section: K,
-  patch: Partial<WorkspaceUiState[K]>,
+  patch: WorkspaceUiSectionPatch<K>,
 ): WorkspaceUiState {
   const current = loadWorkspaceUiState();
   const mergedRaw: WorkspaceUiState = {

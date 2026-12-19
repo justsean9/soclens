@@ -277,9 +277,33 @@ export type QueueGroupBy =
   | "tenant"
   | "source"
   | "severity"
+  | "status"
+  | "entity"
   | "verdict"
   | "rule"
   | "owner";
+
+export type QueueSortBy =
+  | "time"
+  | "source"
+  | "severity"
+  | "tenant"
+  | "rule"
+  | "status"
+  | "assignee"
+  | "verdict";
+
+export interface QueueGroupSummary {
+  key: string;
+  label: string;
+  sublabel?: string;
+  count: number;
+  worstSeverity: string;
+  verdictSummary?: string;
+  singleTenant: boolean;
+  fpReviewCount: number;
+  canCorrelate: boolean;
+}
 
 export type QueueAiBucket = "safe_close" | "threats" | "needs_review";
 

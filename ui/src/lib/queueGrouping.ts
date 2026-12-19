@@ -1,21 +1,39 @@
-import type { AlertQueueItem, ProviderDescriptor, QueueGroupBy } from "../types";
-import { isAlertClosed, resolveProviderDescriptor } from "./alertProviders";
+import type { AlertQueueItem, DiscoveredTenant, ProviderDescriptor, QueueGroupBy } from "../types";
+import {
+  isAlertClosed,
+  resolveDispositionDisplayLabel,
+  resolveProviderDescriptor,
+  resolveStatusDisplayLabel,
+} from "./alertProviders";
+import {
+  canonicalDispositionKeys,
+  canonicalStatusKeys,
+  findProviderDispositionOption,
+  findProviderStatusOption,
+  formatFallbackDispositionLabel,
+  isDefaultDisposition,
+  isInProgressStatus,
+  normalizeStatusKey,
+} from "./esWorkflow/workflow";
+import {
+  computeAlertClusters,
+  isSingleTenantSelection,
+  severityRank,
+  worstSeverity,
+  type AlertCluster,
+  type SingleTenantCheck,
+} from "./queueClustering";
 import { computeSitePrefix } from "./queueSiteResolver";
 
-const CLUSTER_WINDOW_MS = 24 * 60 * 60 * 1000;
-const SHA256_RE = /^[a-f0-9]{64}$/i;
-const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+export { computeAlertClusters, isSingleTenantSelection, severityRank, worstSeverity };
+export type { AlertCluster, SingleTenantCheck };
 
-export interface AlertCluster {
-  id: string;
-  tenantId: string;
-  label: string;
-  reason: string;
-  alerts: AlertQueueItem[];
-  alertIds: string[];
-  sources: string[];
-  worstSeverity: string;
-}
+const GROUP_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const ENTITY_SENTINELS = new Set(["unknown", "none", "n/a", "na", "null", "-", "unassigned"]);
+const MITRE_ID_RE = /^T\d{4}(?:\.\d{3})?$/i;
+const RAW_ENTITY_KEYS = [
+  "dest", "src", "host", "hostname", "asset", "user", "src_user", "dest_user", "src_ip", "dest_ip", "entity",
+] as const;
 
 export interface VerdictBreakdown {
   tp: number;
@@ -23,12 +41,7 @@ export interface VerdictBreakdown {
   benign: number;
   suspicious: number;
   untriaged: number;
-}
-
-export interface SingleTenantCheck {
-  ok: boolean;
-  tenantId: string | null;
-  distinctTenants: string[];
+  other: number;
 }
 
 export interface QueueAlertGroup {
@@ -39,6 +52,7 @@ export interface QueueAlertGroup {
   count: number;
   worstSeverity: string;
   verdictCounts: VerdictBreakdown;
+  verdictSummary: string;
   singleTenant: SingleTenantCheck;
   fpReviewCount: number;
   fpReviewAlertIds: string[];
@@ -52,312 +66,199 @@ export interface QueueGroupBuildContext {
   clusterByAlertId?: ReadonlyMap<string, AlertCluster>;
   clusters?: readonly AlertCluster[];
   resolveProv?: (src: string) => ProviderDescriptor;
+  discoveredTenants?: readonly DiscoveredTenant[];
 }
 
-function sevRank(sev: string): number {
-  const s = (sev || "").trim().toLowerCase();
-  if (s === "critical" || s === "p1") return 4;
-  if (s === "high" || s === "p2") return 3;
-  if (s === "medium" || s === "moderate" || s === "p3") return 2;
-  if (s === "low" || s === "p4") return 1;
-  return 0;
-}
-
-function worstSev(alerts: readonly AlertQueueItem[]): string {
-  let best = "low";
-  let bestRank = -1;
-  for (const a of alerts) {
-    const r = sevRank(a.severity);
-    if (r > bestRank) {
-      bestRank = r;
-      best = a.severity || "low";
-    }
-  }
-  return best;
+export function pickPreferredTenantLabel(existing: string, candidate: string): string {
+  const a = existing.trim();
+  const b = candidate.trim();
+  if (!a) return b;
+  if (!b) return a;
+  if (a === a.toLowerCase() && b !== b.toLowerCase()) return b;
+  return a;
 }
 
 /**
- * Verify that all selected alerts belong to a single non-empty tenant_id (case-insensitive).
- * Fails closed (`ok: false`) if empty, missing tenant_id, or >1 distinct tenants.
+ * Workflow rank for sorting alerts and status groups:
+ * Unassigned (5) -> New/Open (10) -> In-progress (20) -> Pending/Other open (30-39)
+ * -> Custom End Statuses (40-49) -> Resolved/Dismissed (50) -> Closed (55).
  */
-export function isSingleTenantSelection(alerts: readonly AlertQueueItem[]): SingleTenantCheck {
-  if (alerts.length === 0) {
-    return { ok: false, tenantId: null, distinctTenants: [] };
-  }
-  const seen = new Map<string, string>();
-  let hasEmpty = false;
-  for (const a of alerts) {
-    const raw = (a.tenant_id || "").trim();
-    const norm = raw.toLowerCase();
-    if (!norm) {
-      hasEmpty = true;
-      continue;
+export function getStatusWorkflowRank(alert: AlertQueueItem, prov?: ProviderDescriptor | null): number {
+  const matched =
+    findProviderStatusOption(alert.status, prov) ??
+    (alert.status_label ? findProviderStatusOption(alert.status_label, prov) : undefined);
+  const closed = isAlertClosed(alert, prov);
+  const keys = canonicalStatusKeys(matched?.value ?? alert.status);
+  const labelNorm = normalizeStatusKey(resolveStatusDisplayLabel(alert, prov));
+
+  if (!closed) {
+    if (keys.includes("unassigned") || keys.includes("0") || labelNorm === "unassigned") return 5;
+    if (
+      keys.includes("new") ||
+      keys.includes("1") ||
+      keys.includes("open") ||
+      keys.includes("unresolved") ||
+      labelNorm === "new" ||
+      labelNorm === "open" ||
+      labelNorm === "unresolved"
+    ) {
+      return 10;
     }
-    if (!seen.has(norm)) {
-      seen.set(norm, raw);
+    if (isInProgressStatus(alert.status, prov) || labelNorm === "in_progress" || labelNorm === "investigating") {
+      return 20;
     }
+    if (keys.includes("pending") || keys.includes("3") || labelNorm === "pending") return 30;
+    const rankOffset = typeof matched?.rank === "number" && Number.isFinite(matched.rank)
+      ? Math.min(4, Math.max(0, matched.rank) / 100)
+      : 0;
+    return 35 + rankOffset;
   }
-  const distinctTenants = Array.from(seen.keys());
-  if (hasEmpty || distinctTenants.length !== 1) {
-    return { ok: false, tenantId: null, distinctTenants };
+
+  const isStandardClosedKey =
+    keys.includes("closed") ||
+    keys.includes("5") ||
+    keys.includes("resolved") ||
+    keys.includes("4") ||
+    keys.includes("dismissed") ||
+    keys.includes("no_action") ||
+    labelNorm === "closed" ||
+    labelNorm === "resolved";
+  const isCustomEndStatus = matched?.is_custom === true || (matched?.is_custom !== false && !isStandardClosedKey);
+  if (isCustomEndStatus) {
+    const rankOffset = typeof matched?.rank === "number" && Number.isFinite(matched.rank)
+      ? Math.min(9, Math.max(0, matched.rank) / 100)
+      : 0;
+    return 40 + rankOffset;
   }
-  return {
-    ok: true,
-    tenantId: seen.get(distinctTenants[0]) ?? distinctTenants[0],
-    distinctTenants,
-  };
+  if (keys.includes("closed") || keys.includes("5") || labelNorm === "closed") return 55;
+  return 50;
 }
 
-function isPublicRoutableIp(raw: string): boolean {
-  const s = raw.trim();
-  const m = IPV4_RE.exec(s);
-  if (m) {
-    const a = Number(m[1]);
-    const b = Number(m[2]);
-    const c = Number(m[3]);
-    const d = Number(m[4]);
-    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-    if (a === 10 || a === 127 || a === 0) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && b === 168) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    return true;
-  }
-  const lower = s.toLowerCase();
-  if (lower.includes(":") && /^[0-9a-f:]+$/i.test(lower)) {
-    if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
-      return false;
-    }
-    return true;
-  }
-  return false;
+function cleanEntityCandidate(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || ENTITY_SENTINELS.has(trimmed.toLowerCase())) return "";
+  return trimmed;
 }
 
-function normalizeSubjectOrRule(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^(?:(?:re|fwd|fw)\s*:\s*|\[external\]\s*)+/gi, "")
-    .trim()
-    .toLowerCase();
-}
-
-function isValidHost(host: string): boolean {
-  const h = host.trim().toLowerCase();
-  return Boolean(h) && h !== "localhost" && h !== "localhost.localdomain" && h !== "127.0.0.1";
-}
-
-class UnionFind {
-  private parent: Int32Array;
-  constructor(n: number) {
-    this.parent = new Int32Array(n);
-    for (let i = 0; i < n; i += 1) this.parent[i] = i;
+export function resolvePrimaryEntity(alert: AlertQueueItem): string {
+  const direct = [
+    alert.evidence?.endpoint?.hostname,
+    alert.evidence?.network?.src_host,
+    alert.evidence?.network?.dest_host,
+    alert.evidence?.endpoint?.username,
+    alert.evidence?.endpoint?.user,
+    alert.evidence?.email?.sender_email,
+    alert.evidence?.network?.src_ip,
+    alert.evidence?.network?.dest_ip,
+  ];
+  for (const candidate of direct) {
+    const clean = cleanEntityCandidate(candidate);
+    if (clean) return clean;
   }
-  find(x: number): number {
-    let root = x;
-    while (this.parent[root] !== root) root = this.parent[root];
-    let cur = x;
-    while (cur !== root) {
-      const next = this.parent[cur];
-      this.parent[cur] = root;
-      cur = next;
-    }
-    return root;
+  let firstMitre = "";
+  for (const ent of alert.entities ?? []) {
+    const clean = cleanEntityCandidate(ent);
+    if (!clean) continue;
+    if (!MITRE_ID_RE.test(clean)) return clean;
+    if (!firstMitre) firstMitre = clean;
   }
-  union(a: number, b: number): void {
-    const ra = this.find(a);
-    const rb = this.find(b);
-    if (ra !== rb) this.parent[rb] = ra;
-  }
-}
-
-interface SignalKey {
-  key: string;
-  reason: string;
-  label: string;
-}
-
-function extractSignalKeys(
-  item: AlertQueueItem,
-  tenantKey: string,
-  resolvedSite: string,
-): SignalKey[] {
-  const signals: SignalKey[] = [];
-  const prefix = `${tenantKey}::`;
-
-  const host = (item.evidence?.endpoint?.hostname ?? "").trim();
-  if (isValidHost(host)) {
-    signals.push({ key: `${prefix}host::${host.toLowerCase()}`, reason: "Shared Host", label: host });
-  }
-
-  const addIp = (ip?: string | null) => {
-    const clean = (ip ?? "").trim();
-    if (clean && isPublicRoutableIp(clean)) {
-      signals.push({ key: `${prefix}ip::${clean.toLowerCase()}`, reason: "Shared IOC", label: clean });
-    }
-  };
-  addIp(item.evidence?.network?.src_ip);
-  addIp(item.evidence?.network?.dest_ip);
-
-  const addSha256 = (hash?: string | null) => {
-    const clean = (hash ?? "").trim();
-    if (SHA256_RE.test(clean)) {
-      signals.push({ key: `${prefix}sha256::${clean.toLowerCase()}`, reason: "Shared IOC", label: `${clean.slice(0, 12)}…` });
-    }
-  };
-  addSha256(item.evidence?.endpoint?.sha256);
-  for (const att of item.evidence?.email?.attachments ?? []) {
-    addSha256(att.sha256);
-  }
-
-  const senderEmail = (item.evidence?.email?.sender_email ?? "").trim().toLowerCase();
-  if (senderEmail) {
-    signals.push({ key: `${prefix}sender::${senderEmail}`, reason: "Shared Sender", label: senderEmail });
-  }
-  const senderDomain = (item.evidence?.email?.sender_domain ?? "").trim().toLowerCase();
-  if (senderDomain) {
-    signals.push({ key: `${prefix}domain::${senderDomain}`, reason: "Shared Domain", label: senderDomain });
-  }
-
-  for (const obs of item.evidence?.observables ?? []) {
-    const val = (obs.value ?? "").trim();
-    if (!val) continue;
-    const rep = (obs.reputation ?? "").toLowerCase();
-    if (rep === "malicious" || rep === "suspicious") {
-      signals.push({ key: `${prefix}obs::${obs.kind.toLowerCase()}::${val.toLowerCase()}`, reason: "Shared IOC", label: val });
-    } else if (obs.kind.toLowerCase().includes("ip") && isPublicRoutableIp(val)) {
-      addIp(val);
-    } else if (SHA256_RE.test(val)) {
-      addSha256(val);
+  if (alert.raw_json && typeof alert.raw_json === "object") {
+    const raw = alert.raw_json as Record<string, unknown>;
+    for (const key of RAW_ENTITY_KEYS) {
+      const clean = cleanEntityCandidate(raw[key]);
+      if (clean) return clean;
     }
   }
-
-  for (const ent of item.entities) {
-    const clean = ent.trim();
-    if (isPublicRoutableIp(clean)) addIp(clean);
-    else if (SHA256_RE.test(clean)) addSha256(clean);
-  }
-
-  const siteNorm = resolvedSite.trim().toLowerCase();
-  const ruleOrSubject =
-    normalizeSubjectOrRule(item.evidence?.network?.rule_name ?? "") ||
-    normalizeSubjectOrRule(item.evidence?.email?.subject ?? "") ||
-    normalizeSubjectOrRule(item.title);
-  if (siteNorm && ruleOrSubject) {
-    signals.push({
-      key: `${prefix}rule_site::${siteNorm}::${ruleOrSubject}`,
-      reason: "Same Rule & Site",
-      label: item.evidence?.network?.rule_name || item.evidence?.email?.subject || item.title,
-    });
-  }
-
-  return signals;
+  return firstMitre;
 }
 
-/**
- * Deterministic, tenant-isolated union-find clustering over alerts within a 24h window.
- * Every union key is prefixed with normalized tenant_id so cross-tenant clustering is impossible.
- */
-export function computeAlertClusters(
+export function resolveAlertVerdictLabel(alert: AlertQueueItem, prov?: ProviderDescriptor | null): string {
+  if (alert.ai_triage?.status === "ready") {
+    const v = (alert.ai_triage.verdict || "").trim().toLowerCase();
+    if (v === "true_positive" || v === "threat") return "True Positive";
+    if (v === "false_positive" || v === "clean") return "False Positive";
+    if (v === "benign_positive" || v === "benign") return "Benign Positive";
+    if (v === "spam") return "Spam";
+    if (v === "suspicious") return "Suspicious";
+    if (v === "inconclusive") {
+      if ((alert.disposition || "").trim() && !isDefaultDisposition(alert.disposition, prov)) {
+        return resolveDispositionDisplayLabel(alert, prov);
+      }
+      return "Inconclusive";
+    }
+    if (v) return formatFallbackDispositionLabel(v);
+  }
+  return resolveDispositionDisplayLabel(alert, prov);
+}
+
+export function classifyAlertVerdict(
+  alert: AlertQueueItem,
+  prov?: ProviderDescriptor | null,
+): keyof VerdictBreakdown {
+  if (alert.ai_triage?.status === "ready") {
+    const v = (alert.ai_triage.verdict || "").trim().toLowerCase();
+    if (v === "true_positive" || v === "threat") return "tp";
+    if (v === "false_positive" || v === "clean") return "fp";
+    if (v === "benign_positive" || v === "spam" || v === "benign") return "benign";
+    if (v === "suspicious") return "suspicious";
+  }
+
+  const rawDisp = (alert.disposition || "").trim();
+  if (!rawDisp || isDefaultDisposition(rawDisp, prov)) return "untriaged";
+
+  const keys = canonicalDispositionKeys(rawDisp);
+  if (keys.includes("true_positive") || keys.includes("disposition:1") || keys.includes("threat")) return "tp";
+  if (
+    keys.includes("false_positive") ||
+    keys.includes("disposition:3") ||
+    keys.includes("disposition:4") ||
+    keys.includes("clean")
+  ) {
+    return "fp";
+  }
+  if (keys.includes("benign_positive") || keys.includes("disposition:2") || keys.includes("benign") || keys.includes("spam")) {
+    return "benign";
+  }
+  if (keys.includes("suspicious")) return "suspicious";
+  if (keys.includes("undetermined") || keys.includes("disposition:6") || keys.includes("inconclusive") || keys.includes("untriaged")) {
+    return "untriaged";
+  }
+
+  const opt = findProviderDispositionOption(rawDisp, prov);
+  const label = resolveDispositionDisplayLabel(alert, prov).toLowerCase();
+  if (opt?.tone === "danger") return "tp";
+  if (opt?.tone === "ok") return "fp";
+  if (opt?.tone === "warn") return /\bbenign\b|\bspam\b/.test(label) ? "benign" : "suspicious";
+
+  if (/\btrue\s*positive\b|\bmalicious\b|\bconfirmed\s*threat\b/.test(label)) return "tp";
+  if (/\bfalse\s*positive\b|\bnoise\b|\btuning\b|\bclean\b/.test(label)) return "fp";
+  if (/\bbenign\b|\bspam\b|\bauthorized\b/.test(label)) return "benign";
+  if (/\bsuspicious\b|\bescalat/.test(label)) return "suspicious";
+  return "other";
+}
+
+export function summarizeVerdicts(
   alerts: readonly AlertQueueItem[],
-  siteByAlertId: ReadonlyMap<string, string>,
-): { clusters: AlertCluster[]; clusterByAlertId: Map<string, AlertCluster> } {
-  const n = alerts.length;
-  const clusterByAlertId = new Map<string, AlertCluster>();
-  if (n < 2) return { clusters: [], clusterByAlertId };
-
-  const uf = new UnionFind(n);
-  const timestamps = alerts.map((a) => Date.parse(a.occurred_at));
-  const tenantKeys = alerts.map((a) => (a.tenant_id || "").trim().toLowerCase() || `__no_tenant_${a.id}`);
-  const idToIndex = new Map<string, number>();
-  alerts.forEach((a, idx) => idToIndex.set(a.id, idx));
-
-  const sortedIndices = Array.from({ length: n }, (_, i) => i).sort((a, b) => {
-    const ta = Number.isFinite(timestamps[a]) ? timestamps[a] : 0;
-    const tb = Number.isFinite(timestamps[b]) ? timestamps[b] : 0;
-    return ta - tb;
-  });
-
-  const lastIdxByKey = new Map<string, number>();
-  const primarySignalByIdx = new Map<number, SignalKey>();
-
-  for (const idx of sortedIndices) {
-    const item = alerts[idx];
-    const tKey = tenantKeys[idx];
-    const site = siteByAlertId.get(item.id) ?? item.evidence?.endpoint?.site_name ?? item.tenant_id;
-    const signals = extractSignalKeys(item, tKey, site);
-    if (signals.length > 0 && !primarySignalByIdx.has(idx)) {
-      primarySignalByIdx.set(idx, signals[0]);
-    }
-
-    for (const sig of signals) {
-      const prevIdx = lastIdxByKey.get(sig.key);
-      if (prevIdx !== undefined) {
-        const dt = Math.abs((timestamps[idx] || 0) - (timestamps[prevIdx] || 0));
-        if (Number.isFinite(timestamps[idx]) && Number.isFinite(timestamps[prevIdx]) && dt <= CLUSTER_WINDOW_MS) {
-          uf.union(prevIdx, idx);
-        }
-      }
-      lastIdxByKey.set(sig.key, idx);
-    }
-
-    for (const simId of item.ai_triage?.similar_alert_ids ?? []) {
-      const targetIdx = idToIndex.get(simId);
-      if (targetIdx === undefined || targetIdx === idx) continue;
-      if (tenantKeys[targetIdx] !== tKey) continue;
-      const dt = Math.abs((timestamps[idx] || 0) - (timestamps[targetIdx] || 0));
-      if (!Number.isFinite(timestamps[idx]) || !Number.isFinite(timestamps[targetIdx]) || dt <= CLUSTER_WINDOW_MS) {
-        uf.union(idx, targetIdx);
-      }
-    }
-  }
-
-  const components = new Map<number, number[]>();
-  for (let i = 0; i < n; i += 1) {
-    const root = uf.find(i);
-    const list = components.get(root);
-    if (list) list.push(i);
-    else components.set(root, [i]);
-  }
-
-  const clusters: AlertCluster[] = [];
-  for (const members of components.values()) {
-    if (members.length < 2) continue;
-    const memberAlerts = members.map((i) => alerts[i]);
-    const sig = primarySignalByIdx.get(members[0]);
-    const sortedIds = memberAlerts.map((a) => a.id).sort();
-    const tenantId = memberAlerts[0].tenant_id || "";
-    const cluster: AlertCluster = {
-      id: `cluster_${tenantKeys[members[0]]}_${sortedIds[0]}`,
-      tenantId,
-      label: sig?.label || memberAlerts[0].title,
-      reason: sig?.reason || "AI Correlated",
-      alerts: memberAlerts,
-      alertIds: memberAlerts.map((a) => a.id),
-      sources: Array.from(new Set(memberAlerts.map((a) => a.source))),
-      worstSeverity: worstSev(memberAlerts),
-    };
-    clusters.push(cluster);
-    for (const a of memberAlerts) {
-      clusterByAlertId.set(a.id, cluster);
-    }
-  }
-
-  clusters.sort((a, b) => b.alerts.length - a.alerts.length || sevRank(b.worstSeverity) - sevRank(a.worstSeverity));
-  return { clusters, clusterByAlertId };
-}
-
-function summarizeVerdicts(alerts: readonly AlertQueueItem[]): VerdictBreakdown {
-  const out: VerdictBreakdown = { tp: 0, fp: 0, benign: 0, suspicious: 0, untriaged: 0 };
+  resolveProv?: (src: string) => ProviderDescriptor,
+): VerdictBreakdown {
+  const out: VerdictBreakdown = { tp: 0, fp: 0, benign: 0, suspicious: 0, untriaged: 0, other: 0 };
   for (const a of alerts) {
-    const v = (a.ai_triage?.status === "ready" ? a.ai_triage.verdict : a.disposition || "undetermined").toLowerCase();
-    if (v === "true_positive" || v === "threat") out.tp += 1;
-    else if (v === "false_positive" || v === "clean") out.fp += 1;
-    else if (v === "benign_positive" || v === "spam" || v === "benign") out.benign += 1;
-    else if (v === "suspicious") out.suspicious += 1;
-    else out.untriaged += 1;
+    const prov = resolveProv ? resolveProv(a.source) : undefined;
+    out[classifyAlertVerdict(a, prov)] += 1;
   }
   return out;
+}
+
+export function formatVerdictSummary(counts: VerdictBreakdown): string {
+  const parts: string[] = [];
+  if (counts.tp > 0) parts.push(`${counts.tp} TP`);
+  if (counts.fp > 0) parts.push(`${counts.fp} FP`);
+  if (counts.benign > 0) parts.push(`${counts.benign} Benign`);
+  if (counts.suspicious > 0) parts.push(`${counts.suspicious} Susp`);
+  if (counts.other > 0) parts.push(`${counts.other} Other`);
+  if (counts.untriaged > 0) parts.push(`${counts.untriaged} Untriaged`);
+  return parts.join(" · ");
 }
 
 function isSafeFpReviewCandidate(
@@ -383,6 +284,7 @@ function finalizeGroup(
   const fpReviewAlertIds = singleTenant.ok
     ? alerts.filter((a) => isSafeFpReviewCandidate(a, resolveProv)).map((a) => a.id)
     : [];
+  const verdictCounts = summarizeVerdicts(alerts, resolveProv);
 
   return {
     key,
@@ -390,14 +292,36 @@ function finalizeGroup(
     sublabel,
     alerts,
     count: alerts.length,
-    worstSeverity: worstSev(alerts),
-    verdictCounts: summarizeVerdicts(alerts),
+    worstSeverity: worstSeverity(alerts),
+    verdictCounts,
+    verdictSummary: formatVerdictSummary(verdictCounts),
     singleTenant,
     fpReviewCount: fpReviewAlertIds.length,
     fpReviewAlertIds,
     canCorrelate: alerts.length >= 2 && singleTenant.ok,
     cluster,
   };
+}
+
+export function filterQueueGroupsToAlerts(
+  groups: readonly QueueAlertGroup[],
+  visibleAlerts: readonly AlertQueueItem[],
+  resolveProv?: (src: string) => ProviderDescriptor,
+): QueueAlertGroup[] {
+  if (groups.length === 0 || visibleAlerts.length === 0) return [];
+  const visibleIds = new Set(visibleAlerts.map((a) => a.id));
+  const provFn = resolveProv ?? ((src: string) => resolveProviderDescriptor(src));
+  const out: QueueAlertGroup[] = [];
+  for (const g of groups) {
+    const kept = g.alerts.filter((a) => visibleIds.has(a.id));
+    if (kept.length === 0) continue;
+    if (kept.length === g.alerts.length && g.verdictSummary) {
+      out.push(g);
+    } else {
+      out.push(finalizeGroup(g.key, g.label, kept, provFn, g.sublabel, g.cluster));
+    }
+  }
+  return out;
 }
 
 export function buildQueueGroups(
@@ -433,10 +357,18 @@ export function buildQueueGroups(
     return out;
   }
 
-  const buckets = new Map<string, { label: string; alerts: AlertQueueItem[] }>();
+  const canonicalTenantLabels = new Map<string, string>();
+  for (const dt of ctx.discoveredTenants ?? []) {
+    const clean = (dt.tenant_id || "").trim();
+    if (clean) canonicalTenantLabels.set(clean.toLowerCase(), clean);
+  }
+
+  const buckets = new Map<string, { label: string; alerts: AlertQueueItem[]; sortRank?: number }>();
   for (const a of alerts) {
+    const prov = resolveProv(a.source);
     let key = "";
     let label = "";
+    let sortRank: number | undefined;
     switch (groupBy) {
       case "site": {
         const site = ctx.siteByAlertId.get(a.id) ?? a.evidence?.endpoint?.site_name ?? (a.tenant_id || "unassigned-site");
@@ -452,27 +384,48 @@ export function buildQueueGroups(
         break;
       }
       case "tenant": {
-        const t = (a.tenant_id || "").trim() || "unassigned-tenant";
-        key = t.toLowerCase();
-        label = t;
+        const raw = (a.tenant_id || "").trim();
+        if (!raw) {
+          key = "__unscoped__";
+          label = "Unscoped";
+        } else {
+          key = raw.toLowerCase();
+          label = canonicalTenantLabels.get(key) ?? raw;
+        }
         break;
       }
       case "source": {
-        const p = resolveProv(a.source);
         key = a.source.toLowerCase();
-        label = p.display_name || a.source;
+        label = prov.display_name || a.source;
         break;
       }
       case "severity": {
-        const s = (a.severity || "low").toLowerCase();
+        const s = (a.severity || "low").trim().toLowerCase();
         key = s;
         label = s.charAt(0).toUpperCase() + s.slice(1);
+        sortRank = severityRank(s);
+        break;
+      }
+      case "status": {
+        label = resolveStatusDisplayLabel(a, prov);
+        key = normalizeStatusKey(label) || normalizeStatusKey(a.status) || "unknown";
+        sortRank = getStatusWorkflowRank(a, prov);
+        break;
+      }
+      case "entity": {
+        const ent = resolvePrimaryEntity(a);
+        if (!ent) {
+          key = "__no_entity__";
+          label = "No Entity";
+        } else {
+          key = ent.toLowerCase();
+          label = ent;
+        }
         break;
       }
       case "verdict": {
-        const v = (a.ai_triage?.status === "ready" ? a.ai_triage.verdict : a.disposition || "undetermined").toLowerCase();
-        key = v;
-        label = v.replace(/_/g, " ");
+        label = resolveAlertVerdictLabel(a, prov);
+        key = normalizeStatusKey(label) || "undetermined";
         break;
       }
       case "rule": {
@@ -490,11 +443,43 @@ export function buildQueueGroups(
     }
 
     const bucket = buckets.get(key);
-    if (bucket) bucket.alerts.push(a);
-    else buckets.set(key, { label, alerts: [a] });
+    if (bucket) {
+      bucket.alerts.push(a);
+      if (groupBy === "tenant" && key !== "__unscoped__") {
+        bucket.label = pickPreferredTenantLabel(bucket.label, label);
+      }
+      if (sortRank !== undefined) {
+        bucket.sortRank =
+          bucket.sortRank === undefined
+            ? sortRank
+            : groupBy === "status"
+              ? Math.min(bucket.sortRank, sortRank)
+              : Math.max(bucket.sortRank, sortRank);
+      }
+    } else {
+      buckets.set(key, { label, alerts: [a], sortRank });
+    }
   }
 
-  return Array.from(buckets.entries())
-    .map(([k, b]) => finalizeGroup(k, b.label, b.alerts, resolveProv))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  const entries = Array.from(buckets.entries()).map(([k, b]) => ({
+    group: finalizeGroup(k, b.label, b.alerts, resolveProv),
+    sortRank: b.sortRank,
+  }));
+
+  entries.sort((a, b) => {
+    if (groupBy === "severity") {
+      return (b.sortRank ?? 0) - (a.sortRank ?? 0) || GROUP_COLLATOR.compare(a.group.label, b.group.label);
+    }
+    if (groupBy === "status") {
+      return (a.sortRank ?? 99) - (b.sortRank ?? 99) || GROUP_COLLATOR.compare(a.group.label, b.group.label);
+    }
+    if (groupBy === "tenant" || groupBy === "entity") {
+      const aEmpty = a.group.key === "__unscoped__" || a.group.key === "__no_entity__";
+      const bEmpty = b.group.key === "__unscoped__" || b.group.key === "__no_entity__";
+      if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+    }
+    return b.group.count - a.group.count || GROUP_COLLATOR.compare(a.group.label, b.group.label);
+  });
+
+  return entries.map((e) => e.group);
 }

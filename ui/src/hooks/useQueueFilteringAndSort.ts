@@ -5,14 +5,31 @@ import {
   isAlertProducingProvider,
   normalizeEnabledProviderIds,
   resolveProviderDescriptor,
+  resolveStatusDisplayLabel,
 } from "../lib/alertProviders";
-import { buildQueueGroups, computeAlertClusters } from "../lib/queueGrouping";
+import {
+  buildQueueGroups,
+  classifyAlertVerdict,
+  computeAlertClusters,
+  getStatusWorkflowRank,
+  pickPreferredTenantLabel,
+  resolveAlertVerdictLabel,
+  severityRank,
+} from "../lib/queueGrouping";
 import { matchesQueueQuery, parseQueueQuery } from "../lib/queueQueryParser";
 import { resolveAlertSite } from "../lib/queueSiteResolver";
 import { computeAlertSla } from "../lib/queueSla";
-import type { AlertQueueItem, ProviderDescriptor, QueueGroupBy, QueuePreset, QueueUiPrefs } from "../types";
+import type {
+  AlertQueueItem,
+  DiscoveredTenant,
+  ProviderDescriptor,
+  QueueGroupBy,
+  QueuePreset,
+  QueueSortBy,
+  QueueUiPrefs,
+} from "../types";
+import type { QueueSidebarTenantItem } from "../views/queue/AppSidebarQueueTree";
 import type { DynamicSourcePill } from "../views/queue/QueueHeaderBar";
-import type { QueueSortKey } from "../views/queue/QueueTable";
 import { useProviderFieldMappings } from "./useProviderFieldMappings";
 
 const QUEUE_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -27,13 +44,69 @@ const TIMEFRAME_MS: Record<string, number> = {
   last_30d: 2_592_000_000,
 };
 
-function sevRank(s: string): number {
-  const l = s.toLowerCase();
-  return l === "critical" ? 4 : l === "high" ? 3 : l === "medium" ? 2 : l === "low" ? 1 : 0;
-}
-
 const SAFE_CLOSE_VERDICTS = new Set(["false_positive", "clean", "benign_positive", "spam", "benign"]);
 const THREAT_VERDICTS = new Set(["true_positive", "threat", "suspicious"]);
+
+function resolveAssigneeSortKey(item: AlertQueueItem): string {
+  const rawRealname = item.raw_json && typeof item.raw_json === "object" ? item.raw_json.owner_realname : undefined;
+  if (typeof rawRealname === "string") {
+    const clean = rawRealname.trim();
+    if (clean && clean.toLowerCase() !== "unassigned") return clean;
+  }
+  const clean = (item.assignee || "").trim();
+  return clean.toLowerCase() === "unassigned" ? "" : clean;
+}
+
+export function compareQueueAlerts(
+  a: AlertQueueItem,
+  b: AlertQueueItem,
+  sortKey: QueueSortBy,
+  sortDir: "asc" | "desc",
+  occurredTsMap: ReadonlyMap<string, number>,
+  resolveProv: (src: string) => ProviderDescriptor,
+): number {
+  let cmp = 0;
+  switch (sortKey) {
+    case "time":
+      cmp = (occurredTsMap.get(a.id) || 0) - (occurredTsMap.get(b.id) || 0);
+      break;
+    case "severity":
+      cmp = severityRank(a.severity) - severityRank(b.severity);
+      break;
+    case "source":
+      cmp = QUEUE_COLLATOR.compare(a.source, b.source);
+      break;
+    case "tenant":
+      cmp = QUEUE_COLLATOR.compare(a.tenant_id || "", b.tenant_id || "");
+      break;
+    case "status": {
+      const provA = resolveProv(a.source);
+      const provB = resolveProv(b.source);
+      cmp =
+        getStatusWorkflowRank(a, provA) - getStatusWorkflowRank(b, provB) ||
+        QUEUE_COLLATOR.compare(resolveStatusDisplayLabel(a, provA), resolveStatusDisplayLabel(b, provB));
+      break;
+    }
+    case "assignee": {
+      const oa = resolveAssigneeSortKey(a);
+      const ob = resolveAssigneeSortKey(b);
+      cmp = !oa && !ob ? 0 : !oa ? 1 : !ob ? -1 : QUEUE_COLLATOR.compare(oa, ob);
+      break;
+    }
+    case "verdict": {
+      const provA = resolveProv(a.source);
+      const provB = resolveProv(b.source);
+      cmp = QUEUE_COLLATOR.compare(resolveAlertVerdictLabel(a, provA), resolveAlertVerdictLabel(b, provB));
+      break;
+    }
+    case "rule":
+    default:
+      cmp = QUEUE_COLLATOR.compare(a.title, b.title);
+      break;
+  }
+  if (cmp === 0) cmp = QUEUE_COLLATOR.compare(a.id, b.id);
+  return sortDir === "asc" ? cmp : -cmp;
+}
 
 export function matchesPreset(
   item: AlertQueueItem,
@@ -104,12 +177,13 @@ export interface UseQueueFilteringAndSortOptions {
   severity: string;
   lifecycle: string;
   verdictFilter: string;
-  sortKey: QueueSortKey;
+  sortKey: QueueSortBy;
   sortDir: "asc" | "desc";
   resolveProv: (src: string) => ProviderDescriptor;
   groupBy?: QueueGroupBy;
   enabledIntegrations?: readonly string[] | null;
   settings?: Record<string, unknown> | null;
+  discoveredTenants?: readonly DiscoveredTenant[];
 }
 
 export function useQueueFilteringAndSort({
@@ -133,6 +207,7 @@ export function useQueueFilteringAndSort({
   groupBy = "none",
   enabledIntegrations,
   settings,
+  discoveredTenants,
 }: UseQueueFilteringAndSortOptions) {
   const { allMappings } = useProviderFieldMappings();
 
@@ -186,10 +261,38 @@ export function useQueueFilteringAndSort({
     [items, prefs.customPresets, currentAnalystId, resolveProv],
   );
 
-  const distinctTenants = useMemo(
-    () => Array.from(new Set(items.map((i) => i.tenant_id).filter(Boolean))).sort((a, b) => QUEUE_COLLATOR.compare(a, b)),
-    [items],
-  );
+  const { distinctTenants, sidebarTenants } = useMemo(() => {
+    const byNorm = new Map<string, { label: string; count: number; source?: string }>();
+    for (const dt of discoveredTenants ?? []) {
+      const clean = (dt.tenant_id || "").trim();
+      if (!clean) continue;
+      const norm = clean.toLowerCase();
+      if (!byNorm.has(norm)) byNorm.set(norm, { label: clean, count: 0, source: dt.source });
+    }
+    for (const item of items) {
+      const clean = (item.tenant_id || "").trim();
+      if (!clean) continue;
+      const norm = clean.toLowerCase();
+      const open = !isAlertClosed(item, resolveProv(item.source));
+      const existing = byNorm.get(norm);
+      if (existing) {
+        existing.label = pickPreferredTenantLabel(existing.label, clean);
+        if (open) existing.count += 1;
+      } else {
+        byNorm.set(norm, { label: clean, count: open ? 1 : 0, source: item.source });
+      }
+    }
+    const sorted = Array.from(byNorm.values()).sort((a, b) => QUEUE_COLLATOR.compare(a.label, b.label));
+    return {
+      distinctTenants: sorted.map((t) => t.label),
+      sidebarTenants: sorted.map<QueueSidebarTenantItem>((t) => ({
+        id: t.label,
+        label: t.label,
+        count: t.count,
+        source: t.source,
+      })),
+    };
+  }, [items, discoveredTenants, resolveProv]);
 
   const parsedQuery = useMemo(() => parseQueueQuery(search), [search]);
 
@@ -203,22 +306,30 @@ export function useQueueFilteringAndSort({
     const customFromMs = customFrom ? Date.parse(customFrom) : NaN;
     const customToMs = customTo ? Date.parse(customTo) + 86_400_000 : NaN;
     const preset = activePresetId ? allPresets.find((p) => p.id === activePresetId) : undefined;
+    const normalizedTenantFilter = (tenantFilter || "__all__").trim().toLowerCase();
     const list = items.filter((item) => {
       if (preset && !matchesPreset(item, preset, currentAnalystId, resolveProv)) return false;
       if (disabledSources.has(item.source)) return false;
-      if (tenantFilter !== "__all__" && item.tenant_id !== tenantFilter) return false;
+      if (normalizedTenantFilter && normalizedTenantFilter !== "__all__") {
+        const itemTenantNorm = (item.tenant_id || "").trim().toLowerCase();
+        if (normalizedTenantFilter === "__unscoped__") {
+          if (itemTenantNorm) return false;
+        } else if (itemTenantNorm !== normalizedTenantFilter) {
+          return false;
+        }
+      }
       if (severity !== "ALL" && item.severity.toLowerCase() !== severity.toLowerCase()) return false;
       const prov = resolveProv(item.source);
       const closed = isAlertClosed(item, prov);
       if (lifecycle === "OPEN" && closed) return false;
       if (lifecycle === "CLOSED" && !closed) return false;
       if (verdictFilter !== "__all__") {
-        const eff = (item.ai_triage?.status === "ready" ? item.ai_triage.verdict : item.disposition || "undetermined").toLowerCase();
-        if (verdictFilter === "undetermined" && eff !== "undetermined" && eff !== "") return false;
-        if (verdictFilter === "true_positive" && eff !== "true_positive" && eff !== "threat") return false;
-        if (verdictFilter === "false_positive" && eff !== "false_positive" && eff !== "clean") return false;
-        if (verdictFilter === "benign_positive" && eff !== "benign_positive" && eff !== "spam") return false;
-        if (verdictFilter === "suspicious" && eff !== "suspicious") return false;
+        const bucket = classifyAlertVerdict(item, prov);
+        if (verdictFilter === "undetermined" && bucket !== "untriaged") return false;
+        if (verdictFilter === "true_positive" && bucket !== "tp") return false;
+        if (verdictFilter === "false_positive" && bucket !== "fp") return false;
+        if (verdictFilter === "benign_positive" && bucket !== "benign") return false;
+        if (verdictFilter === "suspicious" && bucket !== "suspicious") return false;
       }
       if (timeframe !== "any") {
         const ts = occurredTsMap.get(item.id) ?? NaN;
@@ -244,19 +355,7 @@ export function useQueueFilteringAndSort({
       }
       return true;
     });
-    list.sort((a, b) => {
-      const cmp =
-        sortKey === "time"
-          ? (occurredTsMap.get(a.id) || 0) - (occurredTsMap.get(b.id) || 0)
-          : sortKey === "severity"
-            ? sevRank(a.severity) - sevRank(b.severity)
-            : sortKey === "source"
-              ? QUEUE_COLLATOR.compare(a.source, b.source)
-              : sortKey === "tenant"
-                ? QUEUE_COLLATOR.compare(a.tenant_id, b.tenant_id)
-                : QUEUE_COLLATOR.compare(a.title, b.title);
-      return sortDir === "asc" ? cmp : -cmp;
-    });
+    list.sort((a, b) => compareQueueAlerts(a, b, sortKey, sortDir, occurredTsMap, resolveProv));
     return list;
   }, [
     items, occurredTsMap, activePresetId, allPresets, currentAnalystId, resolveProv, disabledSources,
@@ -277,14 +376,16 @@ export function useQueueFilteringAndSort({
         clusterByAlertId,
         clusters,
         resolveProv,
+        discoveredTenants,
       }),
-    [filtered, groupBy, siteByAlertId, sitePrefixByAlertId, clusterByAlertId, clusters, resolveProv],
+    [filtered, groupBy, siteByAlertId, sitePrefixByAlertId, clusterByAlertId, clusters, resolveProv, discoveredTenants],
   );
 
   return {
     dynamicSources,
     allPresets,
     distinctTenants,
+    sidebarTenants,
     filtered,
     siteByAlertId,
     sitePrefixByAlertId,
