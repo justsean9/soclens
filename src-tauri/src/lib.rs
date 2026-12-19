@@ -68,6 +68,7 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::closeout_alert,
             $crate::commands::assign_alert_to_self,
             $crate::commands::splunk_owner::list_splunk_es_users,
+            $crate::commands::es_workflow::refresh_es_workflow_metadata,
             $crate::commands::queue_v2::list_alert_providers,
             $crate::commands::queue_v2::save_custom_provider,
             $crate::commands::queue_v2::delete_custom_provider,

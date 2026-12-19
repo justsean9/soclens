@@ -824,38 +824,79 @@ pub async fn closeout_alert_inner(
     } else {
         None
     };
-    let upstream = queue_v2::dispatch_upstream_writeback_with_auth(
+    let resolved = crate::commands::es_workflow::prepare_and_validate_alert_transition(
         state,
+        &actor,
         &alert,
-        "closeout",
         &status,
         &disposition,
         &clean_comment,
-        None,
-        Some(self_owner.as_str()),
-        verified_auth.as_ref(),
     )
-    .await;
+    .await?;
 
-    queue_repo::update_alert_closeout_with_note(
+    let (upstream_synced, upstream_message) =
+        match crate::commands::queue_v2_ops::dispatch_upstream_writeback_outcome(
+            state,
+            &alert,
+            "closeout",
+            &resolved.target_status,
+            &resolved.upstream_disposition,
+            &clean_comment,
+            None,
+            resolved.es_schema.as_ref(),
+            Some(self_owner.as_str()),
+            None,
+            verified_auth.as_ref(),
+        )
+        .await
+        {
+            crate::commands::queue_v2_ops::WritebackOutcome::Proceed {
+                upstream_synced,
+                upstream_message,
+            } => (upstream_synced, upstream_message),
+            crate::commands::queue_v2_ops::WritebackOutcome::ClientRejected { message } => {
+                crate::commands::queue_v2_ops::append_audit(
+                    state,
+                    &actor,
+                    "es_workflow_upstream_rejected",
+                    &alert_id,
+                    "rejected",
+                    &message,
+                )
+                .await;
+                return Err(message);
+            }
+        };
+
+    let updated = queue_repo::update_alert_closeout_with_labels(
         &state.pool(),
         &alert_id,
-        &status,
-        &disposition,
+        &resolved.target_status,
+        &resolved.status_label,
+        &resolved.persisted_disposition,
+        &resolved.disposition_label,
         &self_owner,
         &clean_comment,
-        Some(&actor),
+        resolved.is_closing.then_some(actor.as_str()),
+        Some(resolved.is_closing),
     )
     .await
     .map_err(|e| e.to_string())?;
+    if let Some(updated_alert) = updated {
+        let _ = crate::commands::es_workflow::append_closeout_comment_note(
+            state,
+            updated_alert,
+            &clean_comment,
+            verified_auth.as_ref(),
+            &actor,
+        )
+        .await;
+    }
 
-    let detail = if upstream.1.is_empty() {
+    let detail = if upstream_message.is_empty() {
         clean_comment
     } else {
-        format!(
-            "{clean_comment} [upstream_synced={}: {}]",
-            upstream.0, upstream.1
-        )
+        format!("{clean_comment} [upstream_synced={upstream_synced}: {upstream_message}]")
     };
     if let Err(err) = audit_repo::append_audit_log(
         &state.pool(),
@@ -863,7 +904,10 @@ pub async fn closeout_alert_inner(
             &actor,
             "alert_closeout",
             &alert_id,
-            &format!("{status}/{disposition}"),
+            &format!(
+                "{}/{}",
+                resolved.target_status, resolved.persisted_disposition
+            ),
             &detail,
         ),
     )

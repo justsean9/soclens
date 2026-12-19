@@ -387,6 +387,8 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
                 label: s.label.clone(),
                 is_closed: s.is_closed,
                 is_custom: s.is_custom,
+                is_default: s.is_default,
+                description: s.description.clone(),
             })
             .collect(),
         dispositions: disposition_entries
@@ -395,6 +397,8 @@ pub fn parse_reviewstatuses_payload(json: &Value, app: &str) -> EsClosingSchema 
                 value: d.value.clone(),
                 label: d.label.clone(),
                 tone: d.tone.clone(),
+                is_default: d.is_default,
+                description: d.description.clone(),
             })
             .collect(),
         status_entries,

@@ -15,20 +15,37 @@ use serde_json::Value;
 use soclens_ai::learning::strip_speculative_recommendations;
 use soclens_ai::prompt_safety::contains_prompt_injection;
 use soclens_connectors::recorded_future::is_rf_playbook_alert;
-use soclens_connectors::splunk::EsClosingSchema;
+use soclens_connectors::splunk::{normalize_and_dedupe_notes, EsClosingSchema};
 use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::multi_instance::pick_integration_instance_for_alert;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AlertQueueItem, AlertSource, CustomProviderConfig, ForensicAuditLog, SocLearningEntry,
+    AlertNote, AlertQueueItem, AlertSource, CustomProviderConfig, ForensicAuditLog,
+    SocLearningEntry,
 };
-use soclens_storage::{admin_settings_repo, audit_repo, knowledge_repo, DbPool};
+use soclens_storage::{admin_settings_repo, audit_repo, knowledge_repo, queue_repo, DbPool};
 use uuid::Uuid;
 
 pub(crate) const CUSTOM_PROVIDERS_KV_KEY: &str = "custom_alert_providers";
 pub(crate) const MAX_IMPORT_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_CUSTOM_PROVIDERS: usize = 64;
 pub(crate) const MAX_BULK_CLOSEOUT_ALERTS: usize = 200;
+
+pub(crate) fn is_fallback_closed_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "closed"
+            | "resolved"
+            | "dismissed"
+            | "no-action"
+            | "mitigated"
+            | "quarantined"
+            | "remediated"
+            | "done"
+            | "4"
+            | "5"
+    )
+}
 
 pub(crate) fn resolve_actor(state: &AppState) -> Result<String, String> {
     let actor = resolve_verified_identity(state)?
@@ -118,6 +135,41 @@ pub(crate) async fn append_audit(
     .await
     {
         eprintln!("[soclens] Forensic audit write failed: {err}");
+    }
+}
+
+pub(crate) async fn append_closeout_comment_note(
+    state: &AppState,
+    updated: AlertQueueItem,
+    clean_comment: &str,
+    verified_auth: Option<&VerifiedPersonalWritebackAuth>,
+    actor: &str,
+) -> AlertQueueItem {
+    if clean_comment.is_empty() {
+        return updated;
+    }
+    let note_author = verified_auth
+        .and_then(|v| v.verified_splunk_username.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(actor);
+    let mut next_notes = updated.notes.clone();
+    next_notes.insert(
+        0,
+        AlertNote {
+            id: format!("closeout_note_{}", Uuid::new_v4().simple()),
+            text: clean_comment.to_string(),
+            title: String::new(),
+            author: redact_secrets(note_author),
+            created_at: Utc::now().to_rfc3339(),
+            source: updated.source.as_str().to_string(),
+            kind: "comment".into(),
+        },
+    );
+    let deduped = normalize_and_dedupe_notes(next_notes);
+    match queue_repo::replace_alert_notes(&state.pool(), &updated.id, &deduped).await {
+        Ok(Some(with_notes)) => with_notes,
+        _ => updated,
     }
 }
 
@@ -276,6 +328,7 @@ pub(crate) async fn dispatch_upstream_writeback(
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_upstream_writeback_with_auth(
     state: &AppState,
@@ -334,6 +387,17 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport(
     .await
 }
 
+pub(crate) enum WritebackOutcome {
+    Proceed {
+        upstream_synced: bool,
+        upstream_message: String,
+    },
+    ClientRejected {
+        message: String,
+    },
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_auth(
     state: &AppState,
@@ -348,11 +412,52 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
     tx_override: Option<&dyn HttpJsonTransport>,
     verified_auth: Option<&VerifiedPersonalWritebackAuth>,
 ) -> (bool, String) {
+    match dispatch_upstream_writeback_outcome(
+        state,
+        alert,
+        action_id,
+        status,
+        disposition,
+        clean_comment,
+        extra_params,
+        es_schema,
+        self_owner,
+        tx_override,
+        verified_auth,
+    )
+    .await
+    {
+        WritebackOutcome::Proceed {
+            upstream_synced,
+            upstream_message,
+        } => (upstream_synced, upstream_message),
+        WritebackOutcome::ClientRejected { message } => (false, message),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_upstream_writeback_outcome(
+    state: &AppState,
+    alert: &AlertQueueItem,
+    action_id: &str,
+    status: &str,
+    disposition: &str,
+    clean_comment: &str,
+    extra_params: Option<&Value>,
+    es_schema: Option<&EsClosingSchema>,
+    self_owner: Option<&str>,
+    tx_override: Option<&dyn HttpJsonTransport>,
+    verified_auth: Option<&VerifiedPersonalWritebackAuth>,
+) -> WritebackOutcome {
+    let proceed = |(upstream_synced, upstream_message): (bool, String)| WritebackOutcome::Proceed {
+        upstream_synced,
+        upstream_message,
+    };
     let Ok(settings) = state.snapshot().map(|s| s.settings.clone()) else {
-        return (false, "Saved locally (settings lock unavailable).".into());
+        return proceed((false, "Saved locally (settings lock unavailable).".into()));
     };
     let Ok(secrets) = state.effective_secrets_snapshot() else {
-        return (false, "Saved locally (secrets lock unavailable).".into());
+        return proceed((false, "Saved locally (secrets lock unavailable).".into()));
     };
     let wb_err = |lbl: &str, e: soclens_connectors::ConnectorError| {
         (
@@ -370,14 +475,14 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
             let inst =
                 match pick_integration_instance_for_alert("splunk", &settings, &secrets, alert) {
                     Ok(i) => i,
-                    Err(msg) => return (false, format!("Saved locally ({msg})")),
+                    Err(msg) => return proceed((false, format!("Saved locally ({msg})"))),
                 };
             let mut conn = build_splunk_connector(&inst.settings, &inst.secrets);
             if verified_auth.is_some() {
                 conn.password = None;
             }
             if conn.base_url.trim().is_empty() || !conn.has_auth() || ext_id.is_empty() {
-                return (false, "Saved locally (Splunk ES not configured).".into());
+                return proceed((false, "Saved locally (Splunk ES not configured).".into()));
             }
             let (_, inst_px) = resolve_connector_http_options(&inst.settings);
             let fetched_schema = if es_schema.is_none() {
@@ -416,18 +521,27 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
                 });
-            conn.update_notable_with_http_options(
-                ext_id,
-                status,
-                disposition,
-                clean_comment,
-                owner,
-                eff_schema,
-                inst_px.as_deref(),
-            )
-            .await
-            .map(|()| (true, "Synced closeout to Splunk ES notable.".into()))
-            .unwrap_or_else(|e| wb_err("Splunk ES", e))
+            match conn
+                .update_notable_with_http_options(
+                    ext_id,
+                    status,
+                    disposition,
+                    clean_comment,
+                    owner,
+                    eff_schema,
+                    inst_px.as_deref(),
+                )
+                .await
+            {
+                Ok(()) => proceed((true, "Synced closeout to Splunk ES notable.".into())),
+                Err(err) if err.is_client_rejection() => WritebackOutcome::ClientRejected {
+                    message: format!(
+                        "Splunk ES rejected transition/update (local alert unchanged): {}",
+                        redact_secrets(&err.to_string())
+                    ),
+                },
+                Err(err) => proceed(wb_err("Splunk ES", err)),
+            }
         }
         AlertSource::SentinelOne => {
             let inst = match pick_integration_instance_for_alert(
@@ -437,27 +551,29 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                 alert,
             ) {
                 Ok(i) => i,
-                Err(msg) => return (false, format!("Saved locally ({msg})")),
+                Err(msg) => return proceed((false, format!("Saved locally ({msg})"))),
             };
             let conn = build_s1_connector(&inst.settings, &inst.secrets);
             if conn.base_url.trim().is_empty()
                 || conn.api_token.trim().is_empty()
                 || ext_id.is_empty()
             {
-                return (false, "Saved locally (SentinelOne not configured).".into());
+                return proceed((false, "Saved locally (SentinelOne not configured).".into()));
             }
             let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
-            conn.resolve_threat_with_http_options(
-                ext_id,
-                disposition,
-                status,
-                clean_comment,
-                inst_ca.as_deref(),
-                inst_px.as_deref(),
+            proceed(
+                conn.resolve_threat_with_http_options(
+                    ext_id,
+                    disposition,
+                    status,
+                    clean_comment,
+                    inst_ca.as_deref(),
+                    inst_px.as_deref(),
+                )
+                .await
+                .map(|r| (r.synced, r.message))
+                .unwrap_or_else(|e| wb_err("SentinelOne", e)),
             )
-            .await
-            .map(|r| (r.synced, r.message))
-            .unwrap_or_else(|e| wb_err("SentinelOne", e))
         }
         AlertSource::RecordedFuture => {
             let inst = match pick_integration_instance_for_alert(
@@ -467,14 +583,14 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                 alert,
             ) {
                 Ok(i) => i,
-                Err(msg) => return (false, format!("Saved locally ({msg})")),
+                Err(msg) => return proceed((false, format!("Saved locally ({msg})"))),
             };
             let conn = build_rf_connector(&inst.settings, &inst.secrets);
             if conn.api_token.trim().is_empty() || ext_id.is_empty() {
-                return (
+                return proceed((
                     false,
                     "Saved locally (Recorded Future not configured).".into(),
-                );
+                ));
             }
             let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
             let is_playbook = is_rf_playbook_alert(&alert.id, ext_id, &alert.raw_json);
@@ -488,18 +604,20 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unassigned"))
                 });
-            conn.update_alert_status_with_owner_and_http_options(
-                ext_id,
-                is_playbook,
-                status,
-                clean_comment,
-                rf_owner,
-                inst_ca.as_deref(),
-                inst_px.as_deref(),
+            proceed(
+                conn.update_alert_status_with_owner_and_http_options(
+                    ext_id,
+                    is_playbook,
+                    status,
+                    clean_comment,
+                    rf_owner,
+                    inst_ca.as_deref(),
+                    inst_px.as_deref(),
+                )
+                .await
+                .map(|r| (r.synced, r.message))
+                .unwrap_or_else(|e| wb_err("Recorded Future", e)),
             )
-            .await
-            .map(|r| (r.synced, r.message))
-            .unwrap_or_else(|e| wb_err("Recorded Future", e))
         }
         AlertSource::CheckpointHarmonyEmail => {
             let inst = match pick_integration_instance_for_alert(
@@ -509,14 +627,14 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                 alert,
             ) {
                 Ok(i) => i,
-                Err(msg) => return (false, format!("Saved locally ({msg})")),
+                Err(msg) => return proceed((false, format!("Saved locally ({msg})"))),
             };
             let conn = build_checkpoint_email_connector(&inst.settings, &inst.secrets);
             if !conn.config.has_credentials() || ext_id.is_empty() {
-                return (
+                return proceed((
                     false,
                     "Saved locally (Check Point Harmony Email not configured).".into(),
-                );
+                ));
             }
             let eff_action = match action_id.trim().to_ascii_lowercase().as_str() {
                 "quarantine" | "decline_restore_request" | "close_malicious_keep_quarantined" => {
@@ -524,38 +642,40 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                 }
                 "restore" if confirmed => "restore",
                 "restore" => {
-                    return (
+                    return proceed((
                         false,
                         "Saved locally (Check Point restore requires explicit confirmation)."
                             .into(),
-                    );
+                    ));
                 }
                 _ if disposition.eq_ignore_ascii_case("false_positive") => {
-                    return (
+                    return proceed((
                         false,
                         "Saved locally (Check Point mailbox restore requires explicit confirmed 'restore' action)."
                             .into(),
-                    );
+                    ));
                 }
                 _ => "close_malicious_keep_quarantined",
             };
-            conn.execute_event_action(ext_id, eff_action, clean_comment)
-                .await
-                .map(|r| (r.synced, r.message))
-                .unwrap_or_else(|e| wb_err("Check Point", e))
+            proceed(
+                conn.execute_event_action(ext_id, eff_action, clean_comment)
+                    .await
+                    .map(|r| (r.synced, r.message))
+                    .unwrap_or_else(|e| wb_err("Check Point", e)),
+            )
         }
         AlertSource::KnowBe4Phisher => {
             let inst =
                 match pick_integration_instance_for_alert("knowbe4", &settings, &secrets, alert) {
                     Ok(i) => i,
-                    Err(msg) => return (false, format!("Saved locally ({msg})")),
+                    Err(msg) => return proceed((false, format!("Saved locally ({msg})"))),
                 };
             let conn = build_knowbe4_connector(&inst.settings, &inst.secrets);
             if !conn.config.has_phisher() || ext_id.is_empty() {
-                return (
+                return proceed((
                     false,
                     "Saved locally (KnowBe4 PhishER not configured).".into(),
-                );
+                ));
             }
             let run_phishrip = confirmed
                 && (action_id.eq_ignore_ascii_case("close_threat_phishrip")
@@ -566,19 +686,21 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
             let phishrip_id = extra_params
                 .and_then(|v| v.get("phishrip_action_id"))
                 .and_then(Value::as_str);
-            conn.closeout_phisher_message(
-                ext_id,
-                disposition,
-                status,
-                clean_comment,
-                run_phishrip,
-                phishrip_id,
+            proceed(
+                conn.closeout_phisher_message(
+                    ext_id,
+                    disposition,
+                    status,
+                    clean_comment,
+                    run_phishrip,
+                    phishrip_id,
+                )
+                .await
+                .map(|r| (r.synced, r.message))
+                .unwrap_or_else(|e| wb_err("KnowBe4 PhishER", e)),
             )
-            .await
-            .map(|r| (r.synced, r.message))
-            .unwrap_or_else(|e| wb_err("KnowBe4 PhishER", e))
         }
-        AlertSource::Grafana => {
+        AlertSource::Grafana => proceed(
             crate::commands::grafana::dispatch_grafana_writeback(
                 state,
                 &settings,
@@ -590,9 +712,9 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                 clean_comment,
                 extra_params,
             )
-            .await
-        }
-        AlertSource::Demo => (false, "Saved locally (demo alert).".into()),
+            .await,
+        ),
+        AlertSource::Demo => proceed((false, "Saved locally (demo alert).".into())),
         _ => {
             let top25_integ = match &alert.source {
                 AlertSource::ServiceNow => Some("servicenow"),
@@ -619,7 +741,7 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
             let (eff_settings, eff_secrets) = if let Some(integ_id) = top25_integ {
                 match pick_integration_instance_for_alert(integ_id, &settings, &secrets, alert) {
                     Ok(inst) => (inst.settings, inst.secrets),
-                    Err(msg) => return (false, format!("Saved locally ({msg})")),
+                    Err(msg) => return proceed((false, format!("Saved locally ({msg})"))),
                 }
             } else {
                 (settings, secrets)
@@ -639,15 +761,15 @@ pub(crate) async fn dispatch_upstream_writeback_with_schema_and_transport_and_au
                 )
                 .await
             {
-                return res;
+                return proceed(res);
             }
-            (
+            proceed((
                 false,
                 format!(
                     "Saved locally ({} has no upstream writeback configured yet).",
                     alert.source_label
                 ),
-            )
+            ))
         }
     }
 }
@@ -685,7 +807,7 @@ pub(crate) fn resolve_bulk_item_fields(
                 .flatten()
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or_else(|| "undetermined".into());
+        .unwrap_or_default();
     let eff_note = if use_ai {
         ai.map(|t| t.draft_closeout_note.trim().to_string())
             .filter(|s| !s.is_empty())

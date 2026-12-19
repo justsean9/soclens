@@ -1,18 +1,16 @@
-use crate::commands::connectors::{
-    get_or_fetch_es_closing_schema, get_or_fetch_es_closing_schema_for_instance,
-};
 use crate::commands::connectors_extra::configured_builtin_provider_ids;
+use crate::commands::es_workflow::{
+    append_closeout_comment_note, apply_es_schema_to_provider_descriptor,
+    get_or_fetch_es_closing_schema, prepare_and_validate_alert_transition,
+};
 use crate::commands::personal_token_guard::enforce_personal_note_token;
 use crate::commands::queue_v2_ops::{
     append_audit, dispatch_add_alert_note_with_auth, dispatch_fetch_alert_notes,
-    dispatch_upstream_writeback_with_schema_and_transport_and_auth,
-    ensure_custom_providers_unlocked, maybe_record_closeout_learning, resolve_bulk_item_fields,
-    save_custom_providers, MAX_BULK_CLOSEOUT_ALERTS, MAX_CUSTOM_PROVIDERS,
-    MAX_IMPORT_PAYLOAD_BYTES,
+    dispatch_upstream_writeback_outcome, ensure_custom_providers_unlocked,
+    maybe_record_closeout_learning, resolve_bulk_item_fields, save_custom_providers,
+    WritebackOutcome, MAX_BULK_CLOSEOUT_ALERTS, MAX_CUSTOM_PROVIDERS, MAX_IMPORT_PAYLOAD_BYTES,
 };
-pub(crate) use crate::commands::queue_v2_ops::{
-    dispatch_upstream_writeback_with_auth, load_custom_providers, resolve_actor,
-};
+pub(crate) use crate::commands::queue_v2_ops::{load_custom_providers, resolve_actor};
 use crate::commands::queue_v2_validate::{
     has_destructive_confirmation, is_destructive_action, validate_alert_note_text,
     validate_custom_provider_config,
@@ -23,7 +21,6 @@ pub(crate) use crate::commands::queue_v2_validate::{
 use crate::commands::rbac::{redacted_audit_log, require_admin};
 use crate::commands::splunk_owner::{resolve_closeout_self_owner, validate_owner_value};
 use crate::state::AppState;
-use chrono::Utc;
 use serde_json::Value;
 use soclens_ai::triage::{
     refine_closeout_note_with_cancel as ai_refine_closeout_note_with_cancel,
@@ -31,12 +28,10 @@ use soclens_ai::triage::{
 };
 use soclens_connectors::generic_ingest::import_alert_payload as ingest_alert_payload;
 use soclens_connectors::provider::{descriptor_from_custom_config, list_all_provider_descriptors};
-use soclens_connectors::splunk::normalize_and_dedupe_notes;
 use soclens_connectors::transport::HttpJsonTransport;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
-    AlertNote, AlertQueueItem, AlertSource, CloseoutActionResult, CustomProviderConfig,
-    ProviderDescriptor,
+    AlertQueueItem, CloseoutActionResult, CustomProviderConfig, ProviderDescriptor,
 };
 use soclens_storage::{audit_repo, knowledge_repo, queue_repo};
 use std::collections::HashSet;
@@ -100,12 +95,7 @@ pub async fn list_alert_providers_inner(
     if configured.contains("splunk_es") {
         if let Some(schema) = get_or_fetch_es_closing_schema(state, &settings, &secrets).await {
             if let Some(sp) = providers.iter_mut().find(|p| p.id == "splunk_es") {
-                if !schema.statuses.is_empty() {
-                    sp.statuses = schema.statuses;
-                }
-                if !schema.dispositions.is_empty() {
-                    sp.dispositions = schema.dispositions;
-                }
+                apply_es_schema_to_provider_descriptor(sp, &schema);
             }
         }
     }
@@ -605,16 +595,6 @@ pub(crate) async fn execute_provider_action_core(
             ))
         })?;
 
-    let eff_status = if status.trim().is_empty() {
-        "closed"
-    } else {
-        status.trim()
-    };
-    let eff_disp = if disposition.trim().is_empty() {
-        "undetermined"
-    } else {
-        disposition.trim()
-    };
     let clean_comment = redact_secrets(comment.trim());
     let effective_owner = match extra_params
         .as_ref()
@@ -638,69 +618,61 @@ pub(crate) async fn execute_provider_action_core(
         None
     };
 
-    let es_schema = if alert.source == AlertSource::SplunkEs {
-        let settings = state.snapshot().ok().map(|s| s.settings.clone());
-        let secrets = state.effective_secrets_snapshot().ok();
-        match (settings, secrets) {
-            (Some(st), Some(sc)) => {
-                if let Ok(inst) = soclens_core::multi_instance::pick_integration_instance_for_alert(
-                    "splunk", &st, &sc, &alert,
-                ) {
-                    get_or_fetch_es_closing_schema_for_instance(
-                        state,
-                        &inst.instance_id,
-                        &inst.settings,
-                        &inst.secrets,
-                    )
-                    .await
-                } else {
-                    None
-                }
-            }
-            _ => None,
+    let resolved = prepare_and_validate_alert_transition(
+        state,
+        &actor,
+        &alert,
+        &status,
+        &disposition,
+        &clean_comment,
+    )
+    .await
+    .map_err(ProviderActionFailure::pre_upstream)?;
+
+    let (upstream_synced, upstream_message) = match dispatch_upstream_writeback_outcome(
+        state,
+        &alert,
+        &action_id,
+        &resolved.target_status,
+        &resolved.upstream_disposition,
+        &clean_comment,
+        extra_params.as_ref(),
+        resolved.es_schema.as_ref(),
+        Some(effective_owner.as_str()),
+        tx_override,
+        verified_auth.as_ref(),
+    )
+    .await
+    {
+        WritebackOutcome::Proceed {
+            upstream_synced,
+            upstream_message,
+        } => (upstream_synced, upstream_message),
+        WritebackOutcome::ClientRejected { message } => {
+            append_audit(
+                state,
+                &actor,
+                "es_workflow_upstream_rejected",
+                &alert.id,
+                "rejected",
+                &message,
+            )
+            .await;
+            return Err(ProviderActionFailure::pre_upstream(message));
         }
-    } else {
-        None
-    };
-
-    let (upstream_synced, upstream_message) =
-        dispatch_upstream_writeback_with_schema_and_transport_and_auth(
-            state,
-            &alert,
-            &action_id,
-            eff_status,
-            eff_disp,
-            &clean_comment,
-            extra_params.as_ref(),
-            es_schema.as_ref(),
-            Some(effective_owner.as_str()),
-            tx_override,
-            verified_auth.as_ref(),
-        )
-        .await;
-
-    let (status_label, disp_label, is_closing) = if let Some(schema) = es_schema.as_ref() {
-        let (sl, _) = schema.resolve_status(eff_status);
-        let (dl, _) = schema.resolve_disposition(eff_disp);
-        (sl, dl, schema.is_status_closed(eff_status))
-    } else {
-        let closed = matches!(
-            eff_status.to_ascii_lowercase().as_str(),
-            "closed" | "resolved" | "dismissed" | "no-action" | "4" | "5" | "9"
-        );
-        (String::new(), String::new(), closed)
     };
 
     let mut updated = queue_repo::update_alert_closeout_with_labels(
         &state.pool(),
         &alert.id,
-        eff_status,
-        &status_label,
-        eff_disp,
-        &disp_label,
+        &resolved.target_status,
+        &resolved.status_label,
+        &resolved.persisted_disposition,
+        &resolved.disposition_label,
         &effective_owner,
         &clean_comment,
-        is_closing.then_some(actor.as_str()),
+        resolved.is_closing.then_some(actor.as_str()),
+        Some(resolved.is_closing),
     )
     .await
     .map_err(|e| ProviderActionFailure {
@@ -710,42 +682,28 @@ pub(crate) async fn execute_provider_action_core(
     })?
     .unwrap_or(alert);
 
-    if !clean_comment.is_empty() {
-        let note_author = verified_auth
-            .as_ref()
-            .and_then(|v| v.verified_splunk_username.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&actor);
-        let mut next_notes = updated.notes.clone();
-        next_notes.insert(
-            0,
-            AlertNote {
-                id: format!("closeout_note_{}", Uuid::new_v4().simple()),
-                text: clean_comment.clone(),
-                title: String::new(),
-                author: redact_secrets(note_author),
-                created_at: Utc::now().to_rfc3339(),
-                source: updated.source.as_str().to_string(),
-                kind: "comment".into(),
-            },
-        );
-        let deduped = normalize_and_dedupe_notes(next_notes);
-        if let Ok(Some(with_notes)) =
-            queue_repo::replace_alert_notes(&state.pool(), &updated.id, &deduped).await
-        {
-            updated = with_notes;
-        }
-    }
+    updated = append_closeout_comment_note(
+        state,
+        updated,
+        &clean_comment,
+        verified_auth.as_ref(),
+        &actor,
+    )
+    .await;
 
     let learning_created = if teach_knowledge == Some(true) && !clean_comment.is_empty() {
-        maybe_record_closeout_learning(state, &updated, eff_disp, &clean_comment)
-            .await
-            .map_err(|message| ProviderActionFailure {
-                message,
-                upstream_synced,
-                upstream_message: upstream_message.clone(),
-            })?
+        maybe_record_closeout_learning(
+            state,
+            &updated,
+            &resolved.persisted_disposition,
+            &clean_comment,
+        )
+        .await
+        .map_err(|message| ProviderActionFailure {
+            message,
+            upstream_synced,
+            upstream_message: upstream_message.clone(),
+        })?
     } else {
         false
     };
@@ -757,7 +715,7 @@ pub(crate) async fn execute_provider_action_core(
         &actor,
         "provider_action_executed",
         &updated.id,
-        &format!("{eff_status}/{eff_disp}"),
+        &format!("{}/{}", resolved.target_status, resolved.persisted_disposition),
         &format!(
             "instance_id={inst_audit} action={} upstream_synced={upstream_synced} learning={learning_created} note={clean_comment}",
             action_id.trim()

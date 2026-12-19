@@ -6,10 +6,14 @@ pub use crate::commands::connectors_extra::{
     build_checkpoint_email_connector, build_http_client_config, build_knowbe4_connector,
     connector_not_disabled, is_connector_enabled, resolve_connector_http_options,
 };
+pub use crate::commands::es_workflow::{
+    get_or_fetch_es_closing_schema, get_or_fetch_es_closing_schema_for_instance,
+};
 use crate::commands::queue_v2::{
     load_custom_providers, resolve_custom_provider_secret, validate_custom_auth_header,
     validate_custom_poll_url,
 };
+use crate::commands::splunk_sync::{collect_tenant_fields, sync_splunk_connectors};
 use crate::state::AppState;
 use soclens_ai::providers::{
     discover_ai_models, is_keyless_loopback_openai, resolve_effective_provider,
@@ -18,7 +22,7 @@ use soclens_ai::providers::{
 use soclens_connectors::generic_ingest::poll_custom_http_provider;
 use soclens_connectors::recorded_future::RecordedFutureConnector;
 use soclens_connectors::sentinelone::SentinelOneConnector;
-use soclens_connectors::splunk::{normalize_and_dedupe_notes, EsClosingSchema, SplunkConnector};
+use soclens_connectors::splunk::SplunkConnector;
 use soclens_connectors::ConnectorError;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
@@ -78,80 +82,6 @@ pub fn build_rf_connector(
         api_token: token,
         verify_ssl,
     }
-}
-
-pub async fn get_or_fetch_es_closing_schema_for_instance(
-    state: &AppState,
-    instance_id: &str,
-    settings: &ConnectorSettings,
-    secrets: &HashMap<String, String>,
-) -> Option<EsClosingSchema> {
-    if !is_connector_enabled("splunk", settings, secrets) {
-        return None;
-    }
-    let splunk = build_splunk_connector(settings, secrets);
-    let base = splunk.base_url.trim();
-    if base.is_empty() || !splunk.has_auth() {
-        return None;
-    }
-    let app_key = splunk.app.as_deref().unwrap_or("").trim();
-    let norm_inst = instance_id.trim().to_ascii_lowercase();
-    let cache_key =
-        if norm_inst.is_empty() || norm_inst == soclens_core::multi_instance::DEFAULT_INSTANCE_ID {
-            base.to_string()
-        } else {
-            format!("{norm_inst}::{base}")
-        };
-    if let Some(cached) = state.get_cached_es_schema(&cache_key, app_key) {
-        return Some(cached);
-    }
-    let (ca_bundle, https_proxy) = resolve_connector_http_options(settings);
-    match splunk
-        .fetch_es_closing_schema_with_http_options(ca_bundle.as_deref(), https_proxy.as_deref())
-        .await
-    {
-        Ok(schema) => {
-            state.set_cached_es_schema(&cache_key, app_key, schema.clone());
-            Some(schema)
-        }
-        Err(_) => None,
-    }
-}
-
-pub async fn get_or_fetch_es_closing_schema(
-    state: &AppState,
-    settings: &ConnectorSettings,
-    secrets: &HashMap<String, String>,
-) -> Option<EsClosingSchema> {
-    get_or_fetch_es_closing_schema_for_instance(
-        state,
-        soclens_core::multi_instance::DEFAULT_INSTANCE_ID,
-        settings,
-        secrets,
-    )
-    .await
-}
-
-fn collect_tenant_fields(settings: &ConnectorSettings, policy_fields: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut push_unique = |raw: &str| {
-        let p = raw.trim();
-        if !p.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(p)) {
-            out.push(p.to_string());
-        }
-    };
-    if let Some(primary) = settings.custom_fields.get("splunk_es_tenant_field") {
-        push_unique(primary);
-    }
-    if let Some(aliases) = settings.custom_fields.get("splunk_es_tenant_aliases") {
-        for a in aliases.split(',') {
-            push_unique(a);
-        }
-    }
-    for f in policy_fields {
-        push_unique(f);
-    }
-    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,67 +167,18 @@ pub async fn sync_connectors_detailed_inner(
     let pool = &state.pool();
     let site_map = admin_settings_repo::load_s1_site_tenant_map(pool).await;
 
-    for inst in
-        soclens_core::multi_instance::resolve_integration_instances("splunk", &settings, &secrets)
-            .into_iter()
-            .filter(|i| i.enabled)
-    {
-        let splunk = build_splunk_connector(&inst.settings, &inst.secrets);
-        if splunk.base_url.trim().is_empty() || !splunk.has_auth() {
-            continue;
-        }
-        let inst_tf = collect_tenant_fields(&inst.settings, &policy.env_tenant_fields);
-        let inst_primary_tf = inst_tf
-            .first()
-            .cloned()
-            .unwrap_or_else(|| primary_tf.clone());
-        let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
-        let (mut splunk_res, _es_schema) = tokio::join!(
-            splunk.fetch_es_notables_with_http_options(
-                "ws_default",
-                50,
-                &inst_tf,
-                inst_px.as_deref(),
-            ),
-            get_or_fetch_es_closing_schema_for_instance(
-                state,
-                &inst.instance_id,
-                &inst.settings,
-                &inst.secrets,
-            ),
-        );
-        if let Ok(ref mut notables) = splunk_res {
-            let eids: Vec<String> = notables
-                .iter()
-                .map(|n| n.external_id.trim().to_string())
-                .filter(|id| !id.is_empty())
-                .collect();
-            if let Ok(mut notes_map) = splunk
-                .fetch_notes_bulk_with_http_options(&eids, inst_ca.as_deref(), inst_px.as_deref())
-                .await
-            {
-                for item in notables.iter_mut() {
-                    if let Some(fetched) = notes_map.remove(item.external_id.trim()) {
-                        let mut combined = std::mem::take(&mut item.notes);
-                        combined.extend(fetched);
-                        item.notes = normalize_and_dedupe_notes(combined);
-                    }
-                }
-            }
-        }
-        let src = instance_source("splunk_es", &inst.instance_id);
-        record_sync_batch(
-            pool,
-            &src,
-            Some(inst_primary_tf.as_str()),
-            Some("splunk_es"),
-            stamp_batch(splunk_res, "splunk", &inst.instance_id, &inst.instance_name),
-            &mut total_synced,
-            &mut discovered_set,
-            &mut sources,
-        )
-        .await;
-    }
+    sync_splunk_connectors(
+        state,
+        pool,
+        &settings,
+        &secrets,
+        &policy.env_tenant_fields,
+        &primary_tf,
+        &mut total_synced,
+        &mut discovered_set,
+        &mut sources,
+    )
+    .await;
 
     for inst in soclens_core::multi_instance::resolve_integration_instances(
         "sentinelone",

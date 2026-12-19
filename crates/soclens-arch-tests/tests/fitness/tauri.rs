@@ -522,6 +522,10 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("record_saved_command_use", CommandPolicy::AnalystVerified),
     ("refine_closeout_note", CommandPolicy::AnalystVerified),
     (
+        "refresh_es_workflow_metadata",
+        CommandPolicy::AnalystVerified,
+    ),
+    (
         "request_tier2_swarm_escalation",
         CommandPolicy::AnalystVerified,
     ),

@@ -42,7 +42,13 @@ pub const ES_USERS_CACHE_TTL_SECS: u64 = 300;
 pub const SNOW_HYDRATION_CACHE_TTL_SECS: u64 = 300;
 pub const INTEGRATION_USERS_CACHE_TTL_SECS: u64 = 300;
 pub const SPLUNK_TOKEN_IDENTITY_CACHE_TTL_SECS: u64 = 120;
-type EsSchemaCacheSlot = Option<(String, String, Instant, EsClosingSchema)>;
+#[derive(Clone)]
+pub struct CachedEsSchema {
+    pub app_name: String,
+    pub cached_at: Instant,
+    pub schema: EsClosingSchema,
+}
+type EsSchemaCacheMap = HashMap<String, CachedEsSchema>;
 type EsUsersCacheSlot = Option<(String, String, Instant, Vec<SplunkEsUser>)>;
 type SnowHydrationCacheMap = HashMap<String, (Instant, ServiceNowHydrationBundle)>;
 type IntegrationUsersCacheMap = HashMap<
@@ -114,7 +120,7 @@ pub struct AppState {
     pub admin_settings_key: Arc<Mutex<Option<AdminSettingsKey>>>,
     pub rbac: Arc<Mutex<RbacContext>>,
     pub extra_allowed_fs_roots: Arc<Mutex<Vec<PathBuf>>>,
-    pub es_schema_cache: Arc<Mutex<EsSchemaCacheSlot>>,
+    pub es_schema_cache: Arc<Mutex<EsSchemaCacheMap>>,
     pub es_users_cache: Arc<Mutex<EsUsersCacheSlot>>,
     pub snow_hydration_cache: Arc<Mutex<SnowHydrationCacheMap>>,
     pub integration_users_cache: Arc<Mutex<IntegrationUsersCacheMap>>,
@@ -500,33 +506,34 @@ impl AppState {
         let _ = self.try_remove_pam_secret_key(raw_key);
     }
 
-    pub fn get_cached_es_schema(&self, base_url: &str, app: &str) -> Option<EsClosingSchema> {
+    pub fn get_cached_es_schema(&self, cache_key: &str, app: &str) -> Option<EsClosingSchema> {
+        let key = cache_key.trim().trim_end_matches('/');
         let guard = self.es_schema_cache.lock().ok()?;
-        let (cached_url, cached_app, cached_at, schema) = guard.as_ref()?;
-        if cached_url == base_url
-            && cached_app == app
-            && cached_at.elapsed() < Duration::from_secs(ES_SCHEMA_CACHE_TTL_SECS)
-        {
-            Some(schema.clone())
-        } else {
-            None
-        }
+        let entry = guard.get(key)?;
+        (entry.app_name == app
+            && entry.cached_at.elapsed() < Duration::from_secs(ES_SCHEMA_CACHE_TTL_SECS))
+        .then(|| entry.schema.clone())
     }
 
-    pub fn set_cached_es_schema(&self, base_url: &str, app: &str, schema: EsClosingSchema) {
+    pub fn set_cached_es_schema(&self, cache_key: &str, app: &str, schema: EsClosingSchema) {
         if let Ok(mut guard) = self.es_schema_cache.lock() {
-            *guard = Some((
-                base_url.to_string(),
-                app.to_string(),
-                Instant::now(),
-                schema,
-            ));
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(
+                cache_key.trim().trim_end_matches('/').to_string(),
+                CachedEsSchema {
+                    app_name: app.to_string(),
+                    cached_at: Instant::now(),
+                    schema,
+                },
+            );
         }
     }
 
     pub fn invalidate_es_schema_cache(&self) {
         if let Ok(mut guard) = self.es_schema_cache.lock() {
-            *guard = None;
+            guard.clear();
         }
         if let Ok(mut guard) = self.swarm_models_cache.lock() {
             *guard = None;
@@ -942,7 +949,7 @@ impl AppState {
             admin_settings_key: Arc::new(Mutex::new(None)),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
-            es_schema_cache: Arc::new(Mutex::new(None)),
+            es_schema_cache: Arc::new(Mutex::new(HashMap::new())),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
             integration_users_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -1007,7 +1014,7 @@ impl AppState {
             admin_settings_key: Arc::new(Mutex::new(admin_key)),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
-            es_schema_cache: Arc::new(Mutex::new(None)),
+            es_schema_cache: Arc::new(Mutex::new(HashMap::new())),
             es_users_cache: Arc::new(Mutex::new(None)),
             snow_hydration_cache: Arc::new(Mutex::new(HashMap::new())),
             integration_users_cache: Arc::new(Mutex::new(HashMap::new())),

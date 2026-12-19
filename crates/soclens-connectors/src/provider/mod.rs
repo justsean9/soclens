@@ -12,7 +12,7 @@ use soclens_core::{
     AlertSource, CustomProviderConfig, EmailAuthResults, ProviderActionSpec, ProviderDescriptor,
     ProviderDispositionOption, ProviderOption,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloseoutWritebackRequest {
@@ -58,7 +58,6 @@ pub(super) fn is_builtin_closed_status(val: &str) -> bool {
             | "resolved_other"
             | "4"
             | "5"
-            | "9"
     )
 }
 
@@ -70,6 +69,8 @@ pub(super) fn opts(pairs: &[(&str, &str)]) -> Vec<ProviderOption> {
             label: (*l).into(),
             is_closed: is_builtin_closed_status(v),
             is_custom: false,
+            is_default: false,
+            description: String::new(),
         })
         .collect()
 }
@@ -80,6 +81,8 @@ pub(super) fn disps(rows: &[(&str, &str, &str)]) -> Vec<ProviderDispositionOptio
             value: (*v).into(),
             label: (*l).into(),
             tone: (*t).into(),
+            is_default: v.eq_ignore_ascii_case("undetermined"),
+            description: String::new(),
         })
         .collect()
 }
@@ -142,6 +145,10 @@ pub(super) fn builtin_desc(
         statuses,
         dispositions,
         actions,
+        allowed_transitions: BTreeMap::new(),
+        require_disposition_on_close: false,
+        default_disposition: String::new(),
+        workflow_enforced: false,
     }
 }
 
@@ -251,6 +258,10 @@ pub fn descriptor_from_custom_config(cfg: &CustomProviderConfig) -> ProviderDesc
                 "",
             ),
         ],
+        allowed_transitions: BTreeMap::new(),
+        require_disposition_on_close: false,
+        default_disposition: String::new(),
+        workflow_enforced: false,
     }
 }
 

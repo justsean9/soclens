@@ -669,6 +669,7 @@ async fn checkpoint_knowbe4_hydration_health_and_lib_registration() {
         "commands::queue_v2::find_similar_alerts",
         "commands::queue_v2::fetch_alert_notes",
         "commands::queue_v2::add_alert_note",
+        "commands::es_workflow::refresh_es_workflow_metadata",
         "commands::settings_store::save_queue_ui_prefs",
         "commands::settings_store::save_workspace_ui_state",
     ] {
@@ -934,4 +935,286 @@ async fn bulk_closeout_preserves_upstream_synced_when_local_db_save_fails() {
         mapped.upstream_message
     );
     assert!(mapped.upstream_message.contains("local DB save failed"));
+}
+
+#[tokio::test]
+async fn non_closing_in_progress_and_reopen_preserve_disposition_and_omit_upstream_disposition() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let dir = TempDirGuard::new("qv2_disp_preserve");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+    let server = MockServer::start().await;
+
+    let mut schema = parse_reviewstatuses_payload(
+        &serde_json::json!({
+            "entry": [
+                {"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "default": "1", "end": "0"}},
+                {"name": "2", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "In-progress", "end": "0"}},
+                {"name": "5", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Closed", "end": "1"}},
+                {"name": "6", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Escalated to Client - sus", "end": "1"}},
+                {"name": "disposition:6", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "disposition", "label": "Undetermined", "default": "1"}},
+                {"name": "disposition:7", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "disposition", "label": "Confirmed Malicious - Escalated"}},
+                {
+                    "name": "transitioner:ess_analyst",
+                    "acl": {"app": "SA-ThreatIntelligence"},
+                    "content": {
+                        "transition_reviewstatus-1_to_2": "enabled",
+                        "transition_reviewstatus-2_to_6": "enabled",
+                        "transition_reviewstatus-6_to_2": "enabled"
+                    }
+                }
+            ]
+        }),
+        "SA-ThreatIntelligence",
+    );
+    schema.comment_policy.require_disposition = true;
+    schema.caller_roles = vec!["ess_analyst".into()];
+
+    state
+        .update_snapshot(|snap| {
+            snap.preferences.manual_analyst_id = Some("analyst.workflow".into());
+            snap.settings.splunk_base_url = server.uri();
+            snap.settings
+                .custom_fields
+                .insert("splunk_es_user".into(), "soc_analyst".into());
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("vault-tok-test".into()),
+            );
+            snap.secret_sources
+                .insert("splunk_token".into(), "vault".into());
+        })
+        .unwrap();
+    state.set_cached_es_schema(&server.uri(), "", schema);
+
+    Mock::given(method("GET"))
+        .and(path("/services/authentication/current-context"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "entry": [{"content": {"username": "soc_analyst", "roles": ["ess_analyst"]}}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/servicesNS/nobody/missioncontrol/public/v2/investigations/bulk_update",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "message": "Success",
+            "results": [{"id": "evt-reopen-1@@notable@@time1", "status": "In-progress"}]
+        })))
+        .mount(&server)
+        .await;
+
+    // 1. Reopen a closed custom End Status alert with empty disposition -> MUST preserve disposition:7,
+    //    clear closed_at/closed_by, AND omit "disposition" from upstream JSON payload!
+    let closed_alert = AlertQueueItem {
+        id: "es_reopen_test_1".into(),
+        workspace_id: "ws_default".into(),
+        source: AlertSource::SplunkEs,
+        external_id: "evt-reopen-1@@notable@@time1".into(),
+        title: "Escalated Finding".into(),
+        severity: "high".into(),
+        status: "6".into(),
+        status_label: "Escalated to Client - sus".into(),
+        disposition: "disposition:7".into(),
+        disposition_label: "Confirmed Malicious - Escalated".into(),
+        closed_at: Some(chrono::Utc::now()),
+        closed_by: Some("soc_analyst".into()),
+        ..AlertQueueItem::default()
+    };
+    queue_repo::upsert_queue_item(&state.pool(), &closed_alert)
+        .await
+        .unwrap();
+
+    let reopened = execute_provider_action_inner(
+        &state,
+        closed_alert.id.clone(),
+        "reopen_in_progress".into(),
+        "in_progress".into(),
+        String::new(),
+        String::new(),
+        Some(false),
+        None,
+    )
+    .await
+    .expect("reopen to In-progress succeeds");
+    assert!(reopened.upstream_synced);
+    assert_eq!(reopened.alert.status, "in_progress");
+    assert_eq!(reopened.alert.status_label, "In-progress");
+    assert_eq!(
+        reopened.alert.disposition, "disposition:7",
+        "reopen must NOT clobber existing disposition to undetermined"
+    );
+    assert_eq!(
+        reopened.alert.disposition_label,
+        "Confirmed Malicious - Escalated"
+    );
+    assert!(reopened.alert.closed_at.is_none());
+    assert!(reopened.alert.closed_by.is_none());
+
+    // Verify upstream Splunk POST omitted "disposition" key!
+    let reqs = server.received_requests().await.unwrap();
+    let bulk_req = reqs
+        .iter()
+        .find(|r| r.url.path().ends_with("/investigations/bulk_update"))
+        .expect("bulk_update called");
+    let body: serde_json::Value = serde_json::from_slice(&bulk_req.body).unwrap();
+    assert_eq!(body["status"], "In-progress");
+    assert!(
+        body.get("disposition").is_none(),
+        "upstream non-closing payload must omit disposition, got: {body}"
+    );
+
+    // 2. Direct closeout_alert_inner closes to custom End Status "6" with labels, closed_at, AND notes_json!
+    let secret = ["sk-proj-", "directcloseoutnote1234567890ab"].concat();
+    closeout_alert_inner(
+        &state,
+        closed_alert.id.clone(),
+        "6".into(),
+        "disposition:7".into(),
+        format!("Escalated with verified IOC {secret}"),
+    )
+    .await
+    .expect("direct closeout to custom End Status succeeds");
+    let after_direct = queue_repo::get_queue_item(&state.pool(), &closed_alert.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_direct.status, "6");
+    assert_eq!(after_direct.status_label, "Escalated to Client - sus");
+    assert_eq!(after_direct.disposition, "disposition:7");
+    assert_eq!(
+        after_direct.disposition_label,
+        "Confirmed Malicious - Escalated"
+    );
+    assert!(after_direct.closed_at.is_some());
+    assert!(after_direct.closed_by.is_some());
+    assert_eq!(after_direct.notes.len(), 1);
+    assert!(!after_direct.notes[0].text.contains(&secret));
+    assert!(after_direct.notes[0].text.contains("[REDACTED_API_KEY]"));
+
+    // 3. Bulk move New -> In-progress with disposition=None also preserves existing disposition!
+    let new_alert = AlertQueueItem {
+        id: "es_bulk_start_1".into(),
+        workspace_id: "ws_default".into(),
+        source: AlertSource::SplunkEs,
+        external_id: "evt-start-1@@notable@@time2".into(),
+        title: "New Finding".into(),
+        severity: "medium".into(),
+        status: "new".into(),
+        disposition: "disposition:7".into(),
+        disposition_label: "Confirmed Malicious - Escalated".into(),
+        ..AlertQueueItem::default()
+    };
+    queue_repo::upsert_queue_item(&state.pool(), &new_alert)
+        .await
+        .unwrap();
+    let bulk_res = bulk_closeout_alerts_inner(
+        &state,
+        vec![new_alert.id.clone()],
+        Some("in_progress".into()),
+        None,
+        None,
+        Some(false),
+    )
+    .await
+    .expect("bulk Start In-progress succeeds");
+    assert_eq!(bulk_res.len(), 1);
+    assert_eq!(bulk_res[0].alert.status, "in_progress");
+    assert_eq!(bulk_res[0].alert.disposition, "disposition:7");
+    assert!(bulk_res[0].alert.closed_at.is_none());
+}
+
+#[tokio::test]
+async fn splunk_sync_enriches_notables_with_es_schema_and_uses_200_limit() {
+    use crate::commands::connectors::sync_connectors_detailed_inner;
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let dir = TempDirGuard::new("qv2_splunk_sync_enrich");
+    let state = AppState::new_for_test(dir.0.clone()).await;
+    let server = MockServer::start().await;
+
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = server.uri();
+            snap.settings
+                .custom_fields
+                .insert("splunk_es_tenant_field".into(), "org_fi".into());
+            snap.secrets.insert(
+                "splunk_token".into(),
+                zeroize::Zeroizing::new("sync-tok-test".into()),
+            );
+        })
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/servicesNS/nobody/SA-ThreatIntelligence/configs/conf-reviewstatuses",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "entry": [
+                {"name": "1", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "New", "end": "0"}},
+                {"name": "6", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Escalated to Client - sus", "end": "1"}},
+                {"name": "9", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "notable", "label": "Custom Active Watch", "end": "0"}},
+                {"name": "disposition:7", "acl": {"app": "SA-ThreatIntelligence"}, "content": {"status_type": "disposition", "label": "Confirmed Malicious - Escalated"}}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"/search/jobs/oneshot$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {"event_id":"ev-sync-6@@notable@@time1","rule_title":"Custom End Notable","status":"6","disposition":"disposition:7","urgency":"high","org_fi":"FI_1042","owner":"soc_analyst","_time":"2026-12-19T12:00:00Z"},
+                {"event_id":"ev-sync-9@@notable@@time2","rule_title":"Non-End Custom Nine","status":"9","disposition":"disposition:7","urgency":"medium","org_fi":"FI_2088","_time":"2026-12-19T12:05:00Z"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let report = sync_connectors_detailed_inner(&state)
+        .await
+        .expect("sync succeeds");
+    assert_eq!(report.total_synced, 2);
+
+    // Verify search query used limit 200 (not 50).
+    let reqs = server.received_requests().await.unwrap();
+    let oneshot_req = reqs
+        .iter()
+        .find(|r| r.url.path().ends_with("/search/jobs/oneshot"))
+        .expect("oneshot query sent");
+    let oneshot_body = String::from_utf8_lossy(&oneshot_req.body);
+    assert!(
+        oneshot_body.contains("head+200")
+            || oneshot_body.contains("head%20200")
+            || oneshot_body.contains("head 200"),
+        "expected sync limit 200 in SPL oneshot body, got: {oneshot_body}"
+    );
+
+    let items = queue_repo::list_queue_items(&state.pool(), "ws_default")
+        .await
+        .unwrap();
+    let item6 = items
+        .iter()
+        .find(|i| i.external_id == "ev-sync-6@@notable@@time1")
+        .expect("synced custom End Status 6");
+    assert_eq!(item6.status_label, "Escalated to Client - sus");
+    assert_eq!(item6.disposition_label, "Confirmed Malicious - Escalated");
+    assert!(
+        item6.closed_at.is_some(),
+        "custom End Status 6 (end=1) must be marked closed on sync"
+    );
+
+    let item9 = items
+        .iter()
+        .find(|i| i.external_id == "ev-sync-9@@notable@@time2")
+        .expect("synced custom non-end status 9");
+    assert_eq!(item9.status_label, "Custom Active Watch");
+    assert_eq!(item9.disposition_label, "Confirmed Malicious - Escalated");
+    assert!(
+        item9.closed_at.is_none(),
+        "custom status 9 with end=0 must NOT be marked closed on sync"
+    );
 }
