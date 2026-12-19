@@ -16,6 +16,12 @@ pub const DEFAULT_ADAPTIVE_TIMEOUT_SECS: u64 = 25;
 pub const DEFAULT_ADAPTIVE_MAX_RETRIES: usize = 4;
 pub const DEFAULT_MAX_ROWS_CAP: usize = 200;
 
+/// Swarm-tier lookback window ladder in seconds: 30d, 7d, 24h, 6h, 1h.
+pub const SWARM_WINDOW_LADDER: &[u64] = &[30 * 86_400, 7 * 86_400, 86_400, 6 * 3_600, 3_600];
+pub const SWARM_ADAPTIVE_TIMEOUT_SECS: u64 = 75;
+pub const SWARM_ADAPTIVE_MAX_RETRIES: usize = 4;
+pub const SWARM_MAX_ROWS_CAP: usize = 500;
+
 /// Configuration for adaptive time-windowed search with timeout bisection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdaptiveSearchConfig {
@@ -32,6 +38,18 @@ impl Default for AdaptiveSearchConfig {
             max_retries: DEFAULT_ADAPTIVE_MAX_RETRIES,
             window_ladder: DEFAULT_WINDOW_LADDER.to_vec(),
             max_rows_cap: DEFAULT_MAX_ROWS_CAP,
+        }
+    }
+}
+
+impl AdaptiveSearchConfig {
+    /// Swarm-tier adaptive search configuration for autonomous investigation workers.
+    pub fn for_swarm() -> Self {
+        Self {
+            timeout_secs: SWARM_ADAPTIVE_TIMEOUT_SECS,
+            max_retries: SWARM_ADAPTIVE_MAX_RETRIES,
+            window_ladder: SWARM_WINDOW_LADDER.to_vec(),
+            max_rows_cap: SWARM_MAX_ROWS_CAP,
         }
     }
 }
@@ -55,6 +73,26 @@ pub struct AdaptiveSearchOutcome<T> {
     pub bisected: bool,
     pub truncated_to_cap: bool,
     pub attempts: Vec<SearchAttemptNote>,
+}
+
+impl<T> AdaptiveSearchOutcome<T> {
+    /// Return a plain-ASCII bisection label (e.g. `"7d -> 24h"`) when a timeout narrowed
+    /// the search window from its initial attempt, or `None` for non-bisected runs.
+    pub fn format_bisection_label(&self) -> Option<String> {
+        if !self.bisected {
+            return None;
+        }
+        let initial_secs = self.attempts.first()?.window_secs;
+        let final_secs = self.effective_window_secs;
+        if initial_secs == final_secs {
+            return None;
+        }
+        Some(format!(
+            "{} -> {}",
+            format_window_label(initial_secs),
+            format_window_label(final_secs)
+        ))
+    }
 }
 
 fn has_timeout_phrase(msg: &str) -> bool {
@@ -269,18 +307,132 @@ pub fn parse_splunk_relative_window_secs(earliest: &str) -> u64 {
     val.saturating_mul(mult).max(1)
 }
 
-/// Format a lookback window in seconds into a valid Splunk relative `earliest_time` bound.
-pub fn format_splunk_earliest_for_window(window_secs: u64) -> String {
+/// Format a lookback window in seconds into a compact ASCII label (e.g. `"30d"`, `"24h"`, `"15m"`).
+pub fn format_window_label(window_secs: u64) -> String {
     let secs = window_secs.max(1);
     if secs == 86_400 {
-        "-24h".into()
+        "24h".into()
     } else if secs.is_multiple_of(86_400) {
-        format!("-{}d", secs / 86_400)
+        format!("{}d", secs / 86_400)
     } else if secs.is_multiple_of(3_600) {
-        format!("-{}h", secs / 3_600)
+        format!("{}h", secs / 3_600)
     } else if secs.is_multiple_of(60) {
-        format!("-{}m", secs / 60)
+        format!("{}m", secs / 60)
     } else {
-        format!("-{secs}s")
+        format!("{secs}s")
+    }
+}
+
+/// Format a lookback window in seconds into a valid Splunk relative `earliest_time` bound.
+pub fn format_splunk_earliest_for_window(window_secs: u64) -> String {
+    format!("-{}", format_window_label(window_secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn adaptive_search_config_for_swarm_sets_swarm_tier_budget_and_ladder() {
+        let cfg = AdaptiveSearchConfig::for_swarm();
+        assert_eq!(cfg.timeout_secs, 75);
+        assert_eq!(cfg.max_retries, 4);
+        assert_eq!(cfg.max_rows_cap, 500);
+        assert_eq!(
+            cfg.window_ladder,
+            vec![2_592_000, 604_800, 86_400, 21_600, 3_600]
+        );
+    }
+
+    #[tokio::test]
+    async fn format_bisection_label_returns_ascii_transition_on_timeout_and_none_otherwise() {
+        let swarm_cfg = AdaptiveSearchConfig::for_swarm();
+
+        // Non-bisected run returns None.
+        let direct = run_adaptive_windowed_search(7 * 86_400, 50, &swarm_cfg, |_w, _cap| async {
+            Ok::<_, ConnectorError>("ok")
+        })
+        .await
+        .expect("direct run should succeed");
+        assert!(!direct.bisected);
+        assert_eq!(direct.format_bisection_label(), None);
+
+        // Single timeout bisects 30d -> 7d, 7d -> 24h, 24h -> 6h, 6h -> 1h.
+        for (initial_secs, expected_label) in [
+            (30 * 86_400, "30d -> 7d"),
+            (7 * 86_400, "7d -> 24h"),
+            (86_400, "24h -> 6h"),
+            (6 * 3_600, "6h -> 1h"),
+        ] {
+            let calls = AtomicUsize::new(0);
+            let outcome = run_adaptive_windowed_search(initial_secs, 50, &swarm_cfg, |_w, _cap| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        Err(ConnectorError::Upstream {
+                            status: 504,
+                            detail: "Gateway Timeout".into(),
+                        })
+                    } else {
+                        Ok("recovered")
+                    }
+                }
+            })
+            .await
+            .expect("bisected run should recover");
+            assert!(outcome.bisected);
+            let label = outcome
+                .format_bisection_label()
+                .expect("bisected outcome must yield a label");
+            assert!(label.is_ascii());
+            assert_eq!(label, expected_label);
+        }
+
+        // Sub-hour default ladder transition 1h -> 15m.
+        let default_cfg = AdaptiveSearchConfig::default();
+        let calls = AtomicUsize::new(0);
+        let sub_hour = run_adaptive_windowed_search(3_600, 50, &default_cfg, |_w, _cap| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    Err(ConnectorError::Http("request timed out".into()))
+                } else {
+                    Ok("recovered")
+                }
+            }
+        })
+        .await
+        .expect("sub-hour bisected run should recover");
+        assert_eq!(
+            sub_hour.format_bisection_label().as_deref(),
+            Some("1h -> 15m")
+        );
+
+        // Manually marked bisected with empty attempts or unchanged window yields None.
+        let empty_attempts = AdaptiveSearchOutcome {
+            data: (),
+            effective_window_secs: 86_400,
+            bisected: true,
+            truncated_to_cap: false,
+            attempts: Vec::new(),
+        };
+        assert_eq!(empty_attempts.format_bisection_label(), None);
+
+        let unchanged = AdaptiveSearchOutcome {
+            data: (),
+            effective_window_secs: 86_400,
+            bisected: true,
+            truncated_to_cap: false,
+            attempts: vec![SearchAttemptNote {
+                attempt: 1,
+                window_secs: 86_400,
+                row_cap: 50,
+                timed_out: false,
+                succeeded: true,
+                note: "ok".into(),
+            }],
+        };
+        assert_eq!(unchanged.format_bisection_label(), None);
     }
 }

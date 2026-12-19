@@ -702,3 +702,106 @@ async fn dv_date_validation_declarations_unconfigured_error_scrubbing_and_dual_c
     let logs = audit_repo::list_audit_logs(&engine.pool, 50).await.unwrap();
     assert!(logs.iter().all(|l| !l.detail.contains(S1_TOK)));
 }
+
+#[tokio::test]
+async fn s1_dv_query_swarm_bisects_on_timeout_and_propagates_bisection_window() {
+    use chrono::DateTime;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("s1_bisect.db"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let cfg = ChatToolConfig::default();
+
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let spans: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
+    let init_c = Arc::clone(&init_calls);
+    let spans_c = Arc::clone(&spans);
+
+    let mock = MockJsonTransport::new();
+    mock.set_handler(move |req| {
+        if req.url.ends_with("/web/api/v2.1/sites") {
+            return json_ok(json!({
+                "data": {
+                    "sites": [
+                        { "id": "site-alpha", "name": "Alpha HQ", "tenant_id": "tenant-alpha" },
+                        { "id": "site-beta", "name": "Beta HQ", "tenant_id": "tenant-beta" }
+                    ]
+                }
+            }));
+        }
+        if req.method == HttpMethod::Post && req.url.ends_with("/web/api/v2.1/dv/init-query") {
+            if let Some(TransportBody::Json(body)) = &req.body {
+                let from =
+                    DateTime::parse_from_rfc3339(body["fromDate"].as_str().unwrap()).unwrap();
+                let to = DateTime::parse_from_rfc3339(body["toDate"].as_str().unwrap()).unwrap();
+                spans_c.lock().unwrap().push((to - from).num_seconds());
+            }
+            let idx = init_c.fetch_add(1, Ordering::SeqCst) + 1;
+            return json_ok(json!({ "data": { "queryId": format!("dv-bisect-{idx}") } }));
+        }
+        if req.url.ends_with("/web/api/v2.1/dv/query-status") {
+            if qv(req, "queryId") == Some("dv-bisect-1") {
+                return json_ok(json!({
+                    "data": { "responseState": "TIMED_OUT", "progressStatus": 50 }
+                }));
+            }
+            return json_ok(json!({
+                "data": { "responseState": "FINISHED", "progressStatus": 100 }
+            }));
+        }
+        if req.url.ends_with("/web/api/v2.1/dv/events") {
+            return json_ok(json!({
+                "data": [
+                    { "siteId": "site-alpha", "srcProcName": "cmd.exe" },
+                    { "siteId": "site-beta", "srcProcName": "BETA_LEAK_PROC" }
+                ]
+            }));
+        }
+        Err(ConnectorError::Http(format!("Unexpected: {}", req.url)))
+    });
+
+    let mut params = s1_params("channel", "ch_swarm", "tenant-alpha", true);
+    params.is_swarm_worker = true;
+
+    let out = execute_s1_tool_with_transport(
+        &engine,
+        &ks,
+        &params,
+        &cfg,
+        "s1_dv_query",
+        &json!({
+            "query": "SrcProcName = 'cmd.exe'",
+            "from_date": "2026-12-01T00:00:00Z",
+            "to_date": "2026-12-08T00:00:00Z"
+        }),
+        &mock,
+    )
+    .await;
+    assert_eq!(out.status, "ok");
+    assert_eq!(out.bisection_window.as_deref(), Some("7d -> 24h"));
+    assert_eq!(out.result_json["data"]["count"], 1);
+    assert!(!out.result_json.to_string().contains("BETA_LEAK_PROC"));
+    assert_eq!(*spans.lock().unwrap(), vec![7 * 86_400, 86_400]);
+
+    // Non-bisected query leaves bisection_window as None.
+    let direct_out = execute_s1_tool_with_transport(
+        &engine,
+        &ks,
+        &params,
+        &cfg,
+        "s1_dv_query",
+        &json!({
+            "query": "SrcProcName = 'cmd.exe'",
+            "from_date": "2026-12-07T00:00:00Z",
+            "to_date": "2026-12-08T00:00:00Z"
+        }),
+        &mock,
+    )
+    .await;
+    assert_eq!(direct_out.status, "ok");
+    assert_eq!(direct_out.bisection_window, None);
+}

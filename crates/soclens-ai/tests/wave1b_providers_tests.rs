@@ -152,6 +152,7 @@ async fn wiremock_ollama_native_history_show_num_ctx_thinking_and_tools() {
                 result_json: serde_json::json!({ "iocs": ["198.51.100.7"] }),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });

@@ -640,6 +640,7 @@ async fn learn_skill_on_shared_channel_isolates_tenant_messages() {
         model_override: None,
         reasoning_effort: None,
         enable_tools: false,
+        is_swarm_worker: false,
         caller_can_operate_swarm: false,
         caller_id: "beta.analyst".into(),
         pre_registered_run: None,
@@ -808,6 +809,7 @@ async fn streaming_client_bypass_proxy_ignores_bad_https_proxy() {
         model_override: None,
         reasoning_effort: None,
         enable_tools: false,
+        is_swarm_worker: false,
         caller_can_operate_swarm: false,
         caller_id: "analyst".into(),
         pre_registered_run: None,
@@ -956,6 +958,7 @@ async fn direct_run_ai_learn_skill_on_queue_binds_alert_tenant_against_spoof() {
         model_override: None,
         reasoning_effort: None,
         enable_tools: false,
+        is_swarm_worker: false,
         caller_can_operate_swarm: false,
         caller_id: "analyst".into(),
         pre_registered_run: None,
@@ -1010,6 +1013,7 @@ async fn ollama_tool_cap_and_undeclared_tool_circuit_breaker_trip() {
                 result_json: json!({"ok": true}),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });

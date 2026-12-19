@@ -1189,6 +1189,7 @@ async fn unified_local_llm_streams_tools_cold_fallback_embeddings_and_redacts_se
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });

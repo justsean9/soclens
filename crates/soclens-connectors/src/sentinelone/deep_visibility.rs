@@ -307,7 +307,28 @@ impl SentinelOneConnector {
         opts: &S1DvOptions,
         adaptive_cfg: &AdaptiveSearchConfig,
     ) -> Res<AdaptiveSearchOutcome<S1DeepVisibilityResult>> {
-        let tx = self.transport_with_options(None, None, adaptive_cfg.timeout_secs.max(1));
+        self.run_deep_visibility_query_adaptive_with_http_options(
+            query,
+            opts,
+            adaptive_cfg,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Run a SentinelOne Deep Visibility query with adaptive time-window bisection and explicit
+    /// CA bundle / proxy options, deriving the HTTP transport timeout from `adaptive_cfg`.
+    pub async fn run_deep_visibility_query_adaptive_with_http_options(
+        &self,
+        query: &str,
+        opts: &S1DvOptions,
+        adaptive_cfg: &AdaptiveSearchConfig,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+    ) -> Res<AdaptiveSearchOutcome<S1DeepVisibilityResult>> {
+        let tx =
+            self.transport_with_options(ca_bundle, https_proxy, adaptive_cfg.timeout_secs.max(1));
         self.run_deep_visibility_query_adaptive_with_transport(
             query,
             opts,

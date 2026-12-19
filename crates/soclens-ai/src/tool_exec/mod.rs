@@ -49,13 +49,21 @@ struct ToolTestOverrides<'a> {
 
 pub(crate) const MAX_TOOL_JSON_BYTES: usize = 12_288;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolExecutionOutput {
     pub summary: String,
     pub result_json: Value,
     pub status: String,
     pub matched_findings: Vec<String>,
     pub sigma_card: Option<SigmaEmbedCard>,
+    pub bisection_window: Option<String>,
+}
+
+impl ToolExecutionOutput {
+    pub fn with_bisection_window(mut self, bisection_window: Option<String>) -> Self {
+        self.bisection_window = bisection_window;
+        self
+    }
 }
 
 /// Strictly enforce cross-tenant isolation:
@@ -253,6 +261,7 @@ async fn execute_native_tool_inner(
             status: "blocked".into(),
             matched_findings: vec![],
             sigma_card: None,
+            bisection_window: None,
         };
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
@@ -271,6 +280,7 @@ async fn execute_native_tool_inner(
             status: "blocked".into(),
             matched_findings: vec![],
             sigma_card: None,
+            bisection_window: None,
         };
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
@@ -291,6 +301,7 @@ async fn execute_native_tool_inner(
             status: "blocked".into(),
             matched_findings: vec![],
             sigma_card: None,
+            bisection_window: None,
         };
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
@@ -307,6 +318,7 @@ async fn execute_native_tool_inner(
             status: "blocked".into(),
             matched_findings: vec![],
             sigma_card: None,
+            bisection_window: None,
         };
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
@@ -325,6 +337,7 @@ async fn execute_native_tool_inner(
             status: "blocked".into(),
             matched_findings: vec![],
             sigma_card: None,
+            bisection_window: None,
         };
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
@@ -347,6 +360,7 @@ async fn execute_native_tool_inner(
                 status: err_out.status,
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             };
             record_tool_audit(
                 storage,
@@ -487,6 +501,7 @@ async fn execute_native_tool_inner(
             .map(|f| redact_secrets(&f))
             .collect(),
         sigma_card: raw_out.sigma_card,
+        bisection_window: raw_out.bisection_window.map(|w| redact_secrets(&w)),
     };
     record_tool_audit(
         storage,

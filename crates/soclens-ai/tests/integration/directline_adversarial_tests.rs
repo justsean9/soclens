@@ -688,6 +688,7 @@ async fn directline_enforces_concurrent_stream_cap_and_malformed_json_retry_exha
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });

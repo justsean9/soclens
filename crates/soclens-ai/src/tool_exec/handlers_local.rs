@@ -135,6 +135,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                     vec![safe_ind]
                 },
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         "local_search_alerts_history" => {
@@ -170,6 +171,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         "local_search_soc_knowledge" => {
@@ -208,6 +210,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         "local_lookup_entity_graph" => {
@@ -304,6 +307,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                     .map(|e| redact_secrets(&e.canonical_name))
                     .collect(),
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         "local_lookup_static_context" => {
@@ -359,6 +363,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         "local_lookup_ioc_sightings" => {
@@ -395,6 +400,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         other => ToolExecutionOutput {
@@ -403,6 +409,7 @@ pub(crate) async fn execute_local_or_unified_tool(
             status: "error".into(),
             matched_findings: vec![],
             sigma_card: None,
+            bisection_window: None,
         },
     }
 }

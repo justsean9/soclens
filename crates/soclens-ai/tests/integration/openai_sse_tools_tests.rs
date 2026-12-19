@@ -314,6 +314,7 @@ async fn openai_tool_dispatch_enforces_allowlist_canonical_name_redaction_and_br
                 status: "error".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });
@@ -633,6 +634,7 @@ async fn openai_tool_replay_structurally_redacts_arguments_and_tool_results() {
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });

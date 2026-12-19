@@ -506,6 +506,7 @@ pub(super) async fn run_inner_turn(
                             status: "cancelled".into(),
                             matched_findings: Vec::new(),
                             sigma_card: None,
+                            bisection_window: None,
                         };
                         if ct.is_cancelled() {
                             return cancelled_out();

@@ -1,6 +1,6 @@
 use super::helpers::{
-    arg_limit, arg_str, blocked_out, err_out, not_configured_out, ok_out, osint_api_keys,
-    secret_str, verify_ssl_flag,
+    adaptive_search_config, arg_limit, arg_str, blocked_out, err_out, not_configured_out, ok_out,
+    osint_api_keys, secret_str, verify_ssl_flag,
 };
 use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
@@ -126,6 +126,7 @@ fn osint_blocked_out(summary: String, result_json: Value) -> ToolExecutionOutput
         status: "blocked".into(),
         matched_findings: vec![],
         sigma_card: None,
+        bisection_window: None,
     }
 }
 
@@ -150,6 +151,7 @@ pub(crate) fn build_osint_lookup_tool_output(mut bundle: OsintLookupBundle) -> T
         status: "ok".into(),
         matched_findings: vec![format!("{} ({})", bundle.indicator, bundle.kind)],
         sigma_card: None,
+        bisection_window: None,
     }
 }
 
@@ -225,6 +227,7 @@ pub(crate) async fn execute_external_tool(
                 status: "ok".into(),
                 matched_findings: vec![indicator],
                 sigma_card: None,
+                bisection_window: None,
             }
         }
         "rf_lookup_ioc_or_cve" => {
@@ -246,6 +249,7 @@ pub(crate) async fn execute_external_tool(
                     status: "ok".into(),
                     matched_findings: vec![format!("{refanged} (RF {})", res.risk_score)],
                     sigma_card: None,
+                    bisection_window: None,
                 },
                 Err(e) => err_out("RF lookup failed", e),
             }
@@ -287,55 +291,74 @@ pub(crate) async fn execute_external_tool(
                 rf_alerts_out("RF playbook alert(s)", res)
             }
         }
-        "splunk_search" | "splunk_list_indexes" => {
+        "splunk_list_indexes" => {
             let Some(c) = splunk_connector(params) else {
                 return not_configured_out("Splunk", "URL or token required");
             };
             let app = c.app.clone();
-            let (spl, lim, to) = if tool_name == "splunk_list_indexes" {
-                (
-                    "| eventcount summarize=false index=* | dedup index | table index, count"
-                        .into(),
+            match c
+                .oneshot_search_with_http_options(
+                    "| eventcount summarize=false index=* | dedup index | table index, count",
+                    "-24h",
+                    "now",
                     100,
+                    app.as_deref(),
                     15,
+                    https_proxy,
                 )
-            } else {
-                (arg_str(args, "spl"), 50, 20)
+                .await
+            {
+                Ok(res) => ok_out(
+                    format!("Listed {} Splunk index(es)", res.results.len()),
+                    json!({ "indexes": res.results }),
+                ),
+                Err(e) => err_out("Splunk index list failed", e),
+            }
+        }
+        "splunk_search" => {
+            let Some(c) = splunk_connector(params) else {
+                return not_configured_out("Splunk", "URL or token required");
             };
+            let app = c.app.clone();
+            let spl = arg_str(args, "spl");
             let earliest = arg_str(args, "earliest");
-            let earliest_ref = if earliest.is_empty() || tool_name == "splunk_list_indexes" {
+            let earliest_ref = if earliest.is_empty() {
                 "-24h"
             } else {
                 earliest.as_str()
             };
+            let adaptive_cfg = adaptive_search_config(params);
+            let lim = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| {
+                    usize::try_from(n)
+                        .unwrap_or(usize::MAX)
+                        .clamp(1, adaptive_cfg.max_rows_cap.max(1))
+                })
+                .unwrap_or(50);
             match c
-                .oneshot_search_with_http_options(
+                .oneshot_search_adaptive_with_http_options(
                     &spl,
                     earliest_ref,
                     "now",
                     lim,
                     app.as_deref(),
-                    to,
+                    &adaptive_cfg,
                     https_proxy,
                 )
                 .await
             {
-                Ok(res) if tool_name == "splunk_list_indexes" => ok_out(
-                    format!("Listed {} Splunk index(es)", res.results.len()),
-                    json!({ "indexes": res.results }),
-                ),
-                Ok(res) => ok_out(
-                    format!("Splunk returned {} row(s)", res.results.len()),
-                    json!({ "row_count": res.results.len(), "rows": res.results }),
-                ),
-                Err(e) => err_out(
-                    if tool_name == "splunk_list_indexes" {
-                        "Splunk index list failed"
-                    } else {
-                        "Splunk search failed"
-                    },
-                    e,
-                ),
+                Ok(outcome) => {
+                    let bisection_window = outcome.format_bisection_label();
+                    let res = outcome.data;
+                    ok_out(
+                        format!("Splunk returned {} row(s)", res.results.len()),
+                        json!({ "row_count": res.results.len(), "rows": res.results }),
+                    )
+                    .with_bisection_window(bisection_window)
+                }
+                Err(e) => err_out("Splunk search failed", e),
             }
         }
         "spl_readonly_guard" => {
@@ -367,6 +390,7 @@ pub(crate) async fn execute_external_tool(
                         status: "ok".into(),
                         matched_findings: vec![],
                         sigma_card: Some(card),
+                        bisection_window: None,
                     }
                 }
                 Ok(_) => err_out(
@@ -462,5 +486,117 @@ mod tests {
         assert!(!splunk_connector(&insecure_params).unwrap().verify_ssl);
         assert!(!rf_connector(&insecure_params).unwrap().verify_ssl);
         assert!(!verify_ssl_flag(&insecure_params, "tenable_verify_ssl"));
+    }
+
+    #[tokio::test]
+    async fn splunk_search_uses_swarm_adaptive_config_and_propagates_bisection_window() {
+        use super::super::execute_native_tool;
+        use super::super::helpers::adaptive_search_config;
+        use crate::orchestrator::KillSwitchController;
+        use soclens_connectors::adaptive_search::AdaptiveSearchConfig;
+        use soclens_core::ChatToolConfig;
+        use soclens_storage::StorageEngine;
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/servicesNS/nobody/search/search/jobs/oneshot"))
+            .and(body_string_contains("earliest_time=-7d"))
+            .and(body_string_contains("count=400"))
+            .respond_with(ResponseTemplate::new(504).set_body_string("Gateway Timeout"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/servicesNS/nobody/search/search/jobs/oneshot"))
+            .and(body_string_contains("earliest_time=-24h"))
+            .and(body_string_contains("count=400"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{"host": "srv-01.example.com", "msg": "ok"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/servicesNS/nobody/search/search/jobs/oneshot"))
+            .and(body_string_contains("earliest_time=-24h"))
+            .and(body_string_contains("count=200"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{"host": "srv-02.example.com", "msg": "ok"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = StorageEngine::connect_sqlite(&dir.path().join("splunk_adaptive.db"))
+            .await
+            .unwrap();
+        let ks = KillSwitchController::default();
+        let tool_cfg = ChatToolConfig::default();
+
+        let mut settings = soclens_core::ConnectorSettings {
+            splunk_base_url: server.uri(),
+            ..Default::default()
+        };
+        settings
+            .custom_fields
+            .insert("splunk_enabled".into(), "true".into());
+        settings
+            .custom_fields
+            .insert("splunk_app".into(), "search".into());
+        let token = ["sp-tok-", "swarmadaptive123456"].concat();
+        let secrets = HashMap::from([("splunk_token".into(), token)]);
+
+        let swarm_params = ChatTurnParams {
+            scope_type: "channel".into(),
+            scope_id: "ch_swarm".into(),
+            analyst: "analyst".into(),
+            tenant_id: "global".into(),
+            settings: settings.clone(),
+            secrets: secrets.clone(),
+            enable_tools: true,
+            is_swarm_worker: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            adaptive_search_config(&swarm_params),
+            AdaptiveSearchConfig::for_swarm()
+        );
+
+        let swarm_out = execute_native_tool(
+            &storage,
+            &ks,
+            &swarm_params,
+            &tool_cfg,
+            "splunk_search",
+            &json!({ "spl": "index=main error", "earliest": "-7d", "limit": 400 }),
+        )
+        .await;
+        assert_eq!(swarm_out.status, "ok");
+        assert_eq!(swarm_out.bisection_window.as_deref(), Some("7d -> 24h"));
+        assert_eq!(swarm_out.result_json["data"]["row_count"], 1);
+
+        let interactive_params = ChatTurnParams {
+            is_swarm_worker: false,
+            ..swarm_params
+        };
+        assert_eq!(
+            adaptive_search_config(&interactive_params),
+            AdaptiveSearchConfig::default()
+        );
+        let interactive_out = execute_native_tool(
+            &storage,
+            &ks,
+            &interactive_params,
+            &tool_cfg,
+            "splunk_search",
+            &json!({ "spl": "index=main error", "earliest": "-24h", "limit": 400 }),
+        )
+        .await;
+        assert_eq!(interactive_out.status, "ok");
+        assert_eq!(interactive_out.bisection_window, None);
+        assert_eq!(interactive_out.result_json["data"]["row_count"], 1);
     }
 }

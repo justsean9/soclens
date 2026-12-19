@@ -79,6 +79,7 @@ pub(super) fn build_worker_chat_params(cfg: &SwarmRunConfig, role: SwarmRole) ->
         policy: cfg.policy.clone(),
         sigma_profile: SigmaConversionProfile::default(),
         enable_tools: spec.allow_tools,
+        is_swarm_worker: true,
         provider_override: None,
         model_override: None,
         reasoning_effort: None,
@@ -275,4 +276,18 @@ pub fn filter_tools_for_swarm_role(role: SwarmRole, mut decls: Vec<Value>) -> Ve
         na.cmp(nb)
     });
     decls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_worker_chat_params_sets_is_swarm_worker_while_default_is_false() {
+        assert!(!ChatTurnParams::default().is_swarm_worker);
+
+        let cfg = SwarmRunConfig::default();
+        assert!(build_worker_chat_params(&cfg, SwarmRole::SiemHunter).is_swarm_worker);
+        assert!(build_worker_chat_params(&cfg, SwarmRole::EdrForensics).is_swarm_worker);
+    }
 }

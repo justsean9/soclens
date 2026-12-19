@@ -547,6 +547,7 @@ async fn t_anthropic_ollama_gemini_tool_loops_redact_split_secrets_and_enforce_b
                     result_json: json!({ "leak": rs, "ioc": "198.51.100.44" }),
                     matched_findings: vec![format!("finding {rs}")],
                     sigma_card: None,
+                    bisection_window: None,
                 }
             })
         });
@@ -678,6 +679,7 @@ async fn t_anthropic_ollama_gemini_tool_loops_redact_split_secrets_and_enforce_b
                     result_json: json!({ "leak": rs }),
                     matched_findings: vec![],
                     sigma_card: None,
+                    bisection_window: None,
                 }
             })
         });
@@ -758,6 +760,7 @@ async fn t_anthropic_ollama_gemini_tool_loops_redact_split_secrets_and_enforce_b
                     result_json: json!({}),
                     matched_findings: vec![],
                     sigma_card: None,
+                    bisection_window: None,
                 }
             })
         });
@@ -836,6 +839,7 @@ async fn t_anthropic_ollama_gemini_tool_loops_redact_split_secrets_and_enforce_b
                     result_json: json!({ "pad": "x".repeat(1200) }),
                     matched_findings: vec![],
                     sigma_card: None,
+                    bisection_window: None,
                 }
             })
         });
@@ -940,6 +944,7 @@ async fn t_anthropic_ollama_gemini_tool_loops_redact_split_secrets_and_enforce_b
                     result_json: json!({ "bulk": "z".repeat(2000) }),
                     matched_findings: vec![],
                     sigma_card: None,
+                    bisection_window: None,
                 }
             })
         });

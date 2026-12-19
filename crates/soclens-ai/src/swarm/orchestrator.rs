@@ -361,6 +361,7 @@ async fn execute_swarm_worker(
                         status: "cancelled".into(),
                         matched_findings: Vec::new(),
                         sigma_card: None,
+                        bisection_window: None,
                     };
                     if ct.is_cancelled() {
                         return cancelled_out();

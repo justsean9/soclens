@@ -528,6 +528,7 @@ pub async fn send_chat_message_with_stream_inner(
             model_override,
             reasoning_effort,
             enable_tools: enable_tools.unwrap_or(true),
+            is_swarm_worker: false,
             caller_can_operate_swarm,
             caller_id,
             pre_registered_run: Some((pre_run_id, pre_cancel_tok)),

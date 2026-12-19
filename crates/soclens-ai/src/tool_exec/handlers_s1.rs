@@ -3,15 +3,15 @@
 use super::handlers_external::connector_http_options;
 use super::handlers_s1_threats::{run_s1_list_threats, run_s1_threat_timeline};
 use super::helpers::{
-    arg_first_str, arg_limit, blocked_out, err_out, missing_arg_out, not_configured_out, ok_out,
-    secret_str,
+    adaptive_search_config, arg_first_str, arg_limit, blocked_out, err_out, missing_arg_out,
+    not_configured_out, ok_out, secret_str,
 };
 use super::ToolExecutionOutput;
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
 use soclens_connectors::sentinelone::{
     validate_s1_dv_date_range, validate_s1_dv_query, S1ActivityFilter, S1AgentFilter, S1DvOptions,
-    S1TenantScope, SentinelOneConnector,
+    S1RetryPolicy, S1TenantScope, SentinelOneConnector, MAX_S1_DV_TIMEOUT_MS,
 };
 use soclens_connectors::transport::{HttpJsonTransport, ReqwestTransport};
 use soclens_connectors::ConnectorError;
@@ -182,24 +182,53 @@ async fn run_s1_dv_query(
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, 100))
         .unwrap_or(50);
+    let adaptive_cfg = adaptive_search_config(params);
     let opts = S1DvOptions {
         from_date: Some(norm_from),
         to_date: Some(norm_to),
         limit: dv_limit,
         site_ids: ctx.scope.site_ids.clone(),
+        timeout_ms: adaptive_cfg
+            .timeout_secs
+            .saturating_mul(1_000)
+            .clamp(1, MAX_S1_DV_TIMEOUT_MS),
         ..S1DvOptions::default()
     };
-    match ctx
-        .conn
-        .run_deep_visibility_query_with_transport(&clean_q, &opts, ctx.tx(s1_tx_override))
-        .await
-    {
-        Ok(res) => {
+    let outcome_res = match s1_tx_override {
+        Some(tx) => {
+            ctx.conn
+                .run_deep_visibility_query_adaptive_with_transport(
+                    &clean_q,
+                    &opts,
+                    &adaptive_cfg,
+                    S1RetryPolicy::default(),
+                    tx,
+                )
+                .await
+        }
+        None => {
+            let (ca_bundle, https_proxy) = connector_http_options(params);
+            ctx.conn
+                .run_deep_visibility_query_adaptive_with_http_options(
+                    &clean_q,
+                    &opts,
+                    &adaptive_cfg,
+                    ca_bundle,
+                    https_proxy,
+                )
+                .await
+        }
+    };
+    match outcome_res {
+        Ok(outcome) => {
+            let bisection_window = outcome.format_bisection_label();
+            let res = outcome.data;
             let events = ctx.scope.filter_dv_events(&params.tenant_id, res.events);
             ok_out(
                 format!("SentinelOne DV query returned {} event(s)", events.len()),
                 json!({ "query_id": res.query_id, "query": res.query, "status": res.status, "count": events.len(), "events": events }),
             )
+            .with_bisection_window(bisection_window)
         }
         Err(e) => s1_map_err("SentinelOne s1_dv_query failed", e),
     }

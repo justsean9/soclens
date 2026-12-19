@@ -2,6 +2,7 @@ use super::handlers_external::connector_http_options;
 use super::ToolExecutionOutput;
 use crate::orchestrator::ChatTurnParams;
 use serde_json::{json, Value};
+use soclens_connectors::adaptive_search::AdaptiveSearchConfig;
 use soclens_connectors::transport::ReqwestTransport;
 use soclens_core::redaction::redact_secrets;
 use std::collections::HashMap;
@@ -96,6 +97,14 @@ pub(crate) fn arg_u32(args: &Value, key: &str, default: u32, min: u32, max: u32)
         .unwrap_or(default)
 }
 
+pub(crate) fn adaptive_search_config(params: &ChatTurnParams) -> AdaptiveSearchConfig {
+    if params.is_swarm_worker {
+        AdaptiveSearchConfig::for_swarm()
+    } else {
+        AdaptiveSearchConfig::default()
+    }
+}
+
 pub(crate) fn ok_out(summary: impl Into<String>, result_json: Value) -> ToolExecutionOutput {
     ToolExecutionOutput {
         summary: redact_secrets(&summary.into()),
@@ -103,6 +112,7 @@ pub(crate) fn ok_out(summary: impl Into<String>, result_json: Value) -> ToolExec
         status: "ok".into(),
         matched_findings: vec![],
         sigma_card: None,
+        bisection_window: None,
     }
 }
 
@@ -115,6 +125,7 @@ pub(crate) fn err_out(summary: impl Into<String>, err: impl ToString) -> ToolExe
         status: "error".into(),
         matched_findings: vec![],
         sigma_card: None,
+        bisection_window: None,
     }
 }
 
@@ -125,6 +136,7 @@ pub(crate) fn not_configured_out(platform: &str, detail: &str) -> ToolExecutionO
         status: "error".into(),
         matched_findings: vec![],
         sigma_card: None,
+        bisection_window: None,
     }
 }
 
@@ -139,6 +151,7 @@ pub(crate) fn blocked_out(
         status: "blocked".into(),
         matched_findings: vec![],
         sigma_card: None,
+        bisection_window: None,
     }
 }
 
@@ -149,5 +162,6 @@ pub(crate) fn missing_arg_out(tool: &str, field: &str) -> ToolExecutionOutput {
         status: "error".into(),
         matched_findings: vec![],
         sigma_card: None,
+        bisection_window: None,
     }
 }

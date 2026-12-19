@@ -156,6 +156,8 @@ pub struct ChatTurnParams {
     pub model_override: Option<String>,
     pub reasoning_effort: Option<String>,
     pub enable_tools: bool,
+    /// True only for autonomous swarm worker turns (enables swarm-tier adaptive search budgets).
+    pub is_swarm_worker: bool,
     /// Verified server-side RBAC capability (`CallerRole >= Tier2Analyst`). Defaults to `false` (fail-closed).
     pub caller_can_operate_swarm: bool,
     /// Verified server-side caller identity for forensic audit attribution.

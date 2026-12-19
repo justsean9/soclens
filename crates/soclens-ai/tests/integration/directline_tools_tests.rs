@@ -611,6 +611,7 @@ async fn directline_blocks_undeclared_mutating_and_ask_only_tool_calls_with_audi
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });
@@ -718,6 +719,7 @@ async fn directline_halts_on_tool_loop_breakers_and_malformed_json_retries() {
                 status: "ok".into(),
                 matched_findings: vec!["198.51.100.42".into()],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });
@@ -860,6 +862,7 @@ async fn directline_escapes_tool_result_closing_tags_and_redacts_secrets_across_
                 status: "ok".into(),
                 matched_findings: vec![],
                 sigma_card: None,
+                bisection_window: None,
             }
         })
     });
