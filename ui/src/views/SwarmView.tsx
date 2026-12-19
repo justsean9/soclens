@@ -1,20 +1,27 @@
-import { useMemo, useRef, useState } from "react";
-import { PanelLeft, Plus, ShieldCheck, Square } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { SwarmArtifactDrawer } from "../components/swarm/SwarmArtifactDrawer";
 import { SwarmCoordinatorChat } from "../components/swarm/SwarmCoordinatorChat";
 import { SwarmEvidenceLedger } from "../components/swarm/SwarmEvidenceLedger";
+import { SwarmHandoffBar } from "../components/swarm/SwarmHandoffBar";
+import { SwarmHypothesisDagPanel } from "../components/swarm/SwarmHypothesisDagPanel";
 import { SwarmLiveBoard } from "../components/swarm/SwarmLiveBoard";
 import { SwarmMissionRail } from "../components/swarm/SwarmMissionRail";
 import { SwarmSchedulerPanel } from "../components/swarm/SwarmSchedulerPanel";
 import { SwarmTier1GateCard } from "../components/swarm/SwarmTier1GateCard";
+import { SwarmTopbarPortal } from "../components/swarm/SwarmTopbarPortal";
 import { SwarmWorkerGrid } from "../components/swarm/SwarmWorkerGrid";
 import { useSwarmMissionState } from "../components/swarm/useSwarmMissionState";
 import { isLiveTauriRuntime, soclensApi } from "../ipc/client";
 import type {
   CallerRbacRoleInfo,
+  ChatMessage,
+  LearningProposalCard,
+  SwarmCloseoutHandoff,
   SwarmKickoffContext,
+  SwarmMission,
 } from "../types";
 
 export interface SwarmViewProps {
@@ -25,9 +32,16 @@ export interface SwarmViewProps {
   killSwitchEngaged: boolean;
   enabledIntegrations: string[];
   kickoffContext?: SwarmKickoffContext | null;
+  requestedMissionId?: string | null;
+  requestedMissionRevision?: number;
   onRbacUpdated?: (next: CallerRbacRoleInfo) => void;
   onOpenSettings?: () => void;
   onStatus?: (msg: string) => void;
+  onCloseoutReady?: (handoff: SwarmCloseoutHandoff, mission: SwarmMission) => void;
+  onSendToSigmaStudio?: (sigmaRules: string[], mission: SwarmMission) => void;
+  onPostedToChat?: (message: ChatMessage, mission: SwarmMission) => void;
+  onLearningProposed?: (card: LearningProposalCard, mission: SwarmMission) => void;
+  onLearningCommitted?: (count: number, status: "approved" | "pending") => void;
 }
 
 export function SwarmView({
@@ -38,9 +52,16 @@ export function SwarmView({
   killSwitchEngaged,
   enabledIntegrations,
   kickoffContext = null,
+  requestedMissionId = null,
+  requestedMissionRevision = 0,
   onRbacUpdated,
   onOpenSettings,
   onStatus,
+  onCloseoutReady,
+  onSendToSigmaStudio,
+  onPostedToChat,
+  onLearningProposed,
+  onLearningCommitted,
 }: SwarmViewProps) {
   // Pre-mounted aria-live="polite" status region with alternating NBSP suffix
   const [liveStatus, setLiveStatus] = useState("");
@@ -57,9 +78,22 @@ export function SwarmView({
     callerRbac,
     enabledIntegrations,
     kickoffContext,
+    requestedMissionId,
+    requestedMissionRevision,
     onRbacUpdated,
     announce,
   });
+
+  const [sidebarSlot, setSidebarSlot] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined" ? document.getElementById("sidebar-view-slot") : null,
+  );
+  useLayoutEffect(() => {
+    if (typeof document !== "undefined") {
+      setSidebarSlot(document.getElementById("sidebar-view-slot"));
+    }
+  }, []);
+
+  const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
 
   const devPreview = !isLiveTauriRuntime();
   const isE2eCapture =
@@ -86,68 +120,40 @@ export function SwarmView({
         {liveStatus}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => setRailOpen((o) => !o)}
-            aria-expanded={railOpen}
-            aria-label="Toggle Swarm history sidebar"
-            data-testid="swarm-toggle-rail-btn"
-          >
-            <PanelLeft className="h-4 w-4" aria-hidden="true" />
-          </Button>
-          <ShieldCheck className="h-5 w-5 text-cyan-bright" aria-hidden="true" />
-          <h1 className="text-base font-bold text-bright">Investigation Swarm</h1>
-          <Badge variant={callerRbac.canLaunchSwarm ? "cyan" : "warn"}>
-            Role: {callerRbac.role}
-          </Badge>
-          {callerRbac.canLaunchSwarm && (
-            <Button
-              type="button"
-              variant="cyan"
-              size="xs"
-              onClick={swarm.handleStartNewSwarm}
-              data-testid="swarm-new-mission-btn"
-              className="gap-1"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              New Swarm
-            </Button>
-          )}
-          {swarm.runningMissionIds.length > 0 && (
-            <Badge variant="ok" className="gap-1.5">
-              <span aria-hidden="true" className="h-2 w-2 animate-pulse rounded-full bg-ok-bright" />
-              {swarm.runningMissionIds.length} running
-            </Badge>
-          )}
-        </div>
+      <SwarmTopbarPortal
+        callerRbac={callerRbac}
+        activeMission={activeMission}
+        isRunning={swarm.isRunning}
+        runningCount={swarm.runningMissionIds.length}
+        railOpen={railOpen}
+        hasSidebarSlot={Boolean(sidebarSlot)}
+        devPreview={devPreview}
+        isE2eCapture={isE2eCapture}
+        onToggleRail={() => setRailOpen((o) => !o)}
+        onNewSwarm={swarm.handleStartNewSwarm}
+        onResume={() => void swarm.handleResume()}
+        onStop={() => void swarm.handleStop()}
+        onRoleSwitch={(r) => void swarm.handleRoleSwitch(r)}
+      />
 
-        {devPreview && !isE2eCapture && (
-          <div
-            className="flex items-center gap-1 rounded-md border border-border bg-bar px-2 py-1"
-            data-testid="dev-preview-rbac-switcher"
-          >
-            <span className="text-[10.5px] font-semibold text-muted-foreground">Preview RBAC:</span>
-            {(["analyst", "tier2_analyst", "admin"] as const).map((r) => (
-              <Button
-                key={r}
-                type="button"
-                size="xs"
-                variant={callerRbac.role === r ? "cyan" : "ghost"}
-                onClick={() => void swarm.handleRoleSwitch(r)}
-              >
-                {r}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
+      {sidebarSlot
+        ? createPortal(
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
+              <SwarmMissionRail
+                missions={swarm.missions}
+                activeMissionId={swarm.activeMissionId}
+                runningMissionIds={swarm.runningMissionIds}
+                canLaunchSwarm={callerRbac.canLaunchSwarm}
+                onSelectMission={(id) => void swarm.handleSelectMission(id)}
+                onNewSwarm={swarm.handleStartNewSwarm}
+              />
+            </div>,
+            sidebarSlot,
+          )
+        : null}
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:overflow-hidden">
-        {railOpen && (
+        {!sidebarSlot && railOpen && (
           <aside className="min-h-0 shrink-0 lg:w-56">
             <SwarmMissionRail
               missions={swarm.missions}
@@ -215,23 +221,27 @@ export function SwarmView({
                 </Badge>
               ) : null}
             </div>
-            {swarm.isRunning && callerRbac.canLaunchSwarm && (
-              <Button
-                type="button"
-                variant="destructive"
-                size="xs"
-                onClick={() => void swarm.handleStop()}
-                className="gap-1"
-              >
-                <Square className="h-3 w-3" aria-hidden="true" />
-                Stop
-              </Button>
-            )}
           </div>
+
+          <SwarmHandoffBar
+            workspaceId={workspaceId}
+            tenantId={swarm.effectiveTenant}
+            mission={activeMission}
+            canOperate={callerRbac.canLaunchSwarm}
+            onCloseoutReady={onCloseoutReady}
+            onSendToSigmaStudio={onSendToSigmaStudio}
+            onPostedToChat={onPostedToChat}
+            onLearningProposed={onLearningProposed}
+            onLearningCommitted={onLearningCommitted}
+            onStatus={announce}
+          />
 
           <Tabs defaultValue="board" className="flex min-h-0 flex-1 flex-col gap-2.5">
             <TabsList className="shrink-0 self-start">
               <TabsTrigger value="board">Board ({boardCount})</TabsTrigger>
+              <TabsTrigger value="hypotheses">
+                Hypotheses &amp; DAG ({swarm.hypotheses.length})
+              </TabsTrigger>
               <TabsTrigger value="members">Members ({swarm.workers.length})</TabsTrigger>
               <TabsTrigger value="evidence">Evidence &amp; Blast-Radius ({swarm.evidence.length})</TabsTrigger>
               <TabsTrigger value="scheduler">Scheduler ({swarm.schedules.length})</TabsTrigger>
@@ -248,6 +258,14 @@ export function SwarmView({
               />
             </TabsContent>
 
+            <TabsContent value="hypotheses" className="mt-0 min-h-0 flex-1 overflow-y-auto">
+              <SwarmHypothesisDagPanel
+                mission={activeMission}
+                hypotheses={swarm.hypotheses}
+                tasks={swarm.tasks}
+              />
+            </TabsContent>
+
             <TabsContent value="members" className="mt-0 min-h-0 flex-1 overflow-y-auto">
               <SwarmWorkerGrid
                 missionId={swarm.activeMissionId}
@@ -259,7 +277,11 @@ export function SwarmView({
             </TabsContent>
 
             <TabsContent value="evidence" className="mt-0 min-h-0 flex-1 overflow-y-auto">
-              <SwarmEvidenceLedger evidence={swarm.evidence} />
+              <SwarmEvidenceLedger
+                evidence={swarm.evidence}
+                seedContext={activeMission?.seed_context}
+                onOpenArtifact={(id) => setOpenArtifactId(id)}
+              />
             </TabsContent>
 
             <TabsContent value="scheduler" className="mt-0 min-h-0 flex-1 overflow-y-auto">
@@ -283,6 +305,13 @@ export function SwarmView({
           </Tabs>
         </div>
       </div>
+
+      <SwarmArtifactDrawer
+        workspaceId={workspaceId}
+        tenantId={swarm.effectiveTenant}
+        artifactId={openArtifactId}
+        onClose={() => setOpenArtifactId(null)}
+      />
     </div>
   );
 }

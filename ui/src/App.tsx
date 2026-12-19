@@ -23,6 +23,7 @@ import {
 } from "./hooks/useShellUiSync";
 import { AppBootstrapGate } from "./hooks/AppBootstrapGate";
 import { parseSwarmSlashPrompt, useAppSwarmState } from "./hooks/useAppSwarmState";
+import { useSwarmAppHandoffs } from "./components/swarm/useSwarmAppHandoffs";
 import { useWorkspaceSyncEvents } from "./hooks/useWorkspaceSyncEvents";
 import { formatIpcError, soclensApi } from "./ipc/client";
 import {
@@ -596,20 +597,10 @@ export function App() {
     await handleSaveDesktopPrefs({ ...bootstrap.preferences, [key]: val });
   }, [bootstrap, handleSaveDesktopPrefs]);
 
-  const handleJumpToRun = useCallback((run: ActiveRunInfo) => {
-    if (run.scope_type === "queue" && bootstrap) {
-      const targetAlert = bootstrap.queue_items.find((q) => q.id === run.scope_id) ?? null;
-      if (targetAlert) {
-        deepLinkAlertRef.current = true;
-        setSelectedAlert(targetAlert);
-      }
-      if (run.sub_id) setActiveQueueThreadId(run.sub_id);
-      setActiveView("queue-chat");
-      return;
-    }
-    if (run.scope_id) setActiveChannelId(run.scope_id);
-    setActiveView("free-chat");
-  }, [bootstrap]);
+  const { handleJumpToRun, viewProps: swarmHandoffProps } = useSwarmAppHandoffs({
+    bootstrap, deepLinkAlertRef, setSelectedAlert, setActiveQueueThreadId, setActiveChannelId,
+    setActiveView, handleNavigate, setStatusBanner, loadPendingKnowledge, refreshFreeChat, refreshQueueChat,
+  });
 
   const channelActionsRef = useRef<(() => Promise<string | null>) | null>(null);
   const handleSendFreeChat = useCallback(async (prompt: string, opts?: ChatSendOptions) => {
@@ -999,12 +990,13 @@ export function App() {
                 {activeView === "swarm" && (
                   <SwarmView
                     workspaceId={bootstrap.active_workspace?.id ?? "ws_default"}
-                    tenantId={swarmKickoffContext?.tenantId ?? bootstrap.discovered_tenants?.[0]?.tenant_id ?? "acme-corp"}
+                    tenantId={swarmKickoffContext?.tenantId ?? bootstrap.discovered_tenants?.[0]?.tenant_id ?? "global"}
                     analystId={bootstrap.identity?.analyst_id ?? "analyst"}
                     callerRbac={callerRbac ?? { role: isAdmin ? "admin" : "analyst", analystId: bootstrap.identity?.analyst_id ?? "analyst", canLaunchSwarm: isAdmin, canManageStandingCron: isAdmin, canManageAdminPolicy: isAdmin }}
                     killSwitchEngaged={bootstrap.policy.kill_switch_engaged}
                     enabledIntegrations={bootstrap.enabled_integrations ?? []}
                     kickoffContext={swarmKickoffContext}
+                    {...swarmHandoffProps}
                     onRbacUpdated={setCallerRbac}
                     onOpenSettings={() => setActiveView("settings")}
                     onStatus={setStatusBanner}

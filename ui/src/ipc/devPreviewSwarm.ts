@@ -3,6 +3,7 @@ import type {
   CallerRbacRoleInfo,
   CallerRbacRoleName,
   SwarmBoardEvent,
+  SwarmBudgetConfig,
   SwarmDraftPlan,
   SwarmEscalationRequest,
   SwarmEvidenceItem,
@@ -11,10 +12,17 @@ import type {
   SwarmPlanMessage,
   SwarmRole,
   SwarmSchedule,
+  SwarmSequencedEvent,
   SwarmStreamEvent,
   SwarmWorkerAssignment,
   SwarmWorkerState,
 } from "../types";
+import {
+  appendSequencedStreamEvent,
+  buildSwarmV2Handlers,
+  createSeededSwarmV2Fixtures,
+  DEFAULT_PREVIEW_BUDGET,
+} from "./devPreviewSwarmV2";
 
 export interface DevPreviewSwarmContext {
   getAnalystId: () => string;
@@ -40,6 +48,8 @@ export function buildCallerRbacInfo(
 export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
   let activeRole: CallerRbacRoleName = "admin";
   const now = "2026-12-06T14:15:00Z";
+  const defaultTenant = "global";
+  const v2Fixtures = createSeededSwarmV2Fixtures(now, defaultTenant);
 
   const seededEvidence: SwarmEvidenceItem[] = [
     {
@@ -51,6 +61,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       observed_at: now,
       verdict: "confirmed",
       bisection_window: "24h -> 6h",
+      artifact_id: "art_splunk_ps_01",
     },
     {
       id: "ev_2",
@@ -163,18 +174,35 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
     {
       id: "mission_demo_1",
       workspace_id: "ws_default",
-      tenant_id: "acme-corp",
+      tenant_id: defaultTenant,
       scope_type: "channel",
       scope_id: "ch_general_hunt",
       sub_id: "default",
       title: "Infrastructure-Wide AI Attack Sweep",
-      objective: "Sweep acme-corp for encoded PowerShell C2 staging and lateral movement",
+      objective: "Sweep tenant for encoded PowerShell C2 staging and lateral movement",
       status: "completed",
       coordinator_model: "gpt-4o",
       created_by: "analyst.demo",
       created_at: now,
       updated_at: now,
       completed_at: now,
+      phase_index: 2,
+      max_phases: 4,
+      budget: { ...DEFAULT_PREVIEW_BUDGET },
+      usage: {
+        phases_completed: 2,
+        tool_calls_used: 12,
+        estimated_tokens_used: 38_400,
+        elapsed_secs: 245,
+      },
+      seed_context: {
+        entity_edges: [
+          { source: "WS-FIN-042.example.com", target: "j.doe", relation: "interactive_logon" },
+          { source: "WS-FIN-042.example.com", target: "203.0.113.42", relation: "outbound_beacon" },
+        ],
+      },
+      final_report_md: v2Fixtures.finalReportMd,
+      last_seq_id: 2,
     },
   ];
 
@@ -211,9 +239,14 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
           },
         ],
         evidence: seededEvidence,
+        hypotheses: v2Fixtures.hypotheses,
+        tasks: v2Fixtures.tasks,
+        last_seq_id: 2,
       },
     ],
   ]);
+
+  const streamLogByMission = new Map<string, SwarmSequencedEvent[]>();
 
   const escalations: SwarmEscalationRequest[] = [];
   const schedules: SwarmSchedule[] = [
@@ -250,6 +283,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
   const activeTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
 
   function emitToStream(evt: SwarmStreamEvent, onEvent?: (e: SwarmStreamEvent) => void) {
+    appendSequencedStreamEvent(streamLogByMission, detailsByMission, evt);
     onEvent?.(evt);
     for (const listener of STREAM_LISTENERS) {
       listener(evt);
@@ -583,10 +617,12 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         }
       }
     }
+    const rawTenant = typeof args.tenantId === "string" ? args.tenantId.trim() : "";
+    const budget = (args.budget as SwarmBudgetConfig | undefined) ?? { ...DEFAULT_PREVIEW_BUDGET };
     const mission: SwarmMission = {
       id,
       workspace_id: String(args.workspaceId ?? "ws_default"),
-      tenant_id: String(args.tenantId ?? "acme-corp"),
+      tenant_id: rawTenant || defaultTenant,
       scope_type: String(args.scopeType ?? "channel"),
       scope_id: String(args.scopeId ?? "ch_general_hunt"),
       sub_id: String(args.subId ?? (String(args.scopeType ?? "channel") === "queue" ? "_primary" : "default")),
@@ -597,12 +633,28 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       created_by: ctx.getAnalystId(),
       created_at: ts,
       updated_at: ts,
+      phase_index: 1,
+      max_phases: budget.max_phases,
+      budget,
+      usage: { phases_completed: 0, tool_calls_used: 0, estimated_tokens_used: 0, elapsed_secs: 0 },
+      last_seq_id: 0,
     };
     missions.unshift(mission);
-    detailsByMission.set(id, { mission, workers: [], events: [], evidence: [] });
+    detailsByMission.set(id, { mission, workers: [], events: [], evidence: [], hypotheses: [], tasks: [], last_seq_id: 0 });
     runSimulatedMission(mission, onEvent, workerOverrides);
     return structuredClone(mission);
   }
+
+  const v2 = buildSwarmV2Handlers({
+    missions,
+    detailsByMission,
+    artifacts: v2Fixtures.artifacts,
+    streamLogByMission,
+    requireOperator,
+    getAnalystId: ctx.getAnalystId,
+    isKillSwitchEngaged: ctx.isKillSwitchEngaged,
+    runSimulatedMission,
+  });
 
   return {
     getRole: () => activeRole,
@@ -615,7 +667,9 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
       return () => STREAM_LISTENERS.delete(fn);
     },
     startWithChannel,
+    resumeWithChannel: v2.resumeWithChannel,
     handlers: {
+      ...v2.handlers,
       start_swarm_mission: (a: Record<string, unknown>) => {
         const ch = a.onEvent as { onmessage?: (evt: SwarmStreamEvent) => void } | undefined;
         return startWithChannel(a, (evt: SwarmStreamEvent) => ch?.onmessage?.(evt));
@@ -727,7 +781,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
         const req: SwarmEscalationRequest = {
           id: `esc_${Date.now()}`,
           workspace_id: String(a.workspaceId ?? "ws_default"),
-          tenant_id: "acme-corp",
+          tenant_id: defaultTenant,
           scope_type: String(a.scopeType ?? "channel"),
           scope_id: String(a.scopeId ?? "ch_general_hunt"),
           requested_by: ctx.getAnalystId(),
@@ -813,7 +867,7 @@ export function createDevPreviewSwarmState(ctx: DevPreviewSwarmContext) {
           enabled: true,
           approved_by: ctx.getAnalystId(),
           workspace_id: String(a.workspaceId ?? "ws_default"),
-          tenant_id: String(a.tenantId ?? "acme-corp"),
+          tenant_id: (typeof a.tenantId === "string" ? a.tenantId.trim() : "") || defaultTenant,
           prompt: String(a.prompt ?? ""),
           created_by: ctx.getAnalystId(),
           created_at: new Date().toISOString(),

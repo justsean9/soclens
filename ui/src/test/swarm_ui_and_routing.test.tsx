@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { useState } from "react";
@@ -8,7 +8,10 @@ import { AiTaskRoutingPanel } from "../views/settings/AiTaskRoutingPanel";
 import { HuntHeaderBar } from "../views/chat/HuntHeaderBar";
 import { QueueCopilotShell } from "../views/queue/QueueCopilotShell";
 import { parseSwarmSlashPrompt, useAppSwarmState } from "../hooks/useAppSwarmState";
+import { useSwarmAppHandoffs } from "../components/swarm/useSwarmAppHandoffs";
+import { clearSwarmCursors } from "../components/swarm/useSwarmLiveSync";
 import { createDevPreviewSwarmState } from "../ipc/devPreviewSwarm";
+import { getEphemeralUiState } from "../lib/workspaceUiState";
 import { DEFAULT_CHAT_SKILLS, parseCompactSlashPrompt } from "../lib/chatSkills";
 import { createMinimalBootstrap } from "./helpers/mockTauri";
 import type {
@@ -350,6 +353,9 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
 
   afterEach(() => {
     cleanup();
+    clearSwarmCursors();
+    document.getElementById("sidebar-view-slot")?.remove();
+    document.getElementById("topbar-view-slot")?.remove();
   });
 
   it("blocks Tier-1 launch, submits Tier-2 escalation dialog, allows read-only Evidence Ledger, and passes axe", async () => {
@@ -980,5 +986,634 @@ describe("Swarm UI, Scheduler, AI Task Routing & Dual-Chat Parity", () => {
         }),
       );
     });
+  });
+
+  it("resolves empty and whitespace tenantId to global instead of hardcoded default", async () => {
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+    const { rerender } = render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId=""
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "list_swarm_missions",
+        expect.objectContaining({ workspaceId: "ws_default", tenantId: "global" }),
+      );
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "list_swarm_missions",
+      expect.objectContaining({ tenantId: "acme-corp" }),
+    );
+
+    mockInvoke.mockClear();
+    rerender(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="   "
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+    await waitFor(() => {
+      expect(
+        mockInvoke.mock.calls.every(
+          ([cmd, args]) =>
+            cmd !== "list_swarm_missions" ||
+            (args as Record<string, unknown> | undefined)?.tenantId === "global",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("portals SwarmMissionRail and topbar controls into Langdock slots without duplicate aside or h1, and falls back inline", async () => {
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+
+    const sidebarSlot = document.createElement("div");
+    sidebarSlot.id = "sidebar-view-slot";
+    const topbarSlot = document.createElement("div");
+    topbarSlot.id = "topbar-view-slot";
+    document.body.appendChild(sidebarSlot);
+    document.body.appendChild(topbarSlot);
+
+    const { unmount } = render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    const swarmRoot = await screen.findByTestId("swarm-view");
+    await waitFor(() => {
+      expect(within(sidebarSlot).getByTestId("swarm-mission-rail")).toBeInTheDocument();
+      expect(within(topbarSlot).getByTestId("swarm-new-mission-btn")).toBeInTheDocument();
+    });
+    expect(swarmRoot.querySelectorAll("aside").length).toBe(0);
+    expect(swarmRoot.querySelectorAll("h1").length).toBe(0);
+    expect(topbarSlot.querySelectorAll("h1").length).toBe(0);
+
+    unmount();
+    sidebarSlot.remove();
+    topbarSlot.remove();
+
+    render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+    const fallbackRoot = await screen.findByTestId("swarm-view");
+    expect(within(fallbackRoot).getByTestId("swarm-mission-rail")).toBeInTheDocument();
+    expect(within(fallbackRoot).getByTestId("swarm-new-mission-btn")).toBeInTheDocument();
+    expect(fallbackRoot.querySelectorAll("aside").length).toBe(1);
+    expect(fallbackRoot.querySelectorAll("h1").length).toBe(1);
+  });
+
+  it("restores running mission state and replays get_swarm_events_since with stored afterSeqId across remount", async () => {
+    const runningMission = {
+      ...SAMPLE_DETAIL.mission,
+      id: "m_live_resume_cursor",
+      tenant_id: "global",
+      status: "running",
+      phase_index: 2,
+      max_phases: 4,
+      last_seq_id: 7,
+    };
+    const prevImpl = mockInvoke.getMockImplementation();
+    let replayCalls = 0;
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "list_swarm_missions") return [runningMission];
+      if (cmd === "get_swarm_mission_detail") {
+        return {
+          ...SAMPLE_DETAIL,
+          mission: runningMission,
+          last_seq_id: 7,
+        };
+      }
+      if (cmd === "get_swarm_events_since") {
+        replayCalls += 1;
+        if (replayCalls === 1) {
+          return [
+            {
+              mission_id: runningMission.id,
+              seq_id: 11,
+              created_at: "2026-12-19T01:00:00Z",
+              event: {
+                event: "phaseStarted",
+                data: {
+                  missionId: runningMission.id,
+                  phaseIndex: 3,
+                  maxPhases: 4,
+                  label: "Verification",
+                },
+              },
+            },
+          ];
+        }
+        return [];
+      }
+      return prevImpl ? prevImpl(cmd, args) : null;
+    });
+
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+
+    const { unmount } = render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "get_swarm_events_since",
+        expect.objectContaining({
+          workspaceId: "ws_default",
+          tenantId: "global",
+          missionId: "m_live_resume_cursor",
+          afterSeqId: 7,
+        }),
+      );
+    });
+    expect(screen.getByText(/1 running/i)).toBeInTheDocument();
+
+    unmount();
+    mockInvoke.mockClear();
+
+    render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "get_swarm_events_since",
+        expect.objectContaining({
+          workspaceId: "ws_default",
+          tenantId: "global",
+          missionId: "m_live_resume_cursor",
+          afterSeqId: 11,
+        }),
+      );
+    });
+    expect(screen.getByText(/1 running/i)).toBeInTheDocument();
+  });
+
+  it("renders verdict badges, entity-to-entity edges, and opens SwarmArtifactDrawer with safe ChatMarkdown", async () => {
+    const user = userEvent.setup();
+    const prevImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_swarm_mission_detail") {
+        return {
+          ...SAMPLE_DETAIL,
+          mission: {
+            ...SAMPLE_DETAIL.mission,
+            seed_context: {
+              entity_edges: [
+                { source: "WS-FIN-042.example.com", target: "j.doe", relation: "logged_on" },
+              ],
+            },
+          },
+          evidence: [
+            {
+              id: "ev_c",
+              source: "splunk_es",
+              summary: "Confirmed PowerShell beacon",
+              entities: ["WS-FIN-042.example.com", "203.0.113.42"],
+              confidence: 0.95,
+              observed_at: "2026-12-19T01:00:00Z",
+              verdict: "confirmed",
+              bisection_window: "7d -> 24h",
+              artifact_id: "art_splunk_99",
+            },
+            {
+              id: "ev_d",
+              source: "okta",
+              summary: "Disputed VPN rotation",
+              entities: ["j.doe"],
+              confidence: 0.2,
+              observed_at: "2026-12-19T01:01:00Z",
+              verdict: "disputed",
+            },
+            {
+              id: "ev_i",
+              source: "ti_osint",
+              summary: "Inconclusive ASN hit",
+              entities: ["198.51.100.7"],
+              confidence: 0.5,
+              observed_at: "2026-12-19T01:02:00Z",
+              verdict: "inconclusive",
+            },
+          ],
+        };
+      }
+      if (cmd === "get_swarm_artifact") {
+        return {
+          id: "art_splunk_99",
+          mission_id: "m_1",
+          workspace_id: "ws_default",
+          tenant_id: "global",
+          worker_id: "w_1",
+          tool_name: "splunk_search",
+          summary: "Offloaded 120 raw rows",
+          redacted_payload: "### Raw Slice\n\n`203.0.113.42` <script>window.__xss=1</script>",
+          byte_len: 6144,
+          entities: ["WS-FIN-042.example.com", "203.0.113.42"],
+          bisection_window: "7d -> 24h",
+          created_at: "2026-12-19T01:00:00Z",
+        };
+      }
+      return prevImpl ? prevImpl(cmd, args) : null;
+    });
+
+    const tier1: CallerRbacRoleInfo = {
+      role: "analyst",
+      analystId: "tier1.user",
+      canLaunchSwarm: false,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+    const { container } = render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier1.user"
+        callerRbac={tier1}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: /Evidence & Blast-Radius/i }));
+    const ledger = await screen.findByTestId("swarm-evidence-ledger");
+    expect(within(ledger).getByText("7d -> 24h")).toBeInTheDocument();
+    expect(within(ledger).getAllByText("confirmed").length).toBeGreaterThanOrEqual(2);
+    expect(within(ledger).getAllByText("disputed").length).toBeGreaterThanOrEqual(2);
+    expect(within(ledger).getAllByText("inconclusive").length).toBeGreaterThanOrEqual(2);
+
+    const edges = within(ledger).getAllByTestId("entity-graph-edge");
+    expect(edges.length).toBeGreaterThanOrEqual(2);
+
+    await user.click(within(ledger).getByTestId("evidence-artifact-art_splunk_99"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "get_swarm_artifact",
+        expect.objectContaining({
+          workspaceId: "ws_default",
+          tenantId: "global",
+          artifactId: "art_splunk_99",
+        }),
+      );
+    });
+
+    const drawer = await screen.findByTestId("swarm-artifact-drawer");
+    expect(await within(drawer).findByText("splunk_search")).toBeInTheDocument();
+    expect(drawer.querySelector("h4")).toHaveTextContent("Raw Slice");
+    expect(drawer.querySelector("script")).toBeNull();
+    expect(drawer.textContent).toContain("<script>window.__xss=1</script>");
+
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("swarm-artifact-drawer")).not.toBeInTheDocument();
+    });
+    expect(container.querySelector("script")).toBeNull();
+  });
+
+  it("renders SwarmHypothesisDagPanel with Phase k/N, competing hypotheses, and task dependency status", async () => {
+    const user = userEvent.setup();
+    const prevImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_swarm_mission_detail") {
+        return {
+          ...SAMPLE_DETAIL,
+          mission: {
+            ...SAMPLE_DETAIL.mission,
+            phase_index: 2,
+            max_phases: 4,
+            budget: {
+              max_phases: 4,
+              max_total_tool_calls: 48,
+              max_wall_clock_secs: 3600,
+              max_total_tokens: 500000,
+            },
+            usage: {
+              phases_completed: 1,
+              tool_calls_used: 14,
+              estimated_tokens_used: 42000,
+              elapsed_secs: 185,
+            },
+          },
+          hypotheses: [
+            {
+              id: "hyp_1",
+              mission_id: "m_1",
+              workspace_id: "ws_default",
+              tenant_id: "global",
+              statement: "Encoded PowerShell staged Cobalt Strike",
+              kind: "attack",
+              status: "confirmed",
+              confidence: 0.92,
+              supporting_evidence_ids: ["ev_1"],
+              refuting_evidence_ids: [],
+              verifier_note: "Corroborated across SIEM and EDR.",
+              updated_at: "2026-12-19T01:00:00Z",
+            },
+            {
+              id: "hyp_2",
+              mission_id: "m_1",
+              workspace_id: "ws_default",
+              tenant_id: "global",
+              statement: "Authorized IT maintenance script",
+              kind: "benign_alternative",
+              status: "refuted",
+              confidence: 0.12,
+              supporting_evidence_ids: [],
+              refuting_evidence_ids: ["ev_1"],
+              verifier_note: "No change ticket matched.",
+              updated_at: "2026-12-19T01:00:00Z",
+            },
+          ],
+          tasks: [
+            {
+              id: "task_1",
+              mission_id: "m_1",
+              workspace_id: "ws_default",
+              tenant_id: "global",
+              phase_index: 1,
+              role: "siem_hunter",
+              worker_name: "@siem-hunter#1",
+              title: "Pivot Splunk beacons",
+              instruction: "Search egress",
+              target_entities: ["203.0.113.42"],
+              depends_on: [],
+              status: "completed",
+              result_summary: "Found 3 beacons",
+              retry_count: 0,
+              created_at: "2026-12-19T00:55:00Z",
+              updated_at: "2026-12-19T00:58:00Z",
+            },
+            {
+              id: "task_2",
+              mission_id: "m_1",
+              workspace_id: "ws_default",
+              tenant_id: "global",
+              phase_index: 2,
+              role: "skeptic_verifier",
+              worker_name: "@skeptic-verifier",
+              title: "Counter-query maintenance window",
+              instruction: "Verify benign alternative",
+              target_entities: ["WS-FIN-042.example.com"],
+              depends_on: ["task_1"],
+              status: "in_progress",
+              result_summary: "",
+              retry_count: 0,
+              created_at: "2026-12-19T00:59:00Z",
+              updated_at: "2026-12-19T01:00:00Z",
+            },
+          ],
+        };
+      }
+      return prevImpl ? prevImpl(cmd, args) : null;
+    });
+
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+    render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+      />,
+    );
+
+    await user.click(await screen.findByRole("tab", { name: /Hypotheses & DAG/i }));
+    const panel = await screen.findByTestId("swarm-hypothesis-dag-panel");
+    expect(panel).toHaveTextContent(/Phase 2\/4/i);
+    expect(panel).toHaveTextContent(/14\/48/);
+    expect(panel).toHaveTextContent("Encoded PowerShell staged Cobalt Strike");
+    expect(panel).toHaveTextContent("Authorized IT maintenance script");
+    expect(panel).toHaveTextContent(/attack/i);
+    expect(panel).toHaveTextContent(/benign_alternative/i);
+    expect(panel).toHaveTextContent("Counter-query maintenance window");
+    expect(panel).toHaveTextContent("Pivot Splunk beacons");
+    expect(panel).toHaveTextContent("in_progress");
+  });
+
+  it("triggers SwarmHandoffBar closeout, chat post, Sigma Studio, and manual-only /learn proposal actions", async () => {
+    const user = userEvent.setup();
+    const onSendToSigmaStudio = vi.fn();
+    const onPostedToChat = vi.fn();
+    const onLearningProposed = vi.fn();
+    const prevImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "format_swarm_closeout_handoff") {
+        return {
+          closeout_markdown: "### Closeout BLUF\n\nConfirmed C2 to `203.0.113.42`.",
+          sigma_rules: ["title: Detect Encoded PowerShell\nstatus: experimental"],
+          confirmed_entities: ["203.0.113.42"],
+        };
+      }
+      if (cmd === "post_swarm_summary_to_chat") {
+        return {
+          id: "msg_swarm_1",
+          scope_type: "channel",
+          scope_id: "ch_general_hunt",
+          sub_id: "default",
+          role: "assistant",
+          author: "SOCLens Swarm",
+          content: "Summary posted",
+          thinking_steps: [],
+          tool_calls: [],
+          matched_findings: ["203.0.113.42"],
+          created_at: "2026-12-19T01:05:00Z",
+        };
+      }
+      if (cmd === "propose_swarm_learnings") {
+        return {
+          status: "proposed",
+          source_summary: "Swarm mission m_1",
+          items: [
+            {
+              proposal_id: "prop_1",
+              tenant_id: "global",
+              tenant_field: "tenant",
+              tenant_scope: "global",
+              category: "triage_runbook",
+              title: "Watch encoded PowerShell from Word",
+              lesson: "Verify parent winword.exe when powershell.exe uses -enc.",
+              rationale: "Confirmed in m_1",
+              tags: ["powershell"],
+              selected: true,
+            },
+          ],
+          committed_ids: [],
+        };
+      }
+      return prevImpl ? prevImpl(cmd, args) : null;
+    });
+
+    const tier2: CallerRbacRoleInfo = {
+      role: "tier2_analyst",
+      analystId: "tier2.user",
+      canLaunchSwarm: true,
+      canManageStandingCron: false,
+      canManageAdminPolicy: false,
+    };
+    render(
+      <SwarmView
+        workspaceId="ws_default"
+        tenantId="global"
+        analystId="tier2.user"
+        callerRbac={tier2}
+        killSwitchEngaged={false}
+        enabledIntegrations={["splunk_es"]}
+        onSendToSigmaStudio={onSendToSigmaStudio}
+        onPostedToChat={onPostedToChat}
+        onLearningProposed={onLearningProposed}
+      />,
+    );
+
+    const closeoutBtn = await screen.findByTestId("swarm-handoff-closeout-btn");
+    await user.click(closeoutBtn);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "format_swarm_closeout_handoff",
+        { workspaceId: "ws_default", tenantId: "global", missionId: "m_1" },
+      );
+    });
+    const closeoutDialog = await screen.findByTestId("swarm-closeout-dialog");
+    expect(within(closeoutDialog).getByText("Closeout BLUF")).toBeInTheDocument();
+    await user.click(within(closeoutDialog).getByRole("button", { name: /Close/i }));
+
+    await user.click(screen.getByTestId("swarm-handoff-sigma-btn"));
+    await waitFor(() => {
+      expect(onSendToSigmaStudio).toHaveBeenCalledWith(
+        ["title: Detect Encoded PowerShell\nstatus: experimental"],
+        expect.objectContaining({ id: "m_1" }),
+      );
+    });
+
+    await user.click(screen.getByTestId("swarm-handoff-chat-btn"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "post_swarm_summary_to_chat",
+        { workspaceId: "ws_default", tenantId: "global", missionId: "m_1" },
+      );
+    });
+    expect(onPostedToChat).toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("swarm-handoff-learn-btn"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "propose_swarm_learnings",
+        { workspaceId: "ws_default", tenantId: "global", missionId: "m_1" },
+      );
+    });
+    expect(onLearningProposed).toHaveBeenCalled();
+    expect(await screen.findByTestId("swarm-learn-proposal-dialog")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("add_knowledge_entry", expect.anything());
+    expect(mockInvoke).not.toHaveBeenCalledWith("commit_learning_proposals", expect.anything());
+  });
+
+  it("routes scope_type=swarm in useSwarmAppHandoffs and forwards Sigma rules to ephemeral state", async () => {
+    const bootstrap = createMinimalBootstrap();
+    const setActiveView = vi.fn();
+    const setSelectedAlert = vi.fn();
+    const setActiveQueueThreadId = vi.fn();
+    const setActiveChannelId = vi.fn();
+    const handleNavigate = vi.fn();
+    const setStatusBanner = vi.fn();
+    const loadPendingKnowledge = vi.fn(async () => {});
+    const refreshFreeChat = vi.fn(async () => {});
+    const refreshQueueChat = vi.fn(async () => {});
+    const deepLinkAlertRef = { current: false };
+
+    const { result } = renderHook(() =>
+      useSwarmAppHandoffs({
+        bootstrap,
+        deepLinkAlertRef,
+        setSelectedAlert,
+        setActiveQueueThreadId,
+        setActiveChannelId,
+        setActiveView,
+        handleNavigate,
+        setStatusBanner,
+        loadPendingKnowledge,
+        refreshFreeChat,
+        refreshQueueChat,
+      }),
+    );
+
+    act(() => {
+      result.current.handleJumpToRun({
+        run_id: "run_swarm_9",
+        scope_type: "swarm",
+        scope_id: "m_swarm_9",
+        sub_id: "default",
+        analyst: "alice",
+      });
+    });
+
+    expect(setActiveView).toHaveBeenCalledWith("swarm");
+    expect(result.current.viewProps.requestedMissionId).toBe("m_swarm_9");
+    expect(result.current.viewProps.requestedMissionRevision).toBe(1);
+
+    act(() => {
+      result.current.viewProps.onSendToSigmaStudio(["title: Test Rule"]);
+    });
+    expect(getEphemeralUiState().sigmaYaml).toBe("title: Test Rule");
+    expect(handleNavigate).toHaveBeenCalledWith({ view: "tools", toolsTab: "sigma" });
   });
 });

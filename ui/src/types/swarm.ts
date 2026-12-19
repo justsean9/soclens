@@ -1,3 +1,5 @@
+import type { ToolTrace } from "../types";
+
 export type CallerRbacRoleName = "analyst" | "tier2_analyst" | "admin";
 
 export interface CallerRbacRoleInfo {
@@ -31,6 +33,92 @@ export type SwarmRole =
   | "sigma_engineer"
   | "skeptic_verifier";
 
+export interface SwarmBudgetConfig {
+  max_phases: number;
+  max_total_tool_calls: number;
+  max_wall_clock_secs: number;
+  max_total_tokens: number;
+}
+
+export interface SwarmUsageStats {
+  phases_completed: number;
+  tool_calls_used: number;
+  estimated_tokens_used: number;
+  elapsed_secs: number;
+}
+
+export type SwarmEvidenceVerdict = "confirmed" | "disputed" | "inconclusive";
+
+export interface SwarmHypothesis {
+  id: string;
+  mission_id: string;
+  workspace_id: string;
+  tenant_id: string;
+  statement: string;
+  kind: "attack" | "benign_alternative" | string;
+  status: "open" | "confirmed" | "refuted" | "inconclusive" | string;
+  confidence: number;
+  supporting_evidence_ids: string[];
+  refuting_evidence_ids: string[];
+  verifier_note: string;
+  updated_at: string;
+}
+
+export interface SwarmTaskNode {
+  id: string;
+  mission_id: string;
+  workspace_id: string;
+  tenant_id: string;
+  phase_index: number;
+  role: SwarmRole;
+  worker_name: string;
+  title: string;
+  instruction: string;
+  target_entities: string[];
+  depends_on: string[];
+  status: "pending" | "blocked" | "in_progress" | "completed" | "failed" | "cancelled" | string;
+  assigned_worker_id?: string | null;
+  result_summary: string;
+  retry_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SwarmArtifactRecord {
+  id: string;
+  mission_id: string;
+  workspace_id: string;
+  tenant_id: string;
+  worker_id: string;
+  tool_name: string;
+  summary: string;
+  redacted_payload: string;
+  byte_len: number;
+  entities: string[];
+  bisection_window?: string | null;
+  created_at: string;
+}
+
+export interface SwarmSequencedEvent {
+  mission_id: string;
+  seq_id: number;
+  event: SwarmStreamEvent;
+  created_at: string;
+}
+
+export interface SwarmCloseoutHandoff {
+  closeout_markdown: string;
+  sigma_rules: string[];
+  confirmed_entities: string[];
+}
+
+export interface SwarmEntityEdge {
+  source: string;
+  target: string;
+  relation?: string;
+  weight?: number;
+}
+
 export interface SwarmMission {
   id: string;
   workspace_id: string;
@@ -46,6 +134,13 @@ export interface SwarmMission {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
+  phase_index?: number;
+  max_phases?: number;
+  budget?: SwarmBudgetConfig;
+  usage?: SwarmUsageStats;
+  seed_context?: Record<string, unknown>;
+  final_report_md?: string;
+  last_seq_id?: number;
 }
 
 export interface SwarmEvidenceItem {
@@ -55,8 +150,9 @@ export interface SwarmEvidenceItem {
   entities: string[];
   confidence: number;
   observed_at: string;
-  verdict?: "confirmed" | "disputed" | "inconclusive";
+  verdict?: SwarmEvidenceVerdict | null;
   bisection_window?: string;
+  artifact_id?: string | null;
 }
 
 export interface SwarmWorkerState {
@@ -64,6 +160,8 @@ export interface SwarmWorkerState {
   mission_id: string;
   workspace_id: string;
   tenant_id: string;
+  task_id?: string;
+  phase_index?: number;
   role: SwarmRole;
   name: string;
   provider?: string;
@@ -78,6 +176,8 @@ export interface SwarmWorkerState {
   thinking_text?: string;
   latency_ms?: number;
   bisection_window?: string;
+  tool_traces?: ToolTrace[];
+  checkpoint_messages_json?: string;
 }
 
 export interface SwarmPlanMessage {
@@ -161,6 +261,9 @@ export interface SwarmMissionDetail {
   workers: SwarmWorkerState[];
   events: SwarmBoardEvent[];
   evidence: SwarmEvidenceItem[];
+  hypotheses?: SwarmHypothesis[];
+  tasks?: SwarmTaskNode[];
+  last_seq_id?: number;
 }
 
 export interface SwarmSchedule {
@@ -178,6 +281,9 @@ export interface SwarmSchedule {
   next_run_at?: string | null;
   created_by: string;
   created_at: string;
+  leased_by?: string | null;
+  lease_until?: string | null;
+  expires_at?: string | null;
 }
 
 export interface SwarmEscalationRequest {
@@ -246,5 +352,36 @@ export type SwarmStreamEvent =
       data: {
         missionId: string;
         error: string;
+      };
+    }
+  | {
+      event: "phaseStarted";
+      data: {
+        missionId: string;
+        phaseIndex: number;
+        maxPhases: number;
+        label: string;
+      };
+    }
+  | {
+      event: "hypothesisUpdated";
+      data: {
+        missionId: string;
+        hypothesis: SwarmHypothesis;
+      };
+    }
+  | {
+      event: "taskUpdated";
+      data: {
+        missionId: string;
+        task: SwarmTaskNode;
+      };
+    }
+  | {
+      event: "workerToolTrace";
+      data: {
+        missionId: string;
+        workerId: string;
+        trace: ToolTrace;
       };
     };

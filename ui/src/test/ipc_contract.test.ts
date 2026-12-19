@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { Channel } from "@tauri-apps/api/core";
 import { ipcListen, soclensApi } from "../ipc/client";
 import {
   deleteSavedCommand,
@@ -1143,6 +1144,121 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
       ["save_saved_command", { input }, undefined],
       ["record_saved_command_use", { commandId: "cmd_123" }, undefined],
       ["delete_saved_command", { commandId: "cmd_123" }, undefined],
+    ]);
+  });
+
+  it("invokes Swarm v2 IPC commands with exact camelCase keys", async () => {
+    const budget = {
+      max_phases: 6,
+      max_total_tool_calls: 60,
+      max_wall_clock_secs: 7200,
+      max_total_tokens: 1_000_000,
+    };
+    const onEvent = vi.fn();
+
+    await soclensApi.startSwarmMission(
+      {
+        workspaceId: "ws_1",
+        scopeType: "channel",
+        scopeId: "ch_1",
+        tenantId: "global",
+        objective: "Hunt encoded PowerShell",
+        maxWorkers: 4,
+        budget,
+      },
+      onEvent,
+    );
+    await soclensApi.resumeSwarmMission("ws_1", "global", "m_42", onEvent);
+    await soclensApi.getSwarmEventsSince("ws_1", "global", "m_42", 12, 200);
+    await soclensApi.getSwarmEventsSince("ws_1", "global", "m_42", 12);
+    await soclensApi.getSwarmArtifact("ws_1", "global", "art_001");
+    await soclensApi.formatSwarmCloseoutHandoff("ws_1", "global", "m_42");
+    await soclensApi.postSwarmSummaryToChat("ws_1", "global", "m_42");
+    await soclensApi.proposeSwarmLearnings("ws_1", "global", "m_42");
+
+    expect(invokeSpy.mock.calls).toEqual([
+      [
+        "start_swarm_mission",
+        {
+          workspaceId: "ws_1",
+          scopeType: "channel",
+          scopeId: "ch_1",
+          tenantId: "global",
+          objective: "Hunt encoded PowerShell",
+          maxWorkers: 4,
+          budget,
+          onEvent: expect.any(Channel),
+        },
+        undefined,
+      ],
+      [
+        "resume_swarm_mission",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          missionId: "m_42",
+          onEvent: expect.any(Channel),
+        },
+        undefined,
+      ],
+      [
+        "get_swarm_events_since",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          missionId: "m_42",
+          afterSeqId: 12,
+          limit: 200,
+        },
+        undefined,
+      ],
+      [
+        "get_swarm_events_since",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          missionId: "m_42",
+          afterSeqId: 12,
+          limit: null,
+        },
+        undefined,
+      ],
+      [
+        "get_swarm_artifact",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          artifactId: "art_001",
+        },
+        undefined,
+      ],
+      [
+        "format_swarm_closeout_handoff",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          missionId: "m_42",
+        },
+        undefined,
+      ],
+      [
+        "post_swarm_summary_to_chat",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          missionId: "m_42",
+        },
+        undefined,
+      ],
+      [
+        "propose_swarm_learnings",
+        {
+          workspaceId: "ws_1",
+          tenantId: "global",
+          missionId: "m_42",
+        },
+        undefined,
+      ],
     ]);
   });
 });

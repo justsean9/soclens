@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { soclensApi } from "../../ipc/client";
 import { maskOptimisticPrompt } from "../../lib/promptRedaction";
 import {
@@ -15,6 +15,11 @@ import {
   toConciseStatus,
   type SwarmMissionSession,
 } from "./swarmSessionUtils";
+import {
+  upsertSwarmHypothesis,
+  upsertSwarmTask,
+  useSwarmLiveSync,
+} from "./useSwarmLiveSync";
 import type {
   AccessibleSwarmModelsReport,
   CallerRbacRoleInfo,
@@ -23,16 +28,24 @@ import type {
   SwarmDraftPlan,
   SwarmEscalationRequest,
   SwarmEvidenceItem,
+  SwarmHypothesis,
   SwarmKickoffContext,
   SwarmMission,
   SwarmMissionDetail,
   SwarmPlanMessage,
   SwarmPlanResponse,
   SwarmSchedule,
+  SwarmSequencedEvent,
   SwarmStreamEvent,
+  SwarmTaskNode,
   SwarmWorkerAssignment,
   SwarmWorkerState,
 } from "../../types";
+
+interface SwarmV2Session {
+  hypotheses: SwarmHypothesis[];
+  tasks: SwarmTaskNode[];
+}
 
 export interface UseSwarmMissionStateParams {
   workspaceId: string;
@@ -40,6 +53,8 @@ export interface UseSwarmMissionStateParams {
   callerRbac: CallerRbacRoleInfo;
   enabledIntegrations: string[];
   kickoffContext: SwarmKickoffContext | null;
+  requestedMissionId?: string | null;
+  requestedMissionRevision?: number;
   onRbacUpdated?: (next: CallerRbacRoleInfo) => void;
   announce: (msg: string) => void;
 }
@@ -50,10 +65,12 @@ export function useSwarmMissionState({
   callerRbac,
   enabledIntegrations,
   kickoffContext,
+  requestedMissionId = null,
+  requestedMissionRevision = 0,
   onRbacUpdated,
   announce,
 }: UseSwarmMissionStateParams) {
-  const effectiveTenant = kickoffContext?.tenantId || tenantId || "acme-corp";
+  const effectiveTenant = kickoffContext?.tenantId?.trim() || tenantId.trim() || "global";
   const effectiveScopeType = kickoffContext?.scopeType ?? "channel";
   const effectiveScopeId = kickoffContext?.scopeId ?? "ch_general_hunt";
   const effectiveSubId = kickoffContext?.subId;
@@ -70,27 +87,48 @@ export function useSwarmMissionState({
   const [planCollapsed, setPlanCollapsed] = useState(false);
   const [planLaunched, setPlanLaunched] = useState(false);
   const [planMessages, setPlanMessages] = useState<SwarmPlanMessage[]>([INITIAL_COORDINATOR_MESSAGE]);
+  const planMessagesRef = useRef(planMessages);
+  planMessagesRef.current = planMessages;
   const [planningBusy, setPlanningBusy] = useState(false);
 
   const [missions, setMissions] = useState<SwarmMission[]>([]);
   const [activeMissionId, setActiveMissionId] = useState<string>("");
   const activeMissionIdRef = useRef(activeMissionId);
   activeMissionIdRef.current = activeMissionId;
+  const requestedMissionIdRef = useRef(requestedMissionId);
+  requestedMissionIdRef.current = requestedMissionId;
   const creatingNewRef = useRef(false);
   const sessionsRef = useRef<Map<string, SwarmMissionSession>>(new Map());
+  const v2SessionsRef = useRef<Map<string, SwarmV2Session>>(new Map());
   const [workers, setWorkers] = useState<SwarmWorkerState[]>([]);
   const [events, setEvents] = useState<SwarmBoardEvent[]>([]);
   const [evidence, setEvidence] = useState<SwarmEvidenceItem[]>([]);
+  const [hypotheses, setHypotheses] = useState<SwarmHypothesis[]>([]);
+  const [tasks, setTasks] = useState<SwarmTaskNode[]>([]);
   const [escalations, setEscalations] = useState<SwarmEscalationRequest[]>([]);
   const [schedules, setSchedules] = useState<SwarmSchedule[]>([]);
   const [runningMissionIds, setRunningMissionIds] = useState<string[]>([]);
   const isRunning = activeMissionId ? runningMissionIds.includes(activeMissionId) : false;
 
-  function syncVisibleFromSession(session: SwarmMissionSession) {
+  function syncVisibleFromSession(session: SwarmMissionSession, v2?: SwarmV2Session) {
     setPlanMessages(session.planMessages);
     setWorkers(session.workers);
     setEvents(session.events);
     setEvidence(session.evidence);
+    if (v2) {
+      setHypotheses(v2.hypotheses);
+      setTasks(v2.tasks);
+    }
+  }
+
+  function updateV2Session(missionId: string, updater: (prev: SwarmV2Session) => SwarmV2Session) {
+    const prev = v2SessionsRef.current.get(missionId) ?? { hypotheses: [], tasks: [] };
+    const next = updater(prev);
+    v2SessionsRef.current.set(missionId, next);
+    if (activeMissionIdRef.current === missionId) {
+      setHypotheses(next.hypotheses);
+      setTasks(next.tasks);
+    }
   }
 
   function updateSession(
@@ -165,19 +203,32 @@ export function useSwarmMissionState({
           targetId,
         );
         if (detail) {
+          recordSeqIdRef.current(targetId, detail.last_seq_id ?? detail.mission.last_seq_id);
+          setMissions((prev) =>
+            prev.some((m) => m.id === detail.mission.id)
+              ? prev.map((m) => (m.id === detail.mission.id ? detail.mission : m))
+              : prev,
+          );
           const existing = sessionsRef.current.get(targetId);
+          const hydratedMsgs = hydrateMessagesFromDetail(detail);
+          if (detail.mission.final_report_md?.trim() && hydratedMsgs.length >= 2) {
+            hydratedMsgs[1] = { ...hydratedMsgs[1], content: detail.mission.final_report_md.trim() };
+          }
           const session: SwarmMissionSession = {
             planMessages:
-              existing && existing.planMessages.length > 1
-                ? existing.planMessages
-                : hydrateMessagesFromDetail(detail),
+              existing && existing.planMessages.length > 1 ? existing.planMessages : hydratedMsgs,
             workers: detail.workers ?? [],
             events: detail.events ?? [],
             evidence: detail.evidence ?? [],
           };
+          const v2: SwarmV2Session = {
+            hypotheses: detail.hypotheses ?? [],
+            tasks: detail.tasks ?? [],
+          };
           sessionsRef.current.set(targetId, session);
+          v2SessionsRef.current.set(targetId, v2);
           if (activeMissionIdRef.current === targetId) {
-            syncVisibleFromSession(session);
+            syncVisibleFromSession(session, v2);
           }
           return detail;
         }
@@ -191,6 +242,7 @@ export function useSwarmMissionState({
 
   useEffect(() => {
     sessionsRef.current.clear();
+    v2SessionsRef.current.clear();
     creatingNewRef.current = false;
     setActiveMissionId("");
     activeMissionIdRef.current = "";
@@ -200,8 +252,10 @@ export function useSwarmMissionState({
     setWorkers([]);
     setEvents([]);
     setEvidence([]);
+    setHypotheses([]);
+    setTasks([]);
     setPlanMessages([INITIAL_COORDINATOR_MESSAGE]);
-    void refreshAll();
+    void refreshAll(requestedMissionIdRef.current || undefined);
   }, [workspaceId, effectiveTenant]);
 
   function handleStreamEvent(evt: SwarmStreamEvent) {
@@ -237,9 +291,10 @@ export function useSwarmMissionState({
           ...prev,
         ];
       });
-      const seededSession: SwarmMissionSession = {
+      const existingSession = sessionsRef.current.get(mid);
+      const seededSession: SwarmMissionSession = existingSession ?? {
         planMessages: [
-          ...planMessages,
+          ...planMessagesRef.current,
           {
             role: "assistant",
             content: `Launching Investigation Swarm: **${evt.data.title}**...`,
@@ -251,7 +306,11 @@ export function useSwarmMissionState({
         evidence: [],
       };
       sessionsRef.current.set(mid, seededSession);
-      syncVisibleFromSession(seededSession);
+      const existingV2 = v2SessionsRef.current.get(mid) ?? { hypotheses: [], tasks: [] };
+      v2SessionsRef.current.set(mid, existingV2);
+      if (activeMissionIdRef.current === mid) {
+        syncVisibleFromSession(seededSession, existingV2);
+      }
       announce(`Swarm mission started: ${toConciseStatus(evt.data.title, 80)}`);
     } else if (evt.event === "workerSpawned") {
       const d = evt.data;
@@ -310,21 +369,66 @@ export function useSwarmMissionState({
         events: dedupeAppendEvent(prev.events, boardEvt),
         evidence: dedupeAppendEvidence(prev.evidence, evs),
       }));
+    } else if (evt.event === "phaseStarted") {
+      const { phaseIndex, maxPhases } = evt.data;
+      setMissions((prev) =>
+        prev.map((m) =>
+          m.id === mid ? { ...m, phase_index: phaseIndex, max_phases: maxPhases } : m,
+        ),
+      );
+    } else if (evt.event === "hypothesisUpdated") {
+      const hyp = evt.data.hypothesis;
+      updateV2Session(mid, (prev) => ({
+        ...prev,
+        hypotheses: upsertSwarmHypothesis(prev.hypotheses, hyp),
+      }));
+    } else if (evt.event === "taskUpdated") {
+      const task = evt.data.task;
+      updateV2Session(mid, (prev) => ({
+        ...prev,
+        tasks: upsertSwarmTask(prev.tasks, task),
+      }));
+    } else if (evt.event === "workerToolTrace") {
+      const { workerId, trace } = evt.data;
+      updateSession(mid, (prev) => ({
+        ...prev,
+        workers: prev.workers.map((w) => {
+          if (w.id !== workerId) return w;
+          const traces = w.tool_traces ?? [];
+          const tail = traces[traces.length - 1];
+          if (
+            tail &&
+            tail.tool_name === trace.tool_name &&
+            tail.summary === trace.summary &&
+            tail.duration_ms === trace.duration_ms &&
+            tail.status === trace.status
+          ) {
+            return w;
+          }
+          return { ...w, tool_traces: [...traces, trace] };
+        }),
+      }));
     } else if (evt.event === "missionCompleted") {
       setRunningMissionIds((prev) => prev.filter((id) => id !== mid));
-      setMissions((prev) =>
-        prev.map((m) => (m.id === mid ? { ...m, status: evt.data.status } : m)),
-      );
       const report =
         evt.data.summary?.trim() ||
         "Swarm mission completed. Inspect the Board and Evidence Ledger for full worker details.";
-      updateSession(mid, (prev) => ({
-        ...prev,
-        planMessages: [
-          ...prev.planMessages,
-          { role: "assistant", content: report, timestamp: new Date().toISOString() },
-        ],
-      }));
+      setMissions((prev) =>
+        prev.map((m) =>
+          m.id === mid ? { ...m, status: evt.data.status, final_report_md: report } : m,
+        ),
+      );
+      updateSession(mid, (prev) => {
+        const last = prev.planMessages[prev.planMessages.length - 1];
+        if (last?.role === "assistant" && last.content === report) return prev;
+        return {
+          ...prev,
+          planMessages: [
+            ...prev.planMessages,
+            { role: "assistant", content: report, timestamp: new Date().toISOString() },
+          ],
+        };
+      });
       announce(`Swarm mission ${evt.data.status}. Final verdict posted in @coordinator chat.`);
       void refreshAll(mid, { skipAutoSelect: activeMissionIdRef.current !== mid });
     } else if (evt.event === "missionError") {
@@ -344,6 +448,44 @@ export function useSwarmMissionState({
       announce(`Swarm error: ${toConciseStatus(evt.data.error, 100)}`);
     }
   }
+
+  const handleStreamEventRef = useRef(handleStreamEvent);
+  handleStreamEventRef.current = handleStreamEvent;
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
+  const recordSeqIdRef = useRef<(missionId: string, seqId: number | undefined | null) => number>(
+    () => 0,
+  );
+
+  const handleSequencedEvents = useCallback((seqEvents: SwarmSequencedEvent[]) => {
+    for (const entry of seqEvents) {
+      handleStreamEventRef.current(entry.event);
+    }
+  }, []);
+
+  const handleRunningMissionsChange = useCallback((runningIds: string[]) => {
+    setRunningMissionIds((prev) => {
+      if (prev.length === runningIds.length && prev.every((id) => runningIds.includes(id))) {
+        return prev;
+      }
+      return runningIds;
+    });
+  }, []);
+
+  const handleMissionListDirty = useCallback(() => {
+    void refreshAllRef.current(activeMissionIdRef.current || undefined, { skipAutoSelect: true });
+  }, []);
+
+  const { recordSeqId } = useSwarmLiveSync({
+    workspaceId,
+    tenantId: effectiveTenant,
+    activeMissionId,
+    missions,
+    onSequencedEvents: handleSequencedEvents,
+    onRunningMissionsChange: handleRunningMissionsChange,
+    onMissionListDirty: handleMissionListDirty,
+  });
+  recordSeqIdRef.current = recordSeqId;
 
   async function handleLaunch(planToLaunch: SwarmDraftPlan | null = draft) {
     if (!planToLaunch) return;
@@ -384,6 +526,16 @@ export function useSwarmMissionState({
         creatingNewRef.current = false;
         setActiveMissionId(mission.id);
         activeMissionIdRef.current = mission.id;
+        recordSeqIdRef.current(mission.id, mission.last_seq_id);
+        setMissions((prev) => {
+          const exists = prev.find((m) => m.id === mission.id);
+          if (!exists) return [mission, ...prev];
+          const keepStatus =
+            exists.status !== "running" && mission.status === "running"
+              ? exists.status
+              : mission.status;
+          return prev.map((m) => (m.id === mission.id ? { ...mission, status: keepStatus } : m));
+        });
       }
     } catch (err) {
       if (launchedMissionId) {
@@ -526,6 +678,30 @@ export function useSwarmMissionState({
     }
   }
 
+  async function handleResume(missionId = activeMissionId) {
+    if (!missionId) return;
+    try {
+      const resumed = await soclensApi.resumeSwarmMission(
+        workspaceId,
+        effectiveTenant,
+        missionId,
+        handleStreamEvent,
+      );
+      const nextStatus = resumed?.status || "running";
+      setMissions((prev) =>
+        prev.map((m) =>
+          m.id === missionId ? { ...(resumed ?? m), status: nextStatus } : m,
+        ),
+      );
+      if (nextStatus === "running") {
+        setRunningMissionIds((prev) => (prev.includes(missionId) ? prev : [...prev, missionId]));
+      }
+      announce("Resumed Swarm mission.");
+    } catch (err) {
+      announce(toConciseStatus(String(err), 120));
+    }
+  }
+
   function handleDismissDraft() {
     setDraft(null);
     setPlanCollapsed(false);
@@ -542,6 +718,8 @@ export function useSwarmMissionState({
     setWorkers([]);
     setEvents([]);
     setEvidence([]);
+    setHypotheses([]);
+    setTasks([]);
     setPlanMessages([INITIAL_COORDINATOR_MESSAGE]);
   }
 
@@ -595,13 +773,23 @@ export function useSwarmMissionState({
     setPlanLaunched(false);
 
     const cached = sessionsRef.current.get(missionId);
+    const cachedV2 = v2SessionsRef.current.get(missionId) ?? { hypotheses: [], tasks: [] };
     if (cached) {
-      syncVisibleFromSession(cached);
+      syncVisibleFromSession(cached, cachedV2);
+    } else {
+      setHypotheses(cachedV2.hypotheses);
+      setTasks(cachedV2.tasks);
     }
     if (!runningMissionIds.includes(missionId)) {
       await refreshAll(missionId);
     }
   }
+
+  useEffect(() => {
+    if (requestedMissionId && requestedMissionRevision > 0) {
+      void handleSelectMission(requestedMissionId);
+    }
+  }, [requestedMissionId, requestedMissionRevision]);
 
   return {
     effectiveTenant,
@@ -623,11 +811,14 @@ export function useSwarmMissionState({
     workers,
     events,
     evidence,
+    hypotheses,
+    tasks,
     escalations,
     schedules,
     setSchedules,
     isRunning,
     handleLaunch,
+    handleResume,
     handleDismissDraft,
     handleStartNewSwarm,
     handleResetConversation: handleStartNewSwarm,

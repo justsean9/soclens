@@ -3,6 +3,11 @@ import type {
   AccessibleSwarmModelsReport,
   CallerRbacRoleInfo,
   CallerRbacRoleName,
+  ChatMessage,
+  LearningProposalCard,
+  SwarmArtifactRecord,
+  SwarmBudgetConfig,
+  SwarmCloseoutHandoff,
   SwarmDraftPlan,
   SwarmEscalationRequest,
   SwarmMission,
@@ -10,12 +15,17 @@ import type {
   SwarmPlanMessage,
   SwarmPlanResponse,
   SwarmSchedule,
+  SwarmSequencedEvent,
   SwarmStreamEvent,
   SwarmWorkerAssignment,
 } from "../types";
 
 export interface DevPreviewSwarmBridge {
   startWithChannel: (
+    args: Record<string, unknown>,
+    onEvent?: (evt: SwarmStreamEvent) => void,
+  ) => SwarmMission;
+  resumeWithChannel?: (
     args: Record<string, unknown>,
     onEvent?: (evt: SwarmStreamEvent) => void,
   ) => SwarmMission;
@@ -125,6 +135,7 @@ export function createSwarmApi(
         objective: string;
         maxWorkers?: number;
         workerOverrides?: SwarmWorkerAssignment[];
+        budget?: SwarmBudgetConfig;
       },
       onEvent: (evt: SwarmStreamEvent) => void,
     ): Promise<SwarmMission> => {
@@ -141,6 +152,7 @@ export function createSwarmApi(
             objective: params.objective,
             ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
             ...(params.workerOverrides ? { workerOverrides: params.workerOverrides } : {}),
+            ...(params.budget !== undefined ? { budget: params.budget } : {}),
           },
           (evt) => channel.onmessage(evt),
         );
@@ -154,9 +166,73 @@ export function createSwarmApi(
         objective: params.objective,
         ...(params.maxWorkers !== undefined ? { maxWorkers: params.maxWorkers } : {}),
         ...(params.workerOverrides ? { workerOverrides: params.workerOverrides } : {}),
+        ...(params.budget !== undefined ? { budget: params.budget } : {}),
         onEvent: channel,
       });
     },
+    resumeSwarmMission: async (
+      workspaceId: string,
+      tenantId: string,
+      missionId: string,
+      onEvent?: (evt: SwarmStreamEvent) => void,
+    ): Promise<SwarmMission> => {
+      const channel = new Channel<SwarmStreamEvent>();
+      if (onEvent) channel.onmessage = onEvent;
+      if (
+        !isLiveTauriRuntime() &&
+        typeof window !== "undefined" &&
+        window.__SOCLENS_DEV_SWARM_BRIDGE__?.resumeWithChannel
+      ) {
+        return window.__SOCLENS_DEV_SWARM_BRIDGE__.resumeWithChannel(
+          { workspaceId, tenantId, missionId },
+          (evt) => channel.onmessage(evt),
+        );
+      }
+      return invoke<SwarmMission>("resume_swarm_mission", {
+        workspaceId,
+        tenantId,
+        missionId,
+        onEvent: channel,
+      });
+    },
+    getSwarmEventsSince: (
+      workspaceId: string,
+      tenantId: string,
+      missionId: string,
+      afterSeqId: number,
+      limit?: number | null,
+    ) =>
+      ipcInvoke<SwarmSequencedEvent[]>("get_swarm_events_since", {
+        workspaceId,
+        tenantId,
+        missionId,
+        afterSeqId,
+        limit: limit ?? null,
+      }),
+    getSwarmArtifact: (workspaceId: string, tenantId: string, artifactId: string) =>
+      ipcInvoke<SwarmArtifactRecord>("get_swarm_artifact", {
+        workspaceId,
+        tenantId,
+        artifactId,
+      }),
+    formatSwarmCloseoutHandoff: (workspaceId: string, tenantId: string, missionId: string) =>
+      ipcInvoke<SwarmCloseoutHandoff>("format_swarm_closeout_handoff", {
+        workspaceId,
+        tenantId,
+        missionId,
+      }),
+    postSwarmSummaryToChat: (workspaceId: string, tenantId: string, missionId: string) =>
+      ipcInvoke<ChatMessage>("post_swarm_summary_to_chat", {
+        workspaceId,
+        tenantId,
+        missionId,
+      }),
+    proposeSwarmLearnings: (workspaceId: string, tenantId: string, missionId: string) =>
+      ipcInvoke<LearningProposalCard>("propose_swarm_learnings", {
+        workspaceId,
+        tenantId,
+        missionId,
+      }),
     steerSwarmWorker: (
       workspaceId: string,
       tenantId: string,
