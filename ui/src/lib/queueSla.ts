@@ -1,4 +1,5 @@
-import type { AlertQueueItem } from "../types";
+import type { AlertQueueItem, ProviderDescriptor } from "../types";
+import { isAlertClosed, isStatusClosed, resolveProviderDescriptor } from "./alertProviders";
 
 export interface QueueSlaConfig {
   enabled: boolean;
@@ -26,9 +27,11 @@ export interface AlertSlaEvaluation {
   label: string;
 }
 
-export function isAlertClosedStatus(status: string): boolean {
-  const s = status.trim().toLowerCase();
-  return s === "closed" || s === "resolved" || s === "dismissed";
+export function isAlertClosedStatus(
+  status: string,
+  provider?: ProviderDescriptor | null,
+): boolean {
+  return isStatusClosed(status, provider);
 }
 
 export function targetMinutesForSeverity(severity: string, cfg: QueueSlaConfig): number {
@@ -51,6 +54,11 @@ export function targetMinutesForSeverity(severity: string, cfg: QueueSlaConfig):
 export function formatMinutesCompact(mins: number): string {
   const abs = Math.abs(Math.round(mins));
   if (abs < 60) return `${abs}m`;
+  if (abs >= 1440) {
+    const days = Math.floor(abs / 1440);
+    const hrs = Math.floor((abs % 1440) / 60);
+    return `${days}d ${hrs}h`;
+  }
   const hrs = Math.floor(abs / 60);
   const rem = abs % 60;
   return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
@@ -60,9 +68,10 @@ export function computeAlertSla(
   alert: AlertQueueItem,
   cfg: QueueSlaConfig = DEFAULT_QUEUE_SLA_CONFIG,
   nowMs: number = Date.now(),
+  provider?: ProviderDescriptor | null,
 ): AlertSlaEvaluation {
   const targetMins = targetMinutesForSeverity(alert.severity, cfg);
-  if (isAlertClosedStatus(alert.status)) {
+  if (isAlertClosed(alert, provider)) {
     return {
       status: "closed",
       targetMins,
@@ -110,12 +119,19 @@ export function buildShiftHandoffDigest(args: {
   pendingKnowledgeCount?: number;
   activeRunsCount?: number;
   nowMs?: number;
+  providers?: ProviderDescriptor[];
+  resolveProvider?: (source: string) => ProviderDescriptor | null | undefined;
 }): string {
   const now = args.nowMs ?? Date.now();
-  const openAlerts = args.alerts.filter((a) => !isAlertClosedStatus(a.status));
+  const resolveProv = (source: string): ProviderDescriptor | null | undefined => {
+    if (args.resolveProvider) return args.resolveProvider(source);
+    if (args.providers?.length) return resolveProviderDescriptor(source, args.providers);
+    return undefined;
+  };
+  const openAlerts = args.alerts.filter((a) => !isAlertClosed(a, resolveProv(a.source)));
   const evaluated = openAlerts.map((a) => ({
     alert: a,
-    sla: computeAlertSla(a, args.slaConfig, now),
+    sla: computeAlertSla(a, args.slaConfig, now, resolveProv(a.source)),
   }));
   const breached = evaluated.filter((x) => x.sla.status === "breached");
   const atRisk = evaluated.filter((x) => x.sla.status === "at_risk");

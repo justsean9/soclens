@@ -348,8 +348,8 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
       summary: "",
       occurred_at: "2026-12-12T00:00:00Z",
     } as unknown as AlertQueueItem;
-    expect(resolveStatusDisplayLabel(closedAlert, null)).toBe("closed");
-    expect(resolveDispositionDisplayLabel(closedAlert, null)).toBe("true positive");
+    expect(resolveStatusDisplayLabel(closedAlert, null)).toBe("Closed");
+    expect(resolveDispositionDisplayLabel(closedAlert, null)).toBe("True Positive");
   });
 
   it("shows AI Lessons stats only on library tab, deduplicates categories, and unifies terminology", async () => {

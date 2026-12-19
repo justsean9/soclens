@@ -10,79 +10,51 @@ import type {
 } from "../types/queue";
 import {
   act,
-  CLOSED_STATUS_VALUES,
   DEFAULT_BUILT_IN_PROVIDERS,
   STD_DISPOSITIONS,
   STD_STATUSES,
 } from "./alertProviderCatalog";
+import {
+  findProviderDispositionOption,
+  findProviderStatusOption,
+  formatFallbackDispositionLabel,
+  formatFallbackStatusLabel,
+  isAlertClosedByWorkflow,
+  isDefaultDisposition,
+  isStatusClosed,
+  normalizeStatusKey,
+} from "./esWorkflow/workflow";
 
-export { DEFAULT_BUILT_IN_PROVIDERS };
+export { DEFAULT_BUILT_IN_PROVIDERS, isStatusClosed };
 
 const QUEUE_PREFS_STORAGE_KEY = "soclens_queue_ui_prefs_v1";
 
-const ES_DISPOSITION_ALIASES: Record<string, string> = {
-  true_positive: "disposition:1",
-  benign_positive: "disposition:2",
-  false_positive: "disposition:3",
-  other: "disposition:5",
-  undetermined: "disposition:6",
-};
-
-const ES_STATUS_ALIASES: Record<string, string> = {
-  unassigned: "0",
-  new: "1",
-  in_progress: "2",
-  pending: "3",
-  resolved: "4",
-  closed: "5",
-};
-
-export function isStatusClosed(status?: string | null, provider?: ProviderDescriptor | null): boolean {
-  const st = (status ?? "").trim().toLowerCase();
-  if (!st) return false;
-  if (CLOSED_STATUS_VALUES.has(st)) return true;
-  const matched = provider?.statuses.find((s) => s.value.trim().toLowerCase() === st);
-  if (matched?.is_closed) return true;
-  return false;
-}
+const STALE_OPEN_STATUS_KEYS = new Set(["new", "open", "in_progress", "pending"]);
 
 export function isAlertClosed(alert: AlertQueueItem, provider?: ProviderDescriptor | null): boolean {
-  if (isStatusClosed(alert.status, provider)) return true;
-  const labelNorm = (alert.status_label ?? "").trim().toLowerCase();
-  if (labelNorm) {
-    const matchedByLabel = provider?.statuses.find((s) => s.label.trim().toLowerCase() === labelNorm);
-    if (matchedByLabel?.is_closed) return true;
-  }
-  const raw = alert.raw_json ?? {};
-  const statusEnd = raw.status_end;
-  if (statusEnd === true || String(statusEnd ?? "").trim().toLowerCase() === "true" || String(statusEnd ?? "").trim() === "1") {
-    return true;
-  }
-  const statusGroup = String(raw.status_group ?? "").trim().toLowerCase();
-  return statusGroup === "closed";
+  return isAlertClosedByWorkflow(alert, provider);
 }
 
 export function resolveStatusDisplayLabel(alert: AlertQueueItem, provider?: ProviderDescriptor | null): string {
   const st = (alert.status ?? "").trim();
-  const stLower = st.toLowerCase();
   const rawLabel = alert.status_label?.trim() ?? "";
-  const labelLower = rawLabel.toLowerCase();
-  const isClosedState = stLower === "closed" || stLower === "resolved" || stLower === "dismissed";
-  const isStaleOpenLabel = labelLower === "new" || labelLower === "open" || labelLower === "in progress" || labelLower === "pending";
+  const isClosedState = isStatusClosed(st, provider);
+  const isStaleOpenLabel = STALE_OPEN_STATUS_KEYS.has(normalizeStatusKey(rawLabel));
   if (rawLabel && !(isClosedState && isStaleOpenLabel)) return rawLabel;
-  const matched = provider?.statuses.find((s) => s.value.toLowerCase() === stLower);
-  return matched?.label || st.replace(/_/g, " ");
+  const matched = findProviderStatusOption(st, provider);
+  return matched?.label || formatFallbackStatusLabel(st);
 }
 
 export function resolveDispositionDisplayLabel(alert: AlertQueueItem, provider?: ProviderDescriptor | null): string {
   const d = (alert.disposition ?? "").trim();
-  const dLower = d.toLowerCase();
   const rawLabel = alert.disposition_label?.trim() ?? "";
-  const isStaleUndetermined = Boolean(d && dLower !== "undetermined" && rawLabel.toLowerCase() === "undetermined");
+  const isStaleUndetermined = Boolean(
+    d && !isDefaultDisposition(d, provider) && normalizeStatusKey(rawLabel) === "undetermined",
+  );
   if (rawLabel && !isStaleUndetermined) return rawLabel;
-  if (!d) return "undetermined";
-  const matched = provider?.dispositions.find((optItem) => optItem.value.toLowerCase() === dLower);
-  return matched?.label || d.replace(/_/g, " ");
+  if (!d) return "Undetermined";
+  const matched = findProviderDispositionOption(d, provider);
+  return matched?.label || formatFallbackDispositionLabel(d);
 }
 
 export function matchProviderStatusValue(
@@ -93,22 +65,7 @@ export function matchProviderStatusValue(
   const target = (rawValue ?? "").trim();
   const opts = provider?.statuses ?? [];
   if (!target) return opts[opts.length - 1]?.value ?? fallback;
-  const lower = target.toLowerCase();
-  const exact = opts.find((o) => o.value.toLowerCase() === lower);
-  if (exact) return exact.value;
-  const alias = ES_STATUS_ALIASES[lower];
-  if (alias) {
-    const byAlias = opts.find((o) => o.value.toLowerCase() === alias);
-    if (byAlias) return byAlias.value;
-  }
-  const reverseEntry = Object.entries(ES_STATUS_ALIASES).find(([, code]) => code === lower);
-  if (reverseEntry) {
-    const bySlug = opts.find((o) => o.value.toLowerCase() === reverseEntry[0]);
-    if (bySlug) return bySlug.value;
-  }
-  const byLabel = opts.find((o) => o.label.toLowerCase() === lower);
-  if (byLabel) return byLabel.value;
-  return target;
+  return findProviderStatusOption(target, provider)?.value ?? target;
 }
 
 export function matchProviderDispositionValue(
@@ -119,22 +76,7 @@ export function matchProviderDispositionValue(
   const target = (rawValue ?? "").trim();
   const opts = provider?.dispositions ?? [];
   if (!target) return opts[0]?.value ?? fallback;
-  const lower = target.toLowerCase();
-  const exact = opts.find((o) => o.value.toLowerCase() === lower);
-  if (exact) return exact.value;
-  const alias = ES_DISPOSITION_ALIASES[lower];
-  if (alias) {
-    const byAlias = opts.find((o) => o.value.toLowerCase() === alias);
-    if (byAlias) return byAlias.value;
-  }
-  const reverseEntry = Object.entries(ES_DISPOSITION_ALIASES).find(([, code]) => code === lower);
-  if (reverseEntry) {
-    const bySlug = opts.find((o) => o.value.toLowerCase() === reverseEntry[0]);
-    if (bySlug) return bySlug.value;
-  }
-  const byLabel = opts.find((o) => o.label.toLowerCase() === lower);
-  if (byLabel) return byLabel.value;
-  return target;
+  return findProviderDispositionOption(target, provider)?.value ?? target;
 }
 
 function normalizeSourceKey(raw: string): string {

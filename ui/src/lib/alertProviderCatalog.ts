@@ -26,13 +26,12 @@ export const CLOSED_STATUS_VALUES = new Set([
   "resolved_other",
   "4",
   "5",
-  "9",
 ]);
 
 export const opt = (
   value: string,
   label: string,
-  extra: Partial<Pick<ProviderOption, "is_closed" | "is_custom">> = {},
+  extra: Partial<Pick<ProviderOption, "is_closed" | "is_custom" | "is_default" | "description" | "rank">> = {},
 ): ProviderOption => ({
   value,
   label,
@@ -44,7 +43,8 @@ export const disp = (
   value: string,
   label: string,
   tone: ProviderDispositionOption["tone"],
-): ProviderDispositionOption => ({ value, label, tone });
+  extra: Partial<Pick<ProviderDispositionOption, "is_default" | "description">> = {},
+): ProviderDispositionOption => ({ value, label, tone, ...extra });
 
 export const act = (
   id: string,
@@ -130,7 +130,7 @@ export const DEFAULT_BUILT_IN_PROVIDERS: ProviderDescriptor[] = [
   // Core 5 platforms
   builtin(
     "splunk_es", "Splunk ES", "SPLUNK", "siem", "siem_notable", "emerald",
-    opts([["new", "New (1)"], ["in_progress", "In Progress (2)"], ["pending", "Pending (3)"], ["resolved", "Resolved (4)"], ["closed", "Closed (5)"]]),
+    opts([["new", "New"], ["in_progress", "In Progress"], ["pending", "Pending"], ["resolved", "Resolved"], ["closed", "Closed"]]),
     STD_DISPOSITIONS,
     [
       act("close_true_positive", "Close as True Positive", "closed", "true_positive"),

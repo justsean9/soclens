@@ -179,12 +179,17 @@ export interface ProviderOption {
   label: string;
   is_closed?: boolean;
   is_custom?: boolean;
+  is_default?: boolean;
+  description?: string;
+  rank?: number;
 }
 
 export interface ProviderDispositionOption {
   value: string;
   label: string;
   tone: "danger" | "ok" | "warn" | "neutral" | string;
+  is_default?: boolean;
+  description?: string;
 }
 
 export interface ProviderActionSpec {
@@ -213,6 +218,10 @@ export interface ProviderDescriptor {
   statuses: ProviderOption[];
   dispositions: ProviderDispositionOption[];
   actions: ProviderActionSpec[];
+  allowed_transitions?: Record<string, string[]>;
+  require_disposition_on_close?: boolean;
+  default_disposition?: string;
+  workflow_enforced?: boolean;
 }
 
 export interface CustomProviderFieldMap {
