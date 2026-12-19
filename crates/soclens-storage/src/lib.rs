@@ -14,6 +14,7 @@ pub mod fs_perms;
 pub mod groups_repo;
 pub mod knowledge_repo;
 pub mod migrations;
+pub mod migrations_swarm_v2;
 pub mod onboarding_probe;
 pub mod pg_pubsub;
 pub mod pg_tls;
@@ -24,6 +25,7 @@ pub mod role_passwords_repo;
 pub mod saved_commands_repo;
 pub mod static_context_repo;
 pub mod swarm_repo;
+pub mod swarm_v2_repo;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

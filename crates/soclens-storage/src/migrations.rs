@@ -613,7 +613,7 @@ async fn is_schema_current(pool: &DbPool) -> Result<bool, StorageError> {
 pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
     // Probe first without executing any DDL so least-privilege analyst roles
     // connect cleanly when the schema is already at CURRENT_SCHEMA_VERSION.
-    if is_schema_current(pool).await? {
+    if is_schema_current(pool).await? && crate::migrations_swarm_v2::is_applied(pool).await? {
         return Ok(());
     }
 
@@ -858,6 +858,8 @@ async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
         .await?;
         record_migration(pool, 6, "chat_tenant_isolation_and_context_checkpoints").await?;
     }
+
+    crate::migrations_swarm_v2::run_migrations(pool).await?;
 
     Ok(())
 }
