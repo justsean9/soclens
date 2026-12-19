@@ -16,6 +16,7 @@ pub mod knowledge_repo;
 pub mod migrations;
 pub mod migrations_swarm_v2;
 pub mod onboarding_probe;
+pub mod perf;
 pub mod pg_pubsub;
 pub mod pg_tls;
 pub mod presence_repo;

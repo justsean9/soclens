@@ -31,6 +31,7 @@ tracing = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "rustls-tls-native-roots", "stream"] }
 croner = { version = "=5.0.1", default-features = false, features = ["std", "chrono", "serde"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "chrono", "uuid"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "cache", "wal"] }
 futures = "0.3"
 tokio-util = "0.7"
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
