@@ -156,42 +156,53 @@ fn build_macos_app_menu_compiles_and_populates_submenus() {
         &tauri::AppHandle<tauri::test::MockRuntime>,
     ) -> tauri::Result<tauri::menu::Menu<tauri::test::MockRuntime>> = build_macos_app_menu;
 
-    let app = tauri::test::mock_app();
-    let menu = builder_fn(app.handle()).expect("build_macos_app_menu should succeed");
-    let items = menu.items().expect("read top-level menu items");
-    assert_eq!(
-        items.len(),
-        3,
-        "expected SOCLens, Edit, and Window submenus"
-    );
+    // AppKit/`muda` requires NSMenuItem creation on the main thread, whereas Rust's
+    // default libtest harness runs `#[test]` functions on worker threads. Production
+    // calls `build_macos_app_menu` inside Tauri `setup()` on the macOS main thread.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = builder_fn;
+    }
 
-    let app_sub = items[0]
-        .as_submenu()
-        .expect("first item must be SOCLens submenu");
-    assert_eq!(app_sub.text().unwrap(), "SOCLens");
-    let app_sub_items = app_sub.items().unwrap();
-    let has_settings = app_sub_items
-        .iter()
-        .any(|i| i.id().as_ref() == MENU_ID_SETTINGS);
-    let has_lock = app_sub_items
-        .iter()
-        .any(|i| i.id().as_ref() == MENU_ID_LOCK_WORKSPACE);
-    assert!(has_settings, "SOCLens submenu must include Settings item");
-    assert!(has_lock, "SOCLens submenu must include Lock Workspace item");
+    #[cfg(not(target_os = "macos"))]
+    {
+        let app = tauri::test::mock_app();
+        let menu = builder_fn(app.handle()).expect("build_macos_app_menu should succeed");
+        let items = menu.items().expect("read top-level menu items");
+        assert_eq!(
+            items.len(),
+            3,
+            "expected SOCLens, Edit, and Window submenus"
+        );
 
-    let edit_sub = items[1]
-        .as_submenu()
-        .expect("second item must be Edit submenu");
-    assert_eq!(edit_sub.text().unwrap(), "Edit");
-    assert!(
-        edit_sub.items().unwrap().len() >= 7,
-        "Edit submenu must include undo, redo, separator, cut, copy, paste, select_all"
-    );
+        let app_sub = items[0]
+            .as_submenu()
+            .expect("first item must be SOCLens submenu");
+        assert_eq!(app_sub.text().unwrap(), "SOCLens");
+        let app_sub_items = app_sub.items().unwrap();
+        let has_settings = app_sub_items
+            .iter()
+            .any(|i| i.id().as_ref() == MENU_ID_SETTINGS);
+        let has_lock = app_sub_items
+            .iter()
+            .any(|i| i.id().as_ref() == MENU_ID_LOCK_WORKSPACE);
+        assert!(has_settings, "SOCLens submenu must include Settings item");
+        assert!(has_lock, "SOCLens submenu must include Lock Workspace item");
 
-    let win_sub = items[2]
-        .as_submenu()
-        .expect("third item must be Window submenu");
-    assert_eq!(win_sub.text().unwrap(), "Window");
+        let edit_sub = items[1]
+            .as_submenu()
+            .expect("second item must be Edit submenu");
+        assert_eq!(edit_sub.text().unwrap(), "Edit");
+        assert!(
+            edit_sub.items().unwrap().len() >= 7,
+            "Edit submenu must include undo, redo, separator, cut, copy, paste, select_all"
+        );
+
+        let win_sub = items[2]
+            .as_submenu()
+            .expect("third item must be Window submenu");
+        assert_eq!(win_sub.text().unwrap(), "Window");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
