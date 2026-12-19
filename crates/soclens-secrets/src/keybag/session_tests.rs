@@ -1198,3 +1198,108 @@ fn t14_low1_low2_and_negative_storage_cases() {
     );
     assert_eq!(locked_mock.total_calls(), 0);
 }
+
+#[test]
+fn h1_unlock_os_native_if_fails_closed_mid_fetch_and_post_commit_without_deadlock() {
+    // 1. Mid-keystore-fetch guard flip leaves zero KEK in RAM and mode Locked.
+    let dir = TempDir::new().unwrap();
+    let keybag_path = dir.path().join("keybag.enc.json");
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (proceed_tx, proceed_rx) = mpsc::sync_channel(1);
+    let mock = MockKeybagKeystore::with_root_kek(sample_kek(0xB1));
+    mock.set_gate(Arc::new(KeystoreGate {
+        entered_tx,
+        proceed_rx: Mutex::new(proceed_rx),
+    }));
+    let session = KeybagSession::new(keybag_path.clone(), Arc::new(mock)).unwrap();
+    let allow = Arc::new(AtomicBool::new(true));
+    let allow_for_thread = Arc::clone(&allow);
+    let s_for_thread = session.clone();
+    let handle = thread::spawn(move || {
+        s_for_thread.unlock_os_native_if(false, move || allow_for_thread.load(Ordering::SeqCst))
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("keystore fetch gate entered");
+    allow.store(false, Ordering::SeqCst);
+    proceed_tx.send(()).unwrap();
+    let err = handle.join().unwrap().unwrap_err();
+    assert!(matches!(err, SecretError::LockedOrInvalidKey), "got: {err}");
+    assert_eq!(session.mode(), KeybagMode::Locked);
+    assert!(!session.has_cached_kek());
+
+    // 2. Guard flips false strictly on the post-commit check (6th invocation when store is absent
+    // and allow_prior_migration=false): commits generation (+1), then invalidate_after_failed_guard
+    // wipes KEK and bumps generation (+1) with zero deadlock.
+    let dir2 = TempDir::new().unwrap();
+    let mock2 = MockKeybagKeystore::with_root_kek(sample_kek(0xB2));
+    let session2 =
+        KeybagSession::new(dir2.path().join("keybag.enc.json"), Arc::new(mock2)).unwrap();
+    let gen_before = session2.generation();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    let s2 = session2.clone();
+    let h2 = thread::spawn(move || {
+        let res = s2.unlock_os_native_if(false, move || {
+            let n = calls_ref.fetch_add(1, Ordering::SeqCst) + 1;
+            n < 6
+        });
+        let _ = done_tx.send(true);
+        res
+    });
+    assert!(done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("post-commit guard check deadlocked"));
+    let err2 = h2.join().unwrap().unwrap_err();
+    assert!(
+        matches!(err2, SecretError::LockedOrInvalidKey),
+        "got: {err2}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        6,
+        "expected post-commit check at call #6"
+    );
+    assert_eq!(session2.mode(), KeybagMode::Locked);
+    assert!(!session2.has_cached_kek());
+    assert_eq!(
+        session2.generation(),
+        gen_before.wrapping_add(2),
+        "expected commit (+1) plus invalidate_after_failed_guard (+1)"
+    );
+}
+
+#[test]
+fn h1_concurrent_wipe_and_master_passphrase_not_clobbered_by_unlock_os_native_if() {
+    let dir = TempDir::new().unwrap();
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (proceed_tx, proceed_rx) = mpsc::sync_channel(1);
+    let mock = MockKeybagKeystore::with_root_kek(sample_kek(0xB3));
+    mock.set_gate(Arc::new(KeystoreGate {
+        entered_tx,
+        proceed_rx: Mutex::new(proceed_rx),
+    }));
+    let session = KeybagSession::new(dir.path().join("keybag.enc.json"), Arc::new(mock)).unwrap();
+    let start_wipe_before = session.inner.wipe_counter.load(Ordering::SeqCst);
+    let s_bg = session.clone();
+    let handle = thread::spawn(move || s_bg.unlock_os_native_if(false, || true));
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("keystore fetch gate entered");
+
+    // Concurrent lock + MasterPassphrase unlock advances wipe_counter past start_wipe.
+    session.wipe();
+    session.unlock_master_passphrase();
+    proceed_tx.send(()).unwrap();
+
+    let err = handle.join().unwrap().unwrap_err();
+    assert!(matches!(err, SecretError::LockedOrInvalidKey), "got: {err}");
+    assert_eq!(session.mode(), KeybagMode::MasterPassphrase);
+    assert!(!session.has_cached_kek());
+
+    // Direct check: stale invalidate_after_failed_guard(start_wipe_before) must not clobber mode.
+    session.invalidate_after_failed_guard(start_wipe_before);
+    assert_eq!(session.mode(), KeybagMode::MasterPassphrase);
+    assert!(!session.has_cached_kek());
+}

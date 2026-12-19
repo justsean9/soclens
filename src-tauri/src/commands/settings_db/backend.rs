@@ -8,9 +8,8 @@ use crate::commands::auth::{
 use crate::commands::rbac::{authorize_analyst_or_admin, redacted_audit_log};
 use crate::commands::settings_store_guard::canonicalize_profile_map;
 use crate::state::{
-    delete_db_dsn_from_keyring_async, format_postgres_connection_error, load_db_dsn_from_keyring,
-    load_db_dsn_from_keyring_result_async, persist_runtime_settings_kv_at_epoch,
-    store_db_dsn_in_keyring_async, write_db_backend_kind_async, AppState,
+    format_postgres_connection_error, persist_runtime_settings_kv_at_epoch,
+    write_db_backend_kind_async, AppState,
 };
 use crate::state_persistence::validate_postgres_dsn_with_insecure;
 use soclens_storage::{audit_repo, StorageEngine};
@@ -119,10 +118,20 @@ pub async fn test_database_connection_with_state(
     let eff_url = if provided_url.is_some() {
         provided_url
     } else if eff_backend == "postgres" {
-        crate::state_persistence::lookup_ci(&active_map, "db_dsn")
+        match crate::state_persistence::lookup_ci(&active_map, "db_dsn")
             .filter(|s| *s != "********")
             .map(|s| Zeroizing::new(s.to_string()))
-            .or_else(load_db_dsn_from_keyring)
+        {
+            Some(dsn) => Some(dsn),
+            None => {
+                let mode = state
+                    .auth
+                    .lock()
+                    .map(|a| a.unlock_mode)
+                    .unwrap_or(UnlockMode::MasterPassphrase);
+                state.load_db_dsn_from_keybag_async(mode).await
+            }
+        }
     } else {
         None
     };
@@ -222,6 +231,11 @@ pub async fn configure_database_backend_inner(
             .map_err(|e| e.to_string())?
     };
 
+    let unlock_mode = state
+        .auth
+        .lock()
+        .map(|a| a.unlock_mode)
+        .unwrap_or(UnlockMode::MasterPassphrase);
     commit_database_backend_switch_with_keyring(
         state,
         BackendSwitchCommit {
@@ -232,18 +246,30 @@ pub async fn configure_database_backend_inner(
             new_engine,
             persist_settings_file,
         },
-        load_db_dsn_from_keyring_result_async,
-        store_db_dsn_in_keyring_async,
+        || state.load_db_dsn_from_keybag_result_async(unlock_mode),
+        |dsn| state.store_db_dsn_in_keybag_at_epoch_async(dsn, unlock_mode, start_epoch),
         |prev| async move {
             match prev {
                 Some(old) => {
-                    if let Err(err) = store_db_dsn_in_keyring_async(old).await {
-                        eprintln!("[soclens] Keyring DSN rollback restore failed: {err}");
+                    if let Err(err) = state
+                        .store_db_dsn_in_keybag_at_epoch_async(old, unlock_mode, start_epoch)
+                        .await
+                    {
+                        eprintln!(
+                            "[soclens] Keybag DSN rollback restore failed: {}",
+                            soclens_core::redaction::redact_secrets(&err)
+                        );
                     }
                 }
                 None => {
-                    if let Err(err) = delete_db_dsn_from_keyring_async().await {
-                        eprintln!("[soclens] Keyring DSN rollback delete failed: {err}");
+                    if let Err(err) = state
+                        .delete_db_dsn_in_keybag_at_epoch_async(unlock_mode, start_epoch)
+                        .await
+                    {
+                        eprintln!(
+                            "[soclens] Keybag DSN rollback delete failed: {}",
+                            soclens_core::redaction::redact_secrets(&err)
+                        );
                     }
                 }
             }

@@ -3,7 +3,7 @@ use crate::commands::rbac::{is_privileged_setting_key, is_secret_store_key, poli
 use crate::hydration::{
     apply_effective_to_runtime_zeroizing, scrub_stale_pam_secrets_from_effective,
 };
-use crate::state::{persist_runtime_settings_kv, sync_db_backend_file, AppState};
+use crate::state::{persist_runtime_settings_kv, AppState};
 use soclens_core::redaction::redact_secrets;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AppPreferences, ConnectorSettings};
@@ -381,7 +381,13 @@ pub(crate) async fn apply_profile_runtime_and_sync(
     persist_runtime_settings_kv(state).await?;
     crate::commands::auth::ensure_still_unlocked_at_epoch(state, expected_auth_epoch)?;
     if db_keys_changed {
-        sync_db_backend_file(&state.workspace_dir, active_map)?;
+        state
+            .sync_db_backend_for_state_at_epoch_async(
+                state.workspace_dir.clone(),
+                active_map.clone(),
+                Some(expected_auth_epoch),
+            )
+            .await?;
     }
     if clear_pam_first {
         state.clear_pam_secrets();

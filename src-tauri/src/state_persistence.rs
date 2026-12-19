@@ -377,7 +377,7 @@ fn percent_decode_utf8_lossy(input: &str) -> Zeroizing<String> {
     Zeroizing::new(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn format_db_dsn_keyring_error(raw: &str, dsn: &str) -> String {
+pub(crate) fn format_db_dsn_keyring_error(raw: &str, dsn: &str) -> String {
     let mut scrubbed = if dsn.is_empty() {
         Zeroizing::new(raw.to_string())
     } else {

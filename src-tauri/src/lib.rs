@@ -8,6 +8,7 @@ pub mod commands;
 pub mod hydration;
 pub mod hydration_commit;
 pub mod ipc_error;
+pub(crate) mod keybag_bridge;
 pub mod pam_auto;
 #[cfg(test)]
 mod pam_auto_tests;
@@ -266,10 +267,12 @@ pub fn run() {
         .expect("Failed to initialize SOCLens storage");
     let mut rx = app_state.events_tx.subscribe();
 
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
-        }))
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        tray::show_main_window(app);
+    }));
+    let app = builder
         .plugin(tauri_plugin_notification::init())
         .manage(app_state)
         .manage(AtomicBool::new(false))
@@ -283,8 +286,11 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             {
-                let menu = tauri::menu::Menu::default(&handle)?;
+                let menu = tray::build_macos_app_menu(&handle)?;
                 app.set_menu(menu)?;
+                app.on_menu_event(|app_handle, event| {
+                    tray::handle_app_menu_event(app_handle, event.id().as_ref());
+                });
             }
             tray::build_tray(&handle)?;
 
@@ -413,14 +419,12 @@ pub fn run() {
                 q.store(true, Ordering::SeqCst);
             }
             if let Some(st) = app_handle.try_state::<AppState>() {
-                st.clear_pam_secrets();
-                st.swarm_supervisor.shutdown_all_for_exit();
+                tray::perform_tray_quit_cleanup(&st);
             }
         }
         RunEvent::Exit => {
             if let Some(st) = app_handle.try_state::<AppState>() {
-                st.clear_pam_secrets();
-                st.swarm_supervisor.shutdown_all_for_exit();
+                tray::perform_tray_quit_cleanup(&st);
             }
         }
         _ => {}

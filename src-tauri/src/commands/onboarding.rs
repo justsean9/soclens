@@ -18,14 +18,8 @@ use crate::commands::chat_core::get_bootstrap_state_inner;
 use crate::commands::rbac::{is_secret_store_key, redacted_audit_log, resolve_verified_identity};
 use crate::commands::settings_store_guard::validate_notification_setting_value;
 use crate::hydration::rehydrate_state_from_storage;
-use crate::state::{
-    format_postgres_connection_error, store_db_dsn_in_keyring_async, write_db_backend_kind_async,
-    AppState,
-};
-use crate::state_persistence::{
-    os_keyring_store_async, validate_postgres_dsn_with_insecure, ADMIN_KEYRING_ACCOUNT,
-    VAULT_KEYRING_SERVICE,
-};
+use crate::state::{format_postgres_connection_error, write_db_backend_kind_async, AppState};
+use crate::state_persistence::validate_postgres_dsn_with_insecure;
 use serde::Deserialize;
 use soclens_connectors::http_client::{validate_ollama_base_url, validate_outbound_url};
 use soclens_core::integrations::integration_meta;
@@ -39,9 +33,8 @@ use soclens_core::settings_specs::{
 };
 use soclens_core::timezone::validate_timezone;
 use soclens_core::BootstrapState;
-use soclens_secrets::local_vault::save_encrypted_secrets_zeroizing_async;
 use soclens_secrets::settings_store::{
-    default_local_keyfile_path, save_settings_to_path_async, KeystoreFallbackPolicy, SettingsStore,
+    default_local_keyfile_path, KeystoreFallbackPolicy, SettingsStore,
 };
 use soclens_secrets::{hash_role_password, save_settings_with_passphrase_async};
 use soclens_storage::role_passwords_repo::upsert_role_policy;
@@ -646,7 +639,14 @@ pub(crate) async fn upgrade_postgres_tls_if_secured(
     };
     let pg_url = match profile_dsn {
         Some(dsn) => Some(dsn),
-        None => crate::state::load_db_dsn_from_keyring_async().await,
+        None => {
+            let mode = state
+                .auth
+                .lock()
+                .map(|a| a.unlock_mode)
+                .unwrap_or(UnlockMode::MasterPassphrase);
+            state.load_db_dsn_from_keybag_async(mode).await
+        }
     };
     if let Some(url) = pg_url {
         let verified_engine = StorageEngine::connect_postgres_with_tls_options(
@@ -703,14 +703,16 @@ pub(crate) async fn reconcile_team_join_allow_insecure_certs(
                 .await
                 .map_err(|e| redact_secrets(&e.to_string()))?
         }
-        None => save_settings_to_path_async(
-            reconciled_store,
-            settings_path,
-            default_local_keyfile_path(),
-            KeystoreFallbackPolicy::FailClosed,
-        )
-        .await
-        .map_err(|e| redact_secrets(&e.to_string()))?,
+        None => state
+            .keybag
+            .save_settings_to_path_async(
+                reconciled_store,
+                settings_path,
+                default_local_keyfile_path(),
+                KeystoreFallbackPolicy::FailClosed,
+            )
+            .await
+            .map_err(|e| redact_secrets(&e.to_string()))?,
     };
     if let Ok(mut es) = state.encryption_summary.lock() {
         *es = reconciled_summary;
@@ -772,6 +774,7 @@ pub async fn complete_onboarding_inner(
         .or_default();
     populate_onboarding_settings_and_secrets(&payload, prof, &mut vault_secrets)?;
 
+    let mut keybag_guard = crate::keybag_bridge::WipeKeybagOnDrop::new(&state.keybag);
     let pass_for_mode = match payload.unlock_mode {
         UnlockMode::OsNative => {
             let os_auth = state.os_authenticator.clone();
@@ -781,6 +784,12 @@ pub async fn complete_onboarding_inner(
             .await
             .map_err(|e| format!("OS authentication task failed: {e}"))?
             .map_err(|e| format!("Permission denied: {e}"))?;
+            keybag_guard.arm();
+            state
+                .keybag
+                .unlock_os_native_async(false)
+                .await
+                .map_err(crate::keybag_bridge::format_keybag_unavailable_error)?;
             None
         }
         UnlockMode::MasterPassphrase => {
@@ -810,8 +819,11 @@ pub async fn complete_onboarding_inner(
     if let Some(ref dsn) = valid_dsn {
         prof.insert("db_dsn".to_string(), dsn.as_str().to_string());
         if payload.unlock_mode == UnlockMode::OsNative {
-            if let Err(err) = store_db_dsn_in_keyring_async(dsn.clone()).await {
-                eprintln!("[soclens] Keyring DSN mirror write failed: {err}");
+            if let Err(err) = state
+                .store_db_dsn_in_keybag_at_epoch_async(dsn.clone(), UnlockMode::OsNative, ob_epoch)
+                .await
+            {
+                eprintln!("[soclens] Keybag DSN mirror write failed: {err}");
             }
         }
     }
@@ -822,46 +834,16 @@ pub async fn complete_onboarding_inner(
         .iter()
         .map(|(k, v)| (k.clone(), Zeroizing::new(v.clone())))
         .collect();
-    let (enc_summary, vault_key, cached_pass) = match pass_for_mode {
-        Some(pw) => {
-            let summary =
-                save_settings_with_passphrase_async(store.clone(), settings_path, pw.clone())
-                    .await
-                    .map_err(|e| redact_secrets(&e.to_string()))?;
-            save_encrypted_secrets_zeroizing_async(
-                vault_path,
-                pw.clone(),
-                "ws_default".to_string(),
-                zeroized_vault_secrets,
-            )
-            .await
-            .map_err(|e| redact_secrets(&e.to_string()))?;
-            (summary, pw.clone(), Some(pw))
-        }
-        None => {
-            let summary = save_settings_to_path_async(
-                store.clone(),
-                settings_path,
-                default_local_keyfile_path(),
-                KeystoreFallbackPolicy::FailClosed,
-            )
-            .await
-            .map_err(|e| redact_secrets(&e.to_string()))?;
-            let vk = state.resolve_vault_master_key_for_write_async(None).await?;
-            if let Ok(mut g) = state.vault_master_key.lock() {
-                *g = None;
-            }
-            save_encrypted_secrets_zeroizing_async(
-                vault_path,
-                vk.clone(),
-                "ws_default".to_string(),
-                zeroized_vault_secrets,
-            )
-            .await
-            .map_err(|e| redact_secrets(&e.to_string()))?;
-            (summary, vk, None)
-        }
-    };
+    let (enc_summary, vault_key, cached_pass) = state
+        .save_onboarding_store_and_vault(
+            &store,
+            &settings_path,
+            &vault_path,
+            &zeroized_vault_secrets,
+            pass_for_mode,
+            ob_epoch,
+        )
+        .await?;
 
     let next_engine = if let Some(ref dsn) = valid_dsn {
         StorageEngine::connect_postgres_with_tls_options(
@@ -887,12 +869,9 @@ pub async fn complete_onboarding_inner(
         None => None,
     };
     if let Some(ref k) = admin_key {
-        let _ = os_keyring_store_async(
-            VAULT_KEYRING_SERVICE.to_string(),
-            ADMIN_KEYRING_ACCOUNT.to_string(),
-            k.to_base64(),
-        )
-        .await;
+        let _ = state
+            .onboarding_persist_keybag_admin_key_at_epoch(k, payload.unlock_mode, ob_epoch)
+            .await;
     }
 
     if let Err(err) = state
@@ -1054,6 +1033,11 @@ pub async fn complete_onboarding_inner(
         auth.settings_passphrase = cached_pass;
         auth.db_connection_error = None;
         auth.touch_activity();
+        if payload.unlock_mode == UnlockMode::MasterPassphrase {
+            state.keybag.unlock_master_passphrase();
+        }
+        drop(auth);
+        keybag_guard.disarm();
         Ok(())
     }
     .await;

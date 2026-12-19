@@ -23,6 +23,9 @@ use soclens_connectors::splunk::EsClosingSchema;
 use soclens_core::settings_specs::SETTING_SPECS;
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, SplunkEsUser, UiBranding};
 use soclens_secrets::fs_secure::ensure_private_dir;
+#[cfg(test)]
+use soclens_secrets::keybag::{DisabledKeybagKeystore, KeybagKeystore};
+use soclens_secrets::keybag::{KeybagSession, SystemKeybagKeystore};
 use soclens_secrets::settings_store::SettingsStore;
 #[cfg(test)]
 use soclens_secrets::StaticOsAuthenticator;
@@ -118,6 +121,7 @@ pub struct AppState {
     pub settings_load_error: Arc<Mutex<Option<String>>>,
     pub vault_master_key: Arc<Mutex<Option<Zeroizing<String>>>>,
     pub admin_settings_key: Arc<Mutex<Option<AdminSettingsKey>>>,
+    pub keybag: KeybagSession,
     pub rbac: Arc<Mutex<RbacContext>>,
     pub extra_allowed_fs_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub es_schema_cache: Arc<Mutex<EsSchemaCacheMap>>,
@@ -218,131 +222,6 @@ impl AppState {
         if let Ok(mut guard) = self.admin_settings_key.lock() {
             *guard = key;
         }
-    }
-
-    pub fn vault_master_key_for_read(&self) -> Option<Zeroizing<String>> {
-        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
-        resolve_vault_master_key_for_read(cached.as_ref())
-    }
-
-    pub async fn vault_master_key_for_read_async(&self) -> Option<Zeroizing<String>> {
-        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
-        resolve_vault_master_key_for_read_async(cached).await
-    }
-
-    pub fn peek_vault_master_key_for_new_vault(
-        &self,
-        explicit_passphrase: Option<&str>,
-    ) -> Result<(Zeroizing<String>, bool), String> {
-        let cached = self
-            .vault_master_key
-            .lock()
-            .map_err(|_| "Vault key state unavailable.".to_string())?
-            .clone();
-        resolve_candidate_vault_key_for_new_vault(explicit_passphrase, cached.as_ref())
-    }
-
-    pub async fn peek_vault_master_key_for_new_vault_async(
-        &self,
-        explicit_passphrase: Option<String>,
-    ) -> Result<(Zeroizing<String>, bool), String> {
-        let cached = self
-            .vault_master_key
-            .lock()
-            .map_err(|_| "Vault key state unavailable.".to_string())?
-            .clone();
-        resolve_candidate_vault_key_for_new_vault_async(explicit_passphrase, cached).await
-    }
-
-    pub fn commit_vault_master_key(&self, pass: &Zeroizing<String>, persist_keyring: bool) {
-        if persist_keyring {
-            persist_vault_master_key_to_keyring(pass);
-        }
-        if let Ok(mut guard) = self.vault_master_key.lock() {
-            *guard = Some(pass.clone());
-        }
-    }
-
-    pub async fn commit_vault_master_key_async(
-        &self,
-        pass: &Zeroizing<String>,
-        persist_keyring: bool,
-    ) {
-        if persist_keyring {
-            persist_vault_master_key_to_keyring_async(pass.clone()).await;
-        }
-        if let Ok(mut guard) = self.vault_master_key.lock() {
-            *guard = Some(pass.clone());
-        }
-    }
-
-    pub async fn commit_vault_master_key_at_epoch_async(
-        &self,
-        pass: &Zeroizing<String>,
-        persist_keyring: bool,
-        expected_epoch: u64,
-    ) -> Result<(), String> {
-        if !self.is_unlocked_at_epoch(expected_epoch) {
-            return Err("Permission denied: workspace locked during vault save.".into());
-        }
-        if persist_keyring {
-            persist_vault_master_key_to_keyring_async(pass.clone()).await;
-        }
-        let mut guard = self
-            .vault_master_key
-            .lock()
-            .map_err(|e| format!("Vault master key lock poisoned: {e}"))?;
-        if !self.is_unlocked_at_epoch(expected_epoch) {
-            return Err("Permission denied: workspace locked during vault save.".into());
-        }
-        *guard = Some(pass.clone());
-        Ok(())
-    }
-
-    pub fn resolve_vault_master_key_for_write(
-        &self,
-        explicit_passphrase: Option<&str>,
-    ) -> Result<Zeroizing<String>, String> {
-        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
-        let resolved = resolve_vault_master_key_for_write(explicit_passphrase, cached.as_ref())?;
-        if let Ok(mut guard) = self.vault_master_key.lock() {
-            *guard = Some(resolved.clone());
-        }
-        Ok(resolved)
-    }
-
-    pub async fn resolve_vault_master_key_for_write_async(
-        &self,
-        explicit_passphrase: Option<String>,
-    ) -> Result<Zeroizing<String>, String> {
-        self.resolve_vault_master_key_for_write_at_epoch_async(explicit_passphrase, None)
-            .await
-    }
-
-    pub async fn resolve_vault_master_key_for_write_at_epoch_async(
-        &self,
-        explicit_passphrase: Option<String>,
-        expected_epoch: Option<u64>,
-    ) -> Result<Zeroizing<String>, String> {
-        if let Some(epoch) = expected_epoch {
-            if !self.is_unlocked_at_epoch(epoch) {
-                return Err("Permission denied: workspace locked during vault save.".into());
-            }
-        }
-        let cached = self.vault_master_key.lock().ok().and_then(|g| g.clone());
-        let resolved =
-            resolve_vault_master_key_for_write_async(explicit_passphrase, cached).await?;
-        let mut guard = self
-            .vault_master_key
-            .lock()
-            .map_err(|e| format!("Vault master key lock poisoned: {e}"))?;
-        if let Some(epoch) = expected_epoch {
-            if !self.is_unlocked_at_epoch(epoch) {
-                return Err("Permission denied: workspace locked during vault save.".into());
-            }
-        }
-        *guard = Some(resolved.clone());
-        Ok(resolved)
     }
 
     pub fn snapshot(&self) -> Result<Arc<RuntimeSnapshot>, String> {
@@ -932,6 +811,11 @@ impl AppState {
         let mut snapshot = RuntimeSnapshot::default();
         snapshot.recompute_effective();
 
+        let keybag = KeybagSession::new(
+            workspace_dir.join("keybag.enc.json"),
+            Arc::new(SystemKeybagKeystore),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Self {
             workspace_dir,
             storage_cell: Arc::new(RwLock::new(storage)),
@@ -947,6 +831,7 @@ impl AppState {
             settings_load_error: Arc::new(Mutex::new(initial_settings_load_error)),
             vault_master_key: Arc::new(Mutex::new(None)),
             admin_settings_key: Arc::new(Mutex::new(None)),
+            keybag,
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -974,12 +859,68 @@ impl AppState {
 }
 
 #[cfg(test)]
+#[derive(Default)]
+struct EphemeralTestKeybagKeystore {
+    root_kek: Mutex<Option<Zeroizing<[u8; 32]>>>,
+}
+
+#[cfg(test)]
+impl KeybagKeystore for EphemeralTestKeybagKeystore {
+    fn platform_type(&self) -> &'static str {
+        "test_ephemeral_keybag"
+    }
+
+    fn fetch_root_kek(
+        &self,
+        _service: &str,
+        _account: &str,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, soclens_secrets::SecretError> {
+        let guard = self
+            .root_kek
+            .lock()
+            .map_err(|_| soclens_secrets::SecretError::LockedOrInvalidKey)?;
+        Ok(guard.as_ref().map(|k| Zeroizing::new(**k)))
+    }
+
+    fn get_or_create_root_kek(
+        &self,
+        _service: &str,
+        _account: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, soclens_secrets::SecretError> {
+        let mut guard = self
+            .root_kek
+            .lock()
+            .map_err(|_| soclens_secrets::SecretError::LockedOrInvalidKey)?;
+        if let Some(ref existing) = *guard {
+            return Ok(Zeroizing::new(**existing));
+        }
+        let mut fresh = Zeroizing::new([0u8; 32]);
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+        fresh[..16].copy_from_slice(a.as_bytes());
+        fresh[16..].copy_from_slice(b.as_bytes());
+        let ret = Zeroizing::new(*fresh);
+        *guard = Some(fresh);
+        Ok(ret)
+    }
+
+    fn load_prior_secret(
+        &self,
+        _service: &str,
+        _account: &str,
+    ) -> Result<Option<Zeroizing<String>>, soclens_secrets::SecretError> {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
 impl AppState {
     async fn build_test_state(
         workspace_dir: PathBuf,
         phase: AuthPhase,
         os_authenticator: Arc<dyn OsAuthenticator>,
         with_ephemeral_keys: bool,
+        keystore: Arc<dyn KeybagKeystore>,
     ) -> Self {
         std::fs::create_dir_all(&workspace_dir).unwrap();
         let storage = StorageEngine::connect_sqlite(&workspace_dir.join("test.db"))
@@ -1012,6 +953,7 @@ impl AppState {
             settings_load_error: Arc::new(Mutex::new(None)),
             vault_master_key: Arc::new(Mutex::new(vault_key)),
             admin_settings_key: Arc::new(Mutex::new(admin_key)),
+            keybag: KeybagSession::new(workspace_dir.join("keybag.enc.json"), keystore).unwrap(),
             rbac: Arc::new(Mutex::new(RbacContext::for_local_sqlite())),
             extra_allowed_fs_roots: Arc::new(Mutex::new(Vec::new())),
             es_schema_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -1038,31 +980,71 @@ impl AppState {
     }
 
     pub async fn new_for_test(workspace_dir: PathBuf) -> Self {
-        Self::build_test_state(
+        let state = Self::build_test_state(
             workspace_dir,
             AuthPhase::Unlocked,
             Arc::new(StaticOsAuthenticator::always_ok()),
             true,
+            Arc::new(EphemeralTestKeybagKeystore::default()),
         )
-        .await
+        .await;
+        state
+            .keybag
+            .unlock_os_native(false)
+            .expect("ephemeral test keybag unlock");
+        state
     }
 
     pub async fn new_locked_for_test(
         workspace_dir: PathBuf,
         os_authenticator: Arc<dyn OsAuthenticator>,
     ) -> Self {
-        Self::build_test_state(workspace_dir, AuthPhase::Locked, os_authenticator, false).await
+        Self::new_locked_for_test_with_keybag(
+            workspace_dir,
+            os_authenticator,
+            Arc::new(DisabledKeybagKeystore),
+        )
+        .await
+    }
+
+    pub async fn new_locked_for_test_with_keybag(
+        workspace_dir: PathBuf,
+        os_authenticator: Arc<dyn OsAuthenticator>,
+        keystore: Arc<dyn KeybagKeystore>,
+    ) -> Self {
+        Self::build_test_state(
+            workspace_dir,
+            AuthPhase::Locked,
+            os_authenticator,
+            false,
+            keystore,
+        )
+        .await
     }
 
     pub async fn new_onboarding_for_test(
         workspace_dir: PathBuf,
         os_authenticator: Arc<dyn OsAuthenticator>,
     ) -> Self {
+        Self::new_onboarding_for_test_with_keybag(
+            workspace_dir,
+            os_authenticator,
+            Arc::new(DisabledKeybagKeystore),
+        )
+        .await
+    }
+
+    pub async fn new_onboarding_for_test_with_keybag(
+        workspace_dir: PathBuf,
+        os_authenticator: Arc<dyn OsAuthenticator>,
+        keystore: Arc<dyn KeybagKeystore>,
+    ) -> Self {
         Self::build_test_state(
             workspace_dir,
             AuthPhase::OnboardingRequired,
             os_authenticator,
             false,
+            keystore,
         )
         .await
     }

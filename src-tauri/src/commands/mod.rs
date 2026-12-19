@@ -98,6 +98,8 @@ mod integration_toggle_tests;
 #[cfg(test)]
 mod ipc_runtime_tests;
 #[cfg(test)]
+mod macos_keybag_integration_tests;
+#[cfg(test)]
 mod notifications_tests;
 #[cfg(test)]
 mod personal_token_guard_tests;

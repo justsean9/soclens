@@ -35,12 +35,14 @@ sqlx = { workspace = true }
 subtle = { workspace = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-notification = "2"
-tauri-plugin-single-instance = "2"
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
 
 [dev-dependencies]
 soclens-connectors = { path = "../crates/soclens-connectors", features = ["test-fixtures"] }

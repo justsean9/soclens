@@ -306,25 +306,45 @@ impl KeybagSession {
     }
 
     pub fn unlock_os_native(&self, allow_prior_migration: bool) -> Result<u64, SecretError> {
+        self.unlock_os_native_if(allow_prior_migration, || true)
+    }
+
+    pub fn unlock_os_native_if<F: Fn() -> bool>(
+        &self,
+        allow_prior_migration: bool,
+        guard: F,
+    ) -> Result<u64, SecretError> {
         let start_wipe = self.inner.wipe_counter.load(Ordering::SeqCst);
+        if !guard() {
+            return Err(SecretError::LockedOrInvalidKey);
+        }
         let _io_guard = self.lock_io()?;
+        if !guard() {
+            return Err(SecretError::LockedOrInvalidKey);
+        }
         self.ensure_not_wiped(start_wipe)?;
 
-        let cached_kek = {
+        let (fast_gen, cached_kek) = {
             let st = self.lock_state()?;
             if st.mode == KeybagMode::OsNative
                 && st.loaded
                 && st.root_kek.is_some()
                 && (!allow_prior_migration || !st.migration_pending)
             {
-                return Ok(st.generation);
-            }
-            if st.mode == KeybagMode::OsNative && st.loaded {
-                st.root_kek.as_ref().map(|k| Zeroizing::new(**k))
+                (Some(st.generation), None)
+            } else if st.mode == KeybagMode::OsNative && st.loaded {
+                (None, st.root_kek.as_ref().map(|k| Zeroizing::new(**k)))
             } else {
-                None
+                (None, None)
             }
         };
+        if let Some(fast_gen) = fast_gen {
+            if !guard() {
+                return Err(SecretError::LockedOrInvalidKey);
+            }
+            self.ensure_not_wiped(start_wipe)?;
+            return Ok(fast_gen);
+        }
 
         let kek = if let Some(existing) = cached_kek {
             existing
@@ -338,9 +358,15 @@ impl KeybagSession {
                 .keystore
                 .get_or_create_root_kek(KEYCHAIN_SERVICE_NAME, DEFAULT_KEYCHAIN_ACCOUNT)?
         };
+        if !guard() {
+            return Err(SecretError::LockedOrInvalidKey);
+        }
         self.ensure_not_wiped(start_wipe)?;
 
         let loaded = self.inner.store.load(&kek)?;
+        if !guard() {
+            return Err(SecretError::LockedOrInvalidKey);
+        }
         self.ensure_not_wiped(start_wipe)?;
 
         let (entries, migration_pending) = match loaded {
@@ -348,6 +374,9 @@ impl KeybagSession {
             None if allow_prior_migration => {
                 let mut migrated = BTreeMap::new();
                 for &key in PRIOR_MIGRATION_KEYS {
+                    if !guard() {
+                        return Err(SecretError::LockedOrInvalidKey);
+                    }
                     self.ensure_not_wiped(start_wipe)?;
                     if let Some(val) = self
                         .inner
@@ -360,8 +389,14 @@ impl KeybagSession {
                         }
                     }
                 }
+                if !guard() {
+                    return Err(SecretError::LockedOrInvalidKey);
+                }
                 self.ensure_not_wiped(start_wipe)?;
                 let created = self.inner.store.save_if_absent(&kek, &migrated)?;
+                if !guard() {
+                    return Err(SecretError::LockedOrInvalidKey);
+                }
                 self.ensure_not_wiped(start_wipe)?;
                 let resolved = if created {
                     let readback = self.inner.store.load(&kek)?.ok_or_else(|| {
@@ -384,33 +419,54 @@ impl KeybagSession {
             None => (BTreeMap::new(), true),
         };
 
-        let mut st = self.lock_state()?;
-        self.ensure_not_wiped(start_wipe)?;
-        st.clear_secrets();
-        st.mode = KeybagMode::OsNative;
-        st.root_kek = Some(kek);
-        if !migration_pending {
-            for &key in PRIOR_MIGRATION_KEYS {
-                if !entries.contains_key(key) {
-                    st.probed_absent.insert(key.to_string());
+        if !guard() {
+            return Err(SecretError::LockedOrInvalidKey);
+        }
+        let next_gen = {
+            let mut st = self.lock_state()?;
+            self.ensure_not_wiped(start_wipe)?;
+            st.clear_secrets();
+            st.mode = KeybagMode::OsNative;
+            st.root_kek = Some(kek);
+            if !migration_pending {
+                for &key in PRIOR_MIGRATION_KEYS {
+                    if !entries.contains_key(key) {
+                        st.probed_absent.insert(key.to_string());
+                    }
                 }
             }
+            st.entries = entries;
+            st.loaded = true;
+            st.migration_pending = migration_pending;
+            st.generation = st.generation.wrapping_add(1);
+            st.generation
+        };
+        if !guard() {
+            self.invalidate_after_failed_guard(start_wipe);
+            return Err(SecretError::LockedOrInvalidKey);
         }
-        st.entries = entries;
-        st.loaded = true;
-        st.migration_pending = migration_pending;
-        st.generation = st.generation.wrapping_add(1);
-        Ok(st.generation)
+        Ok(next_gen)
     }
 
     pub async fn unlock_os_native_async(
         &self,
         allow_prior_migration: bool,
     ) -> Result<u64, SecretError> {
-        let session = self.clone();
-        tokio::task::spawn_blocking(move || session.unlock_os_native(allow_prior_migration))
+        self.unlock_os_native_if_async(allow_prior_migration, || true)
             .await
-            .map_err(|_| SecretError::Crypto("Keybag unlock task failed".into()))?
+    }
+
+    pub async fn unlock_os_native_if_async<F: Fn() -> bool + Send + 'static>(
+        &self,
+        allow_prior_migration: bool,
+        guard: F,
+    ) -> Result<u64, SecretError> {
+        let session = self.clone();
+        tokio::task::spawn_blocking(move || {
+            session.unlock_os_native_if(allow_prior_migration, guard)
+        })
+        .await
+        .map_err(|_| SecretError::Crypto("Keybag unlock task failed".into()))?
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, SecretError> {

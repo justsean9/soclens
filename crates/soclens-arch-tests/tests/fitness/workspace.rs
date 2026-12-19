@@ -558,6 +558,7 @@ fn is_cli_only_leak_scanner(rel: &str) -> bool {
 
 fn is_cwd_fallback_guarded_path(rel: &str) -> bool {
     rel == "crates/soclens-core/src/lib.rs"
+        || rel.starts_with("crates/soclens-secrets/src/keybag/")
         || rel.starts_with("crates/soclens-secrets/src/settings_store/")
         || rel == "crates/soclens-secrets/src/fs_secure.rs"
         || rel == "crates/soclens-secrets/src/local_vault.rs"
@@ -566,6 +567,7 @@ fn is_cwd_fallback_guarded_path(rel: &str) -> bool {
         || rel == "src-tauri/src/auth_state.rs"
         || rel == "src-tauri/src/commands/fs_guard.rs"
         || rel == "src-tauri/src/commands/settings_store.rs"
+        || rel == "src-tauri/src/keybag_bridge.rs"
         || rel.starts_with("src-tauri/src/commands/settings_db/")
         || (rel.starts_with("src-tauri/src/state") && rel.ends_with(".rs"))
 }
@@ -809,6 +811,11 @@ fn no_settings_path_env_override_or_cwd_fallback() {
             "src-tauri/src/state.rs",
             "current_dir(",
         ),
+        (
+            ["Path::new(\"", ".\")"].concat(),
+            "crates/soclens-secrets/src/keybag/mod.rs",
+            "Path::new(\".\")",
+        ),
     ];
     for (sample, rel, expected) in synthetic_cases {
         assert_eq!(
@@ -857,6 +864,7 @@ fn no_settings_path_env_override_or_cwd_fallback() {
     let root = repo_root();
     let mut env_scanned = 0usize;
     let mut seen_settings_store = false;
+    let mut seen_keybag = false;
     let mut seen_fs_secure = false;
     let mut seen_tauri_state = false;
     let mut violations = Vec::new();
@@ -864,6 +872,7 @@ fn no_settings_path_env_override_or_cwd_fallback() {
         let rel = rel_unix(&root, &path);
         env_scanned += 1;
         seen_settings_store |= rel.starts_with("crates/soclens-secrets/src/settings_store/");
+        seen_keybag |= rel.starts_with("crates/soclens-secrets/src/keybag/");
         seen_fs_secure |= rel == "crates/soclens-secrets/src/fs_secure.rs";
         seen_tauri_state |= rel.starts_with("src-tauri/src/state") && rel.ends_with(".rs");
         let content = std::fs::read_to_string(&path).unwrap();
@@ -874,8 +883,8 @@ fn no_settings_path_env_override_or_cwd_fallback() {
     }
     assert!(env_scanned > 0, "Expected to scan production Rust files");
     assert!(
-        seen_settings_store && seen_fs_secure && seen_tauri_state,
-        "Expected to scan settings_store/**, fs_secure.rs, and src-tauri/src/state*.rs"
+        seen_settings_store && seen_keybag && seen_fs_secure && seen_tauri_state,
+        "Expected to scan settings_store/**, keybag/**, fs_secure.rs, and src-tauri/src/state*.rs"
     );
     assert!(
         violations.is_empty(),

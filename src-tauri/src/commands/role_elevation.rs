@@ -5,7 +5,7 @@ use crate::commands::rbac::{
     authorize_analyst_or_admin, caller_role_str, redacted_audit_log, require_admin,
     resolve_base_caller_role, resolve_caller_role, CallerRole, RbacContext,
 };
-use crate::state::{load_db_dsn_from_keyring_async, AppState, RuntimeSnapshot};
+use crate::state::{AppState, RuntimeSnapshot};
 use crate::state_persistence::probe_postgres_session_identity_with_tier2;
 use serde::{Deserialize, Serialize};
 use soclens_core::redaction::redact_secrets;
@@ -76,7 +76,12 @@ pub(crate) async fn sync_role_policy_flags_into_rbac(
 }
 
 async fn load_base_pg_dsn(state: &AppState) -> Option<Zeroizing<String>> {
-    if let Some(dsn) = load_db_dsn_from_keyring_async().await {
+    let mode = state
+        .auth
+        .lock()
+        .map(|a| a.unlock_mode)
+        .unwrap_or(crate::auth_state::UnlockMode::MasterPassphrase);
+    if let Some(dsn) = state.load_db_dsn_from_keybag_async(mode).await {
         if !dsn.trim().is_empty() {
             return Some(dsn);
         }
@@ -126,6 +131,7 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
         let runtime_snapshot = Arc::clone(&state.runtime_snapshot);
         let workspace_dir = state.workspace_dir.clone();
         let app_handle = Arc::clone(&state.app_handle);
+        let keybag = state.keybag.clone();
 
         handle.spawn(async move {
             let allow_insecure_certs = runtime_snapshot
@@ -133,13 +139,25 @@ pub(crate) fn clear_expired_elevation_and_revert_pg_if_needed(state: &AppState) 
                 .ok()
                 .map(|snap| snap.settings.allow_insecure_certs_enabled())
                 .unwrap_or(false);
-            let base_dsn = match load_db_dsn_from_keyring_async().await {
-                Some(d) if !d.trim().is_empty() => Some(d),
-                _ => runtime_snapshot
-                    .read()
-                    .ok()
-                    .and_then(|snap| lookup_base_dsn_in_snapshot(&snap)),
-            };
+            let mode = auth_arc
+                .lock()
+                .map(|a| a.unlock_mode)
+                .unwrap_or(crate::auth_state::UnlockMode::MasterPassphrase);
+            let base_dsn = (mode == crate::auth_state::UnlockMode::OsNative)
+                .then(|| {
+                    keybag
+                        .get(soclens_secrets::keybag::KEY_POSTGRES_DB_DSN)
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+                .filter(|d| !d.trim().is_empty() && d.trim() != "********")
+                .or_else(|| {
+                    runtime_snapshot
+                        .read()
+                        .ok()
+                        .and_then(|snap| lookup_base_dsn_in_snapshot(&snap))
+                });
             let next_engine = if let Some(dsn) = base_dsn {
                 match StorageEngine::connect_postgres_with_tls_options(
                     &dsn,

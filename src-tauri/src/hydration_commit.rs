@@ -7,14 +7,10 @@ use crate::hydration::{
     scrub_pam_maps_for_effective, EffectiveProfileView,
 };
 use crate::pam_auto::has_pam_ref_prefix;
-use crate::state::{
-    load_local_preferences, save_local_preferences_async, sync_db_backend_file_async, AppState,
-};
+use crate::state::{load_local_preferences, save_local_preferences_async, AppState};
 use soclens_core::{AIPolicyConfig, AppPreferences, ConnectorSettings, UiBranding};
 use soclens_secrets::local_vault::load_encrypted_secrets_async;
-use soclens_secrets::settings_store::{
-    default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
-};
+use soclens_secrets::settings_store::SettingsStore;
 use soclens_storage::admin_settings_repo::{
     load_effective_admin_rows_for_policy, AdminControlledSettingRow,
 };
@@ -211,7 +207,13 @@ pub(crate) async fn commit_profile_runtime_state(
         if let Some(epoch) = inputs.expected_auth_epoch {
             crate::commands::auth::ensure_still_unlocked_at_epoch(state, epoch)?;
         }
-        sync_db_backend_file_async(dir.to_path_buf(), map.clone()).await?;
+        state
+            .sync_db_backend_for_state_at_epoch_async(
+                dir.to_path_buf(),
+                map.clone(),
+                inputs.expected_auth_epoch,
+            )
+            .await?;
     }
     if let Some(epoch) = inputs.expected_auth_epoch {
         if !state.is_unlocked_at_epoch(epoch) {
@@ -328,11 +330,10 @@ pub(crate) async fn rehydrate_state_from_storage_with_epoch_impl(
         if reload_local_file {
             let settings_file = Path::new(&state.settings_path);
             if settings_file.is_file() {
-                let keyfile = default_local_keyfile_path();
                 loaded_pair = Some(
-                    load_settings_from_path_async(settings_file.to_path_buf(), keyfile, None)
-                        .await
-                        .map_err(|e| e.to_string())?,
+                    state
+                        .load_settings_for_state_async(settings_file.to_path_buf())
+                        .await?,
                 );
             }
         }
@@ -465,5 +466,92 @@ pub(crate) async fn rehydrate_if_admin_rows_changed(
         if let Ok(snap) = state.snapshot() {
             *current = snap.db_admin_rows.clone();
         }
+    }
+}
+
+fn err_store_tuple(e: impl std::fmt::Display) -> (SettingsStore, String, Option<String>) {
+    let msg = soclens_core::redaction::redact_secrets(&e.to_string());
+    (
+        SettingsStore::default(),
+        format!("Locked/Error: {msg}"),
+        Some(msg),
+    )
+}
+
+impl AppState {
+    pub(crate) async fn load_os_native_settings_after_unlock(
+        &self,
+        settings_path: &Path,
+        keybag_err: Option<soclens_secrets::SecretError>,
+    ) -> (SettingsStore, String, Option<String>) {
+        use soclens_secrets::{inspect_settings_protection_mode, SettingsProtectionMode};
+        if let (Some(e), SettingsProtectionMode::OsKeystore) =
+            (&keybag_err, inspect_settings_protection_mode(settings_path))
+        {
+            return err_store_tuple(e);
+        }
+        let kf = soclens_secrets::settings_store::default_local_keyfile_path();
+        match self
+            .keybag
+            .load_settings_from_path_async(settings_path.to_path_buf(), kf, None)
+            .await
+        {
+            Ok((s, sum)) => (s, sum, None),
+            Err(e) => err_store_tuple(e),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) async fn save_onboarding_store_and_vault(
+        &self,
+        store: &SettingsStore,
+        settings_path: &Path,
+        vault_path: &Path,
+        vault_secrets: &HashMap<String, Zeroizing<String>>,
+        pass_for_mode: Option<Zeroizing<String>>,
+        ob_epoch: u64,
+    ) -> Result<(String, Zeroizing<String>, Option<Zeroizing<String>>), String> {
+        use soclens_core::redaction::redact_secrets;
+        use soclens_secrets::local_vault::save_encrypted_secrets_zeroizing_async;
+        use soclens_secrets::save_settings_with_passphrase_async;
+        use soclens_secrets::settings_store::{default_local_keyfile_path, KeystoreFallbackPolicy};
+        let (summary, vk, cached) = match pass_for_mode {
+            Some(pw) => {
+                let s = save_settings_with_passphrase_async(
+                    store.clone(),
+                    settings_path.to_path_buf(),
+                    pw.clone(),
+                )
+                .await
+                .map_err(|e| redact_secrets(&e.to_string()))?;
+                (s, pw.clone(), Some(pw))
+            }
+            None => {
+                let kf = default_local_keyfile_path();
+                let s = self
+                    .keybag
+                    .save_settings_to_path_async(
+                        store.clone(),
+                        settings_path.to_path_buf(),
+                        kf,
+                        KeystoreFallbackPolicy::FailClosed,
+                    )
+                    .await
+                    .map_err(|e| redact_secrets(&e.to_string()))?;
+                let vk = self
+                    .provision_os_native_vault_key_at_epoch_async(ob_epoch)
+                    .await?;
+                (s, vk, None)
+            }
+        };
+        save_encrypted_secrets_zeroizing_async(
+            vault_path.to_path_buf(),
+            vk.clone(),
+            "ws_default".into(),
+            vault_secrets.clone(),
+        )
+        .await
+        .map_err(|e| redact_secrets(&e.to_string()))?;
+        Ok((summary, vk, cached))
     }
 }

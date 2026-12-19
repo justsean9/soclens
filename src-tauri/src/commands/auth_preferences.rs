@@ -2,9 +2,7 @@
 //! import/export IPC commands.
 
 use crate::auth_state::{AuthPhase, UnlockMode};
-use crate::commands::auth::{
-    ensure_still_unlocked_at_epoch, require_unlocked, require_unlocked_epoch,
-};
+use crate::commands::auth::{ensure_still_unlocked_at_epoch, require_unlocked_epoch};
 use crate::commands::rbac::{
     authorize_analyst_or_admin, redacted_audit_log, require_admin, secret_key_aliases,
 };
@@ -13,16 +11,12 @@ use crate::hydration_commit::{
 };
 use crate::pam_auto::has_pam_ref_prefix;
 use crate::state::AppState;
-use crate::state_persistence::{
-    os_keyring_load_zeroizing_async, os_keyring_store_async, ADMIN_KEYRING_ACCOUNT,
-    VAULT_KEYRING_SERVICE,
-};
+use crate::state_persistence::ADMIN_KEYRING_ACCOUNT;
 use serde::{Deserialize, Serialize};
 use soclens_secrets::local_vault::save_encrypted_secrets_zeroizing_async;
 use soclens_secrets::save_settings_with_passphrase_async;
 use soclens_secrets::settings_store::{
-    default_local_keyfile_path, save_settings_store_async, save_settings_to_path_async,
-    KeystoreFallbackPolicy, SettingsStore,
+    default_local_keyfile_path, KeystoreFallbackPolicy, SettingsStore,
 };
 use soclens_secrets::OsAuthAvailability;
 use soclens_storage::{audit_repo, AdminSettingsKey, DbPool};
@@ -72,19 +66,17 @@ pub async fn save_settings_store_for_state(
         save_settings_with_passphrase_async(store, settings_path, passphrase)
             .await
             .map_err(|e| e.to_string())
-    } else if settings_path == soclens_secrets::settings_store::default_settings_path() {
-        save_settings_store_async(store)
+    } else {
+        state
+            .keybag
+            .save_settings_to_path_async(
+                store,
+                settings_path,
+                default_local_keyfile_path(),
+                KeystoreFallbackPolicy::FailClosed,
+            )
             .await
             .map_err(|e| e.to_string())
-    } else {
-        save_settings_to_path_async(
-            store,
-            settings_path,
-            default_local_keyfile_path(),
-            KeystoreFallbackPolicy::FailClosed,
-        )
-        .await
-        .map_err(|e| e.to_string())
     }
 }
 
@@ -104,18 +96,19 @@ async fn has_encrypted_admin_rows(pool: &DbPool) -> bool {
 }
 
 pub(crate) async fn resolve_admin_key_on_unlock(
+    state: &AppState,
     pool: &DbPool,
     is_postgres: bool,
+    unlock_mode: UnlockMode,
+    unlock_epoch: u64,
 ) -> Option<AdminSettingsKey> {
     if let Ok(Some(env_key)) = AdminSettingsKey::from_env() {
         return Some(env_key);
     }
-    if let Ok(Some(raw)) = os_keyring_load_zeroizing_async(
-        VAULT_KEYRING_SERVICE.to_string(),
-        ADMIN_KEYRING_ACCOUNT.to_string(),
-    )
-    .await
-    {
+    if unlock_mode != UnlockMode::OsNative {
+        return None;
+    }
+    if let Ok(Some(raw)) = state.keybag.get(ADMIN_KEYRING_ACCOUNT) {
         if let Ok(key) = AdminSettingsKey::from_base64(&raw) {
             return Some(key);
         }
@@ -124,19 +117,15 @@ pub(crate) async fn resolve_admin_key_on_unlock(
         return None;
     }
     let generated = AdminSettingsKey::generate();
-    let encoded = generated.to_base64();
-    if os_keyring_store_async(
-        VAULT_KEYRING_SERVICE.to_string(),
-        ADMIN_KEYRING_ACCOUNT.to_string(),
-        encoded,
+    let guard = state.keybag_epoch_guard(unlock_epoch);
+    matches!(
+        state
+            .keybag
+            .set_if_async(ADMIN_KEYRING_ACCOUNT.into(), generated.to_base64(), guard)
+            .await,
+        Ok(true)
     )
-    .await
-    .is_ok()
-    {
-        Some(generated)
-    } else {
-        None
-    }
+    .then_some(generated)
 }
 
 #[derive(Deserialize)]
@@ -273,6 +262,7 @@ pub async fn update_auth_preferences_inner(
     };
 
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
+    let mut rollback = None;
     let (new_summary, next_vault_key, next_settings_pass) = match payload.unlock_mode {
         UnlockMode::MasterPassphrase => {
             let new_pw = payload
@@ -300,17 +290,35 @@ pub async fn update_auth_preferences_inner(
             (summary, new_pw.clone(), Some(new_pw))
         }
         UnlockMode::OsNative => {
-            let summary = save_settings_to_path_async(
-                store_clone,
-                settings_path,
-                default_local_keyfile_path(),
-                KeystoreFallbackPolicy::FailClosed,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+            if current_mode == UnlockMode::MasterPassphrase {
+                rollback = Some(
+                    crate::keybag_bridge::RollbackKeybagToPassphraseOnDrop::armed(
+                        &state.keybag,
+                        &state.auth_epoch,
+                        start_epoch,
+                    ),
+                );
+            }
+            state
+                .keybag
+                .unlock_os_native_if_async(false, state.keybag_epoch_guard(start_epoch))
+                .await
+                .map_err(crate::keybag_bridge::format_keybag_unavailable_error)?;
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
             let vk = state
-                .resolve_vault_master_key_for_write_at_epoch_async(None, Some(start_epoch))
+                .provision_os_native_vault_key_at_epoch_async(start_epoch)
                 .await?;
+            ensure_still_unlocked_at_epoch(state, start_epoch)?;
+            let summary = state
+                .keybag
+                .save_settings_to_path_async(
+                    store_clone,
+                    settings_path,
+                    default_local_keyfile_path(),
+                    KeystoreFallbackPolicy::FailClosed,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
             ensure_still_unlocked_at_epoch(state, start_epoch)?;
             save_encrypted_secrets_zeroizing_async(
                 vault_path,
@@ -323,7 +331,7 @@ pub async fn update_auth_preferences_inner(
             (summary, vk, None)
         }
     };
-    crate::commands::auth_preferences_commit::commit_auth_preferences_at_epoch(
+    let status = crate::commands::auth_preferences_commit::commit_auth_preferences_at_epoch(
         state,
         start_epoch,
         &actor,
@@ -332,7 +340,11 @@ pub async fn update_auth_preferences_inner(
         next_vault_key,
         next_settings_pass,
     )
-    .await
+    .await?;
+    if let Some(mut guard) = rollback {
+        guard.disarm();
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -370,14 +382,9 @@ pub(crate) async fn commit_admin_settings_key_at_epoch_async(
         return Err(lock_err());
     }
     if persist_keyring {
-        let svc = VAULT_KEYRING_SERVICE.to_string();
-        let acct = ADMIN_KEYRING_ACCOUNT.to_string();
-        os_keyring_store_async(svc, acct, key.to_base64())
-            .await
-            .map_err(|msg| {
-                let msg = soclens_core::redaction::redact_secrets(&msg);
-                format!("Failed to store AdminSettingsKey in keyring: {msg}")
-            })?;
+        state
+            .persist_admin_settings_key_in_keybag_at_epoch_async(&key, auth_epoch)
+            .await?;
     }
     let prior = {
         let mut guard = state.admin_settings_key.lock().map_err(|e| e.to_string())?;
@@ -412,8 +419,7 @@ pub async fn set_admin_settings_key_inner(
     key_base64: String,
 ) -> Result<(), String> {
     let key_base64 = Zeroizing::new(key_base64);
-    require_unlocked(state)?;
-    let auth_epoch = state.current_auth_epoch();
+    let auth_epoch = require_unlocked_epoch(state)?;
     let actor = authorize_analyst_or_admin(state, "set_admin_settings_key").await?;
     let key = AdminSettingsKey::from_base64(key_base64.trim()).map_err(|e| e.to_string())?;
 
@@ -446,7 +452,7 @@ pub async fn set_admin_settings_key(
 }
 
 pub async fn export_admin_settings_key_inner(state: &AppState) -> Result<String, String> {
-    require_unlocked(state)?;
+    let _ = require_unlocked_epoch(state)?;
     let actor = require_admin(state, "export_admin_settings_key").await?;
 
     let os_auth = state.os_authenticator.clone();

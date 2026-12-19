@@ -11,16 +11,13 @@ use crate::commands::rbac::{redacted_audit_log, resolve_verified_identity};
 use crate::commands::role_elevation as role_elev;
 use crate::hydration::rehydrate_state_from_storage;
 use crate::state::{
-    format_postgres_connection_error, load_db_dsn_from_keyring_async,
-    maybe_mirror_db_dsn_on_unlock_with as mirror_dsn, read_db_backend_kind,
-    resolve_vault_master_key_for_read_async, store_db_dsn_in_keyring_async as store_dsn, AppState,
+    format_postgres_connection_error, maybe_mirror_db_dsn_on_unlock_with as mirror_dsn,
+    read_db_backend_kind, AppState,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::BootstrapState;
 use soclens_secrets::local_vault::load_encrypted_secrets_zeroizing_async;
-use soclens_secrets::settings_store::{
-    default_local_keyfile_path, load_settings_from_path_async, SettingsStore,
-};
+use soclens_secrets::settings_store::{default_local_keyfile_path, SettingsStore};
 use soclens_secrets::{inspect_settings_protection_mode, SettingsProtectionMode};
 use soclens_storage::{audit_repo, DbPool, StorageEngine};
 use std::path::PathBuf;
@@ -60,6 +57,7 @@ fn lock_workspace_sync_with_epoch(state: &AppState) -> u64 {
         state.auth_epoch.fetch_add(1, Ordering::SeqCst) + 1
     };
     crate::swarm_supervisor::on_workspace_locked(state);
+    state.keybag.wipe();
     if let Ok(mut vk) = state.vault_master_key.lock() {
         *vk = None;
     }
@@ -209,6 +207,7 @@ pub async fn unlock_workspace_inner(
         unlock_mode = UnlockMode::MasterPassphrase;
     }
 
+    let mut keybag_guard = crate::keybag_bridge::WipeKeybagOnDrop::new(&state.keybag);
     let (store, enc_summary, load_error, vault_key, pass_to_cache) = match unlock_mode {
         UnlockMode::MasterPassphrase => {
             {
@@ -224,12 +223,14 @@ pub async fn unlock_workspace_inner(
                 .filter(|p| !p.is_empty())
                 .ok_or_else(|| "Master passphrase is required to unlock.".to_string())?;
 
-            let (store, summary) = match load_settings_from_path_async(
-                settings_path.clone(),
-                default_local_keyfile_path(),
-                Some(raw_pass.clone()),
-            )
-            .await
+            let (store, summary) = match state
+                .keybag
+                .load_settings_from_path_async(
+                    settings_path.clone(),
+                    default_local_keyfile_path(),
+                    Some(raw_pass.clone()),
+                )
+                .await
             {
                 Ok(res) => res,
                 Err(err) => {
@@ -269,6 +270,8 @@ pub async fn unlock_workspace_inner(
             if let Ok(mut auth) = state.auth.lock() {
                 auth.role_rate_limiter.reset("unlock");
             }
+            state.keybag.unlock_master_passphrase();
+            keybag_guard.arm();
             (store, summary, None, Some(raw_pass.clone()), Some(raw_pass))
         }
         UnlockMode::OsNative => {
@@ -279,25 +282,12 @@ pub async fn unlock_workspace_inner(
             .await
             .map_err(|e| format!("OS authentication task failed: {e}"))?
             .map_err(|e| format!("Permission denied: {e}"))?;
-
-            let (store, summary, load_err) = match load_settings_from_path_async(
-                settings_path.clone(),
-                default_local_keyfile_path(),
-                None,
-            )
-            .await
-            {
-                Ok((s, sum)) => (s, sum, None),
-                Err(e) => {
-                    let msg = redact_secrets(&e.to_string());
-                    (
-                        SettingsStore::default(),
-                        format!("Locked/Error: {msg}"),
-                        Some(msg),
-                    )
-                }
-            };
-            let vault_key = resolve_vault_master_key_for_read_async(None).await;
+            keybag_guard.arm();
+            let kb_err = state.keybag.unlock_os_native_async(true).await.err();
+            let (store, summary, load_err) = state
+                .load_os_native_settings_after_unlock(&settings_path, kb_err)
+                .await;
+            let vault_key = state.vault_master_key_for_read_async().await;
             (store, summary, load_err, vault_key, None)
         }
     };
@@ -333,7 +323,7 @@ pub async fn unlock_workspace_inner(
             .map(|s| Zeroizing::new(s.to_string()))
         {
             Some(dsn) => Some(dsn),
-            None => load_db_dsn_from_keyring_async().await,
+            None => state.load_db_dsn_from_keybag_async(unlock_mode).await,
         };
         let allow_insecure_certs =
             crate::state_persistence::resolve_allow_insecure_certs_from_profile(&active_prof_map);
@@ -354,7 +344,10 @@ pub async fn unlock_workspace_inner(
                         insecure_pg_url = Some(url.clone());
                     }
                     let cur = state.auth_epoch.load(Ordering::SeqCst);
-                    mirror_dsn(unlock_mode, cur, unlock_epoch, url, store_dsn).await;
+                    let store_fn = |u| {
+                        state.store_db_dsn_in_keybag_at_epoch_async(u, unlock_mode, unlock_epoch)
+                    };
+                    mirror_dsn(unlock_mode, cur, unlock_epoch, url, store_fn).await;
                     pg
                 }
                 Ok(Err(e)) => {
@@ -379,7 +372,9 @@ pub async fn unlock_workspace_inner(
         return Err("Workspace lock state changed during unlock.".to_string());
     }
     let is_pg = matches!(next_engine.pool, DbPool::Postgres(_));
-    let admin_key = resolve_admin_key_on_unlock(&next_engine.pool, is_pg).await;
+    let admin_key =
+        resolve_admin_key_on_unlock(state, &next_engine.pool, is_pg, unlock_mode, unlock_epoch)
+            .await;
     if state.auth_epoch.load(Ordering::SeqCst) != unlock_epoch {
         next_engine.shutdown().await;
         return Err("Workspace lock state changed during unlock.".to_string());
@@ -443,6 +438,7 @@ pub async fn unlock_workspace_inner(
         perform_lock_workspace_sync(state);
         return Err("Workspace locked during unlock.".to_string());
     }
+    keybag_guard.disarm();
 
     let _ = crate::pam_auto::resolve_pam_references_in_memory(state).await;
     state.emit_auth_state_changed();

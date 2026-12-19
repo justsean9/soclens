@@ -40,6 +40,9 @@ pub(crate) async fn commit_auth_preferences_at_epoch(
         }
         auth.unlock_mode = unlock_mode;
         auth.settings_passphrase = next_settings_pass;
+        if unlock_mode == UnlockMode::MasterPassphrase {
+            state.keybag.unlock_master_passphrase();
+        }
     }
     state.invalidate_splunk_token_identity_cache();
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
