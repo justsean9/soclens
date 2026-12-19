@@ -1,9 +1,12 @@
 //! High-performance storage primitives shared across SQLite and PostgreSQL backends.
 
+pub mod batch_ingest;
+pub mod fast_queries;
 pub mod migrations_perf;
 pub mod pg_fast;
 pub mod pool_config;
 pub mod rusqlite_engine;
+pub mod rusqlite_hotpaths;
 
 #[cfg(test)]
 mod rusqlite_engine_tests;
