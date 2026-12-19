@@ -318,6 +318,11 @@ export const soclensApi = {
   closeoutAlert: (alertId: string, status: string, disposition: string, comment: string) =>
     ipcInvoke<void>("closeout_alert", { alertId, status, disposition, comment }),
   listAlertProviders: () => ipcInvoke<ProviderDescriptor[]>("list_alert_providers"),
+  refreshEsWorkflowMetadata: (instanceId?: string) => {
+    const payload: Record<string, unknown> = {};
+    if (instanceId !== undefined) payload.instanceId = instanceId;
+    return ipcInvoke<ProviderDescriptor[]>("refresh_es_workflow_metadata", payload);
+  },
   saveCustomProvider: (config: CustomProviderConfig) =>
     ipcInvoke<ProviderDescriptor>("save_custom_provider", { config }),
   deleteCustomProvider: (providerId: string) =>

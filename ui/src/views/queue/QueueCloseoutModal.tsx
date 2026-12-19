@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { AlertTriangle, Check, Loader2, Sparkles } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, Loader2, Sparkles } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
@@ -14,10 +14,25 @@ import {
 import { Textarea } from "../../components/ui/textarea";
 import {
   isAlertClosed,
+  isStatusClosed,
   matchProviderDispositionValue,
   matchProviderStatusValue,
   resolveProviderDescriptor,
 } from "../../lib/alertProviders";
+import {
+  findProviderDispositionOption,
+  findProviderStatusOption,
+  formatFallbackDispositionLabel,
+  formatFallbackStatusLabel,
+  getAllowedTargetStatuses,
+  getDispositionValidationError,
+  isDispositionRequiredForTarget,
+  isDispositionValidForTarget,
+  isInProgressStatus,
+  isTransitionAllowed,
+} from "../../lib/esWorkflow/workflow";
+import { formatCompactExternalId } from "../../lib/queueFormatters";
+import { getHydratedAlertTitle, getRawAlertTitleTemplate } from "../../lib/queueHydrate";
 import type { AlertQueueItem, ChatMessage, ConnectorSettings, ProviderDescriptor } from "../../types";
 import { TrioEscalationBar } from "./TrioEscalationBar";
 
@@ -82,6 +97,23 @@ export function QueueCloseoutModal({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const allowedStatuses = useMemo(() => {
+    if (!primary) return provider.statuses;
+    if (!provider.workflow_enforced) return getAllowedTargetStatuses(primary.status, provider);
+    if (!isBulk) return getAllowedTargetStatuses(primary.status, provider);
+    // For bulk workflow-enforced selections, collect union of allowed statuses across targets
+    const seen = new Map<string, (typeof provider.statuses)[number]>();
+    for (const t of targets) {
+      const prov = resolveProviderDescriptor(t.source, providers);
+      for (const opt of getAllowedTargetStatuses(t.status, prov)) {
+        if (!seen.has(opt.value)) seen.set(opt.value, opt);
+      }
+    }
+    return seen.size > 0 ? Array.from(seen.values()) : provider.statuses;
+  }, [primary, provider, isBulk, targets, providers]);
+
+  const statusOptions = allowedStatuses.length > 0 ? allowedStatuses : provider.statuses;
+
   useEffect(() => {
     if (!open || !primary) return;
     setSaveError(null);
@@ -89,7 +121,10 @@ export function QueueCloseoutModal({
     const rawRecStatus = alreadyClosed
       ? primary.status
       : primary.ai_triage?.recommended_status || "closed";
-    const recStatus = matchProviderStatusValue(rawRecStatus, provider, "closed");
+    let recStatus = matchProviderStatusValue(rawRecStatus, provider, "closed");
+    if (provider.workflow_enforced && statusOptions.length > 0 && !statusOptions.some((s) => s.value === recStatus)) {
+      recStatus = statusOptions[0].value;
+    }
     const rawRecDisp = alreadyClosed && primary.disposition && primary.disposition !== "undetermined"
       ? primary.disposition
       : primary.ai_triage?.recommended_disposition ||
@@ -98,10 +133,64 @@ export function QueueCloseoutModal({
           : provider.dispositions[0]?.value || "benign_positive");
     const recDisp = matchProviderDispositionValue(rawRecDisp, provider, "benign_positive");
     setStatus(recStatus);
-    setDisposition(recDisp);
+    setDisposition(
+      provider.workflow_enforced && isStatusClosed(recStatus, provider) && !isDispositionValidForTarget(recStatus, recDisp, provider)
+        ? ""
+        : recDisp,
+    );
     setComment(primary.ai_triage?.draft_closeout_note || primary.closeout_note || "");
     setUseAiDrafts(canUseAiBulkDrafts && aiReadyCount > 0);
-  }, [open, primary?.id, canUseAiBulkDrafts, aiReadyCount, provider]);
+  }, [open, primary?.id, canUseAiBulkDrafts, aiReadyCount, provider, statusOptions]);
+
+  const blockedTargetCount = useMemo(() => {
+    if (!provider.workflow_enforced) return 0;
+    return targets.filter((t) => {
+      const p = resolveProviderDescriptor(t.source, providers);
+      return p.workflow_enforced && !isTransitionAllowed(t.status, status, p);
+    }).length;
+  }, [provider.workflow_enforced, targets, providers, status]);
+
+  const dispositionRequired = isDispositionRequiredForTarget(status, provider);
+  const dispositionError = useMemo(() => {
+    if (canUseAiBulkDrafts && useAiDrafts) {
+      const invalidAi = targets.some((t) => {
+        const p = resolveProviderDescriptor(t.source, providers);
+        const effDisp = t.ai_triage?.status === "ready" ? t.ai_triage.recommended_disposition : disposition;
+        return !isDispositionValidForTarget(status, effDisp, p);
+      });
+      if (!invalidAi) return null;
+      return getDispositionValidationError(status, disposition, provider) ?? "Select a valid fallback disposition for alerts without a valid AI verdict.";
+    }
+    return getDispositionValidationError(status, disposition, provider);
+  }, [canUseAiBulkDrafts, useAiDrafts, targets, providers, status, disposition, provider]);
+
+  const primaryTitle = primary ? getHydratedAlertTitle(primary) : "";
+  const primaryRawTemplate = primary ? getRawAlertTitleTemplate(primary) : null;
+  const targetStatusOpt = findProviderStatusOption(status, provider);
+  const targetStatusLabel = targetStatusOpt?.label || formatFallbackStatusLabel(status);
+  const targetIsClosed = isStatusClosed(status, provider);
+  const targetIsInProgress = isInProgressStatus(status, provider);
+  const primaryClosed = Boolean(primary && isAlertClosed(primary, provider));
+
+  const submitLabel = (() => {
+    if (saving) return targetIsClosed ? "Closing..." : "Updating...";
+    if (!isBulk && primaryClosed && !targetIsClosed) return "Reopen Alert";
+    if (!targetIsClosed) {
+      const verb = targetIsInProgress ? "Move to In-progress" : `Move to ${targetStatusLabel}`;
+      return isBulk ? `${verb} (${targets.length})` : verb;
+    }
+    if (isBulk) {
+      if (canUseAiBulkDrafts && useAiDrafts) {
+        return `Bulk Approve AI Closeouts (${targets.length})`;
+      }
+      return targetStatusOpt?.is_custom
+        ? `Close as ${targetStatusLabel} (${targets.length})`
+        : `Close Selected (${targets.length})`;
+    }
+    return provider.workflow_enforced || targetStatusOpt?.is_custom
+      ? `Close as ${targetStatusLabel}`
+      : `Approve & Close in ${provider.display_name}`;
+  })();
 
   function handleDraftFromAi() {
     if (primary?.ai_triage?.draft_closeout_note) {
@@ -121,8 +210,9 @@ export function QueueCloseoutModal({
         .join(" ");
       setComment(cleaned.slice(0, 520));
     } else if (primary) {
+      const dispLabel = findProviderDispositionOption(disposition, provider)?.label || formatFallbackDispositionLabel(disposition);
       setComment(
-        `Verified ${primary.external_id} (${primary.title}) for tenant ${primary.tenant_id || "default"}; disposition set to ${disposition.replace(/_/g, " ")}.`,
+        `Verified ${formatCompactExternalId(primary.external_id)} (${primaryTitle}) for tenant ${primary.tenant_id || "default"}; disposition set to ${dispLabel}.`,
       );
     }
   }
@@ -131,15 +221,15 @@ export function QueueCloseoutModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90vh] max-w-xl flex-col overflow-hidden">
         <DialogHeader>
-          <DialogTitle>
+          <DialogTitle title={primary?.external_id}>
             {isBulk
-              ? `Bulk AI Closeout (${targets.length} Alerts)`
-              : `Close Finding • ${primary?.external_id || ""}`}
+              ? `Bulk Closeout (${targets.length} Alerts)`
+              : `Close Finding • ${formatCompactExternalId(primary?.external_id || "")}`}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription title={primaryRawTemplate ? `Raw template: ${primaryRawTemplate}` : undefined}>
             {isBulk
-              ? "Review each alert's AI-drafted verdict & closeout note, or apply a shared override across selected alerts."
-              : `${provider.display_name} — ${primary?.title || "Document triage outcome and closeout notes."}`}
+              ? "Select target Status and Disposition, or approve each alert's AI-drafted verdict & closeout note."
+              : `${provider.display_name} — ${primaryTitle || "Document triage outcome and closeout notes."}`}
           </DialogDescription>
         </DialogHeader>
 
@@ -159,6 +249,7 @@ export function QueueCloseoutModal({
               </div>
             </div>
           )}
+
           {isBulk && (
             <div className="min-w-0 space-y-2">
               {canUseAiBulkDrafts && (
@@ -181,6 +272,10 @@ export function QueueCloseoutModal({
                 {targets.map((item) => {
                   const p = resolveProviderDescriptor(item.source, providers);
                   const ai = item.ai_triage;
+                  const hydratedItemTitle = getHydratedAlertTitle(item);
+                  const aiDispLabel = ai?.status === "ready"
+                    ? findProviderDispositionOption(ai.recommended_disposition, p)?.label || formatFallbackDispositionLabel(ai.recommended_disposition)
+                    : "";
                   return (
                     <div
                       key={item.id}
@@ -191,12 +286,12 @@ export function QueueCloseoutModal({
                           <Badge variant="meta" className="shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">
                             {p.short_badge}
                           </Badge>
-                          <span className="truncate font-semibold text-bright">{item.title}</span>
+                          <span className="truncate font-semibold text-bright" title={hydratedItemTitle}>
+                            {hydratedItemTitle}
+                          </span>
                         </div>
                         <Badge variant={ai?.status === "ready" ? "ok" : "meta"} className="shrink-0 whitespace-nowrap text-[0.59375rem]">
-                          {ai?.status === "ready"
-                            ? `${ai.recommended_disposition.replace(/_/g, " ")} (${ai.confidence}%)`
-                            : "Manual override"}
+                          {ai?.status === "ready" ? `${aiDispLabel} (${ai.confidence}%)` : "Manual override"}
                         </Badge>
                       </div>
                       {ai?.draft_closeout_note && (
@@ -211,44 +306,66 @@ export function QueueCloseoutModal({
             </div>
           )}
 
+          {/* Always show Status & Disposition pickers so custom End Statuses are selectable in both single and bulk AI closeout */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={statusId} className="text-xs font-semibold text-muted-foreground">Status</label>
+              <select
+                id={statusId}
+                aria-label="Closeout Status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                {statusOptions.map((st) => (
+                  <option key={st.value} value={st.value}>
+                    {st.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor={dispId} className="text-xs font-semibold text-muted-foreground">
+                Disposition{dispositionRequired ? " *" : ""}
+              </label>
+              <select
+                id={dispId}
+                aria-label="Closeout Disposition"
+                value={disposition}
+                onChange={(e) => setDisposition(e.target.value)}
+                className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                {dispositionRequired && !disposition && (
+                  <option value="">Select disposition...</option>
+                )}
+                {provider.dispositions.map((d) => (
+                  <option key={d.value} value={d.value}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {blockedTargetCount > 0 && (
+            <div role="alert" data-testid="closeout-modal-workflow-error" className="flex items-start gap-1.5 rounded border border-warn/60 bg-warn-bg/35 px-2.5 py-1.5 text-xs text-warn-bright">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {blockedTargetCount} selected alert(s) cannot move directly to &ldquo;{targetStatusLabel}&rdquo;. Move them to In-progress first.
+              </span>
+            </div>
+          )}
+
+          {dispositionError && (
+            <div role="alert" data-testid="closeout-modal-disposition-error" className="flex items-start gap-1.5 rounded border border-warn/60 bg-warn-bg/35 px-2.5 py-1.5 text-xs text-warn-bright">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{dispositionError}</span>
+            </div>
+          )}
+
           {(!canUseAiBulkDrafts || !useAiDrafts) && (
             <>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor={statusId} className="text-xs font-semibold text-muted-foreground">Status</label>
-                  <select
-                    id={statusId}
-                    aria-label="Closeout Status"
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value)}
-                    className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                  >
-                    {provider.statuses.map((st) => (
-                      <option key={st.value} value={st.value}>
-                        {st.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor={dispId} className="text-xs font-semibold text-muted-foreground">Disposition</label>
-                  <select
-                    id={dispId}
-                    aria-label="Closeout Disposition"
-                    value={disposition}
-                    onChange={(e) => setDisposition(e.target.value)}
-                    className="h-8 w-full rounded-md border border-input bg-deep px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                  >
-                    {provider.dispositions.map((d) => (
-                      <option key={d.value} value={d.value}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <label htmlFor={noteId} className="text-xs font-semibold text-muted-foreground">Analyst Closeout Note</label>
@@ -282,6 +399,7 @@ export function QueueCloseoutModal({
               )}
             </>
           )}
+
           {saveError && (
             <div role="alert" className="rounded border border-destructive/60 bg-destructive-bg/40 px-2.5 py-1.5 text-xs text-destructive-bright">
               {saveError}
@@ -296,16 +414,16 @@ export function QueueCloseoutModal({
           <Button
             variant="ok"
             size="sm"
-            disabled={saving || targets.length === 0 || isMultiTenant}
+            disabled={saving || targets.length === 0 || isMultiTenant || blockedTargetCount > 0 || Boolean(dispositionError)}
             onClick={async () => {
-              if (isMultiTenant) return;
+              if (isMultiTenant || blockedTargetCount > 0 || dispositionError) return;
               setSaving(true);
               setSaveError(null);
               try {
                 await onConfirmCloseout(
                   targets.map((t) => t.id),
                   status,
-                  disposition,
+                  targetIsClosed ? disposition : "",
                   comment.trim(),
                   canUseAiBulkDrafts && useAiDrafts,
                 );
@@ -318,13 +436,7 @@ export function QueueCloseoutModal({
             }}
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            {saving
-              ? "Closing..."
-              : isBulk
-                ? canUseAiBulkDrafts && useAiDrafts
-                  ? `Bulk Approve AI Closeouts (${targets.length})`
-                  : `Close Selected (${targets.length})`
-                : `Approve & Close in ${provider.display_name}`}
+            <span>{submitLabel}</span>
           </Button>
         </DialogFooter>
       </DialogContent>

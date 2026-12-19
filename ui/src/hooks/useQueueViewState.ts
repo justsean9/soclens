@@ -24,6 +24,7 @@ export function useQueueViewState() {
   const [selectedHourStartMs, setSelectedHourStartMs] = useState<number | null>(null);
   const [clusterBannerDismissed, setClusterBannerDismissed] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set(getEphemeralUiState().queueCheckedIds));
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [dockTab, setDockTab] = useState<InspectorTab>(() => savedQueueRef.current.dockTab);
   const [inspectorExpanded, setInspectorExpanded] = useState(() => savedQueueRef.current.inspectorExpanded);
   const [pinnedTarget, setPinnedTarget] = useState<{ alertId: string | null; threadId: string }>({
@@ -91,6 +92,22 @@ export function useQueueViewState() {
   ]);
 
   useEffect(() => {
+    setCollapsedGroups(new Set());
+  }, [groupBy]);
+
+  const toggleGroupCollapsed = useCallback((key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const expandAllGroups = useCallback(() => setCollapsedGroups(new Set()), []);
+  const collapseAllGroups = useCallback((keys: readonly string[]) => setCollapsedGroups(new Set(keys)), []);
+
+  useEffect(() => {
     updateEphemeralUiState({ queueSearch: search, queueCheckedIds: Array.from(checkedIds) });
   }, [search, checkedIds]);
 
@@ -101,6 +118,7 @@ export function useQueueViewState() {
     search, setSearch, tenantFilter, setTenantFilter, severity, setSeverity,
     lifecycle, setLifecycle, verdictFilter, setVerdictFilter, sortKey, setSortKey,
     sortDir, setSortDir, viewMode, setViewMode, groupBy, setGroupBy,
+    collapsedGroups, toggleGroupCollapsed, expandAllGroups, collapseAllGroups,
     showSparkline, setShowSparkline, selectedHourStartMs, setSelectedHourStartMs,
     clusterBannerDismissed, setClusterBannerDismissed, checkedIds, setCheckedIds,
     dockTab, setDockTab, inspectorExpanded, setInspectorExpanded, setPinnedTarget,

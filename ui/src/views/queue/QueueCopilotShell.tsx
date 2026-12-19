@@ -12,6 +12,8 @@ import { Button } from "../../components/ui/button";
 import { useAvailableTools } from "../../hooks/useAvailableTools";
 import { soclensApi } from "../../ipc/client";
 import { DEFAULT_CHAT_SKILLS } from "../../lib/chatSkills";
+import { formatCompactExternalId } from "../../lib/queueFormatters";
+import { getHydratedAlertTitle } from "../../lib/queueHydrate";
 import {
   DEFAULT_BUILTIN_SAVED_COMMANDS,
   extractTemplateVariables,
@@ -267,8 +269,8 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
           <span className="truncate text-xs font-semibold text-bright">AI Copilot</span>
           {alert?.external_id && (
-            <span className="hidden truncate rounded bg-deep/90 px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright sm:inline">
-              {alert.external_id}
+            <span title={alert.external_id} className="hidden truncate rounded bg-deep/90 px-1.5 py-0.5 font-mono text-[0.625rem] text-cyan-bright sm:inline">
+              {formatCompactExternalId(alert.external_id)}
             </span>
           )}
         </div>
@@ -332,7 +334,7 @@ export function QueueCopilotShell(props: QueueCopilotShellProps) {
         onTyping={props.onTyping} skills={props.chatSkills ?? DEFAULT_CHAT_SKILLS} personas={personas}
         activePersona={activePersona} onSelectPersona={setActivePersona}
         scopeMode="queue"
-        alertContext={alert ? { externalId: alert.external_id, title: alert.title, tenantId: alert.tenant_id } : null}
+        alertContext={alert ? { externalId: alert.external_id, title: getHydratedAlertTitle(alert), tenantId: alert.tenant_id } : null}
         toolConfig={toolConfig}
         toolCatalog={effectiveCatalog}
         onToggleSuite={alert ? handleToggleSuite : undefined}

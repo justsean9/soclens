@@ -1,16 +1,35 @@
-import { useEffect, useMemo, useState } from "react";
-import { Check, MessageSquarePlus, Send, Ticket } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  Loader2,
+  MessageSquarePlus,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  Ticket,
+} from "lucide-react";
 import { SendNotificationModal } from "../../components/dispatch/SendNotificationModal";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { isAlertClosed, resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import { getQuickWorkflowSummary } from "../../lib/esWorkflow/workflow";
 import {
   getEnabledNotificationPlatforms,
   getEnabledTicketingSystems,
   resolveEnabledIntegrationSet,
 } from "../../lib/integrationCapabilities";
+import { getHydratedAlertDescription, getHydratedAlertTitle } from "../../lib/queueHydrate";
+import { cn } from "../../lib/utils";
 import type { AlertQueueItem, ConnectorSettings, ProviderDescriptor } from "../../types";
 import type { CloseoutDialogMode } from "./QueueCloseoutDialog";
+import {
+  QueueQuickClosePopover,
+  quickCloseAnchorStyle,
+  supportsNativeQuickPopover,
+} from "./QueueQuickClosePopover";
 import { TicketEscalateDialog } from "./TicketEscalateDialog";
 
 export interface QueueActionDockProps {
@@ -22,6 +41,13 @@ export interface QueueActionDockProps {
   configuredSecrets?: readonly string[];
   settings?: ConnectorSettings;
   onOpenCloseoutDialog: (mode: CloseoutDialogMode) => void;
+  onOpenCloseoutWithSeed?: (seed: { status?: string; disposition?: string; note?: string }) => void;
+  onQuickStartInProgress?: (alert: AlertQueueItem) => Promise<boolean | void>;
+  onQuickReopen?: (alert: AlertQueueItem) => Promise<boolean | void>;
+  onQuickClose?: (alert: AlertQueueItem, args: { status: string; disposition: string; comment: string }) => Promise<boolean | void>;
+  onRefreshEsWorkflow?: () => Promise<unknown> | void;
+  refreshingEsWorkflow?: boolean;
+  quickActionBusy?: boolean;
   onOpenAiChat?: () => void;
   onQueueMutated?: () => void | Promise<void>;
   hasAddNote?: boolean;
@@ -36,16 +62,52 @@ export function QueueActionDock({
   configuredSecrets,
   settings,
   onOpenCloseoutDialog,
+  onOpenCloseoutWithSeed,
+  onQuickStartInProgress,
+  onQuickReopen,
+  onQuickClose,
+  onRefreshEsWorkflow,
+  refreshingEsWorkflow = false,
+  quickActionBusy = false,
   onQueueMutated,
   hasAddNote = true,
 }: QueueActionDockProps) {
+  const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const quickClosePopId = `qdock-close-${baseId}`;
+  const quickCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const quickCloseWrapRef = useRef<HTMLDivElement | null>(null);
+  const suppressQuickClickRef = useRef(false);
+
+  const [quickCloseOpen, setQuickCloseOpen] = useState(false);
   const [ticketOpen, setTicketOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
   const [lastOutcome, setLastOutcome] = useState("");
 
   useEffect(() => {
     setLastOutcome("");
-  }, [alert.id]);
+    setQuickCloseOpen(false);
+  }, [alert.id, alert.status]);
+
+  useEffect(() => {
+    if (!quickCloseOpen || supportsNativeQuickPopover()) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (quickCloseWrapRef.current && !quickCloseWrapRef.current.contains(e.target as Node)) {
+        setQuickCloseOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setQuickCloseOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [quickCloseOpen]);
 
   const enabledSet = useMemo(
     () => resolveEnabledIntegrationSet(enabledIntegrations, settings),
@@ -57,13 +119,38 @@ export function QueueActionDock({
     [enabledSet],
   );
 
-  const isClosed = isAlertClosed(alert, provider);
+  const workflow = useMemo(() => getQuickWorkflowSummary(alert, provider), [alert, provider]);
+  const isClosed = workflow.isClosed;
   const statusDisplayLabel = resolveStatusDisplayLabel(alert, provider);
   const dispositionDisplayLabel = resolveDispositionDisplayLabel(alert, provider);
+  const hydratedTitle = getHydratedAlertTitle(alert);
+  const hydratedDesc = getHydratedAlertDescription(alert);
   const hasIntegrationActions = enabledTicketing.length > 0 || enabledNotifications.length > 0;
   const ticketingLabel = enabledTicketing
     .map((id) => (id === "servicenow" ? "SNOW" : "SFDC"))
     .join(" / ");
+
+  const blockedFromClosingOnNew = Boolean(
+    !isClosed && provider.workflow_enforced && workflow.closeTargets.all.length === 0,
+  );
+  const showQuickCloseControl = Boolean(
+    onQuickClose && (workflow.closeTargets.all.length > 0 || blockedFromClosingOnNew),
+  );
+
+  const handleQuickClosePointerDown = useCallback(() => {
+    if (supportsNativeQuickPopover() && quickCloseOpen) {
+      suppressQuickClickRef.current = true;
+    }
+  }, [quickCloseOpen]);
+
+  const handleQuickCloseClick = useCallback(() => {
+    if (suppressQuickClickRef.current) {
+      suppressQuickClickRef.current = false;
+      setQuickCloseOpen(false);
+      return;
+    }
+    setQuickCloseOpen((v) => !v);
+  }, []);
 
   return (
     <div
@@ -72,6 +159,36 @@ export function QueueActionDock({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          {workflow.canQuickStartInProgress && onQuickStartInProgress && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={quickActionBusy}
+              onClick={() => void onQuickStartInProgress(alert)}
+              data-testid="dock-start-in-progress-btn"
+              title={`Move to In-progress and assign to self in ${provider.display_name}`}
+            >
+              {quickActionBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 text-cyan-bright" />}
+              <span>Start (In-progress)</span>
+            </Button>
+          )}
+
+          {isClosed && workflow.canQuickReopenInProgress && onQuickReopen && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={quickActionBusy}
+              onClick={() => void onQuickReopen(alert)}
+              data-testid="dock-reopen-btn"
+              title={`Reopen alert to In-progress in ${provider.display_name}`}
+            >
+              {quickActionBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5 text-warn-bright" />}
+              <span>Reopen</span>
+            </Button>
+          )}
+
           {hasAddNote && (
             <Button
               type="button"
@@ -79,7 +196,7 @@ export function QueueActionDock({
               size="sm"
               onClick={() => onOpenCloseoutDialog("note")}
               data-testid="dock-add-note-btn"
-              title={`Add note to ${provider.display_name} without changing status (e)`}
+              title={`Add note to ${provider.display_name} without changing status (e / n)`}
             >
               <MessageSquarePlus className="h-3.5 w-3.5 text-cyan-bright" />
               <span>Add Note</span>
@@ -87,10 +204,7 @@ export function QueueActionDock({
           )}
 
           {hasIntegrationActions && (
-            <div
-              data-testid="dock-action-spots"
-              className="flex flex-wrap items-center gap-1.5"
-            >
+            <div data-testid="dock-action-spots" className="flex flex-wrap items-center gap-1.5">
               {enabledTicketing.length > 0 && (
                 <Button
                   type="button"
@@ -123,23 +237,90 @@ export function QueueActionDock({
               )}
             </div>
           )}
+
+          {provider.id === "splunk_es" && onRefreshEsWorkflow && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={refreshingEsWorkflow}
+              onClick={() => void onRefreshEsWorkflow()}
+              data-testid="dock-refresh-workflow-btn"
+              aria-label="Refresh ES Workflow"
+              title="Refresh Splunk ES statuses, custom End Statuses, and dispositions"
+              className="px-2 text-dim hover:text-bright"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", refreshingEsWorkflow && "animate-spin")} />
+            </Button>
+          )}
         </div>
 
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          onClick={() => onOpenCloseoutDialog("closeout")}
-          data-testid="dock-close-out-btn"
-          title={isClosed ? `Update closeout in ${provider.display_name}` : `Close out alert in ${provider.display_name}`}
-        >
-          <Check className="h-3.5 w-3.5" />
-          <span>{isClosed ? "Update Closeout" : "Close Out"}</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {showQuickCloseControl && onQuickClose && (
+            <div ref={quickCloseWrapRef} className="relative">
+              <Button
+                ref={quickCloseBtnRef}
+                type="button"
+                variant="ok"
+                size="sm"
+                disabled={quickActionBusy || blockedFromClosingOnNew}
+                aria-expanded={quickCloseOpen}
+                aria-controls={quickClosePopId}
+                style={quickCloseAnchorStyle(`--${quickClosePopId}`)}
+                onPointerDown={handleQuickClosePointerDown}
+                onClick={handleQuickCloseClick}
+                data-testid="dock-quick-close-btn"
+                title={
+                  blockedFromClosingOnNew
+                    ? "Move alert to In-progress first before closing"
+                    : `Quick close with standard or custom End Status (${workflow.closeTargets.all.length} options)`
+                }
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Quick Close</span>
+                <ChevronDown className="h-3 w-3 opacity-80" aria-hidden="true" />
+              </Button>
+
+              {quickCloseOpen && !blockedFromClosingOnNew && (
+                <QueueQuickClosePopover
+                  id={quickClosePopId}
+                  anchorName={`--${quickClosePopId}`}
+                  triggerRef={quickCloseBtnRef}
+                  alert={alert}
+                  provider={provider}
+                  submitting={quickActionBusy}
+                  onQuickClose={(args) => onQuickClose(alert, args)}
+                  onOpenFullCloseout={(seed) => {
+                    if (onOpenCloseoutWithSeed) onOpenCloseoutWithSeed(seed);
+                    else onOpenCloseoutDialog("closeout");
+                  }}
+                  onClose={() => setQuickCloseOpen(false)}
+                />
+              )}
+            </div>
+          )}
+
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            onClick={() => onOpenCloseoutDialog("closeout")}
+            data-testid="dock-close-out-btn"
+            title={isClosed ? `Update closeout in ${provider.display_name}` : `Close out alert in ${provider.display_name}`}
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>{isClosed ? "Update Closeout" : "Close Out"}</span>
+          </Button>
+        </div>
       </div>
 
-      {(isClosed || lastOutcome) && (
+      {(isClosed || lastOutcome || blockedFromClosingOnNew) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.65625rem]">
+          {blockedFromClosingOnNew && (
+            <span data-testid="dock-workflow-guidance" className="text-[0.65625rem] text-warn-bright">
+              Click <strong>Start (In-progress)</strong> first to unlock closeout statuses.
+            </span>
+          )}
           {isClosed && (
             <>
               <Badge variant="ok" className="text-[0.625rem]" data-testid="closed-status-badge">
@@ -191,8 +372,8 @@ export function QueueActionDock({
             severity: alert.severity,
             status: alert.status,
             verdict: alert.disposition || "under_investigation",
-            title: alert.title,
-            summary: closeoutNote?.trim() || alert.summary || alert.title,
+            title: hydratedTitle,
+            summary: closeoutNote?.trim() || hydratedDesc || hydratedTitle,
             entities: alert.entities ?? [],
           }}
           onDispatched={(msg) => {

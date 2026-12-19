@@ -15,11 +15,12 @@ import {
   normalizeQueueColumnOrder, resolveProviderDescriptor,
 } from "../lib/alertProviders";
 import { isSingleTenantSelection } from "../lib/queueGrouping";
+import { getHydratedAlertTitle } from "../lib/queueHydrate";
 import { DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../lib/queueSla";
 import { cn } from "../lib/utils";
 import type {
-  AlertQueueItem, ChatSendOptions, CustomCloseButton, QueueCloseoutViewProps,
-  QueueColKey, QueuePreset, QueueUiPrefs, QueueViewMode,
+  AlertQueueItem, ChatSendOptions, CustomCloseButton, DiscoveredTenant, ProviderDescriptor,
+  QueueCloseoutViewProps, QueueColKey, QueuePreset, QueueUiPrefs, QueueViewMode,
 } from "../types";
 import { Button } from "../components/ui/button";
 import { buildQueueRowContextMenuSections } from "./queue/queueContextMenus";
@@ -37,6 +38,10 @@ import { QueueVolumeSparkline } from "./queue/QueueVolumeSparkline";
 export function QueueCloseoutView(
   props: QueueCloseoutViewProps & {
     uiZoom?: number;
+    discoveredTenants?: DiscoveredTenant[];
+    timezone?: string;
+    onRefreshEsWorkflow?: (instanceId?: string) => Promise<ProviderDescriptor[]>;
+    refreshingEsWorkflow?: boolean;
     onSendAlertMessage?: (alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) => void | Promise<void>;
   },
 ) {
@@ -45,6 +50,7 @@ export function QueueCloseoutView(
     showThinking, showTools, showMatchedFindings, killSwitchEngaged, settings,
     personas, chatSkills, activeRuns, availableTools, enabledIntegrations, configuredSecrets, toolConfigRevision, inlineError = null,
     currentAnalystId = "", providers: propProviders, queueUiPrefs: propPrefs, uiZoom,
+    discoveredTenants, timezone, onRefreshEsWorkflow, refreshingEsWorkflow = false,
     onSendAlertMessage, onUpdateQueueUiPrefs, triagingAlertIds: propTriagingAlertIds, onRunAiTriage, onRefineCloseoutNote,
     onExecuteProviderAction, onBulkCloseout, onFindSimilarAlerts, onFetchAlertNotes,
     onAddAlertNote, onSelectAlert, onCloseDrawer, onSelectThread, onCreateThread,
@@ -71,6 +77,7 @@ export function QueueCloseoutView(
     search, setSearch, tenantFilter, setTenantFilter, severity, setSeverity,
     lifecycle, setLifecycle, verdictFilter, setVerdictFilter, sortKey, setSortKey,
     sortDir, setSortDir, viewMode, setViewMode, groupBy, setGroupBy,
+    collapsedGroups, toggleGroupCollapsed, expandAllGroups, collapseAllGroups,
     showSparkline, setShowSparkline, selectedHourStartMs, setSelectedHourStartMs,
     clusterBannerDismissed, setClusterBannerDismissed, checkedIds, setCheckedIds,
     dockTab, setDockTab, inspectorExpanded, setInspectorExpanded,
@@ -91,10 +98,14 @@ export function QueueCloseoutView(
   const resolveProv = useCallback((src: string) => resolveProviderDescriptor(src, providers), [providers]);
   const deferredSearch = useDeferredValue(search);
 
-  const { dynamicSources, allPresets, filtered, siteByAlertId, clusters, clusterByAlertId, groups } = useQueueFilteringAndSort({
+  const {
+    dynamicSources, allPresets, filtered, siteByAlertId, sitePrefixByAlertId,
+    clusters, clusterByAlertId, groups,
+  } = useQueueFilteringAndSort({
     items, providers, prefs, currentAnalystId, activePresetId, disabledSources,
     timeframe, customFrom, customTo, search: deferredSearch, tenantFilter, severity, lifecycle,
-    verdictFilter, sortKey, sortDir, resolveProv, groupBy, enabledIntegrations, settings: settings as unknown as Record<string, unknown>,
+    verdictFilter, sortKey, sortDir, resolveProv, groupBy, enabledIntegrations,
+    settings: settings as unknown as Record<string, unknown>, discoveredTenants,
   });
 
   const displayAlerts = useMemo(() => {
@@ -109,7 +120,7 @@ export function QueueCloseoutView(
   }, [scheduleTimeout]);
 
   const triage = useQueueTriageActions({
-    items, filtered, selectedAlert, selectedProvider, prefs, propTriagingAlertIds, mountedRef,
+    items, filtered: displayAlerts, selectedAlert, selectedProvider, prefs, propTriagingAlertIds, mountedRef,
     resolveProv, onSelectAlert, onAssignToSelf, onRunAiTriage, onRefineCloseoutNote,
     onExecuteProviderAction, onFindSimilarAlerts, onFetchAlertNotes, onAddAlertNote, onSynced, onStatus, showToast,
   });
@@ -117,7 +128,7 @@ export function QueueCloseoutView(
   const handleChangeViewMode = useCallback((nextMode: QueueViewMode) => {
     setViewMode(nextMode);
     if (nextMode === "split" && !selectedAlert && displayAlerts.length > 0) onSelectAlert(displayAlerts[0]);
-  }, [selectedAlert, displayAlerts, onSelectAlert]);
+  }, [selectedAlert, displayAlerts, onSelectAlert, setViewMode]);
 
   const handleToggleViewMode = useCallback(() => handleChangeViewMode(viewMode === "table" ? "split" : "table"), [viewMode, handleChangeViewMode]);
 
@@ -160,13 +171,27 @@ export function QueueCloseoutView(
     updatePrefs({ columnOrder: next });
   }, [columnOrder, updatePrefs]);
 
-  const toggleChecked = useCallback((id: string) => setCheckedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; }), []);
+  const toggleChecked = useCallback((id: string) => setCheckedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; }), [setCheckedIds]);
+
+  const toggleGroupSelection = useCallback((ids: string[]) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      const allPresent = ids.length > 0 && ids.every((id) => next.has(id));
+      if (allPresent) {
+        for (const id of ids) next.delete(id);
+      } else {
+        for (const id of ids) next.add(id);
+      }
+      return next;
+    });
+  }, [setCheckedIds]);
 
   useQueueKeyboardShortcuts({
     filtered: displayAlerts, selectedAlert, selectedProvider, selectedMatchingCustomButtons,
     closeModalOpen, setCloseModalOpen, closeoutDialogOpen: triage.closeoutDialogOpen, setCloseoutDialogOpen: triage.setCloseoutDialogOpen,
     closeoutDialogMode: triage.closeoutDialogMode, setCloseoutDialogMode: triage.setCloseoutDialogMode,
-    closeoutNote: triage.closeoutNote, setCloseoutNote: triage.setCloseoutNote,
+    closeoutNote: triage.closeoutDialogMode === "note" ? triage.noteDraft : triage.closeoutNote,
+    setCloseoutNote: triage.setCloseoutNote,
     inspectorExpanded, setInspectorExpanded,
     setDockTab, setSelectedActionId: triage.setSelectedActionId, setSelectedDisposition: triage.setSelectedDisposition, setSelectedStatus: triage.setSelectedStatus,
     searchInputRef, noteTextareaRef, handleApproveAndClose: triage.handleApproveAndClose, handleAddNoteOnly: triage.handleAddNoteOnly,
@@ -198,7 +223,7 @@ export function QueueCloseoutView(
     const anchor = selectedAlert && targets.some((t) => t.id === selectedAlert.id) ? selectedAlert : targets[0];
     if (!selectedAlert) onSelectAlert(anchor);
     setDockTab("chat");
-    const list = targets.map((a) => `${a.external_id} [${a.source}] (${a.severity}): ${a.title}`).join("; ");
+    const list = targets.map((a) => `${a.external_id} [${a.source}] (${a.severity}): ${getHydratedAlertTitle(a)}`).join("; ");
     void sendToAlertChat(anchor, activeThreadId, `Correlate and compare these ${targets.length} selected queue alerts for shared IOCs, root cause, and batch closeout recommendations: ${list}`);
   }, [selectedAlert, onSelectAlert, setDockTab, showToast, sendToAlertChat, activeThreadId]);
 
@@ -219,18 +244,23 @@ export function QueueCloseoutView(
   const openAlertDialogForMode = useCallback((alert: AlertQueueItem, mode: "closeout" | "note") => {
     if (triage.selectedAlertIdRef.current !== alert.id) triage.pendingOpenCloseoutDialogRef.current = true;
     onSelectAlert(alert); setDockTab("details"); triage.setCloseoutDialogMode(mode); triage.setCloseoutDialogOpen(true);
-  }, [onSelectAlert, triage]);
+  }, [onSelectAlert, setDockTab, triage]);
   const handleOpenCloseoutDialogForAlert = useCallback((alert: AlertQueueItem) => openAlertDialogForMode(alert, "closeout"), [openAlertDialogForMode]);
   const [rowContextMenu, setRowContextMenu] = useState<{ alert: AlertQueueItem; x: number; y: number } | null>(null);
   const handleRowContextMenu = useCallback((alert: AlertQueueItem, x: number, y: number) => setRowContextMenu({ alert, x, y }), []);
   const savedViewQueryById = useMemo(() => new Map(allPresets.filter((p) => p.searchQuery).map((p) => [p.id, p.searchQuery as string])), [allPresets]);
 
-  const handleReviewGroupFps = useCallback((alertIds: string[]) => {
+  const handleOpenGroupCloseout = useCallback((alertIds: string[]) => {
     const targets = items.filter((a) => alertIds.includes(a.id));
     if (targets.length === 0) return;
     if (targets.length > 1 && !isSingleTenantSelection(targets).ok) { showToast("Blocked cross-tenant group closeout: alerts must share a single tenant.", true); return; }
     setModalTargetsOverride(targets); setCloseModalOpen(true);
   }, [items, showToast]);
+
+  const handleStartGroupAlerts = useCallback(async (alertIds: string[]) => {
+    const targets = items.filter((a) => alertIds.includes(a.id));
+    await triage.handleBulkMarkInProgress(targets);
+  }, [items, triage]);
 
   const handleResetFilters = () => {
     setActivePresetId("all_open"); setDisabledSources(new Set()); setSearch(""); setTenantFilter("__all__");
@@ -238,12 +268,14 @@ export function QueueCloseoutView(
   };
 
   const {
-    selectedSeverities, selectedVerdicts, selectedSites, availableSites,
+    selectedSeverities, selectedVerdicts, selectedSites, selectedTenants,
+    availableSites, availableTenants, sidebarTenants,
     toggleQueryFacet, suggestions, sidebarQueues, sidebarAiBuckets, sidebarSavedViews,
-    cardGroups, cardClustersByAlertId, selectedIndex, selectedClusterPeers,
+    displayGroups, cardGroups, cardClustersByAlertId, selectedIndex, selectedClusterPeers,
   } = useQueueViewDerived({
     search, setSearch, items, providers, allPresets, siteByAlertId,
     clusterByAlertId, groups, selectedAlert, displayAlerts,
+    groupBy, sitePrefixByAlertId, resolveProv, discoveredTenants,
   });
 
   const { embeddedCopilotProps } = buildQueueCopilotProps({
@@ -261,6 +293,9 @@ export function QueueCloseoutView(
     <AppSidebarQueueTree
       queues={sidebarQueues} aiTriageBuckets={sidebarAiBuckets} activePresetId={activePresetId}
       onSelectPreset={(id) => { setActivePresetId(id); setLifecycle("ALL"); setSeverity("ALL"); const f = allPresets.find((p) => p.id === id); if (f?.groupBy) setGroupBy(f.groupBy); }}
+      tenants={sidebarTenants}
+      activeTenantFilter={tenantFilter}
+      onSelectTenant={setTenantFilter}
       sources={dynamicSources} allSourcesEnabled={disabledSources.size === 0}
       noneSourcesEnabled={dynamicSources.length > 0 && dynamicSources.every((s) => disabledSources.has(s.id))}
       onToggleSource={(id) => {
@@ -282,18 +317,27 @@ export function QueueCloseoutView(
 
   const inspectorElement = selectedAlert && selectedProvider ? (
     <QueueInspectorSheet
-      alert={selectedAlert} provider={selectedProvider} similarAlerts={triage.similarAlerts}
-      dockTab={dockTab} expanded={inspectorExpanded} triaging={triage.activeTriagingIds.has(selectedAlert.id)} submittingCloseout={triage.submittingCloseout}
-      closeoutNote={triage.closeoutNote} selectedActionId={triage.selectedActionId} selectedDisposition={triage.selectedDisposition}
+      alert={selectedAlert} provider={selectedProvider} timezone={timezone} similarAlerts={triage.similarAlerts}
+      dockTab={dockTab} expanded={inspectorExpanded} triaging={triage.activeTriagingIds.has(selectedAlert.id)}
+      submittingCloseout={triage.submittingCloseout} quickActionBusy={triage.quickActionBusyId === selectedAlert.id}
+      closeoutNote={triage.closeoutNote} noteDraft={triage.noteDraft}
+      selectedActionId={triage.selectedActionId} selectedDisposition={triage.selectedDisposition}
       selectedStatus={triage.selectedStatus} teachKnowledge={triage.teachKnowledge} safetyConfirmed={triage.safetyConfirmed}
       noteTextareaRef={noteTextareaRef} embeddedCopilotProps={embeddedCopilotProps}
       notesLoading={triage.notesLoading} addingNote={triage.addingNote} customCloseButtons={customCloseButtons}
       onAddCustomCloseButton={(btn) => { updatePrefs({ customCloseButtons: [...customCloseButtons, btn] }); showToast(`Saved custom button "${btn.label}".`); }}
       onDeleteCustomCloseButton={(id) => { updatePrefs({ customCloseButtons: customCloseButtons.filter((b) => b.id !== id) }); if (triage.selectedActionId === `custom:${id}`) triage.setSelectedActionId(""); }}
       onRefreshNotes={() => triage.loadAlertNotes(selectedAlert.id)} onAddNoteOnly={triage.handleAddNoteOnly}
+      onQuickStartInProgress={onExecuteProviderAction ? triage.handleQuickStartInProgress : undefined}
+      onQuickReopen={onExecuteProviderAction ? triage.handleQuickReopenInProgress : undefined}
+      onQuickClose={onExecuteProviderAction ? triage.handleQuickCloseAlert : undefined}
+      onOpenCloseoutWithSeed={(seed) => triage.openCloseoutWithSeed(selectedAlert, seed)}
+      onRefreshEsWorkflow={onRefreshEsWorkflow ? () => onRefreshEsWorkflow() : undefined}
+      refreshingEsWorkflow={refreshingEsWorkflow}
       onDockTabChange={handleDockTabChange} onToggleExpanded={() => setInspectorExpanded((v) => !v)}
       onCloseDrawer={() => { setInspectorExpanded(false); onCloseDrawer(); }}
       onCloseoutNoteChange={(val) => { triage.setCloseoutNote(val); triage.setNoteDirty(true); }}
+      onNoteDraftChange={triage.setNoteDraft}
       onSelectActionId={triage.setSelectedActionId} onSelectDisposition={triage.setSelectedDisposition} onSelectStatus={triage.setSelectedStatus}
       onToggleTeachKnowledge={triage.setTeachKnowledge} onSafetyConfirmedChange={triage.setSafetyConfirmed}
       onRunAiTriage={(force) => triage.handleRunTriage(selectedAlert.id, force)}
@@ -340,9 +384,13 @@ export function QueueCloseoutView(
                   updatePrefs({ customPresets: [...(prefs.customPresets ?? []), custom] }); setActivePresetId(custom.id);
                 }}
                 groupBy={groupBy} onGroupByChange={setGroupBy}
+                onExpandAllGroups={expandAllGroups}
+                onCollapseAllGroups={() => collapseAllGroups(displayGroups.map((g) => g.key))}
                 selectedSeverities={selectedSeverities} onToggleSeverity={(v) => toggleQueryFacet("sev", selectedSeverities, v)}
                 selectedVerdicts={selectedVerdicts} onToggleVerdict={(v) => toggleQueryFacet("verdict", selectedVerdicts, v)}
                 availableSites={availableSites} selectedSites={selectedSites} onToggleSite={(v) => toggleQueryFacet("site", selectedSites, v)}
+                tenants={availableTenants} tenantFilter={tenantFilter} onTenantFilterChange={setTenantFilter}
+                selectedTenants={selectedTenants}
                 timeframe={timeframe} customFrom={customFrom} customTo={customTo}
                 onTimeframeChange={setTimeframe} onCustomFromChange={setCustomFrom} onCustomToChange={setCustomTo}
                 onResetFilters={handleResetFilters} viewMode={viewMode} visibleCols={visibleCols} columnOrder={columnOrder}
@@ -366,10 +414,14 @@ export function QueueCloseoutView(
               )}
               {viewMode === "table" ? (
                 <QueueTable
-                  items={displayAlerts} groups={groupBy !== "none" ? groups : undefined} totalItemCount={items.length}
+                  items={displayAlerts}
+                  groups={groupBy !== "none" ? displayGroups : undefined}
+                  collapsedGroups={collapsedGroups}
+                  onToggleGroupCollapsed={toggleGroupCollapsed}
+                  totalItemCount={items.length}
                   selectedAlert={selectedAlert} checkedIds={checkedIds} checkedAlerts={checkedAlerts} providers={providers}
                   visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density} sortKey={sortKey} sortDir={sortDir}
-                  syncing={triage.syncing} triagingAlertIds={triage.activeTriagingIds} paneWidth={queuePaneWidth}
+                  syncing={triage.syncing} timezone={timezone} triagingAlertIds={triage.activeTriagingIds} paneWidth={queuePaneWidth}
                   siteByAlertId={siteByAlertId} clusterByAlertId={clusterByAlertId} currentAnalystId={currentAnalystId}
                   slaHighlightMode={activePresetId === "sla_at_risk"} slaConfig={slaConfig}
                   onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
@@ -383,22 +435,38 @@ export function QueueCloseoutView(
                     for (const a of checkedAlerts) { try { await onAssignToSelf(a.id); ok += 1; } catch (err) { lastErr = formatIpcError(err); } }
                     showToast(lastErr ? `Assigned ${ok}/${checkedAlerts.length} alert(s); error: ${lastErr}` : `Assigned ${ok} alert(s) to you.`, Boolean(lastErr));
                   }}
-                  onAssignToSelf={(a) => triage.handleAssignAlertToSelf(a.id)} onOpenCloseoutDialog={handleOpenCloseoutDialogForAlert}
-                  onSelectGroupAlerts={(ids) => setCheckedIds((prev) => { const n = new Set(prev); for (const id of ids) n.add(id); return n; })}
-                  onReviewGroupFps={handleReviewGroupFps} onCorrelateGroup={(ids) => correlateAlerts(items.filter((a) => ids.includes(a.id)))}
+                  onBulkMarkInProgress={onExecuteProviderAction ? triage.handleBulkMarkInProgress : undefined}
+                  onAssignToSelf={(a) => triage.handleAssignAlertToSelf(a.id)}
+                  onOpenCloseoutDialog={handleOpenCloseoutDialogForAlert}
+                  onQuickStartInProgress={onExecuteProviderAction ? triage.handleQuickStartInProgress : undefined}
+                  onQuickReopen={onExecuteProviderAction ? triage.handleQuickReopenInProgress : undefined}
+                  onSelectGroupAlerts={toggleGroupSelection}
+                  onStartGroupAlerts={onExecuteProviderAction ? handleStartGroupAlerts : undefined}
+                  onCloseGroupAlerts={handleOpenGroupCloseout}
+                  onReviewGroupFps={handleOpenGroupCloseout}
+                  onCorrelateGroup={(ids) => correlateAlerts(items.filter((a) => ids.includes(a.id)))}
                   onRefreshQueue={() => void triage.handleRefreshQueue()} onResetFilters={handleResetFilters} onOpenView={onOpenView}
                   onRowContextMenu={handleRowContextMenu}
                 />
               ) : (
                 <QueueCardList
-                  items={displayAlerts} groups={groupBy !== "none" ? cardGroups : undefined}
+                  items={displayAlerts}
+                  groups={groupBy !== "none" ? cardGroups : undefined}
+                  collapsedGroups={collapsedGroups}
+                  onToggleGroupCollapsed={toggleGroupCollapsed}
                   selectedAlert={selectedAlert} checkedIds={checkedIds} providers={providers} density={prefs.density}
-                  currentAnalystId={currentAnalystId} triagingAlertIds={triage.activeTriagingIds}
+                  timezone={timezone} currentAnalystId={currentAnalystId} triagingAlertIds={triage.activeTriagingIds}
                   resolvedSitesById={siteByAlertId} clustersByAlertId={cardClustersByAlertId}
                   onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
-                  onAssignToSelf={(a) => triage.handleAssignAlertToSelf(a.id)} onOpenCloseout={handleOpenCloseoutDialogForAlert}
-                  onSelectGroupAlerts={(ids) => setCheckedIds((prev) => { const n = new Set(prev); for (const id of ids) n.add(id); return n; })}
-                  onReviewGroupFps={handleReviewGroupFps} onCorrelateGroup={(ids) => correlateAlerts(items.filter((a) => ids.includes(a.id)))}
+                  onAssignToSelf={(a) => triage.handleAssignAlertToSelf(a.id)}
+                  onOpenCloseout={handleOpenCloseoutDialogForAlert}
+                  onQuickStartInProgress={onExecuteProviderAction ? triage.handleQuickStartInProgress : undefined}
+                  onQuickReopen={onExecuteProviderAction ? triage.handleQuickReopenInProgress : undefined}
+                  onSelectGroupAlerts={toggleGroupSelection}
+                  onStartGroupAlerts={onExecuteProviderAction ? handleStartGroupAlerts : undefined}
+                  onCloseGroupAlerts={handleOpenGroupCloseout}
+                  onReviewGroupFps={handleOpenGroupCloseout}
+                  onCorrelateGroup={(ids) => correlateAlerts(items.filter((a) => ids.includes(a.id)))}
                   onRowContextMenu={handleRowContextMenu}
                 />
               )}
@@ -445,7 +513,9 @@ export function QueueCloseoutView(
         closeModalOpen={closeModalOpen} onCloseModalOpenChange={(open) => { setCloseModalOpen(open); if (!open) setModalTargetsOverride(null); }}
         closeTargets={closeTargets} providers={providers} messages={messages}
         enabledIntegrations={enabledIntegrations} configuredSecrets={configuredSecrets} settings={settings}
-        onQueueMutated={onSynced} onBulkCloseout={handleSafeBulkCloseout} onCloseout={onCloseout}
+        onQueueMutated={onSynced}
+        onExecuteProviderAction={onExecuteProviderAction}
+        onBulkCloseout={handleSafeBulkCloseout} onCloseout={onCloseout}
         onClearChecked={() => setCheckedIds(new Set())} onShowToast={showToast}
         shiftHandoffOpen={shiftHandoffOpen} onShiftHandoffOpenChange={setShiftHandoffOpen}
         items={items} slaConfig={slaConfig} currentAnalystId={currentAnalystId}
@@ -458,12 +528,16 @@ export function QueueCloseoutView(
         y={rowContextMenu?.y ?? 0}
         ariaLabel="Queue alert actions"
         sections={rowContextMenu ? buildQueueRowContextMenuSections({
-          alert: rowContextMenu.alert, displayAlerts, siteByAlertId, checkedIds,
+          alert: rowContextMenu.alert,
+          provider: resolveProviderDescriptor(rowContextMenu.alert.source, providers),
+          displayAlerts, siteByAlertId, checkedIds,
           sourceLabel: resolveProviderDescriptor(rowContextMenu.alert.source, providers)?.display_name ?? rowContextMenu.alert.source,
           cluster: clusterByAlertId.get(rowContextMenu.alert.id),
           onOpenInspector: onSelectAlert, onToggleChecked: toggleChecked,
           onSelectAlertIds: (ids) => setCheckedIds((prev) => { const n = new Set(prev); for (const id of ids) n.add(id); return n; }),
           onAssignToSelf: (a) => void triage.handleAssignAlertToSelf(a.id),
+          onQuickStartInProgress: onExecuteProviderAction ? (a) => void triage.handleQuickStartInProgress(a) : undefined,
+          onQuickReopen: onExecuteProviderAction ? (a) => void triage.handleQuickReopenInProgress(a) : undefined,
           onAddNote: (a) => openAlertDialogForMode(a, "note"), onOpenCloseout: (a) => openAlertDialogForMode(a, "closeout"),
           onRunAiTriage: onRunAiTriage ? (a) => void triage.handleRunTriage(a.id, false) : undefined,
           onCorrelateCluster: (ids) => correlateAlerts(items.filter((a) => ids.includes(a.id))),

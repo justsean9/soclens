@@ -3,6 +3,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
+import { getHydratedAlertTitle } from "../../lib/queueHydrate";
 import type {
   AlertQueueItem, Persona, ProviderDescriptor, QueueFloatingRect, SocLearningEntry,
 } from "../../types";
@@ -86,7 +87,7 @@ export function clampDockedWidth(width: number): number {
 export function buildQuickPrompts(alert: AlertQueueItem | null, provider: ProviderDescriptor | null): QuickPromptChip[] {
   if (!alert) return [];
   const cardType = (alert.evidence?.ui_card_type || provider?.ui_card_type || alert.source_category || provider?.category || "").toLowerCase();
-  const ref = `${alert.external_id} (${alert.title})`;
+  const ref = `${alert.external_id} (${getHydratedAlertTitle(alert)})`;
   const tenant = alert.tenant_id || "default";
   const entities = alert.entities.slice(0, 5).join(", ") || "none listed";
 

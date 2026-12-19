@@ -323,8 +323,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     // Primary CTA says Update Closeout (not Approve & Close)
     expect(within(closeDialog).getByRole("button", { name: /Update Closeout in Splunk ES/i })).toBeInTheDocument();
 
-    // Live custom ES statuses & dispositions populate dropdowns
-    await user.click(within(closeDialog).getByRole("button", { name: /Customize status \/ disposition/i }));
+    // Live custom ES statuses & dispositions populate dropdowns immediately (never hidden behind showOverrides=false)
     const statusSel = within(closeDialog).getByLabelText("Inline Closeout Status") as HTMLSelectElement;
     const dispSel = within(closeDialog).getByLabelText("Inline Closeout Disposition") as HTMLSelectElement;
     expect(statusSel.value).toBe("9");

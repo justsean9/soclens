@@ -1,11 +1,29 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import { ChevronDown, ChevronRight, GitMerge, Link2, Loader2, ShieldCheck, Sparkles, UserCheck } from "lucide-react";
+import {
+  ChevronDown, ChevronRight, GitMerge, Link2, Loader2, Play, RotateCcw,
+  ShieldCheck, Sparkles, UserCheck,
+} from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { TableCell, TableRow } from "../../components/ui/table";
-import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import { resolveDispositionDisplayLabel, resolveProviderDescriptor, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import {
+  canQuickReopenInProgress,
+  canQuickStartInProgress,
+  findProviderDispositionOption,
+  isAlertClosedByWorkflow,
+  isDefaultDisposition,
+} from "../../lib/esWorkflow/workflow";
 import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
+import {
+  formatCompactExternalId,
+  formatHumanTimestamp,
+  formatOwnerDisplay,
+  formatRelativeTimestamp,
+  toIsoTimestamp,
+} from "../../lib/queueFormatters";
 import type { AlertCluster, QueueAlertGroup } from "../../lib/queueGrouping";
+import { getHydratedAlertDescription, getHydratedAlertTitle, getRawAlertTitleTemplate } from "../../lib/queueHydrate";
 import { computeAlertSla, type QueueSlaConfig } from "../../lib/queueSla";
 import { cn } from "../../lib/utils";
 import type { AlertQueueItem, ProviderDescriptor, QueueColKey, QueueDensity } from "../../types";
@@ -18,7 +36,19 @@ export function severityVariant(sev: string): "destructive" | "sevHigh" | "defau
   return "meta";
 }
 
-export function verdictPillInfo(item: AlertQueueItem): {
+function dispositionToneToVariant(tone?: string): "destructive" | "ok" | "warn" | "benign" | "meta" {
+  const t = (tone || "").toLowerCase();
+  if (t === "danger") return "destructive";
+  if (t === "ok") return "ok";
+  if (t === "warn") return "warn";
+  if (t === "benign") return "benign";
+  return "meta";
+}
+
+export function verdictPillInfo(
+  item: AlertQueueItem,
+  prov?: ProviderDescriptor | null,
+): {
   label: string;
   variant: "destructive" | "ok" | "warn" | "benign" | "meta";
 } {
@@ -33,35 +63,30 @@ export function verdictPillInfo(item: AlertQueueItem): {
     }
     if (v === "suspicious") return { label: `SUSP ${pct}`, variant: "warn" };
   }
-  const disp = (item.disposition || "").toLowerCase();
-  if (disp === "true_positive" || disp === "threat" || disp === "disposition:1" || disp === "disposition:7") {
-    return { label: "TP", variant: "destructive" };
-  }
-  if (disp === "false_positive" || disp === "clean" || disp === "disposition:3" || disp === "disposition:4") {
-    return { label: "FP", variant: "ok" };
-  }
-  if (disp === "benign_positive" || disp === "spam" || disp === "benign" || disp === "disposition:2") {
-    return { label: disp === "spam" ? "SPAM" : "BENIGN", variant: "benign" };
+  const disp = (item.disposition || "").trim();
+  if (disp && !isDefaultDisposition(disp, prov)) {
+    const opt = findProviderDispositionOption(disp, prov);
+    const label = resolveDispositionDisplayLabel(item, prov);
+    if (opt?.tone) {
+      return { label, variant: dispositionToneToVariant(opt.tone) };
+    }
+    const low = disp.toLowerCase();
+    if (low === "true_positive" || low === "threat" || low === "disposition:1") return { label, variant: "destructive" };
+    if (low === "false_positive" || low === "clean" || low === "disposition:3" || low === "disposition:4") return { label, variant: "ok" };
+    if (low === "benign_positive" || low === "spam" || low === "benign" || low === "disposition:2") return { label, variant: "benign" };
+    return { label, variant: "warn" };
   }
   return { label: "Untriaged", variant: "meta" };
 }
 
-function formatAgeCompact(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
-  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.round(mins / 60);
-  return hrs < 24 ? `${hrs}h` : `${Math.round(hrs / 24)}d`;
-}
-
 function formatVerdictBreakdown(group: QueueAlertGroup): string {
+  if (group.verdictSummary) return group.verdictSummary;
   const parts: string[] = [];
   if (group.verdictCounts.tp > 0) parts.push(`${group.verdictCounts.tp} TP`);
   if (group.verdictCounts.fp > 0) parts.push(`${group.verdictCounts.fp} FP`);
   if (group.verdictCounts.benign > 0) parts.push(`${group.verdictCounts.benign} Benign`);
   if (group.verdictCounts.suspicious > 0) parts.push(`${group.verdictCounts.suspicious} Susp`);
+  if (group.verdictCounts.other > 0) parts.push(`${group.verdictCounts.other} Other`);
   if (group.verdictCounts.untriaged > 0) parts.push(`${group.verdictCounts.untriaged} Untriaged`);
   return parts.join(" · ");
 }
@@ -72,6 +97,7 @@ export interface RenderCellContext {
   density: QueueDensity;
   allowTwoLineWrap: boolean;
   ultraTight: boolean;
+  timezone?: string | null;
   slaConfig: QueueSlaConfig;
   slaHighlightMode: boolean;
   triagingAlertIds?: ReadonlySet<string>;
@@ -83,6 +109,8 @@ export interface RenderCellContext {
   onSelectAlert: (alert: AlertQueueItem) => void;
   onAssignToSelf?: (alert: AlertQueueItem) => void | Promise<void>;
   onOpenCloseoutDialog?: (alert: AlertQueueItem) => void;
+  onQuickStartInProgress?: (alert: AlertQueueItem) => void | Promise<unknown>;
+  onQuickReopen?: (alert: AlertQueueItem) => void | Promise<unknown>;
 }
 
 export function renderQueueTableCell(
@@ -91,8 +119,9 @@ export function renderQueueTableCell(
   prov: ProviderDescriptor,
   ctx: RenderCellContext,
 ): ReactNode {
-  const vp = verdictPillInfo(item);
-  const draftPreview = (item.closeout_note || item.ai_triage?.executive_summary || item.summary || "").replace(/\*\*/g, "");
+  const vp = verdictPillInfo(item, prov);
+  const hydratedDesc = getHydratedAlertDescription(item);
+  const draftPreview = (item.closeout_note || item.ai_triage?.executive_summary || hydratedDesc || "").replace(/\*\*/g, "");
   const { cellPad, rowPadding, density, allowTwoLineWrap, ultraTight, slaConfig, slaHighlightMode } = ctx;
 
   switch (colKey) {
@@ -116,7 +145,7 @@ export function renderQueueTableCell(
       );
     }
     case "severity": {
-      const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig) : null;
+      const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig, Date.now(), prov) : null;
       const isHighSev = ["critical", "p1", "high", "p2"].includes(item.severity.toLowerCase());
       const emphasizeSla = Boolean(sla && (isHighSev || slaHighlightMode));
       return (
@@ -151,17 +180,31 @@ export function renderQueueTableCell(
       );
     }
     case "rule": {
+      const hydratedTitle = getHydratedAlertTitle(item);
+      const rawTemplate = getRawAlertTitleTemplate(item);
+      const compactId = formatCompactExternalId(item.external_id);
       const cluster = ctx.clusterByAlertId?.get(item.id);
       const relatedCount = cluster ? Math.max(0, cluster.alerts.length - 1) : 0;
       const clusterKey = cluster ? `${item.id}:${cluster.id}` : null;
       const canAssign = Boolean(ctx.onAssignToSelf && (!ctx.currentAnalystId || item.assignee !== ctx.currentAnalystId));
+      const canStart = Boolean(ctx.onQuickStartInProgress && canQuickStartInProgress(item, prov));
+      const canReopen = Boolean(ctx.onQuickReopen && isAlertClosedByWorkflow(item, prov) && canQuickReopenInProgress(item, prov));
       return (
         <TableCell key="rule" className={cellPad}>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
-              <div className={cn("font-semibold leading-snug text-bright", allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate")} title={item.title}>{item.title}</div>
+              <div
+                className={cn("font-semibold leading-snug text-bright", allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate")}
+                title={rawTemplate ? `Raw template: ${rawTemplate}` : hydratedTitle}
+              >
+                {hydratedTitle}
+              </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                {item.external_id && <span className="truncate font-mono text-[10px] text-dim">{item.external_id}</span>}
+                {item.external_id && (
+                  <span className="truncate font-mono text-[10px] text-dim" title={item.external_id}>
+                    {compactId}
+                  </span>
+                )}
                 {cluster && relatedCount > 0 && clusterKey && (
                   <div
                     className="relative inline-flex"
@@ -181,12 +224,15 @@ export function renderQueueTableCell(
                       <div role="region" aria-label="Related clustered alerts" className="absolute left-0 top-full z-40 mt-1 w-64 rounded-md border border-border-strong bg-popover p-2 text-xs shadow-xl">
                         <div className="mb-1 text-[0.625rem] font-semibold uppercase tracking-wider text-cyan-bright">{cluster.reason}</div>
                         <div className="space-y-1">
-                          {cluster.alerts.filter((p) => p.id !== item.id).slice(0, 4).map((peer) => (
-                            <button key={peer.id} type="button" onClick={() => { ctx.setOpenClusterId(null); ctx.onSelectAlert(peer); }} className="flex w-full items-center justify-between gap-1.5 rounded px-1.5 py-1 text-left text-[0.6875rem] hover:bg-hover">
-                              <span className="truncate font-medium text-bright">{peer.title}</span>
-                              <span className="shrink-0 font-mono text-[0.59375rem] text-dim">{peer.external_id}</span>
-                            </button>
-                          ))}
+                          {cluster.alerts.filter((p) => p.id !== item.id).slice(0, 4).map((peer) => {
+                            const peerTitle = getHydratedAlertTitle(peer);
+                            return (
+                              <button key={peer.id} type="button" onClick={() => { ctx.setOpenClusterId(null); ctx.onSelectAlert(peer); }} className="flex w-full items-center justify-between gap-1.5 rounded px-1.5 py-1 text-left text-[0.6875rem] hover:bg-hover">
+                                <span className="truncate font-medium text-bright" title={peerTitle}>{peerTitle}</span>
+                                <span className="shrink-0 font-mono text-[0.59375rem] text-dim" title={peer.external_id}>{formatCompactExternalId(peer.external_id)}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -195,8 +241,32 @@ export function renderQueueTableCell(
               </div>
               {density === "spacious" && draftPreview && <div className="mt-0.5 line-clamp-2 text-[0.6875rem] text-muted-foreground">{draftPreview}</div>}
             </div>
-            {(canAssign || ctx.onOpenCloseoutDialog) && (
+            {(canStart || canReopen || canAssign || ctx.onOpenCloseoutDialog) && (
               <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" onClick={(e) => e.stopPropagation()}>
+                {canStart && ctx.onQuickStartInProgress && (
+                  <button
+                    type="button"
+                    data-testid={`row-start-in-progress-${item.id}`}
+                    title="Start (In-progress)"
+                    aria-label={`Start In-progress ${item.external_id}`}
+                    onClick={() => void ctx.onQuickStartInProgress?.(item)}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-cyan/40 bg-cyan-bg/35 px-1.5 text-[0.625rem] font-medium text-cyan-bright hover:bg-cyan-bg/65"
+                  >
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                {canReopen && ctx.onQuickReopen && (
+                  <button
+                    type="button"
+                    data-testid={`row-reopen-${item.id}`}
+                    title="Reopen (In-progress)"
+                    aria-label={`Reopen ${item.external_id}`}
+                    onClick={() => void ctx.onQuickReopen?.(item)}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-warn/40 bg-warn-bg/35 px-1.5 text-[0.625rem] font-medium text-warn-bright hover:bg-warn-bg/65"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
                 {canAssign && ctx.onAssignToSelf && (
                   <button type="button" title="Assign to me" aria-label={`Assign ${item.external_id} to me`} onClick={() => void ctx.onAssignToSelf?.(item)} className="inline-flex h-6 items-center gap-1 rounded border border-border/80 bg-card px-1.5 text-[0.625rem] font-medium text-foreground hover:bg-hover hover:text-bright">
                     <UserCheck className="h-3 w-3" aria-hidden="true" />
@@ -223,7 +293,7 @@ export function renderQueueTableCell(
                 <Loader2 className="mr-1 h-2.5 w-2.5 animate-spin" />Triaging...
               </Badge>
             ) : (
-              <Badge variant={vp.variant} className="mt-0.5 shrink-0 whitespace-nowrap font-mono text-[0.59375rem]">{vp.label}</Badge>
+              <Badge variant={vp.variant} title={vp.label} className="mt-0.5 max-w-[140px] shrink-0 truncate whitespace-nowrap font-mono text-[0.59375rem]">{vp.label}</Badge>
             )}
             {!ultraTight && draftPreview && (
               <span title={draftPreview} className={cn("min-w-0 text-[0.6875rem] leading-snug text-muted-foreground", allowTwoLineWrap ? "line-clamp-2 break-words" : "truncate")}>{draftPreview}</span>
@@ -232,16 +302,33 @@ export function renderQueueTableCell(
         </TableCell>
       );
     }
-    case "assignee":
+    case "assignee": {
+      const ownerDisplay = formatOwnerDisplay(item.assignee, item.raw_json);
       return (
         <TableCell key="assignee" className={cn(cellPad, "whitespace-nowrap text-[0.6875rem]")}>
-          {item.assignee ? <span className="truncate font-medium text-foreground">{item.assignee}</span> : <span data-testid="unassigned-pill" className="text-[0.6875rem] italic text-dim">unassigned</span>}
+          {ownerDisplay !== "Unassigned" ? (
+            <span className="truncate font-medium text-foreground" title={item.assignee || ownerDisplay}>{ownerDisplay}</span>
+          ) : (
+            <span data-testid="unassigned-pill" className="text-[0.6875rem] italic text-dim">unassigned</span>
+          )}
         </TableCell>
       );
-    case "time":
-      return <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[0.6875rem] text-dim")} title={item.occurred_at}>{formatAgeCompact(item.occurred_at)}</TableCell>;
+    }
+    case "time": {
+      const iso = toIsoTimestamp(item.occurred_at) ?? undefined;
+      const human = formatHumanTimestamp(item.occurred_at, ctx.timezone);
+      return (
+        <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[0.6875rem] text-dim")} title={human || item.occurred_at}>
+          <time dateTime={iso}>{formatRelativeTimestamp(item.occurred_at)}</time>
+        </TableCell>
+      );
+    }
     case "id":
-      return <TableCell key="id" className={cn(rowPadding, "font-mono text-[0.6875rem]")}>{item.external_id}</TableCell>;
+      return (
+        <TableCell key="id" className={cn(rowPadding, "font-mono text-[0.6875rem]")} title={item.external_id}>
+          {formatCompactExternalId(item.external_id)}
+        </TableCell>
+      );
     case "status":
       return <TableCell key="status" className={cn(rowPadding, "max-w-[180px] truncate text-[0.6875rem]")} title={resolveStatusDisplayLabel(item, prov)}>{resolveStatusDisplayLabel(item, prov)}</TableCell>;
     case "entities":
@@ -256,18 +343,28 @@ export function renderQueueTableCell(
 }
 
 export function QueueTableGroupRow({
-  group, collapsed, colSpan, rowRef, onToggleCollapse, onSelectGroupAlerts, onReviewGroupFps, onCorrelateGroup,
+  group, collapsed, colSpan, rowRef, checkedIds, providers,
+  onToggleCollapse, onSelectGroupAlerts, onStartGroupAlerts, onCloseGroupAlerts,
+  onReviewGroupFps, onCorrelateGroup,
 }: {
   group: QueueAlertGroup;
   collapsed: boolean;
   colSpan: number;
   rowRef: (el: HTMLTableRowElement | null) => void;
+  checkedIds: ReadonlySet<string>;
+  providers: ProviderDescriptor[];
   onToggleCollapse: () => void;
   onSelectGroupAlerts?: (ids: string[]) => void;
+  onStartGroupAlerts?: (ids: string[]) => void | Promise<void>;
+  onCloseGroupAlerts?: (ids: string[]) => void;
   onReviewGroupFps?: (ids: string[]) => void;
   onCorrelateGroup?: (ids: string[]) => void;
 }) {
   const groupIds = group.alerts.map((a) => a.id);
+  const allSelected = groupIds.length > 0 && groupIds.every((id) => checkedIds.has(id));
+  const startableIds = group.alerts
+    .filter((a) => canQuickStartInProgress(a, resolveProviderDescriptor(a.source, providers)))
+    .map((a) => a.id);
   const verdictSummary = formatVerdictBreakdown(group);
   return (
     <TableRow ref={rowRef} data-testid={`queue-table-group-${group.key}`} className="bg-bar/70 hover:bg-bar/90">
@@ -281,8 +378,34 @@ export function QueueTableGroupRow({
             <Badge variant={severityVariant(group.worstSeverity)} className="h-4 px-1.5 text-[0.59375rem] capitalize">{group.worstSeverity}</Badge>
             {verdictSummary && <span className="hidden text-[0.6875rem] font-normal text-muted-foreground sm:inline">{verdictSummary}</span>}
           </button>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {onSelectGroupAlerts && <Button type="button" size="xs" variant="ghost" onClick={() => onSelectGroupAlerts(groupIds)}>Select ({group.count})</Button>}
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {onSelectGroupAlerts && (
+              <Button type="button" size="xs" variant="ghost" aria-pressed={allSelected} onClick={() => onSelectGroupAlerts(groupIds)}>
+                {allSelected ? `Deselect (${group.count})` : `Select (${group.count})`}
+              </Button>
+            )}
+            {startableIds.length > 0 && onStartGroupAlerts && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                data-testid={`group-start-${group.key}`}
+                onClick={() => void onStartGroupAlerts(startableIds)}
+              >
+                <Play className="h-3 w-3 text-cyan-bright" />Start ({startableIds.length})
+              </Button>
+            )}
+            {group.singleTenant.ok && onCloseGroupAlerts && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid={`group-close-${group.key}`}
+                onClick={() => onCloseGroupAlerts(groupIds)}
+              >
+                <ShieldCheck className="h-3 w-3 text-ok-bright" />Close Group…
+              </Button>
+            )}
             {group.singleTenant.ok && group.fpReviewCount > 0 && onReviewGroupFps && (
               <Button type="button" size="xs" variant="ok" onClick={() => onReviewGroupFps(group.fpReviewAlertIds)}>
                 <Sparkles className="h-3 w-3" />Review &amp; Close FPs ({group.fpReviewCount})

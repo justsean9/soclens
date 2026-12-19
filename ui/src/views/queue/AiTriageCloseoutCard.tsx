@@ -1,24 +1,43 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, History, Info,
-  MessageSquarePlus, RefreshCw, Sparkles, StickyNote, XCircle,
+  Loader2, MessageSquarePlus, RefreshCw, Send, Sparkles, StickyNote, XCircle,
 } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
-import { isLocalAlertNote, supportsUpstreamNotes } from "../../lib/alertProviders";
+import { Input } from "../../components/ui/input";
+import {
+  isLocalAlertNote,
+  resolveDispositionDisplayLabel,
+  resolveStatusDisplayLabel,
+  supportsUpstreamNotes,
+} from "../../lib/alertProviders";
+import { isDefaultDisposition } from "../../lib/esWorkflow/workflow";
+import {
+  formatCompactExternalId,
+  formatHumanTimestamp,
+  formatOwnerDisplay,
+  formatRelativeTimestamp,
+  toIsoTimestamp,
+} from "../../lib/queueFormatters";
+import { getHydratedAlertTitle } from "../../lib/queueHydrate";
 import { cn } from "../../lib/utils";
-import type { AlertQueueItem, TriageReasoningStep } from "../../types";
+import type { AlertQueueItem, ProviderDescriptor, TriageReasoningStep } from "../../types";
 
 export type RefineStyle = "shorten" | "executive" | "add_iocs" | "regenerate";
 
 export interface AiTriageCloseoutCardProps {
   alert: AlertQueueItem;
+  provider?: ProviderDescriptor | null;
+  timezone?: string | null;
   similarAlerts: AlertQueueItem[];
   triaging: boolean;
   notesLoading?: boolean;
+  addingNote?: boolean;
   onRefreshNotes?: () => Promise<void> | void;
   onOpenAddNote?: () => void;
+  onAddNoteOnly?: (note: string) => Promise<boolean | void>;
   evidenceSlot?: ReactNode;
   onRunAiTriage: (force: boolean) => Promise<void>;
   onSelectSimilarAlert?: (alert: AlertQueueItem) => void;
@@ -59,22 +78,18 @@ function StepIcon({ outcome }: { outcome: TriageReasoningStep["outcome"] }) {
   return <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-bright" />;
 }
 
-function formatAgeShort(iso?: string | null): string {
-  const ts = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(ts)) return "";
-  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.round(mins / 60);
-  return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
-}
-
 export function AiTriageCloseoutCard({
-  alert, similarAlerts, triaging, notesLoading = false,
-  onRefreshNotes, onOpenAddNote, evidenceSlot, onRunAiTriage, onSelectSimilarAlert,
+  alert, provider = null, timezone, similarAlerts, triaging, notesLoading = false,
+  addingNote = false, onRefreshNotes, onOpenAddNote, onAddNoteOnly,
+  evidenceSlot, onRunAiTriage, onSelectSimilarAlert,
 }: AiTriageCloseoutCardProps) {
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(true);
+  const [inlineNote, setInlineNote] = useState("");
+
+  useEffect(() => {
+    setInlineNote("");
+  }, [alert.id]);
 
   const triage = alert.ai_triage ?? null;
   const isReady = triage?.status === "ready";
@@ -84,6 +99,13 @@ export function AiTriageCloseoutCard({
   const hasUpstreamNotes = supportsUpstreamNotes(alert.source);
   const matchedMemoryCount = triage?.matched_memory_ids?.length ?? 0;
   const reasoningSteps = triage?.reasoning_steps ?? [];
+
+  async function handleInlineNoteSubmit() {
+    const trimmed = inlineNote.trim();
+    if (!trimmed || !onAddNoteOnly || addingNote) return;
+    const ok = await onAddNoteOnly(trimmed);
+    if (ok !== false) setInlineNote("");
+  }
 
   return (
     <div className="space-y-2.5">
@@ -130,7 +152,15 @@ export function AiTriageCloseoutCard({
                 </div>
                 <span className="font-mono text-[0.6875rem] font-semibold text-bright">{confidence}%</span>
               </div>
-              {triage?.triaged_at && <span className="text-[0.65625rem] text-dim">{formatAgeShort(triage.triaged_at)}</span>}
+              {triage?.triaged_at && (
+                <time
+                  dateTime={toIsoTimestamp(triage.triaged_at) ?? undefined}
+                  title={formatHumanTimestamp(triage.triaged_at, timezone)}
+                  className="text-[0.65625rem] text-dim"
+                >
+                  {formatRelativeTimestamp(triage.triaged_at)}
+                </time>
+              )}
             </div>
             <Button type="button" size="xs" variant="outline" disabled={triaging} onClick={() => void onRunAiTriage(true)} title="Re-run AI triage & refresh pre-drafted closeout (r)">
               <RefreshCw className={cn("h-3 w-3", triaging && "animate-spin")} />
@@ -193,25 +223,38 @@ export function AiTriageCloseoutCard({
           </div>
           {memoryExpanded && similarAlerts.length > 0 && (
             <div className="mt-2 space-y-1">
-              {similarAlerts.slice(0, 3).map((sim) => (
-                <button key={sim.id} type="button" onClick={() => onSelectSimilarAlert?.(sim)}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[0.6875rem] transition-colors hover:border-cyan/60 hover:bg-hover">
-                  <span className="min-w-0 truncate font-medium text-foreground">
-                    <span className="mr-1.5 font-mono text-[0.625rem] text-dim">{sim.external_id}</span>{sim.title}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    <Badge variant="secondary" className="px-1.5 py-0 text-[0.59375rem]">{(sim.disposition_label || sim.disposition || sim.status_label || sim.status).replace(/_/g, " ")}</Badge>
-                    <span className="text-[0.625rem] text-dim">{formatAgeShort(sim.occurred_at)}</span>
-                  </span>
-                </button>
-              ))}
+              {similarAlerts.slice(0, 3).map((sim) => {
+                const simTitle = getHydratedAlertTitle(sim);
+                const simDisp = sim.disposition && !isDefaultDisposition(sim.disposition, provider)
+                  ? resolveDispositionDisplayLabel(sim, provider)
+                  : resolveStatusDisplayLabel(sim, provider);
+                return (
+                  <button key={sim.id} type="button" onClick={() => onSelectSimilarAlert?.(sim)}
+                    className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[0.6875rem] transition-colors hover:border-cyan/60 hover:bg-hover">
+                    <span className="min-w-0 truncate font-medium text-foreground" title={simTitle}>
+                      <span className="mr-1.5 font-mono text-[0.625rem] text-dim" title={sim.external_id}>{formatCompactExternalId(sim.external_id)}</span>
+                      {simTitle}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <Badge variant="secondary" className="max-w-[130px] truncate px-1.5 py-0 text-[0.59375rem]">{simDisp}</Badge>
+                      <time
+                        dateTime={toIsoTimestamp(sim.occurred_at) ?? undefined}
+                        title={formatHumanTimestamp(sim.occurred_at, timezone)}
+                        className="text-[0.625rem] text-dim"
+                      >
+                        {formatRelativeTimestamp(sim.occurred_at)}
+                      </time>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </Card>
       )}
 
-      {/* Synced Upstream Notes & Comments History */}
-      <div data-testid="synced-notes-section" className="sl-card space-y-1.5 rounded-lg bg-surface/85 p-2.5 shadow-sm">
+      {/* Synced Upstream Notes & Comments History + Inline Quick-Note Composer */}
+      <div data-testid="synced-notes-section" className="sl-card space-y-2 rounded-lg bg-surface/85 p-2.5 shadow-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-semibold text-bright">
@@ -233,7 +276,7 @@ export function AiTriageCloseoutCard({
                 variant="outline"
                 onClick={onOpenAddNote}
                 data-testid="synced-notes-add-btn"
-                title="Add investigation note to upstream provider"
+                title="Add investigation note to upstream provider (e / n)"
               >
                 <MessageSquarePlus className="h-3 w-3 text-cyan-bright" />
                 <span>+ Add Note</span>
@@ -246,31 +289,69 @@ export function AiTriageCloseoutCard({
             )}
           </div>
         </div>
+
+        {onAddNoteOnly && (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleInlineNoteSubmit();
+            }}
+          >
+            <Input
+              data-testid="inline-quick-note-input"
+              aria-label="Quick investigation note"
+              value={inlineNote}
+              onChange={(e) => setInlineNote(e.target.value)}
+              placeholder="Add a quick note directly..."
+              disabled={addingNote}
+              className="h-7 flex-1 bg-deep px-2 text-xs"
+            />
+            <Button
+              type="submit"
+              size="xs"
+              variant="secondary"
+              data-testid="inline-quick-note-submit"
+              disabled={addingNote || !inlineNote.trim()}
+              className="h-7 shrink-0 px-2 text-[0.6875rem]"
+            >
+              {addingNote ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+              <span>Add</span>
+            </Button>
+          </form>
+        )}
+
         {syncedNotes.length === 0 ? (
           <div className="text-[0.6875rem] text-dim">{notesLoading ? "Loading upstream notes..." : "No synced notes yet."}</div>
         ) : (
           <div className="sl-scroll-thin max-h-72 space-y-1.5 overflow-y-auto pr-0.5">
             {syncedNotes.map((n, idx) => {
               const isLocal = isLocalAlertNote(n);
+              const noteIso = toIsoTimestamp(n.created_at) ?? undefined;
+              const noteHuman = formatHumanTimestamp(n.created_at, timezone, { includeSeconds: false });
+              const noteFull = formatHumanTimestamp(n.created_at, timezone, { includeSeconds: true });
+              const authorDisplay = n.author ? formatOwnerDisplay(n.author) : "Analyst";
               return (
-              <div key={n.id || `${n.created_at}-${idx}`} className="rounded border border-border/60 bg-card/80 px-2.5 py-1.5 text-[0.6875rem]">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[0.625rem] text-dim">
-                  <span className="font-semibold text-foreground">{n.author || "analyst"}</span>
-                  <span className="flex items-center gap-1.5">
-                    <Badge
-                      variant={isLocal ? "meta" : "ok"}
-                      className="px-1 py-0 text-[0.5625rem]"
-                      data-testid="note-sync-badge"
-                    >
-                      {isLocal ? "Local" : "Synced"}
-                    </Badge>
-                    {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[0.5625rem]">{n.kind}</Badge>}
-                    <span title={n.created_at}>{formatAgeShort(n.created_at) || n.created_at}</span>
-                  </span>
+                <div key={n.id || `${n.created_at}-${idx}`} className="rounded border border-border/60 bg-card/80 px-2.5 py-1.5 text-[0.6875rem]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[0.625rem] text-dim">
+                    <span className="font-semibold text-foreground">{authorDisplay}</span>
+                    <span className="flex items-center gap-1.5">
+                      <Badge
+                        variant={isLocal ? "meta" : "ok"}
+                        className="px-1 py-0 text-[0.5625rem]"
+                        data-testid="note-sync-badge"
+                      >
+                        {isLocal ? "Local" : "Synced"}
+                      </Badge>
+                      {n.kind && <Badge variant="subtle" className="px-1 py-0 text-[0.5625rem]">{n.kind}</Badge>}
+                      <time dateTime={noteIso} title={noteFull || n.created_at}>
+                        {noteHuman || formatRelativeTimestamp(n.created_at) || n.created_at}
+                      </time>
+                    </span>
+                  </div>
+                  {n.title && <div className="mt-0.5 font-semibold text-bright">{n.title}</div>}
+                  <div className="mt-0.5 whitespace-pre-wrap break-words text-muted-foreground">{n.text}</div>
                 </div>
-                {n.title && <div className="mt-0.5 font-semibold text-bright">{n.title}</div>}
-                <div className="mt-0.5 whitespace-pre-wrap break-words text-muted-foreground">{n.text}</div>
-              </div>
               );
             })}
           </div>

@@ -6,6 +6,8 @@ import {
   GitMerge,
   Link2,
   Loader2,
+  Play,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -13,10 +15,23 @@ import {
 import { Badge } from "../../components/ui/badge";
 import { Checkbox } from "../../components/ui/checkbox";
 import { useVirtualList } from "../../components/ui/VirtualList";
-import { resolveProviderDescriptor } from "../../lib/alertProviders";
+import { resolveProviderDescriptor, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import {
+  canQuickReopenInProgress,
+  canQuickStartInProgress,
+  isAlertClosedByWorkflow,
+} from "../../lib/esWorkflow/workflow";
 import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
+import {
+  formatHumanTimestamp,
+  formatOwnerDisplay,
+  formatRelativeTimestamp,
+  toIsoTimestamp,
+} from "../../lib/queueFormatters";
+import { getHydratedAlertTitle, getRawAlertTitleTemplate } from "../../lib/queueHydrate";
 import { cn } from "../../lib/utils";
 import type { AlertQueueItem, ProviderDescriptor, QueueDensity } from "../../types";
+import { verdictPillInfo } from "./QueueTableCells";
 
 export interface QueueCardClusterInfo {
   clusterId: string;
@@ -39,10 +54,13 @@ export interface QueueCardGroup {
 export interface QueueCardListProps {
   items: AlertQueueItem[];
   groups?: QueueCardGroup[];
+  collapsedGroups?: ReadonlySet<string>;
+  onToggleGroupCollapsed?: (key: string) => void;
   selectedAlert: AlertQueueItem | null;
   checkedIds: Set<string>;
   providers: ProviderDescriptor[];
   density?: QueueDensity;
+  timezone?: string | null;
   currentAnalystId?: string;
   triagingAlertIds?: ReadonlySet<string>;
   resolvedSitesById?: ReadonlyMap<string, string>;
@@ -51,7 +69,11 @@ export interface QueueCardListProps {
   onToggleChecked: (alertId: string) => void;
   onAssignToSelf?: (alert: AlertQueueItem) => void | Promise<void>;
   onOpenCloseout: (alert: AlertQueueItem) => void;
+  onQuickStartInProgress?: (alert: AlertQueueItem) => void | Promise<unknown>;
+  onQuickReopen?: (alert: AlertQueueItem) => void | Promise<unknown>;
   onSelectGroupAlerts?: (alertIds: string[]) => void;
+  onStartGroupAlerts?: (alertIds: string[]) => void | Promise<void>;
+  onCloseGroupAlerts?: (alertIds: string[]) => void;
   onReviewGroupFps?: (alertIds: string[]) => void;
   onCorrelateGroup?: (alertIds: string[]) => void;
   onRowContextMenu?: (alert: AlertQueueItem, x: number, y: number) => void;
@@ -77,47 +99,16 @@ function severityBadgeVariant(sev: string): "destructive" | "sevHigh" | "default
   return "meta";
 }
 
-function verdictPill(item: AlertQueueItem): {
-  label: string;
-  variant: "destructive" | "ok" | "warn" | "benign" | "meta";
-} {
-  const ai = item.ai_triage;
-  if (ai?.status === "ready") {
-    const v = ai.verdict.toLowerCase();
-    const pct = `${Math.round(ai.confidence)}%`;
-    if (v === "true_positive" || v === "threat") return { label: `TP ${pct}`, variant: "destructive" };
-    if (v === "false_positive" || v === "clean") return { label: `FP ${pct}`, variant: "ok" };
-    if (v === "benign_positive" || v === "spam" || v === "benign") {
-      return { label: v === "spam" ? `SPAM ${pct}` : `BENIGN ${pct}`, variant: "benign" };
-    }
-    if (v === "suspicious") return { label: `SUSP ${pct}`, variant: "warn" };
-  }
-  const disp = (item.disposition || "").toLowerCase();
-  if (disp === "true_positive" || disp === "threat") return { label: "TP", variant: "destructive" };
-  if (disp === "false_positive" || disp === "clean") return { label: "FP", variant: "ok" };
-  if (disp === "benign_positive" || disp === "spam" || disp === "benign") {
-    return { label: disp === "spam" ? "SPAM" : "BENIGN", variant: "benign" };
-  }
-  return { label: "Untriaged", variant: "meta" };
-}
-
-function formatAgeCompact(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
-  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.round(mins / 60);
-  return hrs < 24 ? `${hrs}h` : `${Math.round(hrs / 24)}d`;
-}
-
 export function QueueCardList({
   items,
   groups,
+  collapsedGroups: controlledCollapsed,
+  onToggleGroupCollapsed,
   selectedAlert,
   checkedIds,
   providers,
   density = "comfortable",
+  timezone,
   currentAnalystId = "",
   triagingAlertIds,
   resolvedSitesById,
@@ -126,14 +117,19 @@ export function QueueCardList({
   onToggleChecked,
   onAssignToSelf,
   onOpenCloseout,
+  onQuickStartInProgress,
+  onQuickReopen,
   onSelectGroupAlerts,
+  onStartGroupAlerts,
+  onCloseGroupAlerts,
   onReviewGroupFps,
   onCorrelateGroup,
   onRowContextMenu,
 }: QueueCardListProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [localCollapsed, setLocalCollapsed] = useState<Set<string>>(() => new Set());
   const [hoveredClusterAlertId, setHoveredClusterAlertId] = useState<string | null>(null);
+  const collapsedGroups = controlledCollapsed ?? localCollapsed;
 
   const rows = useMemo<VirtualCardRow[]>(() => {
     if (groups && groups.length > 0) {
@@ -163,7 +159,11 @@ export function QueueCardList({
   });
 
   function toggleGroupCollapsed(key: string) {
-    setCollapsedGroups((prev) => {
+    if (onToggleGroupCollapsed) {
+      onToggleGroupCollapsed(key);
+      return;
+    }
+    setLocalCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -199,6 +199,10 @@ export function QueueCardList({
           if (row.kind === "group") {
             const { group, collapsed } = row;
             const groupIds = group.items.map((a) => a.id);
+            const allSelected = groupIds.length > 0 && groupIds.every((id) => checkedIds.has(id));
+            const startableIds = group.items
+              .filter((a) => canQuickStartInProgress(a, resolveProviderDescriptor(a.source, providers)))
+              .map((a) => a.id);
             const fpCount = group.fpReadyIds.length;
 
             return (
@@ -223,22 +227,57 @@ export function QueueCardList({
                   <Badge variant="meta" className="h-4 px-1.5 font-mono text-[0.625rem]">
                     {group.items.length}
                   </Badge>
+                  {group.worstSeverity && (
+                    <Badge variant={severityBadgeVariant(group.worstSeverity)} className="h-4 px-1.5 text-[0.59375rem] capitalize">
+                      {group.worstSeverity}
+                    </Badge>
+                  )}
                   {group.reasonBadge && (
                     <Badge variant="cyan" className="h-4 px-1.5 text-[0.59375rem]">
                       {group.reasonBadge}
                     </Badge>
                   )}
+                  {group.verdictSummary && (
+                    <span className="hidden truncate text-[0.65625rem] font-normal text-muted-foreground sm:inline">
+                      {group.verdictSummary}
+                    </span>
+                  )}
                 </button>
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 flex-wrap items-center gap-1">
                   {onSelectGroupAlerts && (
                     <button
                       type="button"
+                      aria-pressed={allSelected}
                       onClick={() => onSelectGroupAlerts(groupIds)}
                       className="rounded px-1.5 py-0.5 text-[0.625rem] font-medium text-muted-foreground hover:bg-hover hover:text-bright"
-                      title={`Select all ${group.items.length} alerts in group`}
+                      title={allSelected ? `Deselect all ${group.items.length} alerts in group` : `Select all ${group.items.length} alerts in group`}
                     >
-                      Select
+                      {allSelected ? `Deselect (${group.items.length})` : `Select (${group.items.length})`}
+                    </button>
+                  )}
+                  {startableIds.length > 0 && onStartGroupAlerts && (
+                    <button
+                      type="button"
+                      data-testid={`group-start-${group.key}`}
+                      onClick={() => void onStartGroupAlerts(startableIds)}
+                      className="inline-flex items-center gap-1 rounded border border-cyan/40 bg-cyan-bg/35 px-1.5 py-0.5 text-[0.625rem] font-medium text-cyan-bright hover:brightness-110"
+                      title="Move eligible alerts in group to In-progress"
+                    >
+                      <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                      Start ({startableIds.length})
+                    </button>
+                  )}
+                  {group.singleTenant && onCloseGroupAlerts && (
+                    <button
+                      type="button"
+                      data-testid={`group-close-${group.key}`}
+                      onClick={() => onCloseGroupAlerts(groupIds)}
+                      className="inline-flex items-center gap-1 rounded border border-border-strong bg-card px-1.5 py-0.5 text-[0.625rem] font-medium text-foreground hover:bg-hover hover:text-bright"
+                      title="Close group alerts"
+                    >
+                      <ShieldCheck className="h-2.5 w-2.5 text-ok-bright" aria-hidden="true" />
+                      Close Group…
                     </button>
                   )}
                   {group.singleTenant && fpCount > 0 && onReviewGroupFps && (
@@ -274,7 +313,16 @@ export function QueueCardList({
           const isTriaging = triagingAlertIds?.has(alert.id) ?? false;
           const provider = resolveProviderDescriptor(alert.source, providers);
           const instanceLabel = resolveAlertInstanceLabel(alert);
-          const verdict = verdictPill(alert);
+          const hydratedTitle = getHydratedAlertTitle(alert);
+          const rawTemplate = getRawAlertTitleTemplate(alert);
+          const verdict = verdictPillInfo(alert, provider);
+          const statusLabel = resolveStatusDisplayLabel(alert, provider);
+          const isClosed = isAlertClosedByWorkflow(alert, provider);
+          const canStart = Boolean(onQuickStartInProgress && canQuickStartInProgress(alert, provider));
+          const canReopen = Boolean(onQuickReopen && isClosed && canQuickReopenInProgress(alert, provider));
+          const ownerDisplay = formatOwnerDisplay(alert.assignee, alert.raw_json);
+          const occurredIso = toIsoTimestamp(alert.occurred_at) ?? undefined;
+          const occurredHuman = formatHumanTimestamp(alert.occurred_at, timezone);
           const resolvedSite =
             resolvedSitesById?.get(alert.id) ??
             alert.evidence?.endpoint?.site_name ??
@@ -304,14 +352,13 @@ export function QueueCardList({
                 onRowContextMenu(alert, e.clientX, e.clientY);
               }}
             >
-              {/* 3px left severity accent bar */}
               <div
                 aria-hidden="true"
                 className={cn("w-[3px] shrink-0", severityAccentBar(alert.severity))}
               />
 
               <div className="flex min-w-0 flex-1 flex-col gap-1 px-2.5 py-2">
-                {/* Line 1: Checkbox + Source + Severity + Age + Hover Actions */}
+                {/* Line 1: Checkbox + Source + Severity + Status + Age + Hover Actions */}
                 <div className="flex items-center gap-1.5">
                   <div
                     onClick={(e) => e.stopPropagation()}
@@ -319,7 +366,7 @@ export function QueueCardList({
                   >
                     <Checkbox
                       checked={isChecked}
-                      aria-label={`Select alert ${alert.title}`}
+                      aria-label={`Select alert ${hydratedTitle}`}
                       onChange={() => onToggleChecked(alert.id)}
                     />
                   </div>
@@ -341,19 +388,54 @@ export function QueueCardList({
                   >
                     {alert.severity}
                   </Badge>
-                  <span className="ml-auto font-mono text-[0.625rem] text-dim tabular-nums">
-                    {formatAgeCompact(alert.occurred_at)}
-                  </span>
+                  <Badge
+                    variant={isClosed ? "ok" : "meta"}
+                    data-testid={`card-status-${alert.id}`}
+                    className="h-4 max-w-[120px] truncate px-1.5 text-[0.59375rem]"
+                    title={statusLabel}
+                  >
+                    {statusLabel}
+                  </Badge>
+                  <time
+                    dateTime={occurredIso}
+                    title={occurredHuman || alert.occurred_at}
+                    className="ml-auto font-mono text-[0.625rem] text-dim tabular-nums"
+                  >
+                    {formatRelativeTimestamp(alert.occurred_at)}
+                  </time>
 
-                  {/* Safe hover quick-actions (never auto-close) */}
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"
                   >
+                    {canStart && (
+                      <button
+                        type="button"
+                        data-testid={`card-start-in-progress-${alert.id}`}
+                        aria-label={`Start In-progress ${hydratedTitle}`}
+                        title="Start (In-progress)"
+                        onClick={() => void onQuickStartInProgress?.(alert)}
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-cyan-bright hover:bg-bar"
+                      >
+                        <Play className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
+                    {canReopen && (
+                      <button
+                        type="button"
+                        data-testid={`card-reopen-${alert.id}`}
+                        aria-label={`Reopen ${hydratedTitle}`}
+                        title="Reopen (In-progress)"
+                        onClick={() => void onQuickReopen?.(alert)}
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-warn-bright hover:bg-bar"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
                     {canAssignToMe && (
                       <button
                         type="button"
-                        aria-label={`Assign ${alert.title} to me`}
+                        aria-label={`Assign ${hydratedTitle} to me`}
                         title="Assign to me"
                         onClick={() => void onAssignToSelf?.(alert)}
                         className="inline-flex h-5 w-5 items-center justify-center rounded text-dim hover:bg-bar hover:text-bright"
@@ -363,7 +445,7 @@ export function QueueCardList({
                     )}
                     <button
                       type="button"
-                      aria-label={`Close out ${alert.title}`}
+                      aria-label={`Close out ${hydratedTitle}`}
                       title="Close Out... (opens review dialog)"
                       onClick={() => onOpenCloseout(alert)}
                       className="inline-flex h-5 w-5 items-center justify-center rounded text-dim hover:bg-bar hover:text-ok-bright"
@@ -373,12 +455,15 @@ export function QueueCardList({
                   </div>
                 </div>
 
-                {/* Line 2: 2-line Title */}
-                <div className="line-clamp-2 text-xs font-medium leading-snug text-bright">
-                  {alert.title}
+                {/* Line 2: 2-line Hydrated Title */}
+                <div
+                  className="line-clamp-2 text-xs font-medium leading-snug text-bright"
+                  title={rawTemplate ? `Raw template: ${rawTemplate}` : hydratedTitle}
+                >
+                  {hydratedTitle}
                 </div>
 
-                {/* Line 3: resolvedSite mono tag + AI Verdict + Cluster pill + Owner */}
+                {/* Line 3: resolvedSite mono tag + AI/Disposition Verdict + Cluster pill + Owner */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   {resolvedSite && (
                     <span className="max-w-[140px] truncate rounded bg-deep px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
@@ -392,7 +477,7 @@ export function QueueCardList({
                       Triaging
                     </Badge>
                   ) : (
-                    <Badge variant={verdict.variant} className="h-4 px-1.5 text-[0.59375rem]">
+                    <Badge variant={verdict.variant} title={verdict.label} className="h-4 max-w-[140px] truncate px-1.5 text-[0.59375rem]">
                       {verdict.label}
                     </Badge>
                   )}
@@ -436,29 +521,32 @@ export function QueueCardList({
                             {cluster.relatedAlerts
                               .filter((rel) => rel.id !== alert.id)
                               .slice(0, 4)
-                              .map((rel) => (
-                                <li key={rel.id}>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setHoveredClusterAlertId(null);
-                                      onSelectAlert(rel);
-                                    }}
-                                    className="w-full truncate rounded px-1 py-0.5 text-left text-[0.625rem] text-foreground hover:bg-hover"
-                                  >
-                                    {rel.title}
-                                  </button>
-                                </li>
-                              ))}
+                              .map((rel) => {
+                                const relTitle = getHydratedAlertTitle(rel);
+                                return (
+                                  <li key={rel.id}>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setHoveredClusterAlertId(null);
+                                        onSelectAlert(rel);
+                                      }}
+                                      className="w-full truncate rounded px-1 py-0.5 text-left text-[0.625rem] text-foreground hover:bg-hover"
+                                    >
+                                      {relTitle}
+                                    </button>
+                                  </li>
+                                );
+                              })}
                           </ul>
                         </div>
                       )}
                     </div>
                   )}
 
-                  {alert.assignee && (
-                    <span className="ml-auto max-w-[90px] truncate text-[0.625rem] text-dim">
-                      {alert.assignee}
+                  {ownerDisplay !== "Unassigned" && (
+                    <span className="ml-auto max-w-[110px] truncate text-[0.625rem] text-dim" title={alert.assignee || ownerDisplay}>
+                      {ownerDisplay}
                     </span>
                   )}
                 </div>

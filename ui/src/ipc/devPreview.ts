@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { DEFAULT_BUILT_IN_PROVIDERS, resolveProviderDescriptor } from "../lib/alertProviders";
+import { resolveProviderDescriptor } from "../lib/alertProviders";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { FALLBACK_TOOL_CATALOG, filterToolsByEnabledIntegrations } from "../lib/toolCatalog";
 import { buildDevPreviewOsintCatalog, buildDevPreviewOsintLookup } from "./devPreviewOsint";
@@ -7,7 +7,8 @@ import { isSafeExternalHttpsUrl } from "../views/tools/osint/osintTypes";
 import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
 import { buildAuthDevPreviewHandlers } from "./devPreviewAuth";
 import { createDevPreviewSwarmState } from "./devPreviewSwarm";
-import { buildSyntheticTriage, ensureSlackPreviewSettings, parseRawEml, previewIntegrationUsersFor, seedQueueAlerts } from "./devPreviewSeed";
+import { ensureSlackPreviewSettings, previewIntegrationUsersFor, seedQueueAlerts } from "./devPreviewSeed";
+import { augmentPreviewQueueItems, buildQueueDevPreviewHandlers } from "./devPreviewQueue";
 import { buildDefaultPreviewEntities, buildEntityPreviewHandlers, readWindowPreviewSeed } from "./devPreviewEntities";
 import { buildDefaultStaticContextAndSuggestions, buildStaticContextPreviewHandlers } from "./devPreviewStaticContext";
 import {
@@ -19,11 +20,11 @@ import {
 import type { SaveSavedCommandInput, SavedCommand } from "./savedCommandsApi";
 import type {
   ActiveRunInfo, AdminControlledSettingItem, AiModelsCatalog,
-  AlertNote, AlertQueueItem, AlertTriageThread, BootstrapState, Channel, ChatGroup, ChatMessage,
-  ChatToolConfig, CloseoutActionResult, CommitLearningProposalsResult, ConnectorHealthCard,
-  CustomProviderConfig, DiscoveredTenant, EmailEvidence, ForensicAuditLog, GrafanaDatasourceOption,
+  AlertTriageThread, BootstrapState, Channel, ChatGroup, ChatMessage,
+  ChatToolConfig, CommitLearningProposalsResult, ConnectorHealthCard,
+  DiscoveredTenant, ForensicAuditLog, GrafanaDatasourceOption,
   IntegrationUsersResponse, LearningProposalCard,
-  Persona, ProposedLearningItem, ProviderDescriptor, QueueUiPrefs,
+  Persona, ProposedLearningItem, QueueUiPrefs,
   ShareScope, SigmaLibraryEntry, SocLearningEntry, StructuredSettingsPayload, ToolDefinition,
 } from "../types";
 
@@ -46,34 +47,6 @@ function installDevPreviewIpc(): void {
     { id: "payload-auditor", name: "Payload Auditor", handle: "payload-auditor", role_title: "Script & Binary Analyst", system_prompt: "Deobfuscate PowerShell, shell scripts, and suspicious payloads.", avatar_badge: "PA" },
   ];
 
-  const customProviders: ProviderDescriptor[] = [];
-  const getAllProviders = (): ProviderDescriptor[] => [
-    ...DEFAULT_BUILT_IN_PROVIDERS.map((p) => {
-      if (p.id === "splunk_es") {
-        return {
-          ...p, configured: true,
-          statuses: [
-            ...p.statuses,
-            { value: "6", label: "CUSTOM - Escalated to Client (Malicious)", is_closed: false, is_custom: true },
-            { value: "7", label: "CUSTOM - Escalated to Client (Suspicious)", is_closed: false, is_custom: true },
-            { value: "8", label: "CUSTOM - Awaiting Customer Response", is_closed: false, is_custom: true },
-            { value: "9", label: "CUSTOM - Closed (SOC Verified)", is_closed: true, is_custom: true },
-          ],
-          dispositions: [
-            { value: "disposition:1", label: "True Positive - Suspicious Activity", tone: "danger" },
-            { value: "disposition:2", label: "Benign Positive - Suspicious But Expected", tone: "warn" },
-            { value: "disposition:3", label: "False Positive - Incorrect Analytic Logic", tone: "ok" },
-            { value: "disposition:6", label: "Undetermined", tone: "neutral" },
-            { value: "disposition:7", label: "CUSTOM - True Positive (Confirmed Malicious)", tone: "danger" },
-            { value: "disposition:10", label: "CUSTOM - Known Noise / Tuning Needed", tone: "warn" },
-          ],
-        };
-      }
-      return { ...p, configured: p.id !== "demo" };
-    }),
-    ...customProviders,
-  ];
-
   const chatGroups: ChatGroup[] = isEmpty ? [] : [{
     id: "grp_ir_active", workspace_id: "ws_default", name: "Active Investigations",
     color: "#38bdf8", owner: "analyst.demo", is_shared: true, sort_order: 1,
@@ -90,7 +63,7 @@ function installDevPreviewIpc(): void {
     { tenant_id: "globex-eu", tenant_field: "customer_code", source: "sentinel_one", last_seen_at: now },
     { tenant_id: "fin-204", tenant_field: "tenant_id", source: "knowbe4_phisher", last_seen_at: now },
   ];
-  const queueItems = seed?.queue_items ?? seedQueueAlerts(now);
+  const queueItems = seed?.queue_items ?? augmentPreviewQueueItems(seedQueueAlerts(now), now);
   const alertThreads: Record<string, AlertTriageThread[]> = Object.fromEntries(
     queueItems.map((q) => [q.id, [{ id: "default", alert_id: q.id, title: "Initial Triage", created_by: "analyst.demo", created_at: now }]]),
   );
@@ -247,39 +220,14 @@ function installDevPreviewIpc(): void {
     }
     return undefined;
   };
-  const applyAlertCloseout = (
-    alert: AlertQueueItem, status: string, disposition: string, comment: string, actionId = "closeout", teachKnowledge = false,
-  ): CloseoutActionResult => {
-    const ts = new Date().toISOString();
-    alert.status = status || "closed";
-    alert.disposition = disposition || alert.disposition || "undetermined";
-    alert.closeout_note = comment;
-    alert.closed_at = ts;
-    alert.closed_by = bootstrap.identity.analyst_id;
-    alert.updated_at = ts;
-    alert.unread = false;
-    let learning_created = false;
-    if (teachKnowledge && comment.trim()) {
-      knowledge.unshift({
-        id: `kn_close_${Date.now()}`, tenant_id: alert.tenant_id || "acme-corp", tenant_field: "customer_code",
-        tenant_scope: alert.tenant_id || "acme-corp",
-        category: disposition === "false_positive" || disposition === "clean" ? "false_positive" : "incident_pattern",
-        title: `${alert.external_id}: ${alert.title.slice(0, 64)}`, lesson: comment.trim(),
-        status: "approved", source: alert.source, tags: [alert.source, disposition], created_at: ts,
-      });
-      learning_created = true;
-      emitSyncEvent("knowledge_updated");
-    }
-    const desc = resolveProviderDescriptor(alert.source, getAllProviders());
-    return {
-      alert: { ...alert },
-      upstream_synced: desc.supports_writeback,
-      upstream_message: desc.supports_writeback
-        ? `Synced "${actionId}" to ${desc.display_name} (${alert.status} / ${alert.disposition})`
-        : `Closed locally in SOCLens (${alert.status} / ${alert.disposition})`,
-      learning_created,
-    };
-  };
+  const queuePreview = buildQueueDevPreviewHandlers({
+    bootstrap,
+    queueItems,
+    alertThreads,
+    knowledge,
+    emitSyncEvent,
+  });
+  const { getAllProviders, applyAlertCloseout } = queuePreview;
 
   const trioHandlers = buildTrioDevPreviewHandlers({
     getAlertSource: (alertId) => queueItems.find((q) => q.id === alertId)?.source,
@@ -350,202 +298,7 @@ function installDevPreviewIpc(): void {
       uiPrefs = { ...uiPrefs, workspace_ui_state: mergedWs };
       return uiPrefs;
     },
-    list_alert_providers: () => getAllProviders(),
-    save_custom_provider: (a) => {
-      const cfg = a.config as CustomProviderConfig;
-      const base = resolveProviderDescriptor(cfg.id || cfg.display_name);
-      const next: ProviderDescriptor = {
-        ...base, id: cfg.id || base.id, display_name: cfg.display_name || base.display_name,
-        short_badge: cfg.short_badge || base.short_badge, category: cfg.category || base.category,
-        ui_card_type: cfg.ui_card_type || base.ui_card_type, accent_color: cfg.accent_color || base.accent_color,
-        builtin: false, configured: true, supports_polling: Boolean(cfg.poll_url),
-      };
-      const idx = customProviders.findIndex((p) => p.id === next.id);
-      if (idx >= 0) customProviders[idx] = next; else customProviders.push(next);
-      emitSyncEvent("providers_updated");
-      return next;
-    },
-    delete_custom_provider: (a) => {
-      const idx = customProviders.findIndex((p) => p.id === String(a.providerId ?? ""));
-      if (idx >= 0) customProviders.splice(idx, 1);
-      emitSyncEvent("providers_updated");
-      return null;
-    },
-    import_alert_payload: (a) => {
-      const raw = String(a.payload ?? "").trim();
-      const formatHint = String(a.formatHint ?? "auto").toLowerCase();
-      const providerId = String(a.providerId ?? "").trim();
-      const tenantId = String(a.tenantId ?? "").trim();
-      const autoTriage = a.autoTriage !== false;
-      const ts = new Date().toISOString();
-      const created: AlertQueueItem[] = [];
-      const looksEml = formatHint === "eml" || (!raw.startsWith("{") && !raw.startsWith("[") && /^From:/im.test(raw) && /^Subject:/im.test(raw));
-      if (looksEml) {
-        const parsed = parseRawEml(raw);
-        const desc = resolveProviderDescriptor(providerId || "checkpoint_harmony_email", getAllProviders());
-        const id = `IMP-EML-${Date.now().toString().slice(-5)}`;
-        const item: AlertQueueItem = {
-          id, workspace_id: "ws_default", source: desc.id, external_id: id, source_label: desc.display_name, source_category: "email_security",
-          title: `[Imported EML] ${parsed.subject}`, severity: parsed.email.auth.spf === "fail" || parsed.email.auth.dmarc === "fail" ? "high" : "medium",
-          status: "new", disposition: "undetermined", assignee: "", tenant_id: tenantId || "acme-corp", entities: parsed.entities,
-          summary: `Imported email from ${parsed.email.sender_email} to ${parsed.email.recipients.join(", ") || "recipient"}.`,
-          raw_json: { format: "eml", subject: parsed.subject, from: parsed.email.sender_email }, occurred_at: ts, updated_at: ts, unread: true, closeout_note: "",
-          fingerprint: `${desc.id}:${tenantId || "acme-corp"}:${parsed.email.sender_email}`,
-          evidence: { ui_card_type: "email_security", email: parsed.email, facts: [{ label: "Import", value: "RFC-5322 .eml", group: "overview" }], observables: parsed.entities.map((v) => ({ kind: v.includes("@") ? "email" : "domain", value: v, role: "imported", reputation: "suspicious" })) },
-        };
-        if (autoTriage) item.ai_triage = buildSyntheticTriage(item);
-        created.push(item);
-      } else {
-        let records: Record<string, unknown>[] = [];
-        try {
-          const parsed = JSON.parse(raw) as unknown;
-          records = Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [parsed as Record<string, unknown>];
-        } catch {
-          records = [{ title: raw.slice(0, 96) || "Imported Alert", summary: raw }];
-        }
-        records.forEach((rec, i) => {
-          const ep = (rec.entityPayload as Record<string, unknown> | undefined) ?? rec;
-          const src = providerId || (rec.eventId ? "checkpoint_harmony_email" : rec.pabReported ? "knowbe4_phisher" : rec.GUID ? "proofpoint_tap" : "custom_json");
-          const desc = resolveProviderDescriptor(src, getAllProviders());
-          const extId = String(rec.eventId ?? rec.id ?? rec.GUID ?? `IMP-${Date.now().toString().slice(-5)}-${i + 1}`);
-          const sender = String(ep.fromEmail ?? ep.from ?? rec.sender ?? "");
-          const subject = String(ep.subject ?? rec.subject ?? rec.title ?? `Imported ${desc.display_name} Finding`);
-          const sev = String(rec.severity ?? "medium").toLowerCase();
-          const tId = tenantId || String(rec.customerId ?? rec.tenantId ?? rec.cluster ?? "acme-corp");
-          const recips = Array.isArray(ep.to) ? ep.to.map(String) : Array.isArray(rec.recipient) ? rec.recipient.map(String) : ep.to ? [String(ep.to)] : [];
-          const hasEmail = Boolean(sender || desc.ui_card_type === "email_security");
-          const authObj = (ep.auth as { spf?: string; dkim?: string; dmarc?: string } | undefined) ?? { spf: "fail", dkim: "none", dmarc: "fail" };
-          const item: AlertQueueItem = {
-            id: extId, workspace_id: "ws_default", source: desc.id, external_id: extId, source_label: desc.display_name, source_category: desc.category,
-            title: rec.type ? `[${String(rec.type)}] ${subject}` : subject, severity: ["critical", "high", "medium", "low"].includes(sev) ? sev : "medium",
-            status: "new", disposition: "undetermined", assignee: "", tenant_id: tId, entities: [sender, ...recips].filter(Boolean),
-            summary: String(ep.bodyPreview ?? rec.summary ?? `Imported from ${desc.display_name}`),
-            raw_json: rec, occurred_at: String(rec.detectionTime ?? ts), updated_at: ts, unread: true, closeout_note: "",
-            fingerprint: `${desc.id}:${tId}:${extId.toLowerCase()}`,
-            evidence: hasEmail
-              ? {
-                  ui_card_type: "email_security",
-                  email: {
-                    message_id: ep.messageId ? String(ep.messageId) : null, sender_email: sender || "unknown@sender.example",
-                    sender_display_name: ep.fromName ? String(ep.fromName) : null, sender_domain: sender.includes("@") ? sender.split("@")[1] : null,
-                    return_path: ep.returnPath ? String(ep.returnPath) : null, reply_to: ep.replyTo ? String(ep.replyTo) : null,
-                    recipients: recips, cc: [], subject, auth: { spf: authObj.spf ?? "none", dkim: authObj.dkim ?? "none", dmarc: authObj.dmarc ?? "none" },
-                    threat_type: rec.type ? String(rec.type) : "Phishing", detecting_engine: ep.detectingEngine ? String(ep.detectingEngine) : desc.display_name,
-                    quarantine_status: rec.state ? String(rec.state).toLowerCase() : "imported", pab_reported: Boolean(rec.pabReported), is_simulated_phish: false,
-                    attachments: Array.isArray(ep.attachments) ? (ep.attachments as EmailEvidence["attachments"]) : [],
-                    links: Array.isArray(ep.links) ? ep.links.map((l) => typeof l === "string" ? { display_url: l, final_domain: l.replace(/^hxxps?:\/\//i, "").split("/")[0], verdict: "malicious", detections: "10/90" } : (l as EmailEvidence["links"][number])) : [],
-                    headers: Array.isArray(rec.headers) ? (rec.headers as Array<[string, string]>) : [], body_preview: ep.bodyPreview ? String(ep.bodyPreview) : null,
-                  },
-                  facts: [{ label: "Provider", value: desc.display_name, group: "overview" }],
-                  observables: [sender, ...recips].filter(Boolean).map((v) => ({ kind: "email", value: v, role: v === sender ? "sender" : "recipient", reputation: v === sender ? "malicious" : "benign" })),
-                }
-              : { ui_card_type: desc.ui_card_type, facts: [{ label: "Provider", value: desc.display_name, group: "overview" }], observables: [] },
-          };
-          if (autoTriage) item.ai_triage = buildSyntheticTriage(item);
-          created.push(item);
-        });
-      }
-      for (const item of [...created].reverse()) {
-        queueItems.unshift(item);
-        alertThreads[item.id] = [{ id: "default", alert_id: item.id, title: "Initial Triage", created_by: "analyst.demo", created_at: ts }];
-      }
-      emitSyncEvent("queue_updated");
-      return created;
-    },
-    run_alert_ai_triage: (a) => {
-      const alert = queueItems.find((q) => q.id === String(a.alertId ?? ""));
-      if (!alert) return null;
-      alert.ai_triage = buildSyntheticTriage(alert);
-      alert.updated_at = new Date().toISOString();
-      emitSyncEvent("queue_updated", { scope_id: alert.id });
-      return { ...alert };
-    },
-    refine_closeout_note: (a) => {
-      const alert = queueItems.find((q) => q.id === String(a.alertId ?? ""));
-      const current = String(a.currentNote ?? "").trim();
-      const style = String(a.style ?? "shorten").toLowerCase();
-      const disp = String(a.disposition ?? "undetermined").replace(/_/g, " ");
-      const id = alert?.external_id ?? String(a.alertId ?? "alert");
-      const iocs = alert?.entities.slice(0, 4).join(", ") || "none";
-      if (style === "shorten") return `${id} (${disp}): Verified alert telemetry (${iocs}). Closing per SOC triage review.`;
-      if (style === "executive") return `Executive Summary: Alert ${id} for tenant ${alert?.tenant_id ?? "default"} was reviewed and classified as ${disp}. Controls operated as designed.`;
-      if (style === "add_iocs") return `${current || `Reviewed ${id} (${disp}).`}\nIOCs: ${iocs}`;
-      if (style === "regenerate" && alert) return buildSyntheticTriage(alert).draft_closeout_note;
-      return current || `Reviewed ${id} and closed as ${disp} (entities: ${iocs}).`;
-    },
-    execute_provider_action: (a) => {
-      const alert = queueItems.find((q) => q.id === String(a.alertId ?? ""));
-      if (!alert) throw new Error(`Alert ${String(a.alertId)} not found`);
-      const actionId = String(a.actionId ?? "closeout");
-      const prov = resolveProviderDescriptor(alert.source, getAllProviders());
-      const spec = prov.actions.find((x) => x.id === actionId);
-      const isDestructive =
-        actionId === "restore" || actionId === "close_threat_phishrip" ||
-        spec?.risk_level === "destructive" || Boolean(spec?.requires_confirmation);
-      const confirmed = (a.extraParams as Record<string, unknown> | undefined)?.confirm_destructive === true;
-      if (isDestructive && !confirmed) {
-        throw new Error(`Destructive action '${actionId}' requires explicit confirmation.`);
-      }
-      const res = applyAlertCloseout(alert, String(a.status ?? "closed"), String(a.disposition ?? "undetermined"), String(a.comment ?? ""), actionId, Boolean(a.teachKnowledge));
-      emitSyncEvent("queue_updated", { scope_id: alert.id });
-      return res;
-    },
-    bulk_closeout_alerts: (a) => {
-      const ids = (a.alertIds as string[] | undefined) ?? [];
-      const useAiDrafts = Boolean(a.useAiDrafts);
-      const results: CloseoutActionResult[] = [];
-      const destructiveIds = new Set(["restore", "close_threat_phishrip"]);
-      for (const id of ids) {
-        const alert = queueItems.find((q) => q.id === id);
-        if (!alert) continue;
-        const st = String(a.status ?? (useAiDrafts ? alert.ai_triage?.recommended_status : undefined) ?? "closed");
-        const dp = String(a.disposition ?? (useAiDrafts ? alert.ai_triage?.recommended_disposition : undefined) ?? "false_positive");
-        const note = String((useAiDrafts ? alert.ai_triage?.draft_closeout_note : undefined) ?? a.comment ?? "Bulk closed via SOCLens Queue.");
-        const rawAct = (useAiDrafts ? alert.ai_triage?.recommended_action_id : undefined) ?? "bulk_closeout";
-        const safeAct = destructiveIds.has(rawAct) ? "bulk_closeout" : rawAct;
-        results.push(applyAlertCloseout(alert, st, dp, note, safeAct, false));
-      }
-      emitSyncEvent("queue_updated");
-      return results;
-    },
-    find_similar_alerts: (a) => {
-      const target = queueItems.find((q) => q.id === String(a.alertId ?? ""));
-      if (!target) return [];
-      const targetEntities = new Set(target.entities.map((e) => e.toLowerCase()));
-      return queueItems.filter((other) => {
-        if (other.id === target.id || other.tenant_id !== target.tenant_id) return false;
-        if (target.fingerprint && other.fingerprint === target.fingerprint) return true;
-        if (other.entities.some((e) => targetEntities.has(e.toLowerCase()))) return true;
-        return other.source === target.source || other.source_category === target.source_category;
-      });
-    },
-    fetch_alert_notes: (a) => {
-      const target = queueItems.find((q) => q.id === String(a.alertId ?? ""));
-      return target ? structuredClone(target) : null;
-    },
-    add_alert_note: (a): CloseoutActionResult => {
-      const target = queueItems.find((q) => q.id === String(a.alertId ?? ""));
-      if (!target) throw new Error(`Alert ${String(a.alertId)} not found`);
-      const text = String(a.note ?? "").trim();
-      if (!text) throw new Error("Note cannot be empty.");
-      const ts = new Date().toISOString();
-      const noteEntry: AlertNote = {
-        id: `note_${Date.now()}`, text, author: bootstrap.identity.analyst_id,
-        created_at: ts, source: target.source, kind: "note",
-      };
-      target.notes = [noteEntry, ...(target.notes ?? [])];
-      target.updated_at = ts;
-      const desc = resolveProviderDescriptor(target.source, getAllProviders());
-      emitSyncEvent("queue_updated", { scope_id: target.id });
-      return {
-        alert: structuredClone(target),
-        upstream_synced: desc.supports_writeback,
-        upstream_message: desc.supports_writeback
-          ? `Added note to ${target.external_id} in ${desc.display_name} (status unchanged)`
-          : `Added local note to ${target.external_id}`,
-        learning_created: false,
-      };
-    },
+    ...queuePreview.handlers,
     list_chat_skills: () => DEFAULT_CHAT_SKILLS,
     list_saved_commands: () => {
       const actor = bootstrap.identity.analyst_id.trim().toLowerCase();
@@ -819,14 +572,6 @@ function installDevPreviewIpc(): void {
     set_kill_switch: (a) => { bootstrap.policy.kill_switch_engaged = Boolean(a.engaged); return bootstrap.policy.kill_switch_engaged; },
     stop_ai_run: () => true,
     list_active_runs: () => activeRuns,
-    list_queue_items: () => structuredClone(queueItems),
-    assign_alert_to_self: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (q) { const own = q.source === "splunk_es" ? (bootstrap.settings.custom_fields?.splunk_es_user?.trim() || "daniel.brooks") : bootstrap.identity.analyst_id; q.assignee = own; emitSyncEvent("queue_updated", { scope_id: q.id }); } return q ? structuredClone(q) : undefined; },
-    list_splunk_es_users: () => [
-      { username: "admin", realname: "Administrator", email: "admin@example.com", roles: ["admin"] },
-      { username: "daniel.brooks", realname: "Daniel Brooks (Tier 3)", email: "daniel.brooks@example.com", roles: ["ess_admin"] },
-      { username: "analyst.demo", realname: "Demo Analyst", email: "analyst.demo@example.com", roles: ["ess_analyst"] },
-      { username: "emily.carter", realname: "Emily Carter", email: "emily.carter@example.com", roles: ["ess_analyst"] },
-    ],
     list_integration_users: (a): IntegrationUsersResponse => {
       const id = String(a?.integrationId ?? "").trim().toLowerCase();
       const enabledSet = new Set(bootstrap.enabled_integrations ?? []);
@@ -858,9 +603,6 @@ function installDevPreviewIpc(): void {
       }
       return null;
     },
-    closeout_alert: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (q) { applyAlertCloseout(q, String(a.status ?? "closed"), String(a.disposition ?? "true_positive"), String(a.comment ?? "")); emitSyncEvent("queue_updated", { scope_id: q.id }); } return null; },
-    get_alert_event_url: (a) => { const q = queueItems.find((x) => x.id === a.alertId); if (!q || q.source === "demo") return null; const pfx = ["https", "://"].join(""); const enc = encodeURIComponent(q.external_id); return q.source === "splunk_es" ? `${pfx}splunk.example.com:8000/en-US/app/SplunkEnterpriseSecuritySuite/incident_review?search=${encodeURIComponent(`event_id="${q.external_id}"`)}` : q.source === "sentinel_one" ? `${pfx}s1.example.com/incidents/threats/${enc}/overview` : q.source === "recorded_future" ? `${pfx}app.recordedfuture.com/live/sc/notification/?id=${enc}` : `${pfx}portal.example.com/events/${enc}`; },
-    open_alert_event_url: (a) => { const u = handlers.get_alert_event_url(a); if (!u) throw new Error("Source URL is not configured for this alert."); return u; },
     list_audit_logs: () => auditLogs,
     list_sigma_library: () => sigmaLibrary,
     scan_sigma_folder: () => sigmaLibrary,

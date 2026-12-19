@@ -814,9 +814,11 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
     expect(invokeSpy.mock.calls[3][1]).not.toHaveProperty("status");
   });
 
-  it("invokes fetch_alert_notes and add_alert_note with exact camelCase keys", async () => {
+  it("invokes fetch_alert_notes, add_alert_note, and refresh_es_workflow_metadata with exact camelCase keys", async () => {
     await soclensApi.fetchAlertNotes("alert_es_1");
     await soclensApi.addAlertNote("alert_es_1", "Verified endpoint telemetry on host-01.example.");
+    await soclensApi.refreshEsWorkflowMetadata();
+    await soclensApi.refreshEsWorkflowMetadata("es_prod_1");
 
     expect(invokeSpy.mock.calls).toEqual([
       ["fetch_alert_notes", { alertId: "alert_es_1" }, undefined],
@@ -825,6 +827,8 @@ describe("Tauri v2 IPC Contract (soclensApi -> window.__TAURI_INTERNALS__.invoke
         { alertId: "alert_es_1", note: "Verified endpoint telemetry on host-01.example." },
         undefined,
       ],
+      ["refresh_es_workflow_metadata", {}, undefined],
+      ["refresh_es_workflow_metadata", { instanceId: "es_prod_1" }, undefined],
     ]);
   });
 

@@ -856,7 +856,7 @@ export function App() {
             )}
 
             <main data-testid="app-main" className="min-h-0 flex-1 overflow-hidden">
-              <Suspense fallback={<ViewLoadingFallback />}>
+              <Suspense key={activeView} fallback={<ViewLoadingFallback />}>
                 {activeView === "free-chat" && (
                   <FreeChatView
                     channels={bootstrap.channels ?? []} chatGroups={bootstrap.chat_groups ?? []}
@@ -922,9 +922,7 @@ export function App() {
                     onTyping={(active) => { if (selectedAlert) void soclensApi.updateTypingPresence("queue", selectedAlert.id, activeQueueThreadId, active); }}
                     onToggleVisibility={(k: "show_thinking" | "show_tools" | "show_matched_findings", v: boolean) => void handleToggleChatVisibility(k, v)}
                     onCloseout={async (alertId, status, disposition, comment) => {
-                      await soclensApi.closeoutAlert(alertId, status, disposition, comment);
-                      await loadBootstrap();
-                      setStatusBanner(`Alert ${alertId} updated (${status} / ${disposition}).`);
+                      await queueActions.executeProviderAction({ alertId, actionId: "closeout", status, disposition, comment });
                     }}
                     onAssignToSelf={handleAssignToSelf} onPivotToHunt={handlePivotToHunt}
                     onTeachFromAlert={handleTeachFromAlert} onSynced={() => void loadBootstrap()}
@@ -936,7 +934,9 @@ export function App() {
                     onOpenView={(v) => handleNavigate({ view: v })} onEscalateToSwarm={handleEscalateToSwarm}
                     onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
                     uiZoom={uiZoom} currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
+                    discoveredTenants={bootstrap.discovered_tenants} timezone={bootstrap.preferences.timezone}
                     providers={queueActions.providers} queueUiPrefs={queueActions.queueUiPrefs}
+                    onRefreshEsWorkflow={queueActions.refreshEsWorkflowMetadata} refreshingEsWorkflow={queueActions.refreshingEsWorkflow}
                     onUpdateQueueUiPrefs={queueActions.updateQueueUiPrefs} triagingAlertIds={queueActions.triagingAlertIds}
                     onRunAiTriage={queueActions.runAiTriage} onRefineCloseoutNote={queueActions.refineCloseoutNote}
                     onExecuteProviderAction={queueActions.executeProviderAction} onBulkCloseout={queueActions.bulkCloseoutAlerts}

@@ -9,6 +9,8 @@ import {
   GitMerge,
   Layers,
   PanelRightOpen,
+  Play,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -16,8 +18,14 @@ import {
 } from "lucide-react";
 import type { ContextMenuItem, ContextMenuSection } from "../../components/chat/ChatContextMenu";
 import { copyTextSafely } from "../../lib/clipboard";
+import {
+  canQuickReopenInProgress,
+  canQuickStartInProgress,
+  isAlertClosedByWorkflow,
+} from "../../lib/esWorkflow/workflow";
+import { getHydratedAlertTitle } from "../../lib/queueHydrate";
 import type { AlertCluster } from "../../lib/queueGrouping";
-import type { AlertQueueItem } from "../../types";
+import type { AlertQueueItem, ProviderDescriptor } from "../../types";
 import type { QueueSavedViewItem, QueueSourcePillItem } from "./AppSidebarQueueTree";
 
 export interface BuildSourceMenuParams {
@@ -143,6 +151,7 @@ export function buildSavedViewContextMenuSections({
 
 export interface BuildAlertMenuParams {
   alert: AlertQueueItem;
+  provider?: ProviderDescriptor | null;
   sourceLabel: string;
   site?: string;
   isChecked: boolean;
@@ -152,6 +161,8 @@ export interface BuildAlertMenuParams {
   onToggleChecked: (alertId: string) => void;
   onSelectAlertIds?: (alertIds: string[]) => void;
   onAssignToSelf?: (alert: AlertQueueItem) => void;
+  onQuickStartInProgress?: (alert: AlertQueueItem) => void;
+  onQuickReopen?: (alert: AlertQueueItem) => void;
   onAddNote: (alert: AlertQueueItem) => void;
   onOpenCloseout: (alert: AlertQueueItem) => void;
   onRunAiTriage?: (alert: AlertQueueItem) => void;
@@ -162,6 +173,7 @@ export interface BuildAlertMenuParams {
 
 export function buildAlertContextMenuSections({
   alert,
+  provider,
   sourceLabel,
   site,
   isChecked,
@@ -171,6 +183,8 @@ export function buildAlertContextMenuSections({
   onToggleChecked,
   onSelectAlertIds,
   onAssignToSelf,
+  onQuickStartInProgress,
+  onQuickReopen,
   onAddNote,
   onOpenCloseout,
   onRunAiTriage,
@@ -212,6 +226,22 @@ export function buildAlertContextMenuSections({
   }
 
   const triageItems: ContextMenuItem[] = [];
+  if (onQuickStartInProgress && canQuickStartInProgress(alert, provider)) {
+    triageItems.push({
+      id: "quick-start-in-progress",
+      label: "Start (In-progress)",
+      icon: <Play className="h-3.5 w-3.5 text-cyan-bright" />,
+      onSelect: () => onQuickStartInProgress(alert),
+    });
+  }
+  if (onQuickReopen && isAlertClosedByWorkflow(alert, provider) && canQuickReopenInProgress(alert, provider)) {
+    triageItems.push({
+      id: "quick-reopen-in-progress",
+      label: "Reopen (In-progress)",
+      icon: <RotateCcw className="h-3.5 w-3.5 text-warn-bright" />,
+      onSelect: () => onQuickReopen(alert),
+    });
+  }
   if (onAssignToSelf) {
     triageItems.push({
       id: "assign-self",
@@ -226,7 +256,7 @@ export function buildAlertContextMenuSections({
       id: "add-note",
       label: "Add note...",
       icon: <FileText className="h-3.5 w-3.5" />,
-      shortcut: "n",
+      shortcut: "e / n",
       onSelect: () => onAddNote(alert),
     },
     {
@@ -286,7 +316,7 @@ export function buildAlertContextMenuSections({
       label: "Copy Rule Name",
       icon: <Copy className="h-3.5 w-3.5" />,
       onSelect: () => {
-        void copyTextSafely(alert.title);
+        void copyTextSafely(getHydratedAlertTitle(alert));
       },
     },
   ];
@@ -302,6 +332,7 @@ export function buildAlertContextMenuSections({
 
 export interface BuildQueueRowMenuParams {
   alert: AlertQueueItem;
+  provider?: ProviderDescriptor | null;
   displayAlerts: readonly AlertQueueItem[];
   siteByAlertId: ReadonlyMap<string, string>;
   sourceLabel: string;
@@ -311,6 +342,8 @@ export interface BuildQueueRowMenuParams {
   onToggleChecked: (alertId: string) => void;
   onSelectAlertIds: (alertIds: string[]) => void;
   onAssignToSelf: (alert: AlertQueueItem) => void;
+  onQuickStartInProgress?: (alert: AlertQueueItem) => void;
+  onQuickReopen?: (alert: AlertQueueItem) => void;
   onAddNote: (alert: AlertQueueItem) => void;
   onOpenCloseout: (alert: AlertQueueItem) => void;
   onRunAiTriage?: (alert: AlertQueueItem) => void;

@@ -44,7 +44,9 @@ export interface UseQueueActionsOptions {
 export interface UseQueueActionsResult {
   providers: ProviderDescriptor[];
   providersLoading: boolean;
+  refreshingEsWorkflow: boolean;
   refreshProviders: () => Promise<ProviderDescriptor[]>;
+  refreshEsWorkflowMetadata: (instanceId?: string) => Promise<ProviderDescriptor[]>;
   resolveProvider: (source: string) => ProviderDescriptor;
   queueUiPrefs: QueueUiPrefs;
   updateQueueUiPrefs: (patch: Partial<QueueUiPrefs>) => void;
@@ -72,6 +74,9 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
   onAlertMutatedRef.current = onAlertMutated;
   const [providers, setProviders] = useState<ProviderDescriptor[]>(DEFAULT_BUILT_IN_PROVIDERS);
   const [providersLoading, setProvidersLoading] = useState(false);
+  const [refreshingEsWorkflow, setRefreshingEsWorkflow] = useState(false);
+  const esWorkflowInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const [queueUiPrefs, setQueueUiPrefs] = useState<QueueUiPrefs>(() =>
     mergeQueueUiPrefs(loadQueueUiPrefs(), initialQueuePrefs),
   );
@@ -90,23 +95,61 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
     });
   }, [initialQueuePrefs]);
 
-  useEffect(() => () => { if (prefsSyncTimerRef.current) clearTimeout(prefsSyncTimerRef.current); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (prefsSyncTimerRef.current) clearTimeout(prefsSyncTimerRef.current);
+    };
+  }, []);
 
   const refreshProviders = useCallback(async (): Promise<ProviderDescriptor[]> => {
     setProvidersLoading(true);
     try {
       const list = await soclensApi.listAlertProviders();
       if (Array.isArray(list) && list.length > 0) {
-        setProviders(list);
+        if (mountedRef.current) setProviders(list);
         return list;
       }
     } catch { /* fallback to built-in descriptors */ } finally {
-      setProvidersLoading(false);
+      if (mountedRef.current) setProvidersLoading(false);
     }
     return DEFAULT_BUILT_IN_PROVIDERS;
   }, []);
 
+  const refreshEsWorkflowMetadata = useCallback(
+    async (instanceId?: string, silent = false): Promise<ProviderDescriptor[]> => {
+      if (esWorkflowInFlightRef.current) return providers;
+      esWorkflowInFlightRef.current = true;
+      if (!silent && mountedRef.current) setRefreshingEsWorkflow(true);
+      try {
+        const list = await soclensApi.refreshEsWorkflowMetadata(instanceId);
+        if (Array.isArray(list) && list.length > 0) {
+          if (mountedRef.current) setProviders(list);
+          if (!silent) onStatusRef.current?.("Refreshed Splunk ES workflow statuses & dispositions.");
+          return list;
+        }
+      } catch (err) {
+        if (!silent) onStatusRef.current?.(`ES workflow refresh failed: ${formatIpcError(err)}`);
+      } finally {
+        esWorkflowInFlightRef.current = false;
+        if (!silent && mountedRef.current) setRefreshingEsWorkflow(false);
+      }
+      return providers;
+    },
+    [providers],
+  );
+
   useEffect(() => { void refreshProviders(); }, [refreshProviders]);
+
+  const hasConfiguredSplunkEs = providers.some((p) => p.id === "splunk_es" && p.configured);
+  useEffect(() => {
+    if (!hasConfiguredSplunkEs) return;
+    const timer = setInterval(() => {
+      void refreshEsWorkflowMetadata(undefined, true);
+    }, 5 * 60_000);
+    return () => clearInterval(timer);
+  }, [hasConfiguredSplunkEs, refreshEsWorkflowMetadata]);
 
   const resolveProvider = useCallback(
     (source: string) => resolveProviderDescriptor(source, providers),
@@ -300,7 +343,8 @@ export function useQueueActions(options: UseQueueActionsOptions = {}): UseQueueA
   }, []);
 
   return {
-    providers, providersLoading, refreshProviders, resolveProvider,
+    providers, providersLoading, refreshingEsWorkflow, refreshProviders,
+    refreshEsWorkflowMetadata, resolveProvider,
     queueUiPrefs, updateQueueUiPrefs, resetQueueUiPrefs, triagingAlertIds,
     runAiTriage, refineCloseoutNote, executeProviderAction, bulkCloseoutAlerts,
     importAlertPayload, saveCustomProvider, deleteCustomProvider, findSimilarAlerts,

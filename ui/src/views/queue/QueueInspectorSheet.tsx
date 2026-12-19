@@ -12,14 +12,27 @@ import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../../lib/alertProviders";
+import { isDefaultDisposition } from "../../lib/esWorkflow/workflow";
 import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
+import {
+  formatCompactExternalId,
+  formatHumanTimestamp,
+  formatOwnerDisplay,
+  formatRelativeTimestamp,
+  toIsoTimestamp,
+} from "../../lib/queueFormatters";
+import {
+  getHydratedAlertDescription,
+  getHydratedAlertTitle,
+  getRawAlertTitleTemplate,
+} from "../../lib/queueHydrate";
 import type {
   AlertQueueItem, ConnectorSettings, CustomCloseButton, ProviderDescriptor, ViewId,
 } from "../../types";
 import { AiTriageCloseoutCard, type RefineStyle } from "./AiTriageCloseoutCard";
 import { AttackGraphTimelineTab } from "./AttackGraphTimelineTab";
-import type { CloseoutDialogMode } from "./QueueCloseoutDialog";
-import { QueueCloseoutFooter } from "./QueueCloseoutFooter";
+import { QueueActionDock } from "./QueueActionDock";
+import { QueueCloseoutDialog, type CloseoutDialogMode } from "./QueueCloseoutDialog";
 import { QueueCopilotShell, type QueueCopilotShellProps } from "./QueueCopilotShell";
 import { SourceEvidenceCard } from "./SourceEvidenceCard";
 
@@ -29,12 +42,15 @@ export type CopilotBaseProps = Omit<QueueCopilotShellProps, "mode" | "open" | "o
 export interface QueueInspectorSheetProps {
   alert: AlertQueueItem;
   provider: ProviderDescriptor;
+  timezone?: string | null;
   similarAlerts: AlertQueueItem[];
   dockTab: InspectorTab;
   expanded: boolean;
   triaging: boolean;
   submittingCloseout: boolean;
+  quickActionBusy?: boolean;
   closeoutNote: string;
+  noteDraft?: string;
   selectedActionId: string;
   selectedDisposition: string;
   selectedStatus: string;
@@ -49,10 +65,17 @@ export interface QueueInspectorSheetProps {
   onDeleteCustomCloseButton?: (id: string) => void;
   onRefreshNotes?: () => Promise<void> | void;
   onAddNoteOnly?: (note: string) => Promise<boolean | void>;
+  onQuickStartInProgress?: (alert: AlertQueueItem) => Promise<boolean | void>;
+  onQuickReopen?: (alert: AlertQueueItem) => Promise<boolean | void>;
+  onQuickClose?: (alert: AlertQueueItem, args: { status: string; disposition: string; comment: string }) => Promise<boolean | void>;
+  onOpenCloseoutWithSeed?: (seed: { status?: string; disposition?: string; note?: string }) => void;
+  onRefreshEsWorkflow?: () => Promise<unknown> | void;
+  refreshingEsWorkflow?: boolean;
   onDockTabChange: (tab: InspectorTab) => void;
   onToggleExpanded: () => void;
   onCloseDrawer: () => void;
   onCloseoutNoteChange: (note: string) => void;
+  onNoteDraftChange?: (note: string) => void;
   onSelectActionId: (actionId: string) => void;
   onSelectDisposition: (disposition: string) => void;
   onSelectStatus: (status: string) => void;
@@ -97,23 +120,12 @@ function severityVariant(sev: string): "destructive" | "sevHigh" | "default" | "
   return "meta";
 }
 
-function formatAge(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
-  const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.round(mins / 60);
-  return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
-}
-
 function collectAlertEntityTokens(alert: AlertQueueItem): Set<string> {
   const tokens = new Set<string>();
   const addToken = (raw?: string | null) => {
     const v = raw?.trim().toLowerCase();
     if (!v) return;
     tokens.add(v);
-    // Also index short hostname (before first dot) for FQDN hostnames, avoiding IPs/emails.
     if (!v.includes("@") && !/^\d{1,3}(\.\d{1,3}){3}$/.test(v) && v.includes(".")) {
       const shortHost = v.split(".")[0];
       if (shortHost && shortHost.length >= 2) tokens.add(shortHost);
@@ -162,12 +174,13 @@ function computeEvidenceCount(alert: AlertQueueItem): number {
 }
 
 export function QueueInspectorSheet({
-  alert, provider, similarAlerts, dockTab, expanded, triaging, submittingCloseout,
-  closeoutNote, selectedActionId, selectedDisposition, selectedStatus, teachKnowledge,
+  alert, provider, timezone, similarAlerts, dockTab, expanded, triaging, submittingCloseout,
+  quickActionBusy = false, closeoutNote, noteDraft, selectedActionId, selectedDisposition, selectedStatus, teachKnowledge,
   safetyConfirmed, noteTextareaRef, embeddedCopilotProps,
-  notesLoading, addingNote, customCloseButtons, onAddCustomCloseButton, onDeleteCustomCloseButton,
-  onRefreshNotes, onAddNoteOnly,
-  onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onSelectActionId,
+  notesLoading, addingNote = false, customCloseButtons, onAddCustomCloseButton, onDeleteCustomCloseButton,
+  onRefreshNotes, onAddNoteOnly, onQuickStartInProgress, onQuickReopen, onQuickClose, onOpenCloseoutWithSeed,
+  onRefreshEsWorkflow, refreshingEsWorkflow = false,
+  onDockTabChange, onToggleExpanded, onCloseDrawer, onCloseoutNoteChange, onNoteDraftChange, onSelectActionId,
   onSelectDisposition, onSelectStatus, onToggleTeachKnowledge, onSafetyConfirmedChange,
   onRunAiTriage, onRefineNote, onApproveAndClose,
   onAssignToSelf, assigning = false, onOpenInSource, openingEventLink = false, onPivotToHunt, onTeachFromAlert, onOpenView, onPivotToOsint, onSelectSimilarAlert,
@@ -269,24 +282,45 @@ export function QueueInspectorSheet({
   };
 
   const instanceLabel = resolveAlertInstanceLabel(alert);
-  const highlightFields = [
+  const hydratedTitle = getHydratedAlertTitle(alert);
+  const rawTitleTemplate = getRawAlertTitleTemplate(alert);
+  const hydratedDesc = getHydratedAlertDescription(alert);
+  const compactExternalId = formatCompactExternalId(alert.external_id);
+  const ownerDisplay = formatOwnerDisplay(alert.assignee, alert.raw_json);
+  const hasAssignedOwner = ownerDisplay !== "Unassigned";
+  const occurredIso = toIsoTimestamp(alert.occurred_at) ?? undefined;
+  const occurredHuman = formatHumanTimestamp(alert.occurred_at, timezone);
+  const occurredRelative = formatRelativeTimestamp(alert.occurred_at);
+  const configuredTenantField = settings?.custom_fields?.splunk_es_tenant_field;
+  const tenantAliases = settings?.custom_fields?.splunk_es_tenant_aliases;
+
+  const rawHighlights: Array<{ label: string; value?: string | null; title?: string; isTime?: boolean }> = [
     { label: "Source", value: provider.display_name || alert.source },
     { label: "Instance", value: instanceLabel ?? undefined },
     { label: "Site / Tenant", value: alert.evidence?.endpoint?.site_name || alert.tenant_id || "global" },
     { label: "Host", value: alert.evidence?.endpoint?.hostname || alert.evidence?.network?.src_host || alert.evidence?.network?.dest_host },
     { label: "User / Sender", value: alert.evidence?.endpoint?.username || alert.evidence?.endpoint?.user || alert.evidence?.email?.sender_email },
     { label: "Process / IP", value: alert.evidence?.endpoint?.process_name || alert.evidence?.network?.src_ip || alert.evidence?.network?.dest_ip },
-    { label: "Event ID", value: alert.external_id },
-    { label: "Occurred", value: formatAge(alert.occurred_at) },
-    { label: "Assignee", value: alert.assignee || "Unassigned" },
-  ].filter((f): f is { label: string; value: string } => Boolean(f.value && String(f.value).trim()));
+    { label: "Event ID", value: compactExternalId, title: alert.external_id },
+    { label: "Occurred", value: occurredHuman || occurredRelative, title: occurredHuman || alert.occurred_at, isTime: true },
+    { label: "Assignee", value: ownerDisplay, title: alert.assignee || ownerDisplay },
+  ];
+  const highlightFields = rawHighlights.filter(
+    (f): f is { label: string; value: string; title?: string; isTime?: boolean } =>
+      Boolean(f.value && String(f.value).trim()),
+  );
+
+  function openDialog(nextMode: CloseoutDialogMode) {
+    setDialogMode(nextMode);
+    setDialogOpen(true);
+  }
 
   return (
     <div
       data-drawer={isDrawer ? "true" : undefined}
       className="sl-inspector-shell flex h-full min-h-0 flex-col bg-background"
     >
-      {/* Row 1: Provider Badge + 2-line Wrapping Title + Calm Utility Controls */}
+      {/* Row 1: Provider Badge + 2-line Wrapping Hydrated Title + Calm Utility Controls */}
       <div className="shrink-0 border-b border-border/55 bg-header px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-start gap-2">
@@ -303,8 +337,11 @@ export function QueueInspectorSheet({
                 {instanceLabel}
               </Badge>
             )}
-            <h2 className="line-clamp-2 min-w-0 text-[0.8125rem] font-bold leading-snug text-bright">
-              {alert.title}
+            <h2
+              className="line-clamp-2 min-w-0 text-[0.8125rem] font-bold leading-snug text-bright"
+              title={rawTitleTemplate ? `Raw template: ${rawTitleTemplate}` : hydratedTitle}
+            >
+              {hydratedTitle}
             </h2>
           </div>
 
@@ -322,14 +359,14 @@ export function QueueInspectorSheet({
             )}
 
             <Button
-              type="button" variant={alert.assignee ? "outline" : "secondary"} size="xs"
+              type="button" variant={hasAssignedOwner ? "outline" : "secondary"} size="xs"
               disabled={assigning}
               onClick={() => void onAssignToSelf(alert.id)}
-              aria-label={alert.assignee ? `Assign to Self (Owner: ${alert.assignee})` : "Assign to Self"}
-              title={alert.assignee ? `Assigned to ${alert.assignee} — click to assign to self (a)` : "Assign to Self (a)"}
+              aria-label={hasAssignedOwner ? `Assign to Self (Owner: ${ownerDisplay})` : "Assign to Self"}
+              title={hasAssignedOwner ? `Assigned to ${ownerDisplay} — click to assign to self (a)` : "Assign to Self (a)"}
             >
               {assigning ? <Loader2 className="h-3 w-3 animate-spin" /> : <UserCheck className="h-3 w-3 text-ok-bright" />}
-              <span className="max-w-[96px] truncate">{assigning ? "Assigning..." : alert.assignee || "Assign to Self"}</span>
+              <span className="max-w-[96px] truncate">{assigning ? "Assigning..." : hasAssignedOwner ? ownerDisplay : "Assign to Self"}</span>
             </Button>
 
             <div className="relative" ref={moreRef}>
@@ -355,8 +392,8 @@ export function QueueInspectorSheet({
                     setMoreOpen(false);
                     void onTeachFromAlert({
                       tenantId: alert.tenant_id || "global",
-                      title: `Triage Pattern: ${alert.title}`,
-                      lesson: `${alert.ai_triage?.executive_summary || alert.summary || alert.title} (Source: ${provider.display_name}).`,
+                      title: `Triage Pattern: ${hydratedTitle}`,
+                      lesson: `${alert.ai_triage?.executive_summary || hydratedDesc || hydratedTitle} (Source: ${provider.display_name}).`,
                     });
                   }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
                     <BookOpen className="h-3.5 w-3.5 text-ok-bright" />Teach SOC Knowledge
@@ -367,9 +404,10 @@ export function QueueInspectorSheet({
                     <FileText className="h-3.5 w-3.5 text-cyan-bright" />Export Evidence Brief
                   </button>
                   <button type="button" onClick={() => { setMoreOpen(false); copyWithState(alert.external_id, "id"); }}
+                    title={alert.external_id}
                     className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent hover:text-bright">
                     {copiedId ? <Check className="h-3.5 w-3.5 text-ok-bright" /> : <Copy className="h-3.5 w-3.5" />}
-                    Copy Event ID ({alert.external_id})
+                    <span className="truncate">Copy Event ID ({compactExternalId})</span>
                   </button>
                 </div>
               )}
@@ -381,14 +419,9 @@ export function QueueInspectorSheet({
                 className="flex items-center gap-0.5 rounded border border-border/60 bg-deep/60 px-1 py-0.5"
               >
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5"
-                  disabled={!onSelectPrevAlert || alertIndex <= 0}
-                  onClick={onSelectPrevAlert}
-                  aria-label="Previous alert"
-                  title="Previous alert (k)"
+                  type="button" variant="ghost" size="icon" className="h-5 w-5"
+                  disabled={!onSelectPrevAlert || alertIndex <= 0} onClick={onSelectPrevAlert}
+                  aria-label="Previous alert" title="Previous alert (k)"
                 >
                   <ArrowUp className="h-3 w-3" />
                 </Button>
@@ -396,14 +429,9 @@ export function QueueInspectorSheet({
                   {alertIndex + 1} / {totalVisible}
                 </span>
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5"
-                  disabled={!onSelectNextAlert || alertIndex >= totalVisible - 1}
-                  onClick={onSelectNextAlert}
-                  aria-label="Next alert"
-                  title="Next alert (j)"
+                  type="button" variant="ghost" size="icon" className="h-5 w-5"
+                  disabled={!onSelectNextAlert || alertIndex >= totalVisible - 1} onClick={onSelectNextAlert}
+                  aria-label="Next alert" title="Next alert (j)"
                 >
                   <ArrowDown className="h-3 w-3" />
                 </Button>
@@ -425,13 +453,13 @@ export function QueueInspectorSheet({
         </div>
       </div>
 
-      {/* Row 2: Metadata Strip + Clean Tabs + Copilot Pill */}
+      {/* Row 2: Metadata Strip + Clean Tabs */}
       <Tabs value={dockTab} onValueChange={(v) => onDockTabChange(v as InspectorTab)} className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-bar px-3.5 py-1.5">
           <div className="flex flex-wrap items-center gap-1.5 text-[0.65625rem]">
             <Badge variant={severityVariant(alert.severity)} className="capitalize">{alert.severity}</Badge>
             <Badge variant="meta">{resolveStatusDisplayLabel(alert, provider)}</Badge>
-            {alert.disposition && alert.disposition !== "undetermined" && (
+            {alert.disposition && !isDefaultDisposition(alert.disposition, provider) && (
               <Badge variant="meta" className="text-[0.625rem]">{resolveDispositionDisplayLabel(alert, provider)}</Badge>
             )}
             {alert.tenant_id && (
@@ -439,7 +467,9 @@ export function QueueInspectorSheet({
                 {alert.tenant_id}
               </span>
             )}
-            <span className="text-[0.65625rem] text-dim" title={alert.occurred_at}>{formatAge(alert.occurred_at)}</span>
+            <time dateTime={occurredIso} className="text-[0.65625rem] text-dim" title={occurredHuman || alert.occurred_at}>
+              {occurredRelative}
+            </time>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -453,7 +483,7 @@ export function QueueInspectorSheet({
           </div>
         </div>
 
-        {/* Details: Scrollable Upper Analysis + Sticky Bottom Closeout Footer */}
+        {/* Details: Scrollable Upper Analysis + Sticky Bottom Action Dock */}
         <TabsContent value="details" className="min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden">
           <div ref={detailsScrollRef} className="sl-scroll-thin min-h-0 flex-1 overflow-y-auto p-3.5">
             <div className="sl-inspector-bento">
@@ -477,36 +507,30 @@ export function QueueInspectorSheet({
                         <div className="font-semibold text-bright">{sg.title}</div>
                         <div className="text-[0.6875rem] text-muted-foreground">{sg.reason}</div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={driftBusyId === sg.suggestion_id}
-                          onClick={() => void handleResolveAlertDrift(sg, "map_static")}
-                        >
-                          <Database className="h-3 w-3 mr-1" /> Map to Static Context
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button type="button" size="xs" disabled={driftBusyId === sg.suggestion_id} onClick={() => void handleResolveAlertDrift(sg, "map_static")}>
+                          <Database className="mr-1 h-3 w-3" /> Map to Static Context
                         </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={driftBusyId === sg.suggestion_id}
-                          onClick={() => void handleResolveAlertDrift(sg, "teach_lesson")}
-                        >
-                          <BookOpen className="h-3 w-3 mr-1" /> Teach Lesson
+                        <Button type="button" size="xs" variant="outline" disabled={driftBusyId === sg.suggestion_id} onClick={() => void handleResolveAlertDrift(sg, "teach_lesson")}>
+                          <BookOpen className="mr-1 h-3 w-3" /> Teach Lesson
                         </Button>
                       </div>
                     </div>
                   ))}
                 </div>
               )}
-              <div className="space-y-3 col-span-full">
+              <div className="col-span-full space-y-3">
                 <AiTriageCloseoutCard
                   alert={alert}
+                  provider={provider}
+                  timezone={timezone}
                   similarAlerts={similarAlerts}
                   triaging={triaging}
                   notesLoading={notesLoading}
+                  addingNote={addingNote}
                   onRefreshNotes={onRefreshNotes}
+                  onOpenAddNote={onAddNoteOnly ? () => openDialog("note") : undefined}
+                  onAddNoteOnly={onAddNoteOnly}
                   evidenceSlot={
                     <div className="space-y-2.5">
                       <Card data-testid="inspector-key-highlights" className="sl-card border-border/60 bg-card p-2.5">
@@ -538,7 +562,13 @@ export function QueueInspectorSheet({
                           {highlightFields.slice(0, 8).map((f) => (
                             <div key={f.label} className="min-w-0">
                               <div className="text-[0.59375rem] uppercase tracking-wider text-dim">{f.label}</div>
-                              <div className="truncate font-mono text-bright" title={f.value}>{f.value}</div>
+                              {f.isTime ? (
+                                <time dateTime={occurredIso} className="block truncate font-mono text-bright" title={f.title || f.value}>
+                                  {f.value}
+                                </time>
+                              ) : (
+                                <div className="truncate font-mono text-bright" title={f.title || f.value}>{f.value}</div>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -553,22 +583,27 @@ export function QueueInspectorSheet({
                             </span>
                           </div>
                           <div className="space-y-1">
-                            {clusterPeers.slice(0, 4).map((peer) => (
-                              <button
-                                key={peer.id}
-                                type="button"
-                                onClick={() => onSelectSimilarAlert(peer)}
-                                className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[0.6875rem] transition-colors hover:border-cyan/60 hover:bg-hover"
-                              >
-                                <span className="min-w-0 truncate font-medium text-foreground">
-                                  <span className="mr-1.5 font-mono text-[0.625rem] text-dim">{peer.external_id}</span>
-                                  {peer.title}
-                                </span>
-                                <Badge variant={severityVariant(peer.severity)} className="shrink-0 px-1.5 py-0 text-[0.59375rem] capitalize">
-                                  {peer.severity}
-                                </Badge>
-                              </button>
-                            ))}
+                            {clusterPeers.slice(0, 4).map((peer) => {
+                              const peerTitle = getHydratedAlertTitle(peer);
+                              return (
+                                <button
+                                  key={peer.id}
+                                  type="button"
+                                  onClick={() => onSelectSimilarAlert(peer)}
+                                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-deep/70 px-2 py-1 text-left text-[0.6875rem] transition-colors hover:border-cyan/60 hover:bg-hover"
+                                >
+                                  <span className="min-w-0 truncate font-medium text-foreground" title={peerTitle}>
+                                    <span className="mr-1.5 font-mono text-[0.625rem] text-dim" title={peer.external_id}>
+                                      {formatCompactExternalId(peer.external_id)}
+                                    </span>
+                                    {peerTitle}
+                                  </span>
+                                  <Badge variant={severityVariant(peer.severity)} className="shrink-0 px-1.5 py-0 text-[0.59375rem] capitalize">
+                                    {peer.severity}
+                                  </Badge>
+                                </button>
+                              );
+                            })}
                           </div>
                         </Card>
                       )}
@@ -584,8 +619,14 @@ export function QueueInspectorSheet({
 
         <TabsContent ref={evidenceScrollRef} value="evidence" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
           <SourceEvidenceCard
-            alert={alert} provider={provider} mode="full"
-            onPivotToHunt={(q) => void onPivotToHunt(q)} onAskCopilot={onAskCopilot}
+            alert={alert}
+            provider={provider}
+            mode="full"
+            timezone={timezone}
+            configuredTenantField={configuredTenantField}
+            tenantAliases={tenantAliases}
+            onPivotToHunt={(q) => void onPivotToHunt(q)}
+            onAskCopilot={onAskCopilot}
             onOpenInSource={onOpenInSource ? (id) => void onOpenInSource(id) : undefined}
           />
         </TabsContent>
@@ -594,6 +635,7 @@ export function QueueInspectorSheet({
           <AttackGraphTimelineTab
             alert={alert}
             similarAlerts={similarAlerts}
+            timezone={timezone}
             onPivotToHunt={onPivotToHunt}
             onPivotToOsint={(ind) => (onPivotToOsint ? onPivotToOsint(ind) : onOpenView("tools"))}
             onSelectSimilarAlert={onSelectSimilarAlert}
@@ -615,7 +657,7 @@ export function QueueInspectorSheet({
 
         <TabsContent value="raw" className="sl-scroll-thin flex-1 overflow-y-auto p-3.5 data-[state=inactive]:hidden">
           <div className="mb-2 flex items-center justify-between">
-            <span className="font-mono text-xs text-muted-foreground">{alert.source} / {alert.external_id}</span>
+            <span className="font-mono text-xs text-muted-foreground" title={alert.external_id}>{alert.source} / {compactExternalId}</span>
             <Button type="button" size="xs" variant="outline" onClick={() => copyWithState(JSON.stringify(alert.raw_json, null, 2), "json")}>
               {copiedJson ? <Check className="h-3 w-3 text-ok-bright" /> : <Copy className="h-3 w-3" />}
               {copiedJson ? "Copied JSON" : "Copy Raw JSON"}
@@ -626,11 +668,43 @@ export function QueueInspectorSheet({
           </pre>
         </TabsContent>
 
-        <QueueCloseoutFooter
+        <QueueActionDock
+          alert={alert}
+          provider={provider}
+          closeoutNote={closeoutNote}
+          onAppendNote={(line) =>
+            onCloseoutNoteChange(closeoutNote.trim() ? `${closeoutNote.trim()}\n${line}` : line)
+          }
+          enabledIntegrations={enabledIntegrations}
+          configuredSecrets={configuredSecrets}
+          settings={settings}
+          hasAddNote={Boolean(onAddNoteOnly)}
+          onOpenCloseoutDialog={openDialog}
+          onOpenCloseoutWithSeed={onOpenCloseoutWithSeed}
+          onQuickStartInProgress={onQuickStartInProgress}
+          onQuickReopen={onQuickReopen}
+          onQuickClose={onQuickClose}
+          onRefreshEsWorkflow={onRefreshEsWorkflow}
+          refreshingEsWorkflow={refreshingEsWorkflow}
+          quickActionBusy={quickActionBusy}
+          onOpenAiChat={() => {
+            if (onEscalateOpenCopilot) onEscalateOpenCopilot();
+            else onDockTabChange("chat");
+          }}
+          onQueueMutated={onQueueMutated}
+        />
+
+        <QueueCloseoutDialog
+          open={dialogOpen}
+          mode={dialogMode}
+          onModeChange={setDialogMode}
+          onOpenChange={setDialogOpen}
           alert={alert}
           provider={provider}
           closeoutNote={closeoutNote}
           onCloseoutNoteChange={onCloseoutNoteChange}
+          noteDraft={noteDraft}
+          onNoteDraftChange={onNoteDraftChange}
           selectedActionId={selectedActionId}
           onSelectActionId={onSelectActionId}
           selectedDisposition={selectedDisposition}
@@ -650,18 +724,6 @@ export function QueueInspectorSheet({
           onAddNoteOnly={onAddNoteOnly}
           onRefineNote={onRefineNote}
           onApproveAndClose={onApproveAndClose}
-          onEscalateToCopilot={() => {
-            if (onEscalateOpenCopilot) onEscalateOpenCopilot();
-            else onDockTabChange("chat");
-          }}
-          enabledIntegrations={enabledIntegrations}
-          configuredSecrets={configuredSecrets}
-          settings={settings}
-          onQueueMutated={onQueueMutated}
-          dialogOpen={dialogOpen}
-          dialogMode={dialogMode}
-          onDialogOpenChange={setDialogOpen}
-          onDialogModeChange={setDialogMode}
         />
       </Tabs>
       <EvidenceExportModal
@@ -669,8 +731,8 @@ export function QueueInspectorSheet({
         onOpenChange={setExportOpen}
         scopeType="queue"
         scopeId={alert.id}
-        fallbackTitle={alert.title}
-        fallbackSummary={closeoutNote || alert.summary}
+        fallbackTitle={hydratedTitle}
+        fallbackSummary={closeoutNote || hydratedDesc}
       />
     </div>
   );
