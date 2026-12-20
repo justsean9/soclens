@@ -501,10 +501,20 @@ pub fn validate_scheme_tokens_in_text(text: &str) -> Result<(), ConnectorError> 
         let tok = raw_tok.trim_matches(|c| {
             matches!(
                 c,
-                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
             )
         });
-        if has_disallowed_scheme_without_authority(tok) {
+        let has_bad_scheme = has_disallowed_scheme_without_authority(tok)
+            || tok.split('=').any(|seg| {
+                let seg_trim = seg.trim_matches(|c| {
+                    matches!(
+                        c,
+                        '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+                    )
+                });
+                has_disallowed_scheme_without_authority(seg_trim)
+            });
+        if has_bad_scheme {
             return Err(ConnectorError::GuardBlocked(
                 "Blocked malformed URL indicator missing `://` authority.".into(),
             ));

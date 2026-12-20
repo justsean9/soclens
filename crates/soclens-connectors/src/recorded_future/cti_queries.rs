@@ -393,6 +393,22 @@ fn validate_host_and_ipv4_spans(folded: &str) -> Result<(), ConnectorError> {
             if part.contains('.') {
                 let sub = part.trim_matches('.');
                 validate_cti_host_or_ipv4(sub)?;
+            } else if !part.is_empty() {
+                let pl = part.to_ascii_lowercase();
+                let is_hex_num = pl
+                    .strip_prefix("0x")
+                    .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()));
+                let is_large_dec = part.bytes().all(|b| b.is_ascii_digit())
+                    && part.parse::<u32>().is_ok_and(|n| n >= 16_777_216);
+                let is_long_oct = part.len() >= 8
+                    && part.starts_with('0')
+                    && part.bytes().all(|b| b.is_ascii_digit());
+                if is_hex_num || is_large_dec || is_long_oct || pl == "localhost" {
+                    return Err(ConnectorError::GuardBlocked(
+                        "Blocked outbound query targeting obfuscated IP or localhost sub-token."
+                            .into(),
+                    ));
+                }
             }
         }
     }
@@ -425,7 +441,7 @@ fn validate_ipv6_spans(folded: &str) -> Result<(), ConnectorError> {
         }
         let mut bounds = Vec::with_capacity(16);
         bounds.push(0usize);
-        for (i, _) in s.match_indices(':') {
+        for (i, _) in s.match_indices([':', '.']) {
             bounds.push(i);
             bounds.push(i + 1);
         }
@@ -435,7 +451,13 @@ fn validate_ipv6_spans(folded: &str) -> Result<(), ConnectorError> {
         for (bi, &start) in bounds.iter().enumerate() {
             for &end in &bounds[bi + 1..] {
                 let sub = &s[start..end];
-                if sub.bytes().filter(|b| *b == b':').count() < 2 {
+                if sub.len() > 45
+                    || sub.starts_with('.')
+                    || sub.ends_with('.')
+                    || (sub.starts_with(':') && !sub.starts_with("::"))
+                    || (sub.ends_with(':') && !sub.ends_with("::"))
+                    || sub.bytes().filter(|b| *b == b':').count() < 2
+                {
                     continue;
                 }
                 if let Ok(v6) = sub.parse::<Ipv6Addr>() {

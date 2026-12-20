@@ -43,6 +43,11 @@ fn rejects_non_public_ips_and_path_traversal_segments() {
         "::ffff:10.0.0.5",
         "::ffff:127.0.0.1",
         "::ffff:192.88.99.1",
+        "0200::1",
+        "4000::1",
+        "5f00::1",
+        "8000::1",
+        "fe00::1",
     ] {
         let ip: IpAddr = non_public.parse().unwrap();
         assert!(!is_public_ip(ip), "expected non-public: {non_public}");

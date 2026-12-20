@@ -679,6 +679,7 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
     let pct_loopback = ["127", "%2e0%2e0%2e1"].concat();
     let pct_url = ["http://", "127", "%2e0%2e0%2e1/"].concat();
     let azure_meta = ["metadata", ".azure", ".com"].concat();
+    let v6_6to4_dev = ["2002:0a00:0001:0:0:0:0:1", ".dev"].concat();
 
     let blocked_targets = [
         "10.0.0.1:8080",
@@ -753,6 +754,21 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         // LOW-2: email local-part IP and trailing percent obfuscation
         "10.0.0.1@example.com",
         "0x7f000001%",
+        // MEDIUM (380ba95): dot-delimited full 8-group and `::`-less IPv4-mapped IPv6
+        "fe80:0:0:0:0:0:0:1.abc",
+        "0:0:0:0:0:0:0:1.443",
+        "0:0:0:0:0:ffff:10.0.0.1.abc",
+        "0:0:0:0:0:ffff:169.254.169.254.a",
+        "0:0:0:0:0:ffff:0a00:0001.a",
+        "a.fe80:0:0:0:0:0:0:1",
+        v6_6to4_dev.as_str(),
+        // LOW: non-dot `-`/`_` sub-parts & `{http:metadata}` / `x=http:metadata`
+        "host-0x7f000001",
+        "ip_2130706433",
+        "src-2852039166",
+        "host-017700000001",
+        "{http:metadata}",
+        "x=http:metadata",
     ];
 
     for bad in blocked_targets {
@@ -771,6 +787,23 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
             "expected vulnerabilities to block `{bad}`"
         );
     }
+    let sample_bad = "fe80:0:0:0:0:0:0:1.abc";
+    assert!(matches!(
+        rf.search_detection_rules(Some(sample_bad), 5).await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(matches!(
+        rf.search_analyst_notes(Some(sample_bad), 5).await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(matches!(
+        rf.search_lists(Some(sample_bad), 5).await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(matches!(
+        rf.search_collective_insights(Some(sample_bad), 5).await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
     assert!(
         server.received_requests().await.unwrap().is_empty(),
         "blocked CTI filters must emit 0 outbound HTTP requests"
@@ -789,6 +822,7 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         "1.1.1.1:443",
         "CVE-2026-1234",
         "CVE-2026-0001",
+        "CVE-2026-1234567",
         "ransomware 2026",
         "ransomware metadata",
         "2001:4860:4860::8888",
