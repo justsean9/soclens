@@ -388,12 +388,9 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     expect(within(sidebar).queryByTestId("sidebar-persona-p_hunter")).not.toBeInTheDocument();
 
     await user.click(within(sidebar).getByTestId("nav-tab-free-chat"));
-    await user.click(await within(sidebar).findByTestId("sidebar-persona-p_hunter"));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "free-chat");
-      expect(mockInvoke).toHaveBeenCalledWith("create_channel", expect.objectContaining({ kind: "hunt_channel" }));
-    });
+    expect(within(sidebar).queryByTestId("sidebar-persona-p_hunter")).not.toBeInTheDocument();
+    expect(within(sidebar).getByTestId("saved-commands-drawer")).toBeInTheDocument();
+    expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "free-chat");
   });
 
   it("opens User dropdown, closes on Escape, and triggers Analyst Identity & Timezone dialogs", async () => {

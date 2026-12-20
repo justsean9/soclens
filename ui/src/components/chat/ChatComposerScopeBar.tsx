@@ -1,7 +1,15 @@
-import { AlertTriangle, AtSign, Building2, Clock, X } from "lucide-react";
+import { AlertTriangle, AtSign, Clock, X } from "lucide-react";
 import { SAVED_COMMAND_LOOKBACKS } from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import type { DiscoveredTenant, Persona } from "../../types";
+
+const SHORT_LOOKBACK_LABELS: Record<string, string> = {
+  "-1h": "Last 1h",
+  "-4h": "Last 4h",
+  "-24h": "Last 24h",
+  "-7d": "Last 7d",
+  "-30d": "Last 30d",
+};
 
 export interface ComposerAlertScope {
   externalId: string;
@@ -11,8 +19,11 @@ export interface ComposerAlertScope {
 
 export interface ChatComposerScopeBarProps {
   mode?: "hunt" | "queue";
+  /** Inert in Hunt mode (kept optional for caller backwards compatibility). */
   tenantId?: string;
+  /** Inert in Hunt mode (kept optional for caller backwards compatibility). */
   tenants?: ReadonlyArray<Pick<DiscoveredTenant, "tenant_id">>;
+  /** Inert in Hunt mode (kept optional for caller backwards compatibility). */
   onChangeTenant?: (tenantId: string) => void;
   alertContext?: ComposerAlertScope | null;
   lookback?: string;
@@ -25,9 +36,6 @@ export interface ChatComposerScopeBarProps {
 
 export function ChatComposerScopeBar({
   mode = "hunt",
-  tenantId = "",
-  tenants = [],
-  onChangeTenant,
   alertContext = null,
   lookback,
   onChangeLookback,
@@ -36,25 +44,24 @@ export function ChatComposerScopeBar({
   disabled = false,
   compact = false,
 }: ChatComposerScopeBarProps) {
-  const showTenantChip = mode === "hunt" && Boolean(onChangeTenant || tenantId);
   const showAlertChip = mode === "queue" && Boolean(alertContext);
   const showLookbackChip = Boolean(lookback);
   const showPersonaChip = Boolean(activePersona);
 
-  if (!showTenantChip && !showAlertChip && !showLookbackChip && !showPersonaChip) {
+  if (!showAlertChip && !showLookbackChip && !showPersonaChip) {
     return null;
   }
 
-  const lookbackOptions = SAVED_COMMAND_LOOKBACKS.some((o) => o.value === lookback)
-    ? SAVED_COMMAND_LOOKBACKS
-    : lookback
-      ? [{ value: lookback, label: lookback }, ...SAVED_COMMAND_LOOKBACKS]
-      : SAVED_COMMAND_LOOKBACKS;
-
-  const tenantOptions =
-    tenantId && !tenants.some((t) => t.tenant_id === tenantId)
-      ? [{ tenant_id: tenantId }, ...tenants]
-      : tenants;
+  const lookbackOptions = (
+    SAVED_COMMAND_LOOKBACKS.some((o) => o.value === lookback)
+      ? SAVED_COMMAND_LOOKBACKS
+      : lookback
+        ? [{ value: lookback, label: lookback }, ...SAVED_COMMAND_LOOKBACKS]
+        : SAVED_COMMAND_LOOKBACKS
+  ).map((opt) => ({
+    value: opt.value,
+    shortLabel: SHORT_LOOKBACK_LABELS[opt.value] ?? opt.value,
+  }));
 
   return (
     <div
@@ -80,55 +87,6 @@ export function ChatComposerScopeBar({
         </span>
       )}
 
-      {showTenantChip && (
-        <div
-          data-testid="composer-tenant-chip"
-          className={cn(
-            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.65625rem] transition-colors",
-            tenantId
-              ? "border-cyan/45 bg-cyan-bg/45 text-cyan-bright"
-              : "border-border/80 bg-deep/70 text-muted-foreground",
-          )}
-        >
-          <Building2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-          {onChangeTenant ? (
-            <select
-              aria-label="Composer Target Tenant"
-              disabled={disabled}
-              value={tenantId}
-              onChange={(e) => onChangeTenant(e.target.value)}
-              className="max-w-[150px] cursor-pointer bg-transparent font-medium text-inherit focus:outline-none disabled:cursor-not-allowed"
-            >
-              <option value="" className="bg-popover text-popover-foreground">
-                All Tenants
-              </option>
-              {tenantOptions.map((t) => (
-                <option
-                  key={t.tenant_id}
-                  value={t.tenant_id}
-                  className="bg-popover text-popover-foreground"
-                >
-                  {t.tenant_id}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="font-mono">{tenantId || "All Tenants"}</span>
-          )}
-          {tenantId && onChangeTenant && (
-            <button
-              type="button"
-              disabled={disabled}
-              aria-label="Clear tenant scope"
-              onClick={() => onChangeTenant("")}
-              className="inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-accent hover:text-bright"
-            >
-              <X className="h-2.5 w-2.5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
-
       {showLookbackChip && lookback && (
         <div
           data-testid="composer-lookback-chip"
@@ -149,12 +107,14 @@ export function ChatComposerScopeBar({
                   value={opt.value}
                   className="bg-popover text-popover-foreground"
                 >
-                  {opt.value}
+                  {opt.shortLabel}
                 </option>
               ))}
             </select>
           ) : (
-            <span className="font-mono text-foreground">{lookback}</span>
+            <span className="font-mono text-foreground">
+              {SHORT_LOOKBACK_LABELS[lookback] ?? lookback}
+            </span>
           )}
         </div>
       )}

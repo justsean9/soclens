@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Badge } from "../components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -94,6 +94,41 @@ export function SwarmView({
   }, []);
 
   const [openArtifactId, setOpenArtifactId] = useState<string | null>(null);
+  const [splitPct, setSplitPct] = useState<number>(40);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+  }, []);
+
+  function clampSplit(pct: number): number {
+    return Math.min(56, Math.max(28, Math.round(pct)));
+  }
+
+  function startSplitResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    dragCleanupRef.current?.();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const onMove = (ev: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitPct(clampSplit(pct));
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      dragCleanupRef.current = null;
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  }
 
   const devPreview = !isLiveTauriRuntime();
   const isE2eCapture =
@@ -114,7 +149,10 @@ export function SwarmView({
       : swarm.workers.filter((w) => w.output_summary.trim().length > 0).length;
 
   return (
-    <div className="swarm-container flex h-full flex-col gap-3 overflow-y-auto bg-canvas p-4 lg:overflow-hidden" data-testid="swarm-view">
+    <div
+      className="swarm-container flex h-full flex-col gap-2.5 overflow-y-auto bg-[var(--elev-shell)] p-2.5 lg:overflow-hidden"
+      data-testid="swarm-view"
+    >
       {/* Pre-mounted live status region */}
       <div role="status" aria-live="polite" className="sr-only">
         {liveStatus}
@@ -123,6 +161,7 @@ export function SwarmView({
       <SwarmTopbarPortal
         callerRbac={callerRbac}
         activeMission={activeMission}
+        kickoffContext={kickoffContext}
         isRunning={swarm.isRunning}
         runningCount={swarm.runningMissionIds.length}
         railOpen={railOpen}
@@ -152,7 +191,17 @@ export function SwarmView({
           )
         : null}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:overflow-hidden">
+      <div
+        ref={splitContainerRef}
+        data-testid="swarm-floating-split"
+        style={
+          {
+            gap: "10px",
+            "--swarm-split-pct": `${splitPct}%`,
+          } as React.CSSProperties
+        }
+        className="relative flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden"
+      >
         {!sidebarSlot && railOpen && (
           <aside className="min-h-0 shrink-0 lg:w-56">
             <SwarmMissionRail
@@ -166,19 +215,34 @@ export function SwarmView({
           </aside>
         )}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:max-w-[44%]">
+        <div
+          data-testid="swarm-sheet-left"
+          data-elevation="1"
+          style={{
+            background: "var(--elev-sheet)",
+            boxShadow: "var(--elev-sheet-shadow)",
+          }}
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] lg:flex-none lg:w-[calc(var(--swarm-split-pct)-5px)]"
+        >
           {!callerRbac.canLaunchSwarm ? (
-            <SwarmTier1GateCard
-              workspaceId={workspaceId}
-              analystId={callerRbac.analystId || analystId}
-              escalations={swarm.escalations}
-              defaultScopeType={swarm.effectiveScopeType}
-              defaultScopeId={swarm.effectiveScopeId}
-              onSubmitEscalation={swarm.handleSubmitEscalation}
-            />
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3.5">
+              <SwarmTier1GateCard
+                workspaceId={workspaceId}
+                analystId={callerRbac.analystId || analystId}
+                escalations={swarm.escalations}
+                defaultScopeType={swarm.effectiveScopeType}
+                defaultScopeId={swarm.effectiveScopeId}
+                onSubmitEscalation={swarm.handleSubmitEscalation}
+              />
+            </div>
           ) : (
             <SwarmCoordinatorChat
               kickoffContext={kickoffContext}
+              boundTenantId={
+                kickoffContext?.scopeType === "queue"
+                  ? kickoffContext.tenantId || activeMission?.tenant_id || ""
+                  : undefined
+              }
               killSwitchEngaged={killSwitchEngaged}
               canLaunch={callerRbac.canLaunchSwarm}
               isRunning={swarm.isRunning}
@@ -204,7 +268,50 @@ export function SwarmView({
           )}
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          role="separator"
+          tabIndex={0}
+          data-testid="swarm-split-resizer"
+          aria-orientation="vertical"
+          aria-label="Resize Swarm panes"
+          aria-valuenow={splitPct}
+          aria-valuemin={28}
+          aria-valuemax={56}
+          style={{ left: `calc(${splitPct}% - 5px)` }}
+          onPointerDown={startSplitResize}
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 5 : 2;
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              setSplitPct((v) => clampSplit(v - step));
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              setSplitPct((v) => clampSplit(v + step));
+            } else if (e.key === "Home") {
+              e.preventDefault();
+              setSplitPct(28);
+            } else if (e.key === "End") {
+              e.preventDefault();
+              setSplitPct(56);
+            }
+          }}
+          className="group absolute inset-y-0 z-10 hidden w-[10px] cursor-col-resize select-none items-center justify-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent lg:flex"
+        >
+          <span
+            aria-hidden="true"
+            className="h-10 w-[3px] rounded-full bg-border-strong/60 transition-colors group-hover:bg-accent group-focus-visible:bg-accent"
+          />
+        </div>
+
+        <div
+          data-testid="swarm-sheet-right"
+          data-elevation="1"
+          style={{
+            background: "var(--elev-sheet)",
+            boxShadow: "var(--elev-sheet-shadow)",
+          }}
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] p-3.5"
+        >
           <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <h2 className="truncate text-sm font-bold text-bright">

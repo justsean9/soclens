@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown, ChevronRight, Copy, Download, Eraser, FolderInput, FolderPlus,
   GripVertical, LayoutGrid, MoreHorizontal, Pencil, Pin, PinOff, Plus,
-  Search, Share2, Sparkles, Trash2, UserRound, Users, UsersRound, Wrench,
+  Search, Share2, Sparkles, Trash2, Users, UsersRound, Wrench,
 } from "lucide-react";
 import { useChatPointerDrag } from "../../hooks/useChatPointerDrag";
 import { usePersistentScroll } from "../../hooks/usePersistentScroll";
 import { soclensApi } from "../../ipc/client";
 import { isImeComposing } from "../../lib/keyboard";
+import type { SavedCommandItem } from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import {
   getEphemeralUiState, loadWorkspaceUiState,
@@ -15,6 +16,7 @@ import {
 } from "../../lib/workspaceUiState";
 import type { ActiveRunInfo, Channel, ChatGroup, ChatToolConfig, Persona, ToolDefinition } from "../../types";
 import { downloadMarkdown, formatMessagesMarkdown } from "../../views/chat/freeChatUtils";
+import { SavedCommandsDrawer } from "../../views/chat/SavedCommandsDrawer";
 import { ChatContextMenu, type ContextMenuSection } from "../chat/ChatContextMenu";
 import { ChatDragGhost } from "../chat/ChatDragGhost";
 import { ChatGroupModal } from "../chat/ChatGroupModal";
@@ -43,6 +45,9 @@ export interface AppSidebarHuntTreeProps {
   onBootstrapRefresh: () => Promise<void>;
   onToolConfigChanged?: () => void;
   onAfterSelect?: () => void;
+  savedCommands?: SavedCommandItem[];
+  onSelectSavedCommand?: (command: SavedCommandItem) => void;
+  onManageSavedCommands?: () => void;
 }
 
 type ContextTarget =
@@ -67,15 +72,15 @@ function safeGroupColor(color?: string): string {
 }
 
 export function AppSidebarHuntTree({
-  channels, chatGroups, currentAnalystId, activeChannelId, personas, activePersonaId,
+  channels, chatGroups, currentAnalystId, activeChannelId,
   activeRuns, availableTools, onSelectChannel, onOpenChannelInNewTile, onNewHunt,
-  onSelectPersonaForHunt, onDeleteThread, onClearThread, onDuplicateThread,
+  onDeleteThread, onClearThread, onDuplicateThread,
   onPinThread, onBootstrapRefresh, onToolConfigChanged, onAfterSelect,
+  savedCommands, onSelectSavedCommand, onManageSavedCommands,
 }: AppSidebarHuntTreeProps) {
   const [scope, setScope] = useState<"all" | "mine" | "shared">(() => loadWorkspaceUiState().chat.scope);
   const [search, setSearch] = useState(() => getEphemeralUiState().chatSearch);
   const [localGroups, setLocalGroups] = useState<ChatGroup[]>(chatGroups);
-  const [personasOpen, setPersonasOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
   const [recentsOpen, setRecentsOpen] = useState(true);
   const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
@@ -316,34 +321,6 @@ export function AppSidebarHuntTree({
       </div>
 
       <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 pb-2">
-        {personas.length > 0 && (
-          <div data-testid="sidebar-personas-section" className="space-y-0.5">
-            <button type="button" aria-expanded={personasOpen} onClick={() => setPersonasOpen((v) => !v)} className="flex w-full items-center gap-1 px-1 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider text-dim hover:text-bright">
-              {personasOpen ? <ChevronDown className="h-3 w-3" aria-hidden="true" /> : <ChevronRight className="h-3 w-3" aria-hidden="true" />}
-              <span>Personas</span>
-              <span className="ml-auto font-mono text-[0.5625rem]">{personas.length}</span>
-            </button>
-            {personasOpen && (
-              <div className="space-y-0.5">
-                {personas.map((persona) => (
-                  <button
-                    key={persona.id} type="button" data-testid={`sidebar-persona-${persona.id}`}
-                    onClick={() => { void onSelectPersonaForHunt(persona); onAfterSelect?.(); }}
-                    title={`${persona.name} (@${persona.handle}) — ${persona.role_title}`}
-                    className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors", persona.id === activePersonaId ? "bg-accent-active/80 font-semibold text-bright" : "text-muted-foreground hover:bg-hover/70 hover:text-bright")}
-                  >
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-bar text-[0.59375rem] font-bold text-cyan-bright">
-                      {persona.avatar_badge ? persona.avatar_badge.slice(0, 2) : <UserRound className="h-2.5 w-2.5" aria-hidden="true" />}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{persona.name}</span>
-                    <span className="shrink-0 font-mono text-[0.59375rem] text-dim">@{persona.handle}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
         {pinned.length > 0 && (
           <div data-testid="sidebar-pinned-section" className="space-y-0.5">
             <div className="flex items-center gap-1 px-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
@@ -431,6 +408,13 @@ export function AppSidebarHuntTree({
           </div>
         )}
       </div>
+
+      <SavedCommandsDrawer
+        commands={savedCommands}
+        defaultOpen={false}
+        onSelectCommand={onSelectSavedCommand}
+        onManageCommands={onManageSavedCommands}
+      />
 
       <ChatContextMenu open={Boolean(contextTarget)} x={contextTarget?.x ?? 0} y={contextTarget?.y ?? 0} sections={buildContextSections()} onClose={() => setContextTarget(null)} />
       <ChatShareModal open={Boolean(shareModalChannel)} onOpenChange={(o) => { if (!o) setShareModalChannel(null); }} channel={shareModalChannel} currentAnalystId={currentAnalystId} onUpdated={() => void onBootstrapRefresh()} />

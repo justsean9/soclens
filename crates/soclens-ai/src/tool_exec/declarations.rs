@@ -1,6 +1,7 @@
-use super::declarations_integrations::integration_tool_declarations;
+use super::declarations_integrations::{integration_tool_declarations, rf_tool_capability_id};
 use crate::orchestrator::{check_tool_allowed, ChatTurnParams};
 use serde_json::{json, Value};
+use soclens_connectors::recorded_future::{RfCapabilitiesReport, RfCapabilityStatus};
 use soclens_core::ChatToolConfig;
 
 pub(super) fn sp(desc: &str) -> Value {
@@ -21,6 +22,51 @@ pub(super) fn d(name: &str, description: &str, properties: Value, required: &[&s
         "description": description,
         "parameters": { "type": "OBJECT", "properties": properties, "required": required }
     })
+}
+
+/// Returns `false` if `tool_name` maps to a probed Recorded Future entitlement whose
+/// status is `401`/`403`/blocked/separate-auth. Non-RF tools always return `true`.
+pub fn is_rf_tool_permitted_by_capabilities(
+    tool_name: &str,
+    rf_caps: &RfCapabilitiesReport,
+) -> bool {
+    let Some(cap_id) = rf_tool_capability_id(tool_name) else {
+        return true;
+    };
+    let entry = rf_caps
+        .capabilities
+        .iter()
+        .chain(rf_caps.separate_auth_modules.iter())
+        .find(|e| e.id.eq_ignore_ascii_case(cap_id));
+    let Some(entry) = entry else {
+        return true;
+    };
+    !matches!(
+        entry.status,
+        RfCapabilityStatus::Unauthorized
+            | RfCapabilityStatus::MissingApiPrivileges
+            | RfCapabilityStatus::MissingDataPermissions
+            | RfCapabilityStatus::Blocked
+            | RfCapabilityStatus::SeparateAuthRequired
+    )
+}
+
+/// Build Gemini-compatible `functionDeclarations`, dynamically omitting Recorded Future
+/// AI tools whose probed entitlement status is `401`/`403`, blocked, or separate-auth.
+pub fn build_native_tool_declarations_with_rf_capabilities(
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    rf_caps: Option<&RfCapabilitiesReport>,
+) -> Vec<Value> {
+    let mut decls = build_native_tool_declarations(params, effective_cfg);
+    if let Some(report) = rf_caps {
+        decls.retain(|decl| {
+            decl.get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| is_rf_tool_permitted_by_capabilities(name, report))
+        });
+    }
+    decls
 }
 
 /// Build Gemini-compatible `functionDeclarations` for all enabled, allowlisted read-only tools.

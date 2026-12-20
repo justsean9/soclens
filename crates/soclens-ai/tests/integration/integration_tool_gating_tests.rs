@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use top25_support::{base_params, make_kill_switch};
 
 #[tokio::test]
-async fn empty_settings_expose_only_7_core_tools_and_block_all_83_integration_tools() {
+async fn empty_settings_expose_only_8_core_tools_and_block_all_89_integration_tools() {
     let dir = TempDir::new().unwrap();
     let engine = StorageEngine::connect_sqlite(&dir.path().join("empty_gating.db"))
         .await
@@ -34,10 +34,10 @@ async fn empty_settings_expose_only_7_core_tools_and_block_all_83_integration_to
         let openai_tools = convert_declarations_to_openai_tools(&decls);
         let req = resolve_effective_llm_request_with_tools(&params, &cfg);
 
-        assert_eq!(decls.len(), 7);
-        assert_eq!(openai_tools.len(), 7);
-        assert_eq!(req.tools.len(), 7);
-        assert!(req.system_prompt.contains("Active Per-Chat Tools (7/7)"));
+        assert_eq!(decls.len(), 8);
+        assert_eq!(openai_tools.len(), 8);
+        assert_eq!(req.tools.len(), 8);
+        assert!(req.system_prompt.contains("Active Per-Chat Tools (8/8)"));
 
         let core_names: HashSet<&str> = core_builtin_tools().into_iter().map(|t| t.name).collect();
         for d in &decls {
@@ -65,7 +65,7 @@ async fn empty_settings_expose_only_7_core_tools_and_block_all_83_integration_to
     let logs = audit_repo::list_audit_logs(&engine.pool, 300)
         .await
         .unwrap();
-    assert!(logs.len() >= 166);
+    assert!(logs.len() >= 178);
     assert!(logs.iter().all(|l| l.status == "blocked"));
 }
 
@@ -122,8 +122,8 @@ async fn disabling_configured_integration_hides_declarations_blocks_custom_overr
         let req = resolve_effective_llm_request_with_tools(&params, &custom_cfg);
         assert_eq!(req.tools.len(), 2);
         assert!(!req.system_prompt.contains("splunk_search"));
-        // 7 core + 2 osint = 9 available tools
-        assert!(req.system_prompt.contains("Active Per-Chat Tools (2/9)"));
+        // 8 core + 2 osint = 10 available tools
+        assert!(req.system_prompt.contains("Active Per-Chat Tools (2/10)"));
 
         for t in tools_for_integration("splunk") {
             assert!(check_tool_allowed(t.name, &params, &custom_cfg).is_err());

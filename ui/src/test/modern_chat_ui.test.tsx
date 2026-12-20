@@ -407,12 +407,12 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
-    expect(await screen.findByText("Start a threat hunt")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Hunt" })).toBeTruthy();
     expect(screen.queryByText(/TRY ASKING/i)).toBeNull();
     expect(screen.queryByText(/Template:/i)).toBeNull();
     expect(screen.queryByLabelText("Prompt Suggestions")).toBeNull();
 
-    const composer = screen.getByPlaceholderText(/Start a new threat hunt/i);
+    const composer = screen.getByPlaceholderText(/Start a new Hunt/i);
     await user.type(composer, "Investigate 203.0.113.42{Enter}");
 
     await waitFor(() => {

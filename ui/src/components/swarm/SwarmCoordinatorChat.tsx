@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
+  Lock,
   Plus,
   RefreshCw,
   Send,
@@ -31,6 +32,7 @@ const STARTER_PROMPTS = [
 
 export interface SwarmCoordinatorChatProps {
   kickoffContext?: SwarmKickoffContext | null;
+  boundTenantId?: string;
   killSwitchEngaged: boolean;
   canLaunch: boolean;
   isRunning: boolean;
@@ -56,6 +58,7 @@ export interface SwarmCoordinatorChatProps {
 
 export function SwarmCoordinatorChat({
   kickoffContext,
+  boundTenantId,
   killSwitchEngaged,
   canLaunch,
   isRunning,
@@ -98,10 +101,15 @@ export function SwarmCoordinatorChat({
     await onSendMessage(trimmed);
   }
 
+  const resolvedBoundTenant =
+    kickoffContext?.scopeType === "queue"
+      ? (boundTenantId ?? kickoffContext.tenantId ?? "").trim()
+      : "";
+
   return (
     <Card
       data-testid="swarm-coordinator-chat"
-      className="flex h-full min-h-[460px] flex-col gap-2.5 overflow-hidden border-border/70 bg-card p-3.5"
+      className="flex h-full min-h-[460px] flex-col gap-2.5 overflow-hidden border-0 bg-transparent p-3.5 shadow-none"
     >
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -148,7 +156,19 @@ export function SwarmCoordinatorChat({
             </Badge>
           ) : (
             <Badge variant="secondary" data-testid="swarm-context-pill">
-              Standalone Hunt
+              Standalone Swarm
+            </Badge>
+          )}
+          {resolvedBoundTenant && (
+            <Badge
+              variant="outline"
+              aria-readonly="true"
+              data-testid="swarm-bound-tenant-pill"
+              title="Server-bound tenant from Queue alert (read-only)"
+              className="gap-1 font-mono text-[10px]"
+            >
+              <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              {resolvedBoundTenant}
             </Badge>
           )}
           <Badge

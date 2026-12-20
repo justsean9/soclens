@@ -39,7 +39,7 @@ const fn build_readonly_tool_catalog() -> [ToolDefinition; TOTAL_READONLY_TOOLS]
 static READONLY_TOOL_CATALOG_BUF: [ToolDefinition; TOTAL_READONLY_TOOLS] =
     build_readonly_tool_catalog();
 
-/// Canonical 90 allowlisted read-only SOC tools (35 core + 55 integration tools)
+/// Canonical 97 allowlisted read-only SOC tools (42 core + 55 integration tools)
 /// mirrored by `READONLY_TOOL_GROUPS` in `ui/src/lib/toolCatalog.ts`.
 pub static READONLY_TOOL_CATALOG: &[ToolDefinition] = &READONLY_TOOL_CATALOG_BUF;
 
@@ -387,7 +387,7 @@ impl Default for ReadOnlyToolRegistry {
 }
 
 impl ReadOnlyToolRegistry {
-    /// Build a registry pre-populated with all 90 canonical read-only SOC tools.
+    /// Build a registry pre-populated with all 97 canonical read-only SOC tools.
     pub fn new() -> Self {
         let mut tools = BTreeMap::new();
         for def in READONLY_TOOL_CATALOG {
@@ -517,16 +517,16 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_contains_90_unique_readonly_tools() {
-        assert_eq!(READONLY_TOOL_CATALOG.len(), 90);
+    fn catalog_contains_97_unique_readonly_tools() {
+        assert_eq!(READONLY_TOOL_CATALOG.len(), 97);
         let names: HashSet<&str> = READONLY_TOOL_CATALOG.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 90);
-        assert_eq!(core_builtin_tools().len(), 7);
+        assert_eq!(names.len(), 97);
+        assert_eq!(core_builtin_tools().len(), 8);
         let integration_owned: usize = READONLY_TOOL_CATALOG
             .iter()
             .filter(|t| t.integration.is_some())
             .count();
-        assert_eq!(integration_owned, 83);
+        assert_eq!(integration_owned, 89);
         assert_eq!(tool_integration("sigma_convert_rule"), None);
         assert_eq!(tool_integration("unified_research_target"), None);
         assert_eq!(tool_integration("local_search_soc_knowledge"), None);
@@ -541,8 +541,18 @@ mod tests {
         assert_eq!(tools_for_integration("grafana").len(), 10);
         assert_eq!(tools_for_integration("salesforce").len(), 5);
         assert_eq!(tools_for_integration("osint").len(), 2);
-        assert_eq!(tools_for_integration("recorded_future").len(), 10);
+        assert_eq!(tools_for_integration("recorded_future").len(), 16);
         assert_eq!(tools_for_integration("sentinelone").len(), 7);
+
+        assert!(is_known_readonly_tool("local_lookup_splunk_catalog"));
+        assert!(is_known_readonly_tool("rf_get_threat_maps"));
+        assert!(is_known_readonly_tool("rf_search_vulnerabilities"));
+        assert!(is_known_readonly_tool("rf_search_detection_rules"));
+        assert!(is_known_readonly_tool("rf_search_analyst_notes"));
+        assert!(is_known_readonly_tool("rf_search_playbook_alerts"));
+        assert!(is_known_readonly_tool("rf_search_lists"));
+        assert!(is_known_readonly_tool("rf_search_identity_credentials"));
+        assert!(is_known_readonly_tool("rf_search_collective_insights"));
 
         assert!(is_known_readonly_tool("sigma_convert_rule"));
         assert!(is_known_readonly_tool("splunk_es_list_notables"));
@@ -631,7 +641,7 @@ mod tests {
     #[test]
     fn registry_fails_closed_on_unknown_case_variant_mutating_and_bad_args() {
         let reg = ReadOnlyToolRegistry::new();
-        assert_eq!(reg.len(), 90);
+        assert_eq!(reg.len(), 97);
         assert!(reg.authorize_tool("splunk_search").is_ok());
         assert!(reg.authorize_tool("grafana_loki_query").is_ok());
         assert!(reg.authorize_tool("grafana_promql_query").is_ok());

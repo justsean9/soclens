@@ -6,6 +6,7 @@ mod handlers_external;
 mod handlers_free10;
 mod handlers_grafana;
 mod handlers_local;
+mod handlers_rf_cti;
 mod handlers_s1;
 mod handlers_s1_threats;
 mod handlers_salesforce;
@@ -15,16 +16,24 @@ mod instance_routing;
 mod tenant_filter;
 
 pub use declarations::{
-    build_native_tool_declarations, convert_declarations_to_openai_tools, scope_compact_model_tools,
+    build_native_tool_declarations, build_native_tool_declarations_with_rf_capabilities,
+    convert_declarations_to_openai_tools, is_rf_tool_permitted_by_capabilities,
+    scope_compact_model_tools,
 };
 pub use handlers_external::filter_threats_for_tenant;
 pub use tenant_filter::{
     check_grafana_alert_rule_tenant, check_iris_case_tenant, check_snow_contact_tenant,
-    check_snow_incident_tenant, filter_crowdstrike_alerts_for_tenant,
-    filter_defender_incidents_for_tenant, filter_grafana_alerts_for_tenant,
-    filter_grafana_annotations_for_tenant, filter_iris_cases_for_tenant,
-    filter_rf_alerts_for_tenant, filter_snow_contacts_for_tenant, filter_snow_incidents_for_tenant,
-    filter_wiz_issues_for_tenant, guard_grafana_alert_rule, guard_snow_incident_detail,
+    check_snow_incident_tenant, filter_crowdstrike_alerts_for_scope,
+    filter_crowdstrike_alerts_for_tenant, filter_defender_incidents_for_scope,
+    filter_defender_incidents_for_tenant, filter_grafana_alerts_for_scope,
+    filter_grafana_alerts_for_tenant, filter_grafana_annotations_for_scope,
+    filter_grafana_annotations_for_tenant, filter_iris_cases_for_scope,
+    filter_iris_cases_for_tenant, filter_rf_alerts_for_scope, filter_rf_alerts_for_tenant,
+    filter_snow_contacts_for_scope, filter_snow_contacts_for_tenant,
+    filter_snow_incidents_for_scope, filter_snow_incidents_for_tenant, filter_wiz_issues_for_scope,
+    filter_wiz_issues_for_tenant, guard_grafana_alert_rule, guard_grafana_alert_rule_for_scope,
+    guard_snow_incident_detail, guard_snow_incident_detail_for_scope, tenant_matches_tool_scope,
+    ToolTenantScope,
 };
 
 use crate::orchestrator::{check_tool_allowed, ChatTurnParams, KillSwitchController};
@@ -45,6 +54,7 @@ struct ToolTestOverrides<'a> {
     salesforce_tx: Option<&'a dyn HttpJsonTransport>,
     s1_tx: Option<&'a dyn HttpJsonTransport>,
     s1_site_map: Option<&'a HashMap<String, String>>,
+    tenant_scope: Option<&'a ToolTenantScope>,
 }
 
 pub(crate) const MAX_TOOL_JSON_BYTES: usize = 12_288;
@@ -132,6 +142,32 @@ pub async fn execute_native_tool(
         tool_name,
         args,
         ToolTestOverrides::default(),
+    )
+    .await
+}
+
+/// Execute a native tool under an explicit `ToolTenantScope` (`UnscopedHunt` for Hunt /
+/// standalone Swarms, `Scoped(tenant_id)` for Queue triage / alert-launched Swarms).
+pub async fn execute_native_tool_with_scope(
+    storage: &StorageEngine,
+    kill_switch: &KillSwitchController,
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    scope: &ToolTenantScope,
+    tool_name: &str,
+    args: &Value,
+) -> ToolExecutionOutput {
+    execute_native_tool_inner(
+        storage,
+        kill_switch,
+        params,
+        effective_cfg,
+        tool_name,
+        args,
+        ToolTestOverrides {
+            tenant_scope: Some(scope),
+            ..Default::default()
+        },
     )
     .await
 }
@@ -382,8 +418,32 @@ async fn execute_native_tool_inner(
         | "local_search_soc_knowledge"
         | "local_lookup_entity_graph"
         | "local_lookup_static_context"
+        | "local_lookup_splunk_catalog"
         | "local_lookup_ioc_sightings" => {
-            handlers_local::execute_local_or_unified_tool(storage, params, tool_name, args).await
+            handlers_local::execute_local_or_unified_tool_with_scope(
+                storage,
+                params,
+                tool_name,
+                args,
+                overrides.tenant_scope,
+            )
+            .await
+        }
+        "rf_search_playbook_alerts"
+        | "rf_get_threat_maps"
+        | "rf_search_vulnerabilities"
+        | "rf_search_detection_rules"
+        | "rf_search_analyst_notes"
+        | "rf_search_lists"
+        | "rf_search_identity_credentials"
+        | "rf_search_collective_insights" => {
+            handlers_rf_cti::execute_rf_cti_tool_with_scope(
+                params,
+                tool_name,
+                args,
+                overrides.tenant_scope,
+            )
+            .await
         }
         "snow_search_incidents"
         | "snow_get_incident"
@@ -483,7 +543,6 @@ async fn execute_native_tool_inner(
         | "rf_get_playbook_alert"
         | "rf_links_search"
         | "rf_soar_enrich"
-        | "rf_search_analyst_notes"
         | "rf_get_watchlists"
         | "rf_get_watchlist_entities" => {
             handlers_core_extra::execute_core_extra_tool(params, tool_name, args).await

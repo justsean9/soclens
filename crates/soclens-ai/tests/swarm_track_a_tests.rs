@@ -941,8 +941,8 @@ async fn run_swarm_mission_honors_multi_provider_worker_overrides_and_guidance()
 }
 
 #[test]
-fn readonly_tool_catalog_remains_90_and_excludes_virtual_artifact_reader() {
-    assert_eq!(READONLY_TOOL_CATALOG.len(), 90);
+fn readonly_tool_catalog_remains_97_and_excludes_virtual_artifact_reader() {
+    assert_eq!(READONLY_TOOL_CATALOG.len(), 97);
     assert!(!READONLY_TOOL_CATALOG
         .iter()
         .any(|t| t.name == READ_SWARM_ARTIFACT_TOOL));

@@ -19,6 +19,7 @@ interface TenantOverviewTabProps {
   discoveredTenants: DiscoveredTenant[];
   onViewTenantRules: (tenantId: string) => void;
   onViewTenantEntities: (tenantId: string) => void;
+  onViewTenantTelemetry?: (tenantId: string) => void;
   onTeachTenantRule: (tenantId: string) => void;
 }
 
@@ -30,6 +31,7 @@ export function TenantOverviewTab({
   discoveredTenants,
   onViewTenantRules,
   onViewTenantEntities,
+  onViewTenantTelemetry,
   onTeachTenantRule,
 }: TenantOverviewTabProps) {
   const tenantIds = Array.from(
@@ -39,8 +41,8 @@ export function TenantOverviewTab({
       ...discoveredTenants.map((t) => t.tenant_id),
     ]),
   )
-    .filter(Boolean)
-    .sort((a, b) => (a === "global" ? -1 : b === "global" ? 1 : a.localeCompare(b)));
+    .filter((tid) => Boolean(tid) && tid.toLowerCase() !== "global")
+    .sort((a, b) => a.localeCompare(b));
 
   if (tenantIds.length === 0) {
     return (
@@ -79,7 +81,11 @@ export function TenantOverviewTab({
         );
 
         return (
-          <Card key={tid} className="flex flex-col justify-between gap-3 p-4 text-xs">
+          <Card
+            key={tid}
+            className="sl-contain-pane flex flex-col justify-between gap-3 p-4 text-xs"
+            style={{ containIntrinsicSize: "auto 240px" }}
+          >
             <div className="space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -87,11 +93,9 @@ export function TenantOverviewTab({
                   <div>
                     <h3 className="font-mono text-sm font-bold text-bright">{tid}</h3>
                     <div className="text-[0.6875rem] text-muted-foreground">
-                      {tid === "global"
-                        ? "Shared across all tenant scopes"
-                        : connectorSources.length > 0
-                          ? `Discovered via ${connectorSources.join(", ")}`
-                          : "Tenant-isolated environment"}
+                      {connectorSources.length > 0
+                        ? `Discovered via ${connectorSources.join(", ")}`
+                        : "Tenant-isolated environment"}
                     </div>
                   </div>
                 </div>
@@ -148,6 +152,11 @@ export function TenantOverviewTab({
               <Button type="button" size="xs" variant="outline" onClick={() => onViewTenantEntities(tid)}>
                 <Network className="mr-1 h-3 w-3" /> Entity Map ({tenantEntities.length})
               </Button>
+              {onViewTenantTelemetry && (
+                <Button type="button" size="xs" variant="outline" onClick={() => onViewTenantTelemetry(tid)}>
+                  Telemetry
+                </Button>
+              )}
               <Button type="button" size="xs" onClick={() => onTeachTenantRule(tid)}>
                 <Plus className="mr-1 h-3 w-3" /> Teach Lesson
               </Button>

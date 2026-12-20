@@ -421,5 +421,71 @@ pub(super) fn integration_tool_declarations() -> Vec<Value> {
             }),
             &["case_id"],
         ),
+        // Splunk Telemetry Catalog (1)
+        d(
+            "local_lookup_splunk_catalog",
+            "Look up discovered Splunk indexes, sourcetypes, sources, silent-source flags, and CIM data model mappings.",
+            json!({
+                "tenant_id": sp("Optional tenant ID (strictly restricted to active tenant in Queue scope)"),
+                "search": sp("Optional index/sourcetype/source search filter"),
+                "silent_only": bp("If true, return only sources silent for >24h")
+            }),
+            &[],
+        ),
+        // Recorded Future CTI Extended (6)
+        d(
+            "rf_get_threat_maps",
+            "Retrieve Recorded Future threat maps and tracked adversary landscape summaries.",
+            json!({}),
+            &[],
+        ),
+        d(
+            "rf_search_vulnerabilities",
+            "Search Recorded Future vulnerability intelligence, CVEs, and risk scores.",
+            qlim(),
+            &[],
+        ),
+        d(
+            "rf_search_detection_rules",
+            "Search Recorded Future Insikt Group detection rules including Sigma YAML definitions.",
+            qlim(),
+            &[],
+        ),
+        d(
+            "rf_search_lists",
+            "Search Recorded Future custom and curated entity lists.",
+            qlim(),
+            &[],
+        ),
+        d(
+            "rf_search_identity_credentials",
+            "Search redacted Recorded Future exposed identity credential metadata by domain.",
+            qlim(),
+            &[],
+        ),
+        d(
+            "rf_search_collective_insights",
+            "Search Recorded Future Collective Insights sighting telemetry.",
+            qlim(),
+            &[],
+        ),
     ]
+}
+
+/// Map a Recorded Future AI tool name to its corresponding `RfCapabilitiesReport` probe ID.
+pub(super) fn rf_tool_capability_id(tool_name: &str) -> Option<&'static str> {
+    match tool_name {
+        "rf_search_alerts" | "rf_get_alert" => Some("alerts_v3"),
+        "rf_search_playbook_alerts" | "rf_get_playbook_alert" => Some("playbook_alerts"),
+        "rf_lookup_ioc_or_cve" | "rf_soar_enrich" => Some("connect_ip_v2"),
+        "rf_get_threat_maps" => Some("threat_maps"),
+        "rf_search_vulnerabilities" => Some("vulnerabilities_v2"),
+        "rf_search_detection_rules" => Some("detection_rules"),
+        "rf_search_analyst_notes" => Some("analyst_notes"),
+        "rf_search_lists" | "rf_get_watchlists" | "rf_get_watchlist_entities" => Some("lists"),
+        "rf_links_search" => Some("links_metadata"),
+        "rf_search_identity_credentials" => Some("identity_credentials"),
+        "rf_search_collective_insights" => Some("collective_insights"),
+        _ => None,
+    }
 }

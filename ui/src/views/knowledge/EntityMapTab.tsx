@@ -118,7 +118,13 @@ export function EntityMapTab({
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
+    const scopedTenant =
+      tenantFilter && tenantFilter !== "__all__" && tenantFilter.toLowerCase() !== "global"
+        ? tenantFilter
+        : "";
     return entities.filter((e) => {
+      if ((e.tenant_id || "").toLowerCase() === "global") return false;
+      if (scopedTenant && e.tenant_id !== scopedTenant) return false;
       if (kindFilter !== "all" && e.entity_type !== kindFilter) return false;
       if (!q) return true;
       return (
@@ -128,7 +134,7 @@ export function EntityMapTab({
         e.aliases.some((a) => a.toLowerCase().includes(q))
       );
     });
-  }, [entities, kindFilter, deferredSearch]);
+  }, [entities, kindFilter, deferredSearch, tenantFilter]);
 
   const activeEntity = useMemo(
     () => filtered.find((e) => e.entity_id === selectedEntityId) ?? filtered[0] ?? null,
@@ -145,7 +151,10 @@ export function EntityMapTab({
     let cancelled = false;
     setLoadingHood(true);
     setHoodError(null);
-    const scope = tenantFilter === "__all__" ? activeEntity.tenant_id : tenantFilter;
+    const scope =
+      tenantFilter === "__all__" || tenantFilter.toLowerCase() === "global"
+        ? activeEntity.tenant_id
+        : tenantFilter;
     void soclensApi
       .getEntityNeighborhood(activeEntity.entity_id, scope)
       .then((res) => {

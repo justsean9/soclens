@@ -285,10 +285,64 @@ fn merge_raw_json_fields(row: &serde_json::Value) -> std::borrow::Cow<'_, serde_
     std::borrow::Cow::Owned(serde_json::Value::Object(merged))
 }
 
+const SPLUNK_INFRA_HOST_PREFIXES: &[&str] = &[
+    "splunk-", "splunk_", "sh-", "idx-", "cm-", "hf-", "uf-", "ds-",
+];
+
+fn normalize_host_token(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(scheme) {
+            s = rest.to_string();
+        }
+    }
+    if let Some((before_path, _)) = s.split_once('/') {
+        s = before_path.to_string();
+    }
+    if let Some((before_q, _)) = s.split_once('?') {
+        s = before_q.to_string();
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some((ipv6, _)) = rest.split_once(']') {
+            return ipv6.trim_end_matches('.').to_string();
+        }
+    }
+    if s.matches(':').count() == 1 {
+        if let Some((host, _)) = s.split_once(':') {
+            s = host.to_string();
+        }
+    }
+    s.trim_end_matches('.').to_string()
+}
+
+fn is_splunk_infra_host(candidate: &str, server_hosts: &[String]) -> bool {
+    let norm = normalize_host_token(candidate);
+    if norm.is_empty() {
+        return false;
+    }
+    if server_hosts.iter().any(|srv| srv == &norm) {
+        return true;
+    }
+    let first_label = norm.split('.').next().unwrap_or("");
+    first_label == "splunk"
+        || SPLUNK_INFRA_HOST_PREFIXES
+            .iter()
+            .any(|prefix| first_label.starts_with(prefix))
+}
+
 pub fn parse_es_notable_row(
     raw_row: &serde_json::Value,
     workspace_id: &str,
     tenant_fields: &[String],
+) -> AlertQueueItem {
+    parse_es_notable_row_with_server_host(raw_row, workspace_id, tenant_fields, None)
+}
+
+pub fn parse_es_notable_row_with_server_host(
+    raw_row: &serde_json::Value,
+    workspace_id: &str,
+    tenant_fields: &[String],
+    splunk_server_host: Option<&str>,
 ) -> AlertQueueItem {
     let merged_row = merge_raw_json_fields(raw_row);
     let row = merged_row.as_ref();
@@ -394,6 +448,50 @@ pub fn parse_es_notable_row(
         tenant_id = "global".into();
     }
 
+    let mut server_hosts: Vec<String> = Vec::new();
+    for candidate in [
+        splunk_server_host.map(str::to_string),
+        get_field_ci(row, "splunk_server"),
+        get_field_ci(row, "_splunk_server_host"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let norm = normalize_host_token(&candidate);
+        if !norm.is_empty() && !server_hosts.iter().any(|h| h == &norm) {
+            server_hosts.push(norm);
+        }
+    }
+
+    let preserved_endpoint_hosts: Vec<String> = ["dest", "src", "dvc", "asset"]
+        .into_iter()
+        .filter_map(|k| get_field_ci(row, k))
+        .map(|v| normalize_host_token(&v))
+        .filter(|v| !v.is_empty())
+        .collect();
+    let raw_host = get_field_ci(row, "host");
+    let filtered_host = raw_host.as_ref().and_then(|h| {
+        let norm = normalize_host_token(h);
+        if is_splunk_infra_host(h, &server_hosts)
+            && !preserved_endpoint_hosts.iter().any(|p| p == &norm)
+        {
+            None
+        } else {
+            Some(h.clone())
+        }
+    });
+    let mut excluded_infra_hosts: Vec<String> = server_hosts
+        .iter()
+        .filter(|srv| !preserved_endpoint_hosts.iter().any(|p| p == *srv))
+        .cloned()
+        .collect();
+    if let (Some(rh), None) = (&raw_host, &filtered_host) {
+        let norm = normalize_host_token(rh);
+        if !norm.is_empty() && !excluded_infra_hosts.iter().any(|e| e == &norm) {
+            excluded_infra_hosts.push(norm);
+        }
+    }
+
     let mut entities = Vec::new();
     for key in [
         "src",
@@ -407,7 +505,12 @@ pub fn parse_es_notable_row(
         "entity",
         "target_users",
     ] {
-        if let Some(val) = get_field_ci(row, key) {
+        let val_opt = if key == "host" {
+            filtered_host.clone()
+        } else {
+            get_field_ci(row, key)
+        };
+        if let Some(val) = val_opt {
             if !entities.iter().any(|e| e == &val) {
                 entities.push(val);
             }
@@ -447,7 +550,7 @@ pub fn parse_es_notable_row(
         src_ip: src_ip.clone(),
         src_port: get_field_ci(row, "src_port").and_then(|s| s.parse().ok()),
         src_host: get_field_ci(row, "orig_host")
-            .or_else(|| get_field_ci(row, "host"))
+            .or_else(|| filtered_host.clone())
             .unwrap_or_default(),
         dest_ip: dest_ip.clone(),
         dest_port: get_field_ci(row, "dest_port").and_then(|s| s.parse().ok()),
@@ -484,7 +587,7 @@ pub fn parse_es_notable_row(
     .then(|| EndpointEvidence {
         hostname: get_field_ci(row, "asset")
             .or_else(|| get_field_ci(row, "orig_host"))
-            .or_else(|| get_field_ci(row, "host"))
+            .or_else(|| filtered_host.clone())
             .unwrap_or_else(|| dest_ip.clone()),
         username: get_field_ci(row, "user").unwrap_or_default(),
         process_name: proc_name.clone(),
@@ -628,6 +731,10 @@ pub fn parse_es_notable_row(
         ..AlertQueueItem::default()
     };
     for name in extract_alert_display_entity_names(&item) {
+        let norm = normalize_host_token(&name);
+        if excluded_infra_hosts.iter().any(|ex| ex == &norm) {
+            continue;
+        }
         if !item.entities.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
             item.entities.push(name);
         }

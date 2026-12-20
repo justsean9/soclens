@@ -27,6 +27,7 @@ interface StaticContextTabProps {
   entries: StaticContextEntry[];
   tenants: string[];
   activeTenant: string;
+  globalOnly?: boolean;
   onRefresh: () => Promise<void> | void;
   onStatus?: (msg: string, isError?: boolean) => void;
 }
@@ -56,6 +57,7 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
   entries,
   tenants,
   activeTenant,
+  globalOnly = false,
   onRefresh,
   onStatus,
 }) => {
@@ -95,11 +97,15 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
   const [importReport, setImportReport] = useState<StaticContextImportReport | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const isGlobalScope = globalOnly || activeTenant.toLowerCase() === "global";
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entries.filter((e) => {
       if (kindFilter !== "all" && e.kind !== kindFilter) return false;
-      if (activeTenant !== "all" && e.tenant_id !== activeTenant && e.tenant_id !== "global") {
+      if (isGlobalScope) {
+        if ((e.tenant_id || "").toLowerCase() !== "global") return false;
+      } else if (activeTenant !== "all" && e.tenant_id !== activeTenant && e.tenant_id !== "global") {
         return false;
       }
       if (!q) return true;
@@ -107,11 +113,15 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
         .toLowerCase()
         .includes(q);
     });
-  }, [entries, kindFilter, activeTenant, search]);
+  }, [entries, kindFilter, activeTenant, isGlobalScope, search]);
 
   const openNewForm = () => {
     setEditing({
-      tenant_id: activeTenant !== "all" ? activeTenant : tenants[0] || "global",
+      tenant_id: isGlobalScope
+        ? "global"
+        : activeTenant !== "all"
+          ? activeTenant
+          : tenants[0] || "global",
       kind: "asset_identity",
       key: "",
       aliases: [],
@@ -203,6 +213,17 @@ export const StaticContextTab: React.FC<StaticContextTabProps> = ({
 
   return (
     <div className="flex flex-1 flex-col min-h-0 gap-3 p-4 overflow-auto">
+      {isGlobalScope && (
+        <div
+          data-testid="static-global-scope-banner"
+          className="flex items-center justify-between gap-2 rounded-lg border border-cyan/45 bg-cyan-bg/35 px-3.5 py-2 text-xs text-cyan-bright"
+        >
+          <span>
+            <strong>Global Reference (Non-Tenant Shared):</strong> Entries scoped to{" "}
+            <code className="font-mono">global</code> apply across every tenant read-only.
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/60 px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <ShieldCheck className="h-4 w-4 text-emerald-500 shrink-0" />

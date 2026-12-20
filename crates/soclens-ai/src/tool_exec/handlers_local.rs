@@ -1,10 +1,13 @@
 use super::handlers_external::{
     connector_http_options, format_osint_tool_bundle_json, infer_rf_entity_type, rf_connector,
 };
-use super::helpers::{arg_str, osint_api_keys};
+use super::helpers::{arg_opt_str, arg_str, blocked_out, err_out, osint_api_keys};
+use super::tenant_filter::ToolTenantScope;
 use super::{tenant_matches_scope, ToolExecutionOutput};
 use crate::orchestrator::ChatTurnParams;
-use serde_json::{json, Value};
+use crate::prompt_safety::strip_invisible_for_scan;
+use chrono::Utc;
+use serde_json::{json, Map, Value};
 use soclens_connectors::http_client::validate_external_ioc_target;
 use soclens_connectors::osint::{
     lookup_ioc_across_16_feeds_with_tls_options, redact_indicator_for_display,
@@ -12,14 +15,80 @@ use soclens_connectors::osint::{
 use soclens_core::integrations::is_integration_enabled_for_ai;
 use soclens_core::ioc::refang_text;
 use soclens_core::redaction::redact_secrets;
-use soclens_storage::{entity_repo, knowledge_repo, queue_repo, StorageEngine};
+use soclens_storage::{entity_repo, knowledge_repo, queue_repo, splunk_catalog, StorageEngine};
 
+const MAX_CATALOG_TENANTS: usize = 50;
+const MAX_REDACT_DEPTH: usize = 32;
+
+fn effective_scope_tenant<'a>(
+    params: &'a ChatTurnParams,
+    scope: Option<&'a ToolTenantScope>,
+) -> Option<&'a str> {
+    match scope {
+        Some(ToolTenantScope::UnscopedHunt) => None,
+        Some(ToolTenantScope::Scoped(tid)) => Some(tid.as_str()),
+        None => Some(params.tenant_id.trim()),
+    }
+}
+
+fn item_in_opt_scope(item_tenant: &str, opt_tenant: Option<&str>) -> bool {
+    match opt_tenant {
+        None => true,
+        Some(tid) => tenant_matches_scope(item_tenant, tid),
+    }
+}
+
+fn redact_json_leaves(val: Value, depth: usize) -> Value {
+    if depth >= MAX_REDACT_DEPTH {
+        return Value::String("[TRUNCATED_DEPTH]".into());
+    }
+    match val {
+        Value::String(s) => Value::String(redact_secrets(&strip_invisible_for_scan(&s))),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| redact_json_leaves(v, depth + 1))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k, redact_json_leaves(v, depth + 1));
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn format_untrusted_splunk_catalog_context(payload: &Value) -> String {
+    let raw = serde_json::to_string_pretty(payload).unwrap_or_else(|_| "{}".into());
+    let cleaned = redact_secrets(&strip_invisible_for_scan(&raw))
+        .replace("<<<", "< < <")
+        .replace(">>>", "> > >");
+    format!(
+        "<<<UNTRUSTED_SPLUNK_CATALOG_DATA source=\"local_lookup_splunk_catalog\" trust=\"untrusted_local_telemetry\">>>\n{cleaned}\n<<<END_UNTRUSTED_SPLUNK_CATALOG_DATA>>>"
+    )
+}
+
+#[allow(dead_code)]
 pub(crate) async fn execute_local_or_unified_tool(
     storage: &StorageEngine,
     params: &ChatTurnParams,
     tool_name: &str,
     args: &Value,
 ) -> ToolExecutionOutput {
+    execute_local_or_unified_tool_with_scope(storage, params, tool_name, args, None).await
+}
+
+pub(crate) async fn execute_local_or_unified_tool_with_scope(
+    storage: &StorageEngine,
+    params: &ChatTurnParams,
+    tool_name: &str,
+    args: &Value,
+    scope: Option<&ToolTenantScope>,
+) -> ToolExecutionOutput {
+    let opt_tenant = effective_scope_tenant(params, scope);
     match tool_name {
         "unified_research_target" => {
             let ind = arg_str(args, "indicator");
@@ -70,7 +139,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                 .into_iter()
                 .filter(|q| {
                     let needle = ind.to_lowercase();
-                    tenant_matches_scope(&q.tenant_id, &params.tenant_id)
+                    item_in_opt_scope(&q.tenant_id, opt_tenant)
                         && !needle.is_empty()
                         && (q.title.to_lowercase().contains(&needle)
                             || q.summary.to_lowercase().contains(&needle)
@@ -91,7 +160,7 @@ pub(crate) async fn execute_local_or_unified_tool(
                 .collect::<Vec<_>>();
             let learnings = knowledge_repo::query_relevant_learnings(
                 &storage.pool,
-                Some(&params.tenant_id),
+                opt_tenant,
                 Some("approved"),
             )
             .await
@@ -146,7 +215,7 @@ pub(crate) async fn execute_local_or_unified_tool(
             let filtered: Vec<Value> = items
                 .into_iter()
                 .filter(|item| {
-                    tenant_matches_scope(&item.tenant_id, &params.tenant_id)
+                    item_in_opt_scope(&item.tenant_id, opt_tenant)
                         && (q.is_empty()
                             || item.title.to_lowercase().contains(&q)
                             || item.summary.to_lowercase().contains(&q)
@@ -178,7 +247,7 @@ pub(crate) async fn execute_local_or_unified_tool(
             let q = arg_str(args, "query").to_lowercase();
             let items = knowledge_repo::query_relevant_learnings(
                 &storage.pool,
-                Some(&params.tenant_id),
+                opt_tenant,
                 Some("approved"),
             )
             .await
@@ -223,11 +292,10 @@ pub(crate) async fn execute_local_or_unified_tool(
                     Some(k)
                 }
             };
-            // Strictly enforce caller's active tenant scope; never allow cross-tenant escalation via args.
-            let scope_tenant = params.tenant_id.trim();
+            // Enforce caller's ToolTenantScope; UnscopedHunt passes None, Scoped ignores args tenant_id.
             let entities = entity_repo::list_entities(
                 &storage.pool,
-                Some(scope_tenant),
+                opt_tenant,
                 kind.as_deref(),
                 if query.trim().is_empty() {
                     None
@@ -241,15 +309,12 @@ pub(crate) async fn execute_local_or_unified_tool(
 
             let mut neighborhoods = Vec::new();
             for ent in entities.iter().take(5) {
-                if !tenant_matches_scope(&ent.tenant_id, scope_tenant) {
+                if !item_in_opt_scope(&ent.tenant_id, opt_tenant) {
                     continue;
                 }
-                if let Ok(Some(hood)) = entity_repo::get_entity_neighborhood(
-                    &storage.pool,
-                    &ent.entity_id,
-                    Some(scope_tenant),
-                )
-                .await
+                if let Ok(Some(hood)) =
+                    entity_repo::get_entity_neighborhood(&storage.pool, &ent.entity_id, opt_tenant)
+                        .await
                 {
                     neighborhoods.push(json!({
                         "entity": {
@@ -296,7 +361,11 @@ pub(crate) async fn execute_local_or_unified_tool(
                     redact_secrets(&query)
                 ),
                 result_json: json!({
-                    "tenant_scope": if scope_tenant.is_empty() { "global" } else { scope_tenant },
+                    "tenant_scope": match opt_tenant {
+                        None => "unscoped_hunt",
+                        Some("") => "global",
+                        Some(t) => t,
+                    },
                     "count": entities.len(),
                     "neighborhoods": neighborhoods,
                 }),
@@ -320,11 +389,10 @@ pub(crate) async fn execute_local_or_unified_tool(
                     Some(k)
                 }
             };
-            // Strictly enforce caller's active tenant scope; never allow cross-tenant escalation via args.
-            let scope_tenant = params.tenant_id.trim();
+            // Enforce caller's ToolTenantScope; UnscopedHunt passes None, Scoped ignores args tenant_id.
             let entries = soclens_storage::static_context_repo::list_static_context(
                 &storage.pool,
-                Some(scope_tenant),
+                opt_tenant,
                 kind.as_deref(),
                 if query.trim().is_empty() {
                     None
@@ -366,6 +434,101 @@ pub(crate) async fn execute_local_or_unified_tool(
                 bisection_window: None,
             }
         }
+        "local_lookup_splunk_catalog" => {
+            let search = arg_opt_str(args, &["search", "query"]);
+            let silent_only = args
+                .get("silent_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let requested_tenant = arg_str(args, "tenant_id");
+            let now = Utc::now();
+
+            let target_tenants: Vec<String> = match opt_tenant {
+                None => {
+                    if !requested_tenant.is_empty()
+                        && !requested_tenant.eq_ignore_ascii_case("global")
+                    {
+                        vec![requested_tenant]
+                    } else {
+                        match splunk_catalog::list_tenant_summaries(
+                            &storage.pool,
+                            None,
+                            false,
+                            MAX_CATALOG_TENANTS,
+                            0,
+                            now,
+                        )
+                        .await
+                        {
+                            Ok(rows) => rows.into_iter().map(|r| r.tenant_id).collect(),
+                            Err(e) => {
+                                return err_out("Failed to list Splunk catalog tenants", e);
+                            }
+                        }
+                    }
+                }
+                Some(tid) => {
+                    if tid.is_empty() || tid.eq_ignore_ascii_case("global") {
+                        return blocked_out(
+                            "Blocked unscoped Splunk catalog access",
+                            "Scoped Splunk catalog lookups require an explicit non-global tenant_id.",
+                        );
+                    }
+                    if !requested_tenant.is_empty() && !requested_tenant.eq_ignore_ascii_case(tid) {
+                        return blocked_out(
+                            "Blocked cross-tenant Splunk catalog access",
+                            format!(
+                                "Requested tenant `{}` is outside active tenant scope `{tid}`.",
+                                redact_secrets(&requested_tenant)
+                            ),
+                        );
+                    }
+                    vec![tid.to_string()]
+                }
+            };
+
+            let mut catalogs = Vec::new();
+            for tid in &target_tenants {
+                match splunk_catalog::list_splunk_catalog(
+                    &storage.pool,
+                    tid,
+                    search.as_deref(),
+                    silent_only,
+                    now,
+                )
+                .await
+                {
+                    Ok(resp) => {
+                        let raw_val = serde_json::to_value(resp).unwrap_or_else(|_| json!({}));
+                        catalogs.push(redact_json_leaves(raw_val, 0));
+                    }
+                    Err(e) => {
+                        return err_out(
+                            format!("Splunk catalog lookup failed for tenant `{tid}`"),
+                            e,
+                        );
+                    }
+                }
+            }
+            let payload = Value::Array(catalogs);
+            let count = payload.as_array().map_or(0, Vec::len);
+            let untrusted_context = format_untrusted_splunk_catalog_context(&payload);
+            ToolExecutionOutput {
+                summary: redact_secrets(&format!(
+                    "Loaded Splunk telemetry catalog for {count} tenant(s)"
+                )),
+                result_json: json!({
+                    "tenant_scope": opt_tenant.unwrap_or("unscoped_hunt"),
+                    "count": count,
+                    "catalogs": payload,
+                    "untrusted_context": untrusted_context,
+                }),
+                status: "ok".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+                bisection_window: None,
+            }
+        }
         "local_lookup_ioc_sightings" => {
             let ind = arg_str(args, "indicator").to_lowercase();
             let items = queue_repo::list_queue_items(&storage.pool, "ws_default")
@@ -374,7 +537,7 @@ pub(crate) async fn execute_local_or_unified_tool(
             let matches: Vec<Value> = items
                 .into_iter()
                 .filter(|item| {
-                    tenant_matches_scope(&item.tenant_id, &params.tenant_id)
+                    item_in_opt_scope(&item.tenant_id, opt_tenant)
                         && !ind.is_empty()
                         && (item.title.to_lowercase().contains(&ind)
                             || item.summary.to_lowercase().contains(&ind)

@@ -199,7 +199,7 @@ export function SwarmLiveBoard({
     <>
       <Card
         data-testid="swarm-live-board"
-        className="flex h-full min-h-[420px] flex-col overflow-hidden border-border/70 bg-card"
+        className="flex h-full min-h-[420px] flex-col overflow-hidden border-0 bg-transparent shadow-none"
       >
         <div className="shrink-0 space-y-2 border-b border-border/50 p-3">
           <div className="flex items-center gap-2">

@@ -189,7 +189,7 @@ describe("Rox InvestigationTraceCard", () => {
 });
 
 describe("Plane Inline Composer ScopeBar & PlusMenu", () => {
-  it("renders Tenant, Lookback, and @Persona chips with quick switch and clear actions", async () => {
+  it("renders Lookback-only (no Tenant selector) and @Persona chips in Hunt mode", async () => {
     const user = userEvent.setup();
     const onChangeTenant = vi.fn();
     const onChangeLookback = vi.fn();
@@ -208,11 +208,8 @@ describe("Plane Inline Composer ScopeBar & PlusMenu", () => {
       />,
     );
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Composer Target Tenant" }), "fabrikam-eu");
-    expect(onChangeTenant).toHaveBeenCalledWith("fabrikam-eu");
-
-    await user.click(screen.getByRole("button", { name: "Clear tenant scope" }));
-    expect(onChangeTenant).toHaveBeenCalledWith("");
+    expect(screen.queryByRole("combobox", { name: "Composer Target Tenant" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear tenant scope" })).toBeNull();
 
     await user.selectOptions(screen.getByRole("combobox", { name: "Composer Lookback" }), "-7d");
     expect(onChangeLookback).toHaveBeenCalledWith("-7d");

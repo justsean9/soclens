@@ -187,9 +187,10 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
 
     // Switch to Tenant Overview tab
     await user.click(screen.getByRole("tab", { name: /Tenant Overview/i }));
-    expect(await screen.findByTestId("tenant-overview-tab")).toBeTruthy();
-    expect(screen.getByText("contoso-prod")).toBeTruthy();
-    expect(screen.getByText("fabrikam-fin")).toBeTruthy();
+    const overviewTab = await screen.findByTestId("tenant-overview-tab");
+    expect(overviewTab).toBeTruthy();
+    expect(within(overviewTab).getByText("contoso-prod")).toBeTruthy();
+    expect(within(overviewTab).getByText("fabrikam-fin")).toBeTruthy();
 
     // Switch to Entity Map & Exposure tab
     await user.click(screen.getByRole("tab", { name: /Entity Map & Exposure/i }));
@@ -407,5 +408,58 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     expect(fpOptions).toHaveLength(1);
     expect(within(dialog).getByLabelText(/Lesson Title/i)).toHaveAttribute("aria-required", "true");
     expect(within(dialog).getByLabelText(/Factual Lesson/i)).toHaveAttribute("aria-required", "true");
+  });
+
+  it("renders tenant-first sidebar slot with Shared footer, Splunk Telemetry tab, and keeps global strictly in Static Reference", async () => {
+    const user = userEvent.setup();
+    const tenantsWithGlobal: DiscoveredTenant[] = [
+      ...SAMPLE_TENANTS,
+      {
+        tenant_id: "global",
+        tenant_field: "customer_code",
+        source: "system",
+        last_seen_at: "2026-12-06T22:10:26.946Z",
+      },
+    ];
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_knowledge") return SAMPLE_ENTRIES;
+      if (cmd === "list_discovered_tenants") return tenantsWithGlobal;
+      if (cmd === "list_knowledge_entities") return [];
+      return [];
+    });
+
+    render(
+      <KnowledgeView
+        policy={BASE_POLICY}
+        discoveredTenants={tenantsWithGlobal}
+        isAdmin={true}
+        timezone="UTC"
+        onUpdatePolicy={vi.fn(async () => {})}
+        onRefreshBootstrap={vi.fn(async () => {})}
+        onStatus={vi.fn()}
+        onOpenView={vi.fn()}
+        onUseInThreatHunt={vi.fn(async () => {})}
+      />,
+    );
+
+    await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
+
+    // Tenant filter dropdown in AI Lessons excludes "global"
+    const tenantSelect = screen.getByLabelText("Filter by tenant") as HTMLSelectElement;
+    expect(Array.from(tenantSelect.options).some((o) => o.value === "global")).toBe(false);
+
+    // Sidebar shows non-global tenants and pinned Shared (Non-Tenant) footer
+    expect(screen.queryByTestId("kb-tenant-row-global")).toBeNull();
+    const footer = screen.getByTestId("kb-shared-footer");
+    expect(within(footer).getByRole("button", { name: /Global Reference/i })).toBeInTheDocument();
+    expect(within(footer).getByRole("button", { name: /Sigma Studio/i })).toBeInTheDocument();
+
+    // Splunk Telemetry tab renders hierarchy and opens detached detail drawer
+    await user.click(screen.getByRole("tab", { name: /Splunk Telemetry/i }));
+    expect(await screen.findByTestId("splunk-telemetry-tab")).toBeInTheDocument();
+
+    // Global Reference opens Static Reference scoped strictly to global
+    await user.click(within(footer).getByRole("button", { name: /Global Reference/i }));
+    expect(await screen.findByTestId("static-global-scope-banner")).toBeInTheDocument();
   });
 });

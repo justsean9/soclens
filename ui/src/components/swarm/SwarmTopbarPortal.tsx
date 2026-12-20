@@ -4,11 +4,12 @@ import { PanelLeft, Play, Plus, ShieldCheck, Square } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import type { CallerRbacRoleInfo, CallerRbacRoleName, SwarmMission } from "../../types";
+import type { CallerRbacRoleInfo, CallerRbacRoleName, SwarmKickoffContext, SwarmMission } from "../../types";
 
 export interface SwarmTopbarPortalProps {
   callerRbac: CallerRbacRoleInfo;
   activeMission: SwarmMission | null;
+  kickoffContext?: SwarmKickoffContext | null;
   isRunning: boolean;
   runningCount: number;
   railOpen: boolean;
@@ -50,6 +51,7 @@ export function isMissionResumable(mission: SwarmMission | null): boolean {
 export function SwarmTopbarPortal({
   callerRbac,
   activeMission,
+  kickoffContext: _kickoffContext = null,
   isRunning,
   runningCount,
   railOpen,

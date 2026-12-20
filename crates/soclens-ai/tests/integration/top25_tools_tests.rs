@@ -37,8 +37,8 @@ async fn all_88_catalog_tools_have_declarations_and_live_dispatch() {
         .iter()
         .filter_map(|d| d.get("name").and_then(Value::as_str))
         .collect();
-    assert_eq!(READONLY_TOOL_CATALOG.len(), 90);
-    assert_eq!(decl_names.len(), 90);
+    assert_eq!(READONLY_TOOL_CATALOG.len(), 97);
+    assert_eq!(decl_names.len(), 97);
 
     for tool in READONLY_TOOL_CATALOG {
         assert!(decl_names.contains(tool.name), "missing decl {}", tool.name);
@@ -77,7 +77,7 @@ async fn all_88_catalog_tools_have_declarations_and_live_dispatch() {
     let logs = audit_repo::list_audit_logs(&engine.pool, 200)
         .await
         .unwrap();
-    assert_eq!(logs.len(), 90);
+    assert_eq!(logs.len(), 97);
 }
 
 #[tokio::test]

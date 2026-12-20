@@ -9,6 +9,60 @@ use soclens_connectors::servicenow::{
 };
 use soclens_core::AlertQueueItem;
 
+/// Explicit tenant-isolation mode for tool execution across Hunt, Queue, and Swarm turns.
+///
+/// - `UnscopedHunt`: Hunt channels (`scope_type == "channel"`) and standalone/Hunt-launched
+///   Swarms may query across all configured sources and tenant Splunk catalogs.
+/// - `Scoped(tenant_id)`: Queue alert triage threads (`scope_type == "queue"`) and
+///   alert-launched Swarms are strictly isolated to `tenant_id` (+ `"global"` where allowed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolTenantScope {
+    UnscopedHunt,
+    Scoped(String),
+}
+
+impl ToolTenantScope {
+    /// Derive a fail-closed `ToolTenantScope` from `(scope_type, tenant_id)`.
+    ///
+    /// Queue/alert-launched scopes MUST resolve a non-empty, non-`"global"` `tenant_id`.
+    /// Unknown scope types fail closed with an error.
+    pub fn from_scope_and_tenant(scope_type: &str, tenant_id: &str) -> Result<Self, String> {
+        match scope_type.trim().to_ascii_lowercase().as_str() {
+            "channel" | "hunt" | "standalone_swarm" | "hunt_swarm" => Ok(Self::UnscopedHunt),
+            "queue" | "alert" | "alert_swarm" => {
+                let tid = tenant_id.trim();
+                if tid.is_empty() || tid.eq_ignore_ascii_case("global") {
+                    return Err(
+                        "Queue and alert-launched Swarm scopes require an explicit non-global tenant_id."
+                            .to_string(),
+                    );
+                }
+                Ok(Self::Scoped(tid.to_string()))
+            }
+            other => Err(format!("Unsupported tool tenant scope_type `{other}`.")),
+        }
+    }
+
+    pub fn is_unscoped_hunt(&self) -> bool {
+        matches!(self, Self::UnscopedHunt)
+    }
+
+    pub fn scoped_tenant(&self) -> Option<&str> {
+        match self {
+            Self::UnscopedHunt => None,
+            Self::Scoped(tid) => Some(tid.as_str()),
+        }
+    }
+}
+
+/// Evaluate tenant visibility under an explicit `ToolTenantScope`.
+pub fn tenant_matches_tool_scope(item_tenant: &str, scope: &ToolTenantScope) -> bool {
+    match scope {
+        ToolTenantScope::UnscopedHunt => true,
+        ToolTenantScope::Scoped(tid) => tenant_matches_scope(item_tenant, tid),
+    }
+}
+
 /// Fail-closed multi-candidate tenant scope check delegating to `tenant_matches_scope`.
 /// - If all candidates are empty, treats the record as unscoped (`"global"`).
 /// - If any candidate identifies a specific tenant, `"global"` / empty active scope is rejected,
@@ -406,4 +460,136 @@ pub fn guard_grafana_alert_rule(
         format!("Fetched Grafana alert rule `{uid_or_name}` on `{instance_id}`"),
         json!({ "instance_id": instance_id, "rule": rule }),
     )
+}
+
+pub fn filter_snow_incidents_for_scope(
+    incidents: Vec<ServiceNowIncident>,
+    scope: &ToolTenantScope,
+) -> Vec<ServiceNowIncident> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => incidents,
+        ToolTenantScope::Scoped(tid) => filter_snow_incidents_for_tenant(incidents, tid),
+    }
+}
+
+pub fn filter_snow_contacts_for_scope(
+    contacts: Vec<ServiceNowContact>,
+    scope: &ToolTenantScope,
+) -> Vec<ServiceNowContact> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => contacts,
+        ToolTenantScope::Scoped(tid) => filter_snow_contacts_for_tenant(contacts, tid),
+    }
+}
+
+pub fn guard_snow_incident_detail_for_scope(
+    detail: ServiceNowIncidentDetail,
+    scope: &ToolTenantScope,
+) -> ToolExecutionOutput {
+    match scope {
+        ToolTenantScope::UnscopedHunt => ok_out(
+            format!("Fetched ServiceNow incident {}", detail.incident.number),
+            json!(detail),
+        ),
+        ToolTenantScope::Scoped(tid) => guard_snow_incident_detail(detail, tid),
+    }
+}
+
+pub fn filter_iris_cases_for_scope(cases: Vec<IrisCase>, scope: &ToolTenantScope) -> Vec<IrisCase> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => cases,
+        ToolTenantScope::Scoped(tid) => filter_iris_cases_for_tenant(cases, tid),
+    }
+}
+
+pub fn filter_crowdstrike_alerts_for_scope(
+    alerts: Vec<Value>,
+    scope: &ToolTenantScope,
+) -> Vec<Value> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => alerts,
+        ToolTenantScope::Scoped(tid) => filter_crowdstrike_alerts_for_tenant(alerts, tid),
+    }
+}
+
+pub fn filter_defender_incidents_for_scope(
+    incidents: Vec<Value>,
+    scope: &ToolTenantScope,
+) -> Vec<Value> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => incidents,
+        ToolTenantScope::Scoped(tid) => filter_defender_incidents_for_tenant(incidents, tid),
+    }
+}
+
+pub fn filter_wiz_issues_for_scope(issues: Vec<Value>, scope: &ToolTenantScope) -> Vec<Value> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => issues,
+        ToolTenantScope::Scoped(tid) => filter_wiz_issues_for_tenant(issues, tid),
+    }
+}
+
+pub fn filter_rf_alerts_for_scope(
+    items: Vec<AlertQueueItem>,
+    scope: &ToolTenantScope,
+    query: &str,
+) -> Vec<AlertQueueItem> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => {
+            let q = query.trim().to_ascii_lowercase();
+            items
+                .into_iter()
+                .filter(|a| {
+                    q.is_empty()
+                        || a.title.to_ascii_lowercase().contains(&q)
+                        || a.summary.to_ascii_lowercase().contains(&q)
+                })
+                .collect()
+        }
+        ToolTenantScope::Scoped(tid) => filter_rf_alerts_for_tenant(items, tid, query),
+    }
+}
+
+pub fn filter_grafana_alerts_for_scope(
+    alerts: Vec<Value>,
+    scope: &ToolTenantScope,
+    configured_fields: &[String],
+) -> Vec<Value> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => alerts,
+        ToolTenantScope::Scoped(tid) => {
+            filter_grafana_alerts_for_tenant(alerts, tid, configured_fields)
+        }
+    }
+}
+
+pub fn filter_grafana_annotations_for_scope(
+    annotations: Vec<Value>,
+    scope: &ToolTenantScope,
+    configured_fields: &[String],
+) -> Vec<Value> {
+    match scope {
+        ToolTenantScope::UnscopedHunt => annotations,
+        ToolTenantScope::Scoped(tid) => {
+            filter_grafana_annotations_for_tenant(annotations, tid, configured_fields)
+        }
+    }
+}
+
+pub fn guard_grafana_alert_rule_for_scope(
+    rule: Value,
+    uid_or_name: &str,
+    instance_id: &str,
+    scope: &ToolTenantScope,
+    configured_fields: &[String],
+) -> ToolExecutionOutput {
+    match scope {
+        ToolTenantScope::UnscopedHunt => ok_out(
+            format!("Fetched Grafana alert rule `{uid_or_name}` on `{instance_id}`"),
+            json!({ "instance_id": instance_id, "rule": rule }),
+        ),
+        ToolTenantScope::Scoped(tid) => {
+            guard_grafana_alert_rule(rule, uid_or_name, instance_id, tid, configured_fields)
+        }
+    }
 }

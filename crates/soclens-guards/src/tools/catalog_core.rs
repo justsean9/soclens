@@ -1,8 +1,8 @@
 use super::ToolDefinition;
 
-/// Original 35 allowlisted read-only SOC tools preserved unchanged for backward compatibility.
+/// 42 allowlisted core read-only SOC tools preserved for backward compatibility.
 pub(super) const CORE_READONLY_TOOLS: &[ToolDefinition] = &[
-    // Local DB (5)
+    // Local DB (6)
     ToolDefinition {
         name: "local_lookup_ioc_sightings",
         group: "local_db",
@@ -37,6 +37,13 @@ pub(super) const CORE_READONLY_TOOLS: &[ToolDefinition] = &[
         integration: None,
         label: "Lookup Static SOC Reference",
         description: "Query curated tenant-isolated static assets, identities, authorized tools, network zones, contacts, and runbooks.",
+    },
+    ToolDefinition {
+        name: "local_lookup_splunk_catalog",
+        group: "local_db",
+        integration: None,
+        label: "Lookup Splunk Telemetry Catalog",
+        description: "Query discovered Splunk indexes, sourcetypes, sources, silent-source flags, and CIM data model mappings.",
     },
     // Watchlists & OSINT (5)
     ToolDefinition {
@@ -111,7 +118,7 @@ pub(super) const CORE_READONLY_TOOLS: &[ToolDefinition] = &[
         label: "Splunk Search",
         description: "Execute a validated read-only Splunk SPL search query.",
     },
-    // Recorded Future (8)
+    // Recorded Future (14)
     ToolDefinition {
         name: "rf_get_alert",
         group: "recorded_future",
@@ -167,6 +174,48 @@ pub(super) const CORE_READONLY_TOOLS: &[ToolDefinition] = &[
         integration: Some("recorded_future"),
         label: "RF SOAR Enrich",
         description: "Run batch risk enrichment via Recorded Future SOAR endpoint.",
+    },
+    ToolDefinition {
+        name: "rf_get_threat_maps",
+        group: "recorded_future",
+        integration: Some("recorded_future"),
+        label: "RF Threat Maps",
+        description: "Retrieve Recorded Future threat maps and tracked adversary landscape summaries.",
+    },
+    ToolDefinition {
+        name: "rf_search_vulnerabilities",
+        group: "recorded_future",
+        integration: Some("recorded_future"),
+        label: "RF Search Vulnerabilities",
+        description: "Search Recorded Future vulnerability intelligence, CVEs, and risk scores.",
+    },
+    ToolDefinition {
+        name: "rf_search_detection_rules",
+        group: "recorded_future",
+        integration: Some("recorded_future"),
+        label: "RF Search Detection Rules",
+        description: "Search Recorded Future Insikt Group detection rules including Sigma YAML definitions.",
+    },
+    ToolDefinition {
+        name: "rf_search_lists",
+        group: "recorded_future",
+        integration: Some("recorded_future"),
+        label: "RF Search Lists",
+        description: "Search Recorded Future custom and curated entity lists.",
+    },
+    ToolDefinition {
+        name: "rf_search_identity_credentials",
+        group: "recorded_future",
+        integration: Some("recorded_future"),
+        label: "RF Search Identity Credentials",
+        description: "Search redacted Recorded Future exposed identity credential metadata by domain.",
+    },
+    ToolDefinition {
+        name: "rf_search_collective_insights",
+        group: "recorded_future",
+        integration: Some("recorded_future"),
+        label: "RF Search Collective Insights",
+        description: "Search Recorded Future Collective Insights sighting telemetry.",
     },
     // SentinelOne (7)
     ToolDefinition {

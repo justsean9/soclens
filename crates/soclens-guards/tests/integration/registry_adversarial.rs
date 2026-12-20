@@ -202,9 +202,9 @@ fn scoped_registry_and_canonical_catalog_invariants_hold() {
     assert!(scoped.authorize_tool("splunk_search").is_ok());
     assert!(scoped.authorize_tool("osint_lookup_ioc").is_err());
 
-    // Full registry authorizes all 90 canonical read-only tools and lists them sorted
+    // Full registry authorizes all 97 canonical read-only tools and lists them sorted
     let full = ReadOnlyToolRegistry::new();
-    assert_eq!(full.len(), 90);
+    assert_eq!(full.len(), 97);
     assert_eq!(list_readonly_tools().len(), READONLY_TOOL_CATALOG.len());
     let listed = full.list_tools();
     assert!(listed.windows(2).all(|w| w[0].name < w[1].name));

@@ -32,8 +32,10 @@ import { Input } from "../../components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import type { ActivePointerDrag, PointerDragItem } from "../../hooks/useChatPointerDrag";
 import { isImeComposing } from "../../lib/keyboard";
+import type { SavedCommandItem } from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import type { ActiveRunInfo, Channel, ChatGroup } from "../../types";
+import { SavedCommandsDrawer } from "./SavedCommandsDrawer";
 
 interface HuntSidebarProps {
   open: boolean;
@@ -69,6 +71,9 @@ interface HuntSidebarProps {
   onToggleGroupCollapse: (group: ChatGroup) => void;
   onRenameGroup: (groupId: string, name: string) => Promise<void>;
   onDeleteGroup: (groupId: string) => Promise<void>;
+  savedCommands?: SavedCommandItem[];
+  onSelectSavedCommand?: (command: SavedCommandItem) => void;
+  onManageSavedCommands?: () => void;
 }
 
 type ContextTarget =
@@ -109,6 +114,9 @@ export function HuntSidebar({
   onDeleteGroup,
   activeDrag = null,
   onStartPointerDrag,
+  savedCommands,
+  onSelectSavedCommand,
+  onManageSavedCommands,
 }: HuntSidebarProps) {
   const draggingRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
@@ -532,7 +540,7 @@ export function HuntSidebar({
     >
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-1.5">
-          <strong className="truncate text-xs text-bright">AI Threat Hunts</strong>
+          <strong className="truncate text-xs text-bright">Hunt</strong>
           <div className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
@@ -550,7 +558,7 @@ export function HuntSidebar({
 
         <Button className="sl-btn-primary w-full" size="sm" onClick={() => onNewThread()}>
           <Plus className="h-3.5 w-3.5" />
-          New AI Threat Hunt
+          New Hunt
         </Button>
 
         <Tabs value={scope} onValueChange={(v) => onScopeChange(v as typeof scope)}>
@@ -709,6 +717,15 @@ export function HuntSidebar({
             )}
           </div>
         )}
+      </div>
+
+      <div className="-mx-3 -mb-3 mt-1">
+        <SavedCommandsDrawer
+          commands={savedCommands}
+          defaultOpen={false}
+          onSelectCommand={onSelectSavedCommand}
+          onManageCommands={onManageSavedCommands}
+        />
       </div>
 
       {!isNarrowViewport && (

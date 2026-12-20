@@ -33,6 +33,7 @@ import {
 } from "../lib/savedCommandVars";
 import { cn } from "../lib/utils";
 import {
+  WORKSPACE_UI_STATE_STORAGE_KEY,
   getChatDraft,
   getEphemeralUiState,
   loadWorkspaceUiState,
@@ -45,6 +46,7 @@ import type {
   ChatGroup,
   ChatSendOptions,
   ChatToolConfig,
+  DiscoveredTenant,
   FocusedQueueContext,
   FreeChatViewProps,
   LearningProposalCard,
@@ -55,9 +57,11 @@ import { ChatTilePane } from "./chat/ChatTilePane";
 import { FreeChatModals, type ToolPickerTarget } from "./chat/FreeChatModals";
 import { downloadMarkdown, formatMessagesMarkdown } from "./chat/freeChatUtils";
 import { HuntArtifactDrawer, type HuntArtifact } from "./chat/HuntArtifactDrawer";
-import { HuntEmptyLanding } from "./chat/HuntEmptyLanding";
 import { AUTO_SENTINEL, HuntHeaderBar } from "./chat/HuntHeaderBar";
 import { HuntSidebar } from "./chat/HuntSidebar";
+
+const EMPTY_CHAT_GROUPS: ChatGroup[] = [];
+const EMPTY_TENANTS: DiscoveredTenant[] = [];
 
 export type FreeChatViewExtendedProps = FreeChatViewProps & {
   hideSidebar?: boolean;
@@ -78,7 +82,7 @@ export type FreeChatViewExtendedProps = FreeChatViewProps & {
 
 export function FreeChatView({
   channels,
-  chatGroups = [],
+  chatGroups = EMPTY_CHAT_GROUPS,
   currentAnalystId = "",
   activeThreadId,
   messages,
@@ -88,7 +92,7 @@ export function FreeChatView({
   showMatchedFindings,
   killSwitchEngaged,
   pendingKnowledgeCount,
-  discoveredTenants = [],
+  discoveredTenants = EMPTY_TENANTS,
   settings,
   personas,
   chatSkills = DEFAULT_CHAT_SKILLS,
@@ -129,8 +133,8 @@ export function FreeChatView({
   pendingOpenSavedCommands = false,
   onConsumeOpenSavedCommands,
   isAdmin = false,
-  tenantId: tenantIdProp,
-  onTenantIdChange,
+  tenantId: _tenantIdProp,
+  onTenantIdChange: _onTenantIdChange,
   externalPersonaId,
 }: FreeChatViewExtendedProps) {
   const enabledIntegSet = resolveEnabledIntegrationSet(enabledIntegrations, settings);
@@ -152,7 +156,15 @@ export function FreeChatView({
 
   const [scope, setScope] = useState<"all" | "mine" | "shared">(() => savedChatRef.current.scope);
   const [search, setSearch] = useState(() => getEphemeralUiState().chatSearch);
-  const [lookback, setLookback] = useState(() => savedChatRef.current.lookback);
+  const [lookback, setLookback] = useState(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem(WORKSPACE_UI_STATE_STORAGE_KEY) : null;
+      return raw && raw.includes('"lookback"') ? savedChatRef.current.lookback : "-24h";
+    } catch {
+      return "-24h";
+    }
+  });
+  const [composerCompact, setComposerCompact] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(() => savedChatRef.current.stepsExpanded);
 
   const [provider, setProvider] = useState(() => savedChatRef.current.provider || settings.llm_provider || "ollama");
@@ -179,9 +191,6 @@ export function FreeChatView({
   const [huntSfOpen, setHuntSfOpen] = useState(false);
   const [huntExportOpen, setHuntExportOpen] = useState(false);
   const [dismissedProbeError, setDismissedProbeError] = useState("");
-  const [localTenantId, setLocalTenantId] = useState<string>(
-    () => (savedChatRef.current as { tenantId?: string }).tenantId ?? "",
-  );
   const [localSavedCommands, setLocalSavedCommands] = useState<SavedCommandItem[]>(
     () => savedCommandsProp ?? DEFAULT_BUILTIN_SAVED_COMMANDS,
   );
@@ -191,13 +200,26 @@ export function FreeChatView({
   const [varsModalCommand, setVarsModalCommand] = useState<SavedCommandItem | null>(null);
   const [artifactDrawer, setArtifactDrawer] = useState<HuntArtifact | null>(null);
 
-  const effectiveTenantId = tenantIdProp !== undefined ? tenantIdProp : localTenantId;
   const effectiveSavedCommands = savedCommandsProp ?? localSavedCommands;
-
-  function handleTenantChange(nextTenant: string) {
-    if (onTenantIdChange) onTenantIdChange(nextTenant);
-    else setLocalTenantId(nextTenant);
-  }
+  const autoResumedRef = useRef(false);
+  useEffect(() => {
+    if (autoResumedRef.current) return;
+    autoResumedRef.current = true;
+    if (activeThreadId && channels.some((c) => c.id === activeThreadId)) return;
+    if (channels.length > 0) {
+      const savedId = loadWorkspaceUiState().shell.activeChannelId;
+      const savedMatch = savedId ? channels.find((c) => c.id === savedId) : undefined;
+      const latest = [...channels].sort(
+        (a, b) =>
+          (Date.parse(b.updated_at ?? b.created_at ?? "") || 0) -
+          (Date.parse(a.updated_at ?? a.created_at ?? "") || 0),
+      )[0];
+      const target = savedMatch ?? latest;
+      if (target) onSelectThread(target.id);
+    } else {
+      void onNewThread();
+    }
+  }, [channels, activeThreadId, onSelectThread, onNewThread]);
 
   const {
     effectiveTools,
@@ -286,7 +308,7 @@ export function FreeChatView({
 
   useEffect(() => { onFocusedQueueContextChange?.(focusedQueueContext); }, [focusedQueueContext, onFocusedQueueContextChange]);
   useEffect(() => () => onFocusedQueueContextChange?.(null), [onFocusedQueueContextChange]);
-  useEffect(() => { setLocalGroups(chatGroups); }, [chatGroups]);
+  useEffect(() => { setLocalGroups((prev) => (prev === chatGroups || (prev.length === 0 && chatGroups.length === 0) ? prev : chatGroups)); }, [chatGroups]);
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
@@ -355,7 +377,7 @@ export function FreeChatView({
     liveStates.find((s) => (s.kind === "stream" || s.kind === "ai_stream") && s.run_id)?.run_id ??
     undefined;
 
-  function buildSendOptions(cfg: ChatToolConfig = activeToolConfig): ChatSendOptions & { tenantId?: string } {
+  function buildSendOptions(cfg: ChatToolConfig = activeToolConfig): ChatSendOptions {
     const resolvedModel =
       !model || model === AUTO_SENTINEL || model === "default" ? undefined : model;
     return {
@@ -365,7 +387,6 @@ export function FreeChatView({
       enableTools: cfg.tools_enabled,
       personaPrompt: activePersona?.system_prompt || undefined,
       toolConfig: cfg,
-      ...(effectiveTenantId ? { tenantId: effectiveTenantId } : {}),
     };
   }
 
@@ -398,65 +419,23 @@ export function FreeChatView({
 
   function handleSelectSavedCommand(cmd: SavedCommandItem) {
     applySavedCommandDefaults(cmd);
-    if (extractTemplateVariables(cmd.prompt_template).length > 0) {
-      setVarsModalCommand(cmd);
-      return;
-    }
+    if (extractTemplateVariables(cmd.prompt_template).length > 0) { setVarsModalCommand(cmd); return; }
     setDraft(cmd.prompt_template);
     if (activeChannelKey) setChatDraft(activeChannelKey, cmd.prompt_template);
     void onRecordSavedCommandUse?.(cmd.id);
   }
-
   async function handleSaveCommandPayload(payload: SaveSavedCommandPayload) {
-    if (onSaveSavedCommand) {
-      await onSaveSavedCommand(payload);
-      return;
-    }
+    if (onSaveSavedCommand) { await onSaveSavedCommand(payload); return; }
     const now = new Date().toISOString();
     setLocalSavedCommands((prev) => {
       if (payload.id) {
-        return prev.map((c) =>
-          c.id === payload.id
-            ? {
-                ...c,
-                title: payload.title,
-                description: payload.description ?? c.description,
-                prompt_template: payload.prompt_template,
-                category: payload.category,
-                scope: payload.scope,
-                default_persona_id: payload.default_persona_id ?? null,
-                default_lookback: payload.default_lookback ?? null,
-                updated_at: now,
-              }
-            : c,
-        );
+        return prev.map((c) => (c.id === payload.id ? { ...c, title: payload.title, description: payload.description ?? c.description, prompt_template: payload.prompt_template, category: payload.category, scope: payload.scope, default_persona_id: payload.default_persona_id ?? null, default_lookback: payload.default_lookback ?? null, updated_at: now } : c));
       }
-      const created: SavedCommandItem = {
-        id: `cmd_${Date.now()}`,
-        workspace_id: "default",
-        title: payload.title,
-        description: payload.description ?? "",
-        prompt_template: payload.prompt_template,
-        category: payload.category,
-        scope: payload.scope,
-        owner: currentAnalystId || "analyst",
-        default_persona_id: payload.default_persona_id ?? null,
-        default_lookback: payload.default_lookback ?? null,
-        is_builtin: false,
-        use_count: 0,
-        sort_order: prev.length + 1,
-        created_at: now,
-        updated_at: now,
-      };
-      return [created, ...prev];
+      return [{ id: `cmd_${Date.now()}`, workspace_id: "default", title: payload.title, description: payload.description ?? "", prompt_template: payload.prompt_template, category: payload.category, scope: payload.scope, owner: currentAnalystId || "analyst", default_persona_id: payload.default_persona_id ?? null, default_lookback: payload.default_lookback ?? null, is_builtin: false, use_count: 0, sort_order: prev.length + 1, created_at: now, updated_at: now }, ...prev];
     });
   }
-
   async function handleDeleteCommandById(commandId: string) {
-    if (onDeleteSavedCommand) {
-      await onDeleteSavedCommand(commandId);
-      return;
-    }
+    if (onDeleteSavedCommand) { await onDeleteSavedCommand(commandId); return; }
     setLocalSavedCommands((prev) => prev.filter((c) => c.id !== commandId));
   }
 
@@ -573,10 +552,11 @@ export function FreeChatView({
     <ChatComposer
       testId="tile-composer"
       centered
+      compact={composerCompact}
       placeholder={
         channels.length === 0
-          ? "Start a new threat hunt — type a question, / for SOC skills, or @ to call a persona..."
-          : "Message hunt — type / for SOC skills, @ for personas... (Enter to send)"
+          ? "Start a new Hunt — type a question, / for SOC skills, or @ to call a persona..."
+          : "Message Hunt — type / for SOC skills, @ for personas... (Enter to send)"
       }
       disabled={killSwitchEngaged}
       draft={draft}
@@ -596,10 +576,20 @@ export function FreeChatView({
         if (cmd === "/clear" && activeThread?.id) await handleClearChannel(activeThread.id);
       }}
       footerLeft={composerFooterLeft}
+      footerRight={
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          data-testid="hunt-composer-density-toggle"
+          aria-pressed={composerCompact}
+          onClick={() => setComposerCompact((v) => !v)}
+          className="h-6 px-2 text-[0.65625rem] text-muted-foreground hover:text-bright"
+        >
+          {composerCompact ? "Standard" : "Compact"}
+        </Button>
+      }
       scopeMode="hunt"
-      tenantId={effectiveTenantId}
-      tenants={discoveredTenants}
-      onChangeTenant={handleTenantChange}
       lookback={lookback}
       onChangeLookback={setLookback}
       toolConfig={activeToolConfig}
@@ -672,6 +662,9 @@ export function FreeChatView({
         }}
         activeDrag={pointerDrag.activeDrag}
         onStartPointerDrag={pointerDrag.startPointerDrag}
+        savedCommands={effectiveSavedCommands}
+        onSelectSavedCommand={handleSelectSavedCommand}
+        onManageSavedCommands={() => openSavedCommandsManager()}
       />
       )}
 
@@ -718,7 +711,6 @@ export function FreeChatView({
                     scopeId: activeThread?.id ?? (activeThreadId || "ch_general_hunt"),
                     subId: "default",
                     scopeLabel: activeThread?.name || "Hunt Channel",
-                    tenantId: effectiveTenantId || discoveredTenants?.[0]?.tenant_id || "acme-corp",
                   })
               : undefined
           }
@@ -910,24 +902,29 @@ export function FreeChatView({
                 )}
               >
                 {showEmptyLanding ? (
-                  <HuntEmptyLanding
-                    section="top"
-                    activeThreadId={activeThread?.id ?? activeThreadId}
-                    activePersona={activePersona}
-                    tenantId={effectiveTenantId}
-                    onTenantIdChange={handleTenantChange}
-                    discoveredTenants={discoveredTenants}
-                    lookback={lookback}
-                    onLookbackChange={setLookback}
-                    savedCommands={effectiveSavedCommands}
-                    onSelectSavedCommand={handleSelectSavedCommand}
-                    onNewSavedCommand={() => openSavedCommandsManager({ create: true })}
-                    onEditSavedCommand={(cmd) => openSavedCommandsManager({ edit: cmd })}
-                    channels={channels}
-                    chatGroups={localGroups}
-                    onSelectThread={(id) => tiling.sidebarSelectChannel(id)}
-                    inlineError={inlineError}
-                  />
+                  <div data-testid="tile-timeline" className="mt-auto shrink-0">
+                    <div
+                      data-testid="hunt-empty-landing"
+                      className="mx-auto flex w-full max-w-3xl flex-col items-center px-5 pt-10 pb-4 text-center"
+                    >
+                      <h1
+                        data-testid="hunt-view-title"
+                        className="text-[28px] font-bold leading-tight tracking-tight text-bright"
+                      >
+                        Hunt
+                      </h1>
+                      <p className="mt-1 max-w-lg text-xs text-muted-foreground">
+                        {activePersona?.role_title
+                          ? `@${activePersona.handle} · ${activePersona.role_title}`
+                          : "Unscoped threat hunting across telemetry, OSINT, and SOC skills."}
+                      </p>
+                      {inlineError && (
+                        <div role="alert" className="mt-3 w-full rounded-xl border border-destructive/45 bg-destructive-bg p-3 text-left text-xs text-destructive-bright">
+                          {inlineError}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <ChatTimeline
                     testId="tile-timeline"
@@ -972,26 +969,7 @@ export function FreeChatView({
                   />
                 )}
                 {singleComposer}
-                {showEmptyLanding && (
-                  <HuntEmptyLanding
-                    section="bottom"
-                    activeThreadId={activeThread?.id ?? activeThreadId}
-                    activePersona={activePersona}
-                    tenantId={effectiveTenantId}
-                    onTenantIdChange={handleTenantChange}
-                    discoveredTenants={discoveredTenants}
-                    lookback={lookback}
-                    onLookbackChange={setLookback}
-                    savedCommands={effectiveSavedCommands}
-                    onSelectSavedCommand={handleSelectSavedCommand}
-                    onNewSavedCommand={() => openSavedCommandsManager({ create: true })}
-                    onEditSavedCommand={(cmd) => openSavedCommandsManager({ edit: cmd })}
-                    channels={channels}
-                    chatGroups={localGroups}
-                    onSelectThread={(id) => tiling.sidebarSelectChannel(id)}
-                    inlineError={inlineError}
-                  />
-                )}
+                {showEmptyLanding && <div className="mb-auto shrink-0 pb-8" />}
               </div>
               {!showEmptyLanding && (
                 <HuntArtifactDrawer
@@ -1007,7 +985,7 @@ export function FreeChatView({
       <SavedCommandVarsModal
         open={Boolean(varsModalCommand)}
         command={varsModalCommand}
-        defaultTenant={effectiveTenantId}
+        defaultTenant=""
         onOpenChange={(o) => {
           if (!o) setVarsModalCommand(null);
         }}

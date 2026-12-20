@@ -1,5 +1,7 @@
-import { useDeferredValue, useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
+import { createPortal } from "react-dom";
 import {
+  Activity,
   Building2,
   ChevronDown,
   Database,
@@ -37,8 +39,11 @@ import type {
   StaticContextEntry,
 } from "../types";
 import { EntityMapTab } from "./knowledge/EntityMapTab";
+import { KnowledgeDetailDrawer, type KnowledgeDetailItem } from "./knowledge/KnowledgeDetailDrawer";
 import { KnowledgeInspector } from "./knowledge/KnowledgeInspector";
+import { KnowledgeSidebarSlot, type KnowledgeTenantSection } from "./knowledge/KnowledgeSidebarSlot";
 import { LearningPolicyDrawer } from "./knowledge/LearningPolicyDrawer";
+import { SplunkTelemetryTab, type SplunkTelemetryAdapter } from "./knowledge/SplunkTelemetryTab";
 import { StaticContextTab } from "./knowledge/StaticContextTab";
 import { TeachLessonModal } from "./knowledge/TeachLessonModal";
 import { TenantOverviewTab } from "./knowledge/TenantOverviewTab";
@@ -49,7 +54,13 @@ import {
   formatSourceLabel,
 } from "./knowledge/knowledgeUtils";
 
-type KbTab = "static" | "library" | "entities" | "tenants";
+type KbTab = "telemetry" | "static" | "library" | "entities" | "tenants";
+
+export type KnowledgeViewExtendedProps = KnowledgeViewProps & {
+  telemetryAdapter?: SplunkTelemetryAdapter;
+  pinnedTenants?: string[];
+  onPinnedTenantsChange?: (tenantIds: string[]) => void;
+};
 
 export function KnowledgeView({
   policy,
@@ -59,12 +70,32 @@ export function KnowledgeView({
   onUpdatePolicy,
   onRefreshBootstrap,
   onStatus,
+  onOpenView,
   onOpenAlert,
   onPivotToOsint,
   onUseInThreatHunt,
-}: KnowledgeViewProps) {
+  telemetryAdapter,
+  pinnedTenants,
+  onPinnedTenantsChange,
+}: KnowledgeViewExtendedProps) {
   const savedKbRef = useRef(loadWorkspaceUiState().knowledge);
   const [activeTab, setActiveTab] = useState<KbTab>(() => savedKbRef.current.activeTab);
+  const [globalRefActive, setGlobalRefActive] = useState(false);
+  const [drawerItem, setDrawerItem] = useState<KnowledgeDetailItem | null>(null);
+  const [silentByTenant, setSilentByTenant] = useState<Record<string, number>>({});
+  const [localPinnedTenants, setLocalPinnedTenants] = useState<string[]>([]);
+  const [sidebarSlotHost, setSidebarSlotHost] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined" ? document.getElementById("sidebar-view-slot") : null,
+  );
+  const [topbarSlotHost, setTopbarSlotHost] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined" ? document.getElementById("topbar-view-slot") : null,
+  );
+  useLayoutEffect(() => {
+    if (typeof document !== "undefined") {
+      setSidebarSlotHost(document.getElementById("sidebar-view-slot"));
+      setTopbarSlotHost(document.getElementById("topbar-view-slot"));
+    }
+  }, []);
   const [entries, setEntries] = useState<SocLearningEntry[]>([]);
   const [staticEntries, setStaticEntries] = useState<StaticContextEntry[]>([]);
   const [suggestions, setSuggestions] = useState<EntityMappingSuggestion[]>([]);
@@ -92,8 +123,9 @@ export function KnowledgeView({
       kbMountedRef.current = true;
       return;
     }
+    const persistTab = activeTab === "telemetry" ? "tenants" : activeTab;
     saveWorkspaceUiStatePatch("knowledge", {
-      activeTab,
+      activeTab: persistTab,
       statusChip,
       tenantFilter,
       categoryFilter,
@@ -329,8 +361,65 @@ export function KnowledgeView({
     for (const dt of discoveredTenants) {
       if (dt.tenant_id) set.add(dt.tenant_id);
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
+    return Array.from(set)
+      .filter((tid) => tid.toLowerCase() !== "global")
+      .sort((a, b) => a.localeCompare(b));
   }, [entries, discoveredTenants]);
+
+  const effectivePinnedTenants = pinnedTenants ?? localPinnedTenants;
+  const handleTogglePinTenant = (tid: string) => {
+    const next = effectivePinnedTenants.includes(tid)
+      ? effectivePinnedTenants.filter((id) => id !== tid)
+      : [...effectivePinnedTenants, tid];
+    if (onPinnedTenantsChange) onPinnedTenantsChange(next);
+    else setLocalPinnedTenants(next);
+  };
+
+  const issueCountsByTenant = useMemo(() => {
+    const countsMap: Record<string, number> = {};
+    for (const e of entries) {
+      if (e.status === "pending" && e.tenant_id && e.tenant_id.toLowerCase() !== "global") {
+        countsMap[e.tenant_id] = (countsMap[e.tenant_id] ?? 0) + 1;
+      }
+    }
+    for (const sg of suggestions) {
+      if (sg.status === "open" && sg.tenant_id && sg.tenant_id.toLowerCase() !== "global") {
+        countsMap[sg.tenant_id] = (countsMap[sg.tenant_id] ?? 0) + 1;
+      }
+    }
+    for (const [tid, silentCount] of Object.entries(silentByTenant)) {
+      if (silentCount > 0 && tid.toLowerCase() !== "global") {
+        countsMap[tid] = (countsMap[tid] ?? 0) + silentCount;
+      }
+    }
+    return countsMap;
+  }, [entries, suggestions, silentByTenant]);
+
+  const sidebarTenants = useMemo<DiscoveredTenant[]>(() => {
+    const byId = new Map<string, DiscoveredTenant>();
+    for (const dt of discoveredTenants) {
+      if (dt.tenant_id && dt.tenant_id.toLowerCase() !== "global") {
+        byId.set(dt.tenant_id, dt);
+      }
+    }
+    for (const tid of tenantOptions) {
+      if (!byId.has(tid)) {
+        byId.set(tid, { tenant_id: tid, tenant_field: "tenant", source: "knowledge", last_seen_at: "" });
+      }
+    }
+    return Array.from(byId.values());
+  }, [discoveredTenants, tenantOptions]);
+
+  const activeTelemetryTenant =
+    tenantFilter !== "__all__" && tenantFilter.toLowerCase() !== "global"
+      ? tenantFilter
+      : tenantOptions[0] ?? "";
+
+  function handleSelectTenantSection(tid: string, section: KnowledgeTenantSection) {
+    setGlobalRefActive(false);
+    setTenantFilter(tid);
+    setActiveTab(section);
+  }
 
   const categoryOptions = useMemo(
     () => Array.from(new Set(entries.map((e) => e.category).filter(Boolean))).sort(),
@@ -418,16 +507,7 @@ export function KnowledgeView({
     setActiveTab("entities");
   }
 
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4" data-testid="knowledge-view">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-bold text-bright">Unified SOC Knowledge Base</h2>
-          <p className="text-xs text-muted-foreground">
-            Institutional baselines, semantic entity graph, and per-tenant environment intelligence.
-          </p>
-        </div>
+  const headerActions = (
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="xs"
@@ -524,7 +604,55 @@ export function KnowledgeView({
             )}
           </div>
         </div>
-      </div>
+  );
+
+  const sidebarContent = (
+    <KnowledgeSidebarSlot
+      tenants={sidebarTenants}
+      selectedTenantId={activeTelemetryTenant}
+      activeSection={activeTab === "tenants" ? "telemetry" : activeTab}
+      globalRefActive={globalRefActive}
+      issueCountsByTenant={issueCountsByTenant}
+      pinnedTenantIds={effectivePinnedTenants}
+      onTogglePinTenant={handleTogglePinTenant}
+      onSelectTenantSection={handleSelectTenantSection}
+      onOpenGlobalReference={() => {
+        setGlobalRefActive(true);
+        setActiveTab("static");
+      }}
+      onOpenSigmaStudio={() => onOpenView("tools")}
+    />
+  );
+
+  return (
+    <div className="flex h-full min-h-0 overflow-hidden" data-testid="knowledge-view">
+      {sidebarSlotHost
+        ? createPortal(sidebarContent, sidebarSlotHost)
+        : (
+          <aside className="hidden w-56 shrink-0 flex-col border-r border-border/60 bg-header lg:flex">
+            {sidebarContent}
+          </aside>
+        )}
+      {topbarSlotHost && createPortal(
+        <div className="flex h-full min-w-0 flex-1 items-center justify-between gap-2">
+          <span className="truncate text-xs font-semibold text-bright">Unified SOC Knowledge Base</span>
+          {headerActions}
+        </div>,
+        topbarSlotHost,
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
+      {/* Header (inline fallback when shell topbar slot is absent) */}
+      {!topbarSlotHost && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-bright">Unified SOC Knowledge Base</h2>
+            <p className="text-xs text-muted-foreground">
+              Institutional baselines, semantic entity graph, and per-tenant environment intelligence.
+            </p>
+          </div>
+          {headerActions}
+        </div>
+      )}
 
       {consolidationBanner && (
         <div
@@ -545,7 +673,11 @@ export function KnowledgeView({
 
       <Tabs
         value={activeTab}
-        onValueChange={(v) => setActiveTab(v as KbTab)}
+        onValueChange={(v) => {
+          const next = v as KbTab;
+          if (next !== "static") setGlobalRefActive(false);
+          setActiveTab(next);
+        }}
         className="flex min-h-0 flex-1 flex-col gap-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -553,6 +685,10 @@ export function KnowledgeView({
             <TabsTrigger value="library" className="gap-1.5">
               <Library className="h-3.5 w-3.5" />
               AI Lessons ({entries.length})
+            </TabsTrigger>
+            <TabsTrigger value="telemetry" className="gap-1.5">
+              <Activity className="h-3.5 w-3.5" />
+              Splunk Telemetry
             </TabsTrigger>
             <TabsTrigger value="static" className="gap-1.5">
               <Database className="h-3.5 w-3.5" />
@@ -584,11 +720,28 @@ export function KnowledgeView({
           )}
         </div>
 
+        <TabsContent value="telemetry" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
+          <SplunkTelemetryTab
+            tenantId={activeTelemetryTenant}
+            timezone={timezone}
+            adapter={telemetryAdapter}
+            onSelectDetail={setDrawerItem}
+            onSnapshotLoaded={(snap) =>
+              setSilentByTenant((prev) => ({
+                ...prev,
+                [snap.tenant_id]: snap.silent_source_count,
+              }))
+            }
+            onStatus={onStatus}
+          />
+        </TabsContent>
+
         <TabsContent value="static" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
           <StaticContextTab
             entries={staticEntries}
             tenants={tenantOptions}
-            activeTenant={tenantFilter === "__all__" ? "all" : tenantFilter}
+            activeTenant={globalRefActive ? "global" : tenantFilter === "__all__" ? "all" : tenantFilter}
+            globalOnly={globalRefActive}
             onRefresh={async () => {
               await refresh();
               await onRefreshBootstrap();
@@ -814,8 +967,14 @@ export function KnowledgeView({
               setActiveTab("library");
             }}
             onViewTenantEntities={(tid) => {
+              setGlobalRefActive(false);
               setTenantFilter(tid);
               setActiveTab("entities");
+            }}
+            onViewTenantTelemetry={(tid) => {
+              setGlobalRefActive(false);
+              setTenantFilter(tid);
+              setActiveTab("telemetry");
             }}
             onTeachTenantRule={(tid) => {
               setTeachPrefill({ tenant: tid });
@@ -824,6 +983,14 @@ export function KnowledgeView({
           />
         </TabsContent>
       </Tabs>
+
+      <KnowledgeDetailDrawer
+        item={drawerItem}
+        timezone={timezone}
+        onClose={() => setDrawerItem(null)}
+        onUseInThreatHunt={onUseInThreatHunt}
+        onCopy={onStatus}
+      />
 
       <LearningPolicyDrawer
         open={policyDrawerOpen}
@@ -853,6 +1020,7 @@ export function KnowledgeView({
         }}
         onError={(msg) => onStatus(msg)}
       />
+      </div>
     </div>
   );
 }
