@@ -134,7 +134,11 @@ fn percent_decode(raw: &str) -> Result<Vec<u8>, DecErr> {
 }
 
 fn is_sensitive_jwt_key(key: &str) -> bool {
-    let low = key.to_ascii_lowercase();
+    let norm: String = key
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     [
         "password",
         "passwd",
@@ -142,9 +146,8 @@ fn is_sensitive_jwt_key(key: &str) -> bool {
         "passphrase",
         "secret",
         "token",
-        "api_key",
         "apikey",
-        "private_key",
+        "privatekey",
         "hash",
         "ntlm",
         "bcrypt",
@@ -153,12 +156,12 @@ fn is_sensitive_jwt_key(key: &str) -> bool {
         "plaintext",
         "credential",
         "cookie",
-        "session_id",
+        "sessionid",
         "authorization",
         "bearer",
     ]
     .iter()
-    .any(|needle| low.contains(needle))
+    .any(|needle| norm.contains(needle))
 }
 
 fn redact_json_leaves(v: &mut serde_json::Value) {

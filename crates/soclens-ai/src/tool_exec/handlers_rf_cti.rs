@@ -21,21 +21,66 @@ fn apply_rf_playbook_tenant_hint(
         return item;
     }
     if let Some(obj) = item.raw_json.as_object() {
+        let mut resolved: Option<String> = None;
         for key in tenant_fields
             .iter()
             .map(|k| k.trim())
             .filter(|k| !k.is_empty())
         {
-            if let Some(val) = obj
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                .and_then(|(_, v)| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("global"))
-            {
-                item.tenant_id = val.to_string();
-                break;
+            for (k, v) in obj {
+                if !k.eq_ignore_ascii_case(key) {
+                    continue;
+                }
+                match v {
+                    serde_json::Value::Null => continue,
+                    serde_json::Value::String(s) => {
+                        let val = s.trim();
+                        if val.is_empty() || val.eq_ignore_ascii_case("global") {
+                            continue;
+                        }
+                        if let Some(prev) = &resolved {
+                            if !prev.eq_ignore_ascii_case(val) {
+                                item.tenant_id.clear();
+                                return item;
+                            }
+                        } else {
+                            resolved = Some(val.to_string());
+                        }
+                    }
+                    serde_json::Value::Array(arr) => {
+                        for elem in arr {
+                            match elem {
+                                serde_json::Value::Null => continue,
+                                serde_json::Value::String(s) => {
+                                    let val = s.trim();
+                                    if val.is_empty() || val.eq_ignore_ascii_case("global") {
+                                        continue;
+                                    }
+                                    if let Some(prev) = &resolved {
+                                        if !prev.eq_ignore_ascii_case(val) {
+                                            item.tenant_id.clear();
+                                            return item;
+                                        }
+                                    } else {
+                                        resolved = Some(val.to_string());
+                                    }
+                                }
+                                _ => {
+                                    item.tenant_id.clear();
+                                    return item;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        item.tenant_id.clear();
+                        return item;
+                    }
+                }
             }
+        }
+        if let Some(tid) = resolved {
+            item.tenant_id = tid;
         }
     }
     item

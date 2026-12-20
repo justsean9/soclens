@@ -3,8 +3,50 @@ import type {
   OfflineDecodeMode,
   OfflineDecodeResult,
 } from "../../../views/threat/threatTypes";
+import { maskOptimisticPrompt } from "../../../lib/promptRedaction";
 
 export const MAX_OFFLINE_DECODE_BYTES = 65536;
+const MAX_JWT_REDACT_DEPTH = 32;
+const SENSITIVE_JWT_NEEDLES = [
+  "password",
+  "passwd",
+  "pwd",
+  "passphrase",
+  "secret",
+  "token",
+  "apikey",
+  "privatekey",
+  "hash",
+  "ntlm",
+  "bcrypt",
+  "argon",
+  "salt",
+  "plaintext",
+  "credential",
+  "cookie",
+  "sessionid",
+  "authorization",
+  "bearer",
+] as const;
+
+function isSensitiveJwtKey(key: string): boolean {
+  const norm = key.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  return SENSITIVE_JWT_NEEDLES.some((needle) => norm.includes(needle));
+}
+
+function redactJwtJsonValue(val: unknown, depth = 0): unknown {
+  if (depth > MAX_JWT_REDACT_DEPTH) return "[REDACTED:depth]";
+  if (typeof val === "string") return maskOptimisticPrompt(val);
+  if (Array.isArray(val)) return val.map((item) => redactJwtJsonValue(item, depth + 1));
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = isSensitiveJwtKey(k) ? "[REDACTED]" : redactJwtJsonValue(v, depth + 1);
+    }
+    return out;
+  }
+  return val;
+}
 
 export interface ContextualIndicatorCandidate {
   value: string;
@@ -42,7 +84,7 @@ function parseIpv4Part(label: string): number | null {
 }
 
 function parseIpv4ToUint32(raw: string): number | null {
-  const clean = raw.trim().replace(/\.$/, "");
+  const clean = raw.trim().replace(/\.+$/, "");
   if (!clean || clean.includes(":")) return null;
   const parts = clean.split(".");
   if (parts.length < 1 || parts.length > 4) return null;
@@ -192,10 +234,8 @@ export function isPrivateOrReservedTarget(raw: string): boolean {
   if (/^h(?:tt|xx)ps?:\/\//i.test(lower)) {
     const rawAfterScheme = trimmed.replace(/^h(?:tt|xx)ps?:\/\//i, "");
     const rawAuthority = rawAfterScheme.split(/[/?#\\]/, 1)[0] ?? "";
-    const rawHost = rawAuthority.includes("@")
-      ? rawAuthority.slice(rawAuthority.lastIndexOf("@") + 1)
-      : rawAuthority;
-    if (rawHost.includes("%")) return true;
+    if (rawAuthority.includes("@")) return true;
+    if (rawAuthority.includes("%")) return true;
     const normalized = trimmed.replace(/^hxxp(s?):\/\//i, "http$1://");
     try {
       const parsed = new URL(normalized);
@@ -205,6 +245,9 @@ export function isPrivateOrReservedTarget(raw: string): boolean {
     }
   } else if (trimmed.includes("@") && !trimmed.includes(" ")) {
     host = trimmed.slice(trimmed.lastIndexOf("@") + 1);
+    host = host.split(/[/?#\\]/, 1)[0] ?? "";
+  } else if (!trimmed.includes(" ")) {
+    host = host.split(/[/?#\\]/, 1)[0] ?? "";
   }
 
   host = host.trim();
@@ -216,7 +259,7 @@ export function isPrivateOrReservedTarget(raw: string): boolean {
   } else if (/^[^:\s]+:\d+$/.test(host)) {
     host = host.slice(0, host.lastIndexOf(":"));
   }
-  host = host.replace(/\.$/, "").toLowerCase();
+  host = host.replace(/\.+$/, "").toLowerCase();
   if (!host) return true;
   if (
     host === "localhost" ||
@@ -419,8 +462,8 @@ export function decodeOffline(mode: OfflineDecodeMode, rawInput: string): Offlin
       ) {
         return { ok: false, mode, code: "invalid_output", error: "JWT header and payload must be JSON objects." };
       }
-      jwtHeader = parsedHeader as Record<string, unknown>;
-      jwtPayload = parsedPayload as Record<string, unknown>;
+      jwtHeader = redactJwtJsonValue(parsedHeader) as Record<string, unknown>;
+      jwtPayload = redactJwtJsonValue(parsedPayload) as Record<string, unknown>;
       output = JSON.stringify({ header: jwtHeader, payload: jwtPayload }, null, 2);
       unverified = true;
       warning = "Unverified offline inspection only — JWT signature was NOT cryptographically verified.";

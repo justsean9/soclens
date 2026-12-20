@@ -113,12 +113,39 @@ fn row_matches_tenant(row: &Value, clean_tenant: &str, tenant_fields: &[String])
     for field in tenant_fields {
         for (k, v) in obj {
             if k.eq_ignore_ascii_case(field) {
-                if let Some(found) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    if found.eq_ignore_ascii_case(tenant) {
-                        matched = true;
-                    } else {
-                        return false;
+                match v {
+                    Value::Null => continue,
+                    Value::String(s) => {
+                        let found = s.trim();
+                        if found.is_empty() {
+                            continue;
+                        }
+                        if found.eq_ignore_ascii_case(tenant) {
+                            matched = true;
+                        } else {
+                            return false;
+                        }
                     }
+                    Value::Array(arr) => {
+                        for elem in arr {
+                            match elem {
+                                Value::Null => continue,
+                                Value::String(s) => {
+                                    let found = s.trim();
+                                    if found.is_empty() {
+                                        continue;
+                                    }
+                                    if found.eq_ignore_ascii_case(tenant) {
+                                        matched = true;
+                                    } else {
+                                        return false;
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                    }
+                    _ => return false,
                 }
             }
         }

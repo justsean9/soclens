@@ -525,6 +525,26 @@ async fn splunk_catalog_sync_scopes_tstats_and_accepts_explicit_configured_tenan
                     "max(_time)": fresh_epoch,
                     "org_id": "tenant-alpha",
                     "tenant": "tenant-beta"
+                },
+                {
+                    "index": "alpha_array_conflict",
+                    "sourcetype": "syslog",
+                    "count": "10",
+                    "dc(host)": "1",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch,
+                    "org_id": "tenant-alpha",
+                    "tenant": ["tenant-alpha", "tenant-beta"]
+                },
+                {
+                    "index": "alpha_num_conflict",
+                    "sourcetype": "syslog",
+                    "count": "10",
+                    "dc(host)": "1",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch,
+                    "org_id": "tenant-alpha",
+                    "tenant": 999
                 }
             ]
         })))
@@ -594,4 +614,10 @@ async fn splunk_catalog_sync_scopes_tstats_and_accepts_explicit_configured_tenan
     assert!(!serde_json::to_string(&synced)
         .unwrap()
         .contains("alpha_conflict"));
+    assert!(!serde_json::to_string(&synced)
+        .unwrap()
+        .contains("alpha_array_conflict"));
+    assert!(!serde_json::to_string(&synced)
+        .unwrap()
+        .contains("alpha_num_conflict"));
 }

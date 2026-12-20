@@ -625,6 +625,9 @@ fn identity_credentials_redacts_extended_sensitive_keys_and_caps_json_depth() {
         ("session_id", canary("SESS")),
         ("hash_value", canary("HASH")),
         ("cookie", canary("COOK")),
+        ("api-key", canary("HYPAPI")),
+        ("privateKey", canary("CAMPKEY")),
+        ("session-id", canary("HYPSID")),
     ];
 
     let mut deep = serde_json::json!({ "leaf": canary("DEEP") });
@@ -688,6 +691,15 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         "host router.home.arpa beacon",
         pct_loopback.as_str(),
         pct_url.as_str(),
+        "ip=10.0.0.1",
+        "host=router.home.arpa",
+        "10.0.0.1/24",
+        "192.168.1.5/admin",
+        "router.home.arpa/api",
+        "localhost:8080/admin",
+        "host:10.0.0.1",
+        "10.0.0.1,foo",
+        "0x7f000001%20",
     ];
 
     for bad in blocked_targets {
@@ -704,6 +716,25 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
                 Err(ConnectorError::GuardBlocked(_))
             ),
             "expected vulnerabilities to block `{bad}`"
+        );
+    }
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "blocked CTI filters must emit 0 outbound HTTP requests"
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/v2/vulnerability/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "data": { "results": [] } })),
+        )
+        .mount(&server)
+        .await;
+    for allowed in ["1.1.1.1/24", "CVE-2026-1234", "ransomware 2026"] {
+        assert!(
+            rf.search_vulnerabilities(Some(allowed), 5).await.is_ok(),
+            "expected benign filter `{allowed}` to remain allowed"
         );
     }
 }

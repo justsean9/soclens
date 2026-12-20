@@ -111,6 +111,25 @@ fn validate_optional_tenant(tenant_id: Option<&str>) -> Result<Option<String>, S
 
 pub async fn probe_rf_capabilities_inner(state: &AppState) -> Result<RfCapabilitiesReport, String> {
     let start_epoch = require_unlocked_epoch(state)?;
+    let probe_id = format!("rf-probe-{}", uuid::Uuid::new_v4());
+    let cancel_token = tokio_util::sync::CancellationToken::new();
+    if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
+        tokens.insert(probe_id.clone(), cancel_token.clone());
+    }
+    struct ProbeCancelGuard<'a> {
+        state: &'a AppState,
+        probe_id: String,
+    }
+    impl Drop for ProbeCancelGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut tokens) = self.state.swarm_cancel_tokens.lock() {
+                tokens.remove(&self.probe_id);
+            }
+        }
+    }
+    let _cancel_guard = ProbeCancelGuard { state, probe_id };
+    // Close the race window against a concurrent lock that drained `swarm_cancel_tokens`.
+    ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let actor = authorize_analyst_or_admin(state, "probe_rf_capabilities").await?;
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
     let (rf, ca, proxy) = match resolve_enabled_rf(state) {
@@ -130,7 +149,12 @@ pub async fn probe_rf_capabilities_inner(state: &AppState) -> Result<RfCapabilit
     };
     let tok = rf.api_token.clone();
     let res = rf
-        .probe_capabilities_with_http_options(ca.as_deref(), proxy.as_deref())
+        .probe_capabilities_with_options_cancellable(
+            ca.as_deref(),
+            proxy.as_deref(),
+            soclens_connectors::recorded_future::RfProbeRetryConfig::default(),
+            Some(&cancel_token),
+        )
         .await;
     ensure_still_unlocked_at_epoch(state, start_epoch)?;
     match res {

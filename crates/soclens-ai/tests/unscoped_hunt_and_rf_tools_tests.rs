@@ -661,7 +661,8 @@ async fn rf_playbook_scoped_excludes_untagged_and_unconfigured_fallback_fields()
                 { "playbook_alert_id": "pb-tagged", "title": "Tagged Org PB", "category": "domain_abuse", "priority": "High", "org_id": "tenant-alpha" },
                 { "playbook_alert_id": "pb-untagged", "title": "Untagged Global PB", "category": "domain_abuse", "priority": "High" },
                 { "playbook_alert_id": "pb-fallback", "title": "Fallback Customer PB", "category": "domain_abuse", "priority": "High", "customer": "tenant-alpha" },
-                { "playbook_alert_id": "pb-other", "title": "Other Org PB", "category": "domain_abuse", "priority": "High", "org_id": "tenant-beta" }
+                { "playbook_alert_id": "pb-other", "title": "Other Org PB", "category": "domain_abuse", "priority": "High", "org_id": "tenant-beta" },
+                { "playbook_alert_id": "pb-conflict", "title": "Conflict Multi Field PB", "category": "domain_abuse", "priority": "High", "org_id": "tenant-alpha", "tenant": "tenant-beta" }
             ]
         })))
         .mount(&server)
@@ -675,7 +676,7 @@ async fn rf_playbook_scoped_excludes_untagged_and_unconfigured_fallback_fields()
     let cfg = ChatToolConfig::default();
 
     let mut q_params = make_params("queue", "tenant-alpha", server.uri());
-    q_params.policy.env_tenant_fields = vec!["org_id".into()];
+    q_params.policy.env_tenant_fields = vec!["org_id".into(), "tenant".into()];
     let pb_scoped = execute_native_tool_with_scope(
         &engine,
         &ks,
@@ -703,6 +704,10 @@ async fn rf_playbook_scoped_excludes_untagged_and_unconfigured_fallback_fields()
     assert!(
         !ps.contains("Other Org PB"),
         "cross-tenant org_id must be excluded"
+    );
+    assert!(
+        !ps.contains("Conflict Multi Field PB"),
+        "conflicting configured tenant fields must fail closed in Scoped mode"
     );
 
     let mut h_params = make_params("channel", "", server.uri());
@@ -745,8 +750,19 @@ async fn bind_queue_rejects_empty_or_global_and_turn_runner_wires_scope_and_rf_c
     )
     .await
     .unwrap();
+    queue_repo::upsert_queue_item(
+        &engine.pool,
+        &make_alert(
+            "a-sentinel",
+            "unscoped_hunt",
+            "Sentinel Tenant",
+            "198.51.100.55",
+        ),
+    )
+    .await
+    .unwrap();
 
-    for bad_id in ["a-empty", "a-global"] {
+    for bad_id in ["a-empty", "a-global", "a-sentinel"] {
         let p = make_params("queue", "tenant-alpha", String::new());
         let mut bad_p = p;
         bad_p.scope_id = bad_id.into();

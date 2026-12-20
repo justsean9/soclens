@@ -181,6 +181,12 @@ fn validate_cti_limit(limit: usize) -> Result<usize, ConnectorError> {
     Ok(limit)
 }
 
+fn has_percent_encoded_escape(s: &str) -> bool {
+    s.as_bytes()
+        .windows(3)
+        .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit())
+}
+
 fn looks_like_numeric_or_ip_token(val: &str) -> bool {
     let bare = val
         .trim_start_matches('[')
@@ -190,18 +196,41 @@ fn looks_like_numeric_or_ip_token(val: &str) -> bool {
         return true;
     }
     let labels: Vec<&str> = bare.split('.').collect();
-    !labels.is_empty()
-        && labels.len() <= 4
-        && labels.iter().all(|lbl| {
-            !lbl.is_empty()
-                && (lbl.chars().all(|c| c.is_ascii_digit())
-                    || lbl
-                        .strip_prefix("0x")
-                        .or_else(|| lbl.strip_prefix("0X"))
-                        .is_some_and(|hex| {
-                            !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
-                        }))
-        })
+    if labels.is_empty() || labels.len() > 4 {
+        return false;
+    }
+    if labels.len() == 1 {
+        let lbl = labels[0];
+        if lbl.is_empty() {
+            return false;
+        }
+        if lbl
+            .strip_prefix("0x")
+            .or_else(|| lbl.strip_prefix("0X"))
+            .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return true;
+        }
+        if lbl.bytes().all(|b| b.is_ascii_digit()) {
+            if lbl.len() >= 2 && lbl.starts_with('0') {
+                return true;
+            }
+            if let Ok(n) = lbl.parse::<u32>() {
+                return n >= 16_777_216;
+            }
+        }
+        return false;
+    }
+    labels.iter().all(|lbl| {
+        !lbl.is_empty()
+            && (lbl.chars().all(|c| c.is_ascii_digit())
+                || lbl
+                    .strip_prefix("0x")
+                    .or_else(|| lbl.strip_prefix("0X"))
+                    .is_some_and(|hex| {
+                        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+                    }))
+    })
 }
 
 fn strip_token_port(tok: &str) -> &str {
@@ -219,22 +248,10 @@ fn strip_token_port(tok: &str) -> &str {
     tok
 }
 
-fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
-    let tok = raw_tok.trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ',' | ';'));
+fn validate_cti_leaf(leaf: &str) -> Result<(), ConnectorError> {
+    let tok = leaf.trim();
     if tok.is_empty() {
         return Ok(());
-    }
-    let lower = tok.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("hxxp://")
-        || lower.starts_with("hxxps://")
-        || tok.contains("://")
-    {
-        return validate_external_ioc_target(tok, Some("url"));
-    }
-    if tok.contains('@') {
-        return validate_external_ioc_target(tok, Some("email"));
     }
     let host = strip_token_port(tok);
     let host_bare = host
@@ -242,7 +259,9 @@ fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
         .trim_end_matches(']')
         .trim_end_matches('.');
     let host_low = host_bare.to_ascii_lowercase();
-    if host.contains('%') && (host.contains('.') || host.contains(':') || host_low.contains("%2e"))
+    if has_percent_encoded_escape(tok)
+        || (host.contains('%')
+            && (host.contains('.') || host.contains(':') || host_low.contains("%2e")))
     {
         return Err(ConnectorError::GuardBlocked(
             "Blocked obfuscated or percent-encoded host/IP filter token.".into(),
@@ -261,7 +280,49 @@ fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
         || host_low.ends_with(".internal")
         || host_low.ends_with(".local")
     {
-        return validate_external_ioc_target(host, Some("domain"));
+        return validate_external_ioc_target(host_bare, Some("domain"));
+    }
+    Ok(())
+}
+
+fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
+    for seg in raw_tok.split(|c| {
+        matches!(
+            c,
+            '=' | ',' | ';' | '(' | ')' | '<' | '>' | '{' | '}' | '`' | '\'' | '"'
+        )
+    }) {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let lower = seg.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("hxxp://")
+            || lower.starts_with("hxxps://")
+            || seg.contains("://")
+        {
+            validate_external_ioc_target(seg, Some("url"))?;
+            continue;
+        }
+        if seg.contains('@') {
+            validate_external_ioc_target(seg, Some("email"))?;
+            continue;
+        }
+        for sub in seg.split(['/', '?', '#']) {
+            let sub = sub.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            validate_cti_leaf(sub)?;
+            let ip_candidate = sub.trim_start_matches('[').trim_end_matches(']');
+            if sub.contains(':') && ip_candidate.parse::<IpAddr>().is_err() {
+                if let Some((_, rhs)) = sub.split_once(':') {
+                    validate_cti_leaf(rhs)?;
+                }
+            }
+        }
     }
     Ok(())
 }

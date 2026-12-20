@@ -426,4 +426,75 @@ async fn decode_offline_flags_extended_reserved_ips_urls_ipv6_and_redacts_jwt_ke
     let full = serde_json::to_string(&jwt_res).unwrap();
     assert!(!full.contains(&jwt_secret), "JWT password leaked: {full}");
     assert!(!full.contains(&jwt_sess));
+
+    // Hyphenated and camelCase sensitive keys must also be redacted.
+    let k_api = ["opaque_api_", "777"].concat();
+    let k_priv = ["opaque_priv_", "888"].concat();
+    let k_sid = ["opaque_sid_", "999"].concat();
+    let pay2 = encode_b64url_nopad(
+        serde_json::json!({
+            "sub": "analyst-2",
+            "api-key": k_api,
+            "privateKey": k_priv,
+            "session-id": k_sid
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let jwt_res2 = serde_json::to_value(
+        decode_offline_payload_inner(&state, format!("{hdr}.{pay2}.sig"), "jwt".into())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(jwt_res2["jwtPayload"]["api-key"], "[REDACTED]");
+    assert_eq!(jwt_res2["jwtPayload"]["privateKey"], "[REDACTED]");
+    assert_eq!(jwt_res2["jwtPayload"]["session-id"], "[REDACTED]");
+    let full2 = serde_json::to_string(&jwt_res2).unwrap();
+    assert!(!full2.contains(&k_api));
+    assert!(!full2.contains(&k_priv));
+    assert!(!full2.contains(&k_sid));
+}
+
+#[tokio::test]
+async fn probe_rf_capabilities_aborts_promptly_on_workspace_lock() {
+    let server = MockServer::start().await;
+    let tok = synthetic_rf_token();
+
+    Mock::given(method("GET"))
+        .and(path("/alert/v3"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "5"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/playbook-alert/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": []})))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let ws = TestWorkspace::new("threat_probe_lock_cancel");
+    let state = std::sync::Arc::new(ws.state().await);
+    set_role(&state, CallerRole::Analyst);
+    configure_rf(&state, &server.uri(), &tok).await;
+
+    let state_lock = std::sync::Arc::clone(&state);
+    let locker = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        crate::commands::auth::perform_lock_workspace_sync(&state_lock);
+    });
+
+    let started = std::time::Instant::now();
+    let res = probe_rf_capabilities_inner(&state).await;
+    let elapsed = started.elapsed();
+    locker.await.unwrap();
+
+    assert!(
+        res.is_err(),
+        "locked workspace must abort RF probe: {res:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1_500),
+        "RF probe took {elapsed:?} instead of cancelling on workspace lock"
+    );
 }

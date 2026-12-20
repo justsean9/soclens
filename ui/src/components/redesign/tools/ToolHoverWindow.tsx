@@ -64,8 +64,8 @@ export function ToolHoverWindow({
 
     setIocs(res.iocs);
     setDecodeWarning(res.warning ?? null);
-    updateToolPill(pill.id, { lastOutput: res.output, blockedReason: undefined });
     const redactedPreview = maskOptimisticPrompt(res.output);
+    updateToolPill(pill.id, { lastOutput: redactedPreview, blockedReason: undefined });
     recordToolHistoryEntry(
       "decoder",
       `${pill.title} (${res.mode})`,

@@ -229,4 +229,42 @@ describe("offlineDecoders", () => {
     expect(hashCandidates.find((c) => c.kind === "md5")?.isPrivateOrReserved).toBe(false);
     expect(hashCandidates.find((c) => c.kind === "cve")?.isPrivateOrReserved).toBe(false);
   });
+
+  it("blocks multi-dot reserved hosts, scheme-less paths, credentialed URLs, and redacts JWT secrets", () => {
+    const blocked = [
+      "localhost..",
+      "home.arpa..",
+      "router.local..",
+      "metadata.google.internal..",
+      "127.0.0.1/admin",
+      "router.home.arpa/api",
+      ["http://", "user", ":", "pass", "@1.1.1.1/"].join(""),
+    ];
+    for (const target of blocked) {
+      expect(isPrivateOrReservedTarget(target), `expected ${target} to be blocked`).toBe(true);
+    }
+
+    const pkey = ["opaque_pk_", "111"].join("");
+    const sid = ["opaque_sid_", "222"].join("");
+    const apiKey = ["opaque_ak_", "333"].join("");
+    const hdr = toBase64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+    const pay = toBase64Url(
+      JSON.stringify({
+        sub: "analyst@example.com",
+        privateKey: pkey,
+        "session-id": sid,
+        "api-key": apiKey,
+      }),
+    );
+    const jwtRes = decodeOffline("jwt", [hdr, pay, "unsigned_sig"].join("."));
+    expect(jwtRes.ok).toBe(true);
+    if (jwtRes.ok) {
+      expect(jwtRes.jwtPayload?.privateKey).toBe("[REDACTED]");
+      expect(jwtRes.jwtPayload?.["session-id"]).toBe("[REDACTED]");
+      expect(jwtRes.jwtPayload?.["api-key"]).toBe("[REDACTED]");
+      expect(jwtRes.output).not.toContain(pkey);
+      expect(jwtRes.output).not.toContain(sid);
+      expect(jwtRes.output).not.toContain(apiKey);
+    }
+  });
 });
