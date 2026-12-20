@@ -142,14 +142,16 @@ describe("queueQueryParser", () => {
     expect(matchesQueueQuery(alert, parseQueueQuery("status:closed"), ctx)).toBe(false);
   });
 
-  it("evaluates sla: breached, at_risk, and ok accurately", () => {
+  it("treats removed sla: filters as inert after SLA removal", () => {
     const now = Date.now();
-    const breachedAlert = makeAlert({
+    const openAlert = makeAlert({
       severity: "critical",
       occurred_at: new Date(now - 60 * 60_000).toISOString(),
     });
-    expect(matchesQueueQuery(breachedAlert, parseQueueQuery("sla:breached"), { nowMs: now })).toBe(true);
-    expect(matchesQueueQuery(breachedAlert, parseQueueQuery("sla:ok"), { nowMs: now })).toBe(false);
+    expect(matchesQueueQuery(openAlert, parseQueueQuery("sla:breached"), { nowMs: now })).toBe(false);
+    expect(matchesQueueQuery(openAlert, parseQueueQuery("sla:at_risk"), { nowMs: now })).toBe(false);
+    // Deprecated queueSla stub always returns status "closed", which queueQueryParser maps to non-breached ("ok").
+    expect(matchesQueueQuery(openAlert, parseQueueQuery("sla:ok"), { nowMs: now })).toBe(true);
   });
 
   it("supports two-way setQueryToken and getQueryTokenValues while preserving other tokens", () => {

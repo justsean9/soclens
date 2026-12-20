@@ -12,11 +12,11 @@ import { useSafeTimeout } from "../hooks/useSafeTimeout";
 import { formatIpcError } from "../ipc/client";
 import {
   computeDefaultQueueUiPrefs, DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_QUEUE_COLUMN_ORDER,
-  normalizeQueueColumnOrder, resolveProviderDescriptor,
+  isOperationalQueueSourceId, normalizeQueueColumnOrder, resolveProviderDescriptor,
 } from "../lib/alertProviders";
-import { isSingleTenantSelection } from "../lib/queueGrouping";
+import { buildQueueGroups, DEFAULT_GROUP_BY_TENANT, isSingleTenantSelection, type QueueAlertGroup } from "../lib/queueGrouping";
 import { getHydratedAlertTitle } from "../lib/queueHydrate";
-import { DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../lib/queueSla";
+import { DEFAULT_QUEUE_SLA_CONFIG } from "../lib/queueSla";
 import { cn } from "../lib/utils";
 import type {
   AlertQueueItem, ChatSendOptions, CustomCloseButton, DiscoveredTenant, ProviderDescriptor,
@@ -25,7 +25,8 @@ import type {
 import { Button } from "../components/ui/button";
 import { buildQueueRowContextMenuSections } from "./queue/queueContextMenus";
 import { AppSidebarQueueTree } from "./queue/AppSidebarQueueTree";
-import { QueueCardList } from "./queue/QueueCardList";
+import { QueueAttackMatrixModal } from "./queue/QueueAttackMatrixModal";
+import { QueueCardList, type QueueCardGroup } from "./queue/QueueCardList";
 import { QueueCloseoutModals } from "./queue/QueueCloseoutModals";
 import { QueueCommandBar } from "./queue/QueueCommandBar";
 import { DEFAULT_VISIBLE_COLS } from "./queue/QueueHeaderBar";
@@ -42,6 +43,7 @@ export function QueueCloseoutView(
     timezone?: string;
     onRefreshEsWorkflow?: (instanceId?: string) => Promise<ProviderDescriptor[]>;
     refreshingEsWorkflow?: boolean;
+    onOpenSigmaStudio?: (techniqueId?: string) => void;
     onSendAlertMessage?: (alertId: string, threadId: string, prompt: string, opts?: ChatSendOptions) => void | Promise<void>;
   },
 ) {
@@ -50,7 +52,7 @@ export function QueueCloseoutView(
     showThinking, showTools, showMatchedFindings, killSwitchEngaged, settings,
     personas, chatSkills, activeRuns, availableTools, enabledIntegrations, configuredSecrets, toolConfigRevision, inlineError = null,
     currentAnalystId = "", providers: propProviders, queueUiPrefs: propPrefs, uiZoom,
-    discoveredTenants, timezone, onRefreshEsWorkflow, refreshingEsWorkflow = false,
+    discoveredTenants, timezone, onRefreshEsWorkflow, refreshingEsWorkflow = false, onOpenSigmaStudio,
     onSendAlertMessage, onUpdateQueueUiPrefs, triagingAlertIds: propTriagingAlertIds, onRunAiTriage, onRefineCloseoutNote,
     onExecuteProviderAction, onBulkCloseout, onFindSimilarAlerts, onFetchAlertNotes,
     onAddAlertNote, onSelectAlert, onCloseDrawer, onSelectThread, onCreateThread,
@@ -87,6 +89,8 @@ export function QueueCloseoutView(
   const [modalTargetsOverride, setModalTargetsOverride] = useState<AlertQueueItem[] | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [shiftHandoffOpen, setShiftHandoffOpen] = useState(false);
+  const [attackMatrixOpen, setAttackMatrixOpen] = useState(false);
+  const [groupByTenant, setGroupByTenant] = useState<boolean>(DEFAULT_GROUP_BY_TENANT);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const mountedRef = useRef(true);
@@ -199,11 +203,6 @@ export function QueueCloseoutView(
     onCloseDrawer, onSelectAlert, handleAssignAlertToSelf: triage.handleAssignAlertToSelf,
   });
 
-  const [slaConfig, setSlaConfig] = useState<QueueSlaConfig>(() => {
-    try { const raw = typeof localStorage !== "undefined" ? localStorage.getItem("soclens.queue.slaConfig") : null; return raw ? { ...DEFAULT_QUEUE_SLA_CONFIG, ...JSON.parse(raw) } : DEFAULT_QUEUE_SLA_CONFIG; }
-    catch { return DEFAULT_QUEUE_SLA_CONFIG; }
-  });
-
   const checkedAlerts = useMemo(() => items.filter((i) => checkedIds.has(i.id)), [items, checkedIds]);
   const closeTargets = modalTargetsOverride ?? (checkedAlerts.length > 0 ? checkedAlerts : selectedAlert ? [selectedAlert] : []);
   const inspectorPct = Math.max(36, Math.min(68, prefs.inspectorWidthPct || 50));
@@ -271,12 +270,45 @@ export function QueueCloseoutView(
     selectedSeverities, selectedVerdicts, selectedSites, selectedTenants,
     availableSites, availableTenants, sidebarTenants,
     toggleQueryFacet, suggestions, sidebarQueues, sidebarAiBuckets, sidebarSavedViews,
-    displayGroups, cardGroups, cardClustersByAlertId, selectedIndex, selectedClusterPeers,
+    displayGroups, cardClustersByAlertId, selectedIndex, selectedClusterPeers,
   } = useQueueViewDerived({
     search, setSearch, items, providers, allPresets, siteByAlertId,
     clusterByAlertId, groups, selectedAlert, displayAlerts,
     groupBy, sitePrefixByAlertId, resolveProv, discoveredTenants,
   });
+
+  const operationalSources = useMemo(
+    () => dynamicSources.filter((src) => isOperationalQueueSourceId(src.id)),
+    [dynamicSources],
+  );
+
+  const effectiveDisplayGroups = useMemo<QueueAlertGroup[]>(() => {
+    if (groupBy !== "clusters") return displayGroups;
+    return buildQueueGroups(displayAlerts, "clusters", {
+      siteByAlertId,
+      sitePrefixByAlertId,
+      clusterByAlertId,
+      resolveProv,
+      discoveredTenants,
+      groupByTenant,
+    });
+  }, [groupBy, displayGroups, displayAlerts, siteByAlertId, sitePrefixByAlertId, clusterByAlertId, resolveProv, discoveredTenants, groupByTenant]);
+
+  const effectiveCardGroups = useMemo<QueueCardGroup[]>(() => {
+    const mapGroup = (g: QueueAlertGroup): QueueCardGroup => ({
+      key: g.key,
+      label: g.label,
+      reasonBadge: g.cluster?.reason,
+      items: g.alerts,
+      singleTenant: g.singleTenant.ok,
+      fpReadyIds: g.fpReviewAlertIds,
+      worstSeverity: g.worstSeverity,
+      verdictSummary: g.verdictSummary,
+      isTenantContainer: g.isTenantContainer,
+      subgroups: g.subgroups?.map(mapGroup),
+    });
+    return effectiveDisplayGroups.map(mapGroup);
+  }, [effectiveDisplayGroups]);
 
   const { embeddedCopilotProps } = buildQueueCopilotProps({
     selectedAlert, selectedProvider, uiZoom, prefs,
@@ -296,19 +328,19 @@ export function QueueCloseoutView(
       tenants={sidebarTenants}
       activeTenantFilter={tenantFilter}
       onSelectTenant={setTenantFilter}
-      sources={dynamicSources} allSourcesEnabled={disabledSources.size === 0}
-      noneSourcesEnabled={dynamicSources.length > 0 && dynamicSources.every((s) => disabledSources.has(s.id))}
+      sources={operationalSources} allSourcesEnabled={disabledSources.size === 0}
+      noneSourcesEnabled={operationalSources.length > 0 && operationalSources.every((s) => disabledSources.has(s.id))}
       onToggleSource={(id) => {
         setDisabledSources((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
       }}
-      onSoloSource={(id) => setDisabledSources(new Set(dynamicSources.filter((s) => s.id !== id).map((s) => s.id)))}
+      onSoloSource={(id) => setDisabledSources(new Set(operationalSources.filter((s) => s.id !== id).map((s) => s.id)))}
       onEnableAllSources={() => setDisabledSources(new Set())}
-      onDisableAllSources={() => setDisabledSources(new Set(dynamicSources.map((s) => s.id)))}
+      onDisableAllSources={() => setDisabledSources(new Set(operationalSources.map((s) => s.id)))}
       onFilterSourceInQuery={(id) => setSearch((prev) => setQueryToken(prev, "source", [id]))}
       savedViews={sidebarSavedViews}
       savedViewQueryById={savedViewQueryById}
       onSaveCurrentView={(label) => {
-        const custom: QueuePreset = { id: `custom_${Date.now()}`, label, builtin: false, searchQuery: search.trim() || undefined, groupBy: groupBy !== "none" ? groupBy : undefined, sources: disabledSources.size > 0 ? dynamicSources.filter((s) => s.enabled).map((s) => s.id) : undefined };
+        const custom: QueuePreset = { id: `custom_${Date.now()}`, label, builtin: false, searchQuery: search.trim() || undefined, groupBy: groupBy !== "none" ? groupBy : undefined, sources: disabledSources.size > 0 ? operationalSources.filter((s) => s.enabled).map((s) => s.id) : undefined };
         updatePrefs({ customPresets: [...(prefs.customPresets ?? []), custom] }); setActivePresetId(custom.id);
       }}
       onDeleteSavedView={(id) => { updatePrefs({ customPresets: (prefs.customPresets ?? []).filter((p) => p.id !== id) }); if (activePresetId === id) setActivePresetId("all_open"); }}
@@ -366,7 +398,16 @@ export function QueueCloseoutView(
       <QueueTopbarPortal
         topbarSlot={topbarSlot} visibleCount={displayAlerts.length} totalCount={items.length}
         triagingCount={triage.activeTriagingIds.size} viewMode={viewMode}
-        syncing={triage.syncing} onChangeViewMode={handleChangeViewMode}
+        syncing={triage.syncing} groupByTenant={groupByTenant}
+        onToggleGroupByTenant={() => {
+          setGroupByTenant((prev) => {
+            const next = !prev;
+            if (next && groupBy === "none") setGroupBy("clusters");
+            return next;
+          });
+        }}
+        onOpenAttackMatrix={() => setAttackMatrixOpen(true)}
+        onChangeViewMode={handleChangeViewMode}
         onRefreshQueue={() => void triage.handleRefreshQueue()}
       />
       {sidebarSlot ? createPortal(sidebarTree, sidebarSlot) : null}
@@ -385,7 +426,7 @@ export function QueueCloseoutView(
                 }}
                 groupBy={groupBy} onGroupByChange={setGroupBy}
                 onExpandAllGroups={expandAllGroups}
-                onCollapseAllGroups={() => collapseAllGroups(displayGroups.map((g) => g.key))}
+                onCollapseAllGroups={() => collapseAllGroups(effectiveDisplayGroups.flatMap((g) => [g.key, ...(g.subgroups?.map((s) => s.key) ?? [])]))}
                 selectedSeverities={selectedSeverities} onToggleSeverity={(v) => toggleQueryFacet("sev", selectedSeverities, v)}
                 selectedVerdicts={selectedVerdicts} onToggleVerdict={(v) => toggleQueryFacet("verdict", selectedVerdicts, v)}
                 availableSites={availableSites} selectedSites={selectedSites} onToggleSite={(v) => toggleQueryFacet("site", selectedSites, v)}
@@ -415,7 +456,7 @@ export function QueueCloseoutView(
               {viewMode === "table" ? (
                 <QueueTable
                   items={displayAlerts}
-                  groups={groupBy !== "none" ? displayGroups : undefined}
+                  groups={groupBy !== "none" ? effectiveDisplayGroups : undefined}
                   collapsedGroups={collapsedGroups}
                   onToggleGroupCollapsed={toggleGroupCollapsed}
                   totalItemCount={items.length}
@@ -423,7 +464,6 @@ export function QueueCloseoutView(
                   visibleCols={visibleCols} columnOrder={columnOrder} density={prefs.density} sortKey={sortKey} sortDir={sortDir}
                   syncing={triage.syncing} timezone={timezone} triagingAlertIds={triage.activeTriagingIds} paneWidth={queuePaneWidth}
                   siteByAlertId={siteByAlertId} clusterByAlertId={clusterByAlertId} currentAnalystId={currentAnalystId}
-                  slaHighlightMode={activePresetId === "sla_at_risk"} slaConfig={slaConfig}
                   onSelectAlert={onSelectAlert} onToggleChecked={toggleChecked}
                   onToggleAllVisible={() => setCheckedIds(displayAlerts.every((f) => checkedIds.has(f.id)) ? new Set() : new Set(displayAlerts.map((f) => f.id)))}
                   onClearChecked={() => setCheckedIds(new Set())}
@@ -451,7 +491,7 @@ export function QueueCloseoutView(
               ) : (
                 <QueueCardList
                   items={displayAlerts}
-                  groups={groupBy !== "none" ? cardGroups : undefined}
+                  groups={groupBy !== "none" ? effectiveCardGroups : undefined}
                   collapsedGroups={collapsedGroups}
                   onToggleGroupCollapsed={toggleGroupCollapsed}
                   selectedAlert={selectedAlert} checkedIds={checkedIds} providers={providers} density={prefs.density}
@@ -487,14 +527,21 @@ export function QueueCloseoutView(
           )}
 
           {viewMode === "table" && inspectorElement && !inspectorExpanded && (
-            <div data-testid="queue-drawer-backdrop" onClick={() => { if (!triage.noteDirty && !triage.closeoutDialogOpen && !triage.submittingCloseout) { setInspectorExpanded(false); onCloseDrawer(); } }} className="absolute inset-0 z-20 bg-background/45 backdrop-blur-[1px]" />
+            <div data-testid="queue-drawer-backdrop" onClick={() => { if (!triage.noteDirty && !triage.closeoutDialogOpen && !triage.submittingCloseout) { setInspectorExpanded(false); onCloseDrawer(); } }} className="absolute inset-0 z-20 bg-background/50 backdrop-blur-[2px]" />
           )}
 
           {inspectorElement && (
             <aside
               data-testid="queue-inspector-drawer" role="region" aria-label="Alert Details"
-              style={viewMode === "table" ? { width: inspectorExpanded ? "100%" : "clamp(540px, 58%, 1040px)" } : { width: inspectorStyleWidth }}
-              className={cn("min-w-[440px] shrink-0 overflow-hidden bg-background", viewMode === "table" ? "absolute inset-y-0 right-0 z-30 border-l border-border-strong shadow-2xl" : inspectorExpanded ? "flex-1" : "max-w-[1800px]")}
+              data-floating={viewMode === "table" ? "true" : undefined}
+              data-elevation={viewMode === "table" ? "2" : undefined}
+              style={viewMode === "table" ? { width: inspectorExpanded ? "calc(100% - 16px)" : "clamp(520px, 56%, 1020px)" } : { width: inspectorStyleWidth }}
+              className={cn(
+                "min-w-[440px] shrink-0 overflow-hidden",
+                viewMode === "table"
+                  ? "absolute inset-y-3 right-3 z-30 rounded-xl bg-transparent"
+                  : inspectorExpanded ? "flex-1 bg-background" : "max-w-[1800px] bg-background",
+              )}
             >
               {inspectorElement}
             </aside>
@@ -518,8 +565,25 @@ export function QueueCloseoutView(
         onBulkCloseout={handleSafeBulkCloseout} onCloseout={onCloseout}
         onClearChecked={() => setCheckedIds(new Set())} onShowToast={showToast}
         shiftHandoffOpen={shiftHandoffOpen} onShiftHandoffOpenChange={setShiftHandoffOpen}
-        items={items} slaConfig={slaConfig} currentAnalystId={currentAnalystId}
-        onSaveSlaConfig={(next) => { setSlaConfig(next); try { localStorage.setItem("soclens.queue.slaConfig", JSON.stringify(next)); } catch { /* ignore */ } }}
+        items={items}
+        // Deprecated no-op props required by unowned QueueCloseoutModals.
+        slaConfig={DEFAULT_QUEUE_SLA_CONFIG} currentAnalystId={currentAnalystId}
+        onSaveSlaConfig={() => {}}
+      />
+
+      <QueueAttackMatrixModal
+        open={attackMatrixOpen}
+        onClose={() => setAttackMatrixOpen(false)}
+        queueItems={displayAlerts}
+        onInspectAlert={(alert) => {
+          setAttackMatrixOpen(false);
+          onSelectAlert(alert);
+        }}
+        onOpenSigmaStudio={(techniqueId) => {
+          setAttackMatrixOpen(false);
+          if (onOpenSigmaStudio) onOpenSigmaStudio(techniqueId);
+          else onOpenView("knowledge");
+        }}
       />
 
       <ChatContextMenu

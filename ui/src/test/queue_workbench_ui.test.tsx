@@ -178,11 +178,12 @@ describe("Queue Triage Workbench UI & Safety", () => {
     expect(within(bulkBar).getByRole("button", { name: /AI Correlate in Copilot/i })).toBeDisabled();
   });
 
-  it("supports plain-click multi-source toggle, Off/All controls, and sidebar source right-click menu", async () => {
+  it("supports plain-click multi-source toggle, Off/All controls, excludes Recorded Future, and sidebar source right-click menu", async () => {
     const user = userEvent.setup();
     fx.setQueueItems([
       makeAlert({ id: "a_es", source: "splunk_es", external_id: "ES-1", title: "Splunk ES Finding" }),
       makeAlert({ id: "a_s1", source: "sentinel_one", external_id: "S1-1", title: "SentinelOne Threat" }),
+      makeAlert({ id: "a_cs", source: "crowdstrike", external_id: "CS-1", title: "CrowdStrike Detection" }),
       makeAlert({ id: "a_rf", source: "recorded_future", external_id: "RF-1", title: "Recorded Future Risk" }),
     ]);
     await openQueueView(user, () => render(<App />));
@@ -190,31 +191,32 @@ describe("Queue Triage Workbench UI & Safety", () => {
     const sidebarSlot = screen.getByTestId("sidebar-view-slot");
     const esBtn = within(sidebarSlot).getByTestId("queue-sidebar-source-splunk_es");
     const s1Btn = within(sidebarSlot).getByTestId("queue-sidebar-source-sentinel_one");
-    const rfBtn = within(sidebarSlot).getByTestId("queue-sidebar-source-recorded_future");
+    const csBtn = within(sidebarSlot).getByTestId("queue-sidebar-source-crowdstrike");
+    expect(within(sidebarSlot).queryByTestId("queue-sidebar-source-recorded_future")).toBeNull();
 
     // Plain-click toggles individual sources off/on without needing Ctrl/Cmd
     await user.click(esBtn);
     expect(esBtn).toHaveAttribute("aria-pressed", "false");
     expect(s1Btn).toHaveAttribute("aria-pressed", "true");
-    expect(rfBtn).toHaveAttribute("aria-pressed", "true");
+    expect(csBtn).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByText("Splunk ES Finding")).toBeNull();
     expect(screen.getByText("SentinelOne Threat")).toBeInTheDocument();
 
     await user.click(s1Btn);
     expect(s1Btn).toHaveAttribute("aria-pressed", "false");
-    expect(rfBtn).toHaveAttribute("aria-pressed", "true");
+    expect(csBtn).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByText("SentinelOne Threat")).toBeNull();
-    expect(screen.getByText("Recorded Future Risk")).toBeInTheDocument();
+    expect(screen.getByText("CrowdStrike Detection")).toBeInTheDocument();
 
     // Off turns all sources off; All turns all sources back on
     await user.click(within(sidebarSlot).getByTestId("queue-sidebar-sources-off"));
-    expect(rfBtn).toHaveAttribute("aria-pressed", "false");
-    expect(screen.queryByText("Recorded Future Risk")).toBeNull();
+    expect(csBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("CrowdStrike Detection")).toBeNull();
 
     await user.click(within(sidebarSlot).getByTestId("queue-sidebar-sources-all"));
     expect(esBtn).toHaveAttribute("aria-pressed", "true");
     expect(s1Btn).toHaveAttribute("aria-pressed", "true");
-    expect(rfBtn).toHaveAttribute("aria-pressed", "true");
+    expect(csBtn).toHaveAttribute("aria-pressed", "true");
 
     // Right-click on source -> Only this source
     fireEvent.contextMenu(s1Btn, { clientX: 80, clientY: 160 });
@@ -222,7 +224,7 @@ describe("Queue Triage Workbench UI & Safety", () => {
     await user.click(within(menu).getByRole("menuitem", { name: /Only this source/i }));
     expect(s1Btn).toHaveAttribute("aria-pressed", "true");
     expect(esBtn).toHaveAttribute("aria-pressed", "false");
-    expect(rfBtn).toHaveAttribute("aria-pressed", "false");
+    expect(csBtn).toHaveAttribute("aria-pressed", "false");
   });
 
   it("supports right-click context menus on Queue table rows and split cards (safe dialog closeout, note, filter, copy)", async () => {

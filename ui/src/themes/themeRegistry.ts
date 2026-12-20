@@ -28,27 +28,28 @@ export interface ThemeDefinition {
 }
 
 export const DEFAULT_DARK_BASE_TOKENS: Record<string, string> = {
-  "--bg-canvas": "#090d14",
-  "--bg-deep": "#06090f",
-  "--bg-header": "#0f1523",
-  "--bg-bar": "#121a2b",
-  "--bg-surface": "#151e31",
-  "--bg-panel": "#19243a",
-  "--bg-hover": "#1f2d48",
-  "--bg-active": "#1c3159",
-  "--bg-btn": "#202e49",
-  "--border": "#273655",
-  "--border-strong": "#5772a3",
-  "--accent": "#549cff",
-  "--accent-bright": "#6eb0ff",
-  "--accent-soft": "#8ac4ff",
-  "--btn-primary-bg": "#1f6feb",
-  "--btn-primary-hover": "#185ecc",
+  "--bg-canvas": "#050507",
+  "--bg-deep": "#050507",
+  "--bg-header": "#050507",
+  "--bg-bar": "#050507",
+  "--bg-surface": "#0e0e12",
+  "--bg-panel": "#15151b",
+  "--bg-hover": "#1e1e28",
+  "--bg-active": "#1e1229",
+  "--bg-btn": "#1b1b23",
+  "--border": "#262630",
+  "--border-strong": "#8b64bd",
+  "--accent": "#c084fc",
+  "--accent-bright": "#d8b4fe",
+  "--accent-soft": "#e9d5ff",
+  "--accent-secondary": "#ff5ec4",
+  "--btn-primary-bg": "#c91878",
+  "--btn-primary-hover": "#b01469",
   "--btn-primary-fg": "#ffffff",
-  "--btn-primary-border": "#58a6ff",
-  "--text": "#e6edf7",
-  "--text-muted": "#9fb2d6",
-  "--text-dim": "#8296ba",
+  "--btn-primary-border": "#ff5ec4",
+  "--text": "#eceef2",
+  "--text-muted": "#a8acb8",
+  "--text-dim": "#9196a6",
   "--text-bright": "#ffffff",
   "--ok": "#3fb950",
   "--ok-bright": "#56d364",
@@ -60,8 +61,8 @@ export const DEFAULT_DARK_BASE_TOKENS: Record<string, string> = {
   "--danger-bright": "#ff918a",
   "--danger-bg": "rgba(255, 112, 104, 0.15)",
   "--sev-high": "#ff7b3a",
-  "--purple": "#b589ff",
-  "--purple-bg": "rgba(181, 137, 255, 0.15)",
+  "--purple": "#c084fc",
+  "--purple-bg": "rgba(192, 132, 252, 0.15)",
   "--cyan": "#39c5cf",
   "--cyan-bright": "#7ee7ef",
   "--cyan-bg": "rgba(57, 197, 207, 0.15)",
@@ -91,7 +92,7 @@ const HSL_COLOR_RE =
 export function isSafeCssColorValue(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 64) return false;
-  if (/[;{}()\\<>'"`]|url\s*\(|expression|var\s*\(/i.test(trimmed)) {
+  if (/[;{}()\\<>'"`]|url\s*\(|color-mix\s*\(|expression|var\s*\(/i.test(trimmed)) {
     if (!RGB_COLOR_RE.test(trimmed) && !HSL_COLOR_RE.test(trimmed)) {
       return false;
     }

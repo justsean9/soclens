@@ -14,6 +14,7 @@ import {
 import { ChatContextMenu, type ContextMenuSection } from "../../components/chat/ChatContextMenu";
 import { Input } from "../../components/ui/input";
 import { usePersistentScroll } from "../../hooks/usePersistentScroll";
+import { isOperationalQueueSourceId } from "../../lib/alertProviders";
 import { isImeComposing } from "../../lib/keyboard";
 import { cn } from "../../lib/utils";
 import { buildSavedViewContextMenuSections, buildSourceContextMenuSections } from "./queueContextMenus";
@@ -115,6 +116,10 @@ export function AppSidebarQueueTree({
   } | null>(null);
   const scrollBind = usePersistentScroll("app-sidebar-queue-tree");
 
+  const visibleQueues = queues.filter(
+    (item) => item.id !== "sla_at_risk" && !/\bsla\s+at\s+risk\b/i.test(item.label),
+  );
+  const operationalSources = sources.filter((src) => isOperationalQueueSourceId(src.id));
   const showTenantsSection = tenants !== undefined || Boolean(onSelectTenant);
   const tenantList = tenants ?? [];
   const activeTenantNorm = (activeTenantFilter || "__all__").trim().toLowerCase();
@@ -180,7 +185,7 @@ export function AppSidebarQueueTree({
             <Inbox className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
             <span>Queues</span>
           </button>
-          {queuesOpen && <div className="space-y-0.5">{queues.map(renderBucketRow)}</div>}
+          {queuesOpen && <div className="space-y-0.5">{visibleQueues.map(renderBucketRow)}</div>}
         </section>
 
         {/* AI TRIAGE */}
@@ -313,7 +318,7 @@ export function AppSidebarQueueTree({
                   All
                 </button>
               )}
-              {onDisableAllSources && !noneSourcesEnabled && sources.length > 0 && (
+              {onDisableAllSources && !noneSourcesEnabled && operationalSources.length > 0 && (
                 <button
                   type="button"
                   data-testid="queue-sidebar-sources-off"
@@ -328,10 +333,10 @@ export function AppSidebarQueueTree({
           </div>
           {sourcesOpen && (
             <div className="space-y-0.5">
-              {sources.length === 0 ? (
+              {operationalSources.length === 0 ? (
                 <p className="px-2 py-1 text-[0.6875rem] text-dim">No active alert sources</p>
               ) : (
-                sources.map((src) => {
+                operationalSources.map((src) => {
                   const selected = src.enabled;
                   return (
                     <button

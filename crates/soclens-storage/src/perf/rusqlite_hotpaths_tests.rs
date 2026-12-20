@@ -1061,8 +1061,8 @@ async fn entities_edges_fts_learnings_static_context_and_embeddings_parity_and_i
         let tenant = match i % 4 {
             0 => "tenant-a",
             1 => "tenant-b",
-            2 => "global",
-            _ => "",
+            2 => "tenant-c",
+            _ => "tenant-d",
         };
         let ent = make_entity(
             i,

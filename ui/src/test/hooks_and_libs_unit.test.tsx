@@ -156,8 +156,9 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
 
     expect(isAlertClosedStatus("closed")).toBe(true);
     expect(isAlertClosedStatus("new")).toBe(false);
-    expect(targetMinutesForSeverity("critical", DEFAULT_QUEUE_SLA_CONFIG)).toBeGreaterThan(0);
-    expect(formatMinutesCompact(90)).toBe("1h 30m");
+    // SLA subsystem removed in Adaline workspace redesign; inert compatibility stubs return closed/0.
+    expect(targetMinutesForSeverity("critical", DEFAULT_QUEUE_SLA_CONFIG)).toBe(0);
+    expect(formatMinutesCompact(90)).toBe("");
     const sla = computeAlertSla(
       {
         id: "al_sla_1",
@@ -179,7 +180,8 @@ describe("Custom Hooks, UI Libs & CaseExport/Themes IPC unit tests", () => {
       },
       DEFAULT_QUEUE_SLA_CONFIG,
     );
-    expect(sla.targetMins).toBeGreaterThan(0);
+    expect(sla.status).toBe("closed");
+    expect(sla.targetMins).toBe(0);
 
     // IPC wrapper contracts
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: mockInvoke };

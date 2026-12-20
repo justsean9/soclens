@@ -29,7 +29,38 @@ const PROCESS_EXTS: &[&str] = &[
     ".exe", ".dll", ".ps1", ".bat", ".cmd", ".vbs", ".msi", ".sys",
 ];
 
-pub fn normalize_entity_tenant(tenant: &str) -> String {
+pub const MAX_ENTITY_TENANT_LEN: usize = 128;
+
+/// Require an explicit non-global tenant identifier for entities, edges, IOCs, and telemetry catalogs.
+///
+/// Rejects empty strings, whitespace-only values, `"global"` (case-insensitive),
+/// control/invisible/BiDi characters, and identifiers longer than 128 bytes fail-closed.
+pub fn require_explicit_entity_tenant(tenant: &str) -> Result<String, String> {
+    if tenant
+        .chars()
+        .any(|c| c.is_control() || soclens_guards::is_forbidden_invisible_char(c))
+    {
+        return Err("Entity tenant_id contains forbidden control or invisible characters.".into());
+    }
+    let t = tenant.trim();
+    if t.is_empty() {
+        return Err("Entity tenant_id must be explicit and non-empty.".into());
+    }
+    if t.len() > MAX_ENTITY_TENANT_LEN {
+        return Err(format!(
+            "Entity tenant_id must not exceed {MAX_ENTITY_TENANT_LEN} bytes."
+        ));
+    }
+    if t.eq_ignore_ascii_case("global") {
+        return Err(
+            "Entity tenant_id cannot be 'global'; global scope is reserved for soc_static_context and Sigma Studio."
+                .into(),
+        );
+    }
+    Ok(t.to_string())
+}
+
+fn normalize_learning_tenant(tenant: &str) -> String {
     let t = tenant.trim();
     if t.is_empty() || t.eq_ignore_ascii_case("global") {
         "global".to_string()
@@ -47,9 +78,13 @@ pub(super) fn sanitize_text(s: &str) -> String {
         .to_string()
 }
 
-pub fn make_entity_id(kind: EntityKind, tenant_id: &str, canonical_name: &str) -> String {
+pub fn try_make_entity_id(
+    kind: EntityKind,
+    tenant_id: &str,
+    canonical_name: &str,
+) -> Result<String, String> {
+    let t = require_explicit_entity_tenant(tenant_id)?.to_ascii_lowercase();
     let mut hasher = Sha256::new();
-    let t = normalize_entity_tenant(tenant_id).to_ascii_lowercase();
     let name = canonical_name.trim().to_ascii_lowercase();
     hasher.update(kind.as_str().as_bytes());
     hasher.update(b"\x00");
@@ -57,20 +92,36 @@ pub fn make_entity_id(kind: EntityKind, tenant_id: &str, canonical_name: &str) -
     hasher.update(b"\x00");
     hasher.update(name.as_bytes());
     let hex = hex::encode(hasher.finalize());
-    format!("{}:{}", kind.as_str(), &hex[..24])
+    Ok(format!("{}:{}", kind.as_str(), &hex[..24]))
 }
 
-pub fn make_edge_id(tenant_id: &str, src_id: &str, rel: &str, dst_id: &str) -> String {
+pub fn make_entity_id(kind: EntityKind, tenant_id: &str, canonical_name: &str) -> String {
+    try_make_entity_id(kind, tenant_id, canonical_name)
+        .expect("explicit non-global tenant_id is required for entity IDs")
+}
+
+pub fn try_make_edge_id(
+    tenant_id: &str,
+    src_id: &str,
+    rel: &str,
+    dst_id: &str,
+) -> Result<String, String> {
+    let t = require_explicit_entity_tenant(tenant_id)?.to_ascii_lowercase();
     let mut hasher = Sha256::new();
     let input = format!(
         "{}|{}|{}|{}",
-        normalize_entity_tenant(tenant_id).to_ascii_lowercase(),
+        t,
         src_id.to_ascii_lowercase(),
         rel.to_ascii_lowercase(),
         dst_id.to_ascii_lowercase()
     );
     hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn make_edge_id(tenant_id: &str, src_id: &str, rel: &str, dst_id: &str) -> String {
+    try_make_edge_id(tenant_id, src_id, rel, dst_id)
+        .expect("explicit non-global tenant_id is required for edge IDs")
 }
 
 pub fn compute_learning_fingerprint(
@@ -87,7 +138,7 @@ pub fn compute_learning_fingerprint(
     };
     let input = format!(
         "{}|{}|{}|{}",
-        normalize_entity_tenant(tenant_id).to_ascii_lowercase(),
+        normalize_learning_tenant(tenant_id).to_ascii_lowercase(),
         norm(category),
         norm(title),
         norm(lesson)
@@ -246,15 +297,20 @@ pub(super) struct GraphBuilder {
 }
 
 impl GraphBuilder {
-    pub(super) fn new(tenant_id: &str, source: &str, risk_level: &str, now: DateTime<Utc>) -> Self {
-        Self {
-            tenant_id: normalize_entity_tenant(tenant_id),
+    pub(super) fn try_new(
+        tenant_id: &str,
+        source: &str,
+        risk_level: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            tenant_id: require_explicit_entity_tenant(tenant_id)?,
             source: source.to_string(),
             risk_level: risk_level.to_string(),
             now,
             entities: BTreeMap::new(),
             edges: BTreeMap::new(),
-        }
+        })
     }
 
     pub(super) fn add_entity(

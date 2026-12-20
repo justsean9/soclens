@@ -15,6 +15,7 @@ pub mod multi_instance;
 pub mod redaction;
 pub mod saved_commands;
 pub mod settings_specs;
+pub mod splunk_catalog;
 pub mod static_context;
 pub mod timezone;
 pub mod tools;

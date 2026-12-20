@@ -8,7 +8,13 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Textarea } from "../components/ui/textarea";
 import { DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_VISIBLE_QUEUE_COLS } from "../lib/alertProviders";
 import { buildInitialSettingsDraft, computeDirtySettingUpdates } from "../lib/settingsUtils";
-import { applyTheme, getThemeById, SOCLENS_THEMES } from "../themes";
+import {
+  applyTheme,
+  getThemeById,
+  getThemeDefinitionById,
+  isSafeCssColorValue,
+  SOCLENS_THEMES,
+} from "../themes";
 import { composite, contrastRatio, parseColor } from "../themes/contrast";
 import type { AlertQueueItem, SanitizedSettingItem, StructuredSettingsPayload } from "../types";
 import { AiTriageCloseoutCard } from "../views/queue/AiTriageCloseoutCard";
@@ -75,7 +81,7 @@ function makeQueueItem(id: string, externalId: string, title: string): AlertQueu
 describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security Invariants", () => {
   it("enforces WCAG AA text (>=4.5:1) and UI control (>=3.0:1) contrast across all themes", () => {
     const rootVars = loadRootVars();
-    expect(SOCLENS_THEMES.length).toBe(18);
+    expect(SOCLENS_THEMES.length).toBe(19);
 
     const seenIds = new Set<string>();
     for (const theme of SOCLENS_THEMES) {
@@ -175,6 +181,65 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
         ).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+
+  it("promotes Cyberpunk Pulse as default, preserves classic navy as soclens-navy, and keeps isSafeCssColorValue strict", () => {
+    const cyberpunk = getThemeById("default");
+    const cyberpunkDef = getThemeDefinitionById("default");
+    expect(cyberpunk.name).toBe("Cyberpunk Pulse");
+    expect(cyberpunk.category).toBe("cyberpunk");
+    expect(cyberpunk.mode).toBe("dark");
+    expect(cyberpunkDef.tokens["--bg-deep"]).toBe("#050507");
+    expect(cyberpunkDef.tokens["--bg-canvas"]).toBe("#050507");
+    expect(cyberpunkDef.tokens["--bg-surface"]).toBe("#0e0e12");
+    expect(cyberpunkDef.tokens["--bg-panel"]).toBe("#15151b");
+    expect(cyberpunkDef.tokens["--text-bright"]).toBe("#ffffff");
+    expect(cyberpunkDef.tokens["--text"]).toBe("#eceef2");
+    expect(cyberpunkDef.tokens["--text-muted"]).toBe("#a8acb8");
+    expect(cyberpunkDef.tokens["--text-dim"]).toBe("#9196a6");
+    expect(cyberpunkDef.tokens["--accent"]).toBe("#c084fc");
+    expect(cyberpunkDef.tokens["--accent-secondary"]).toBe("#ff5ec4");
+    expect(cyberpunkDef.tokens["--btn-primary-bg"]).toBe("#c91878");
+    expect(cyberpunkDef.tokens["--btn-primary-fg"]).toBe("#ffffff");
+    expect(cyberpunkDef.tokens["--bg-active"]).toBe("#1e1229");
+    expect(cyberpunkDef.tokens["--border-strong"]).toBe("#8b64bd");
+
+    const rootVars = loadRootVars();
+    expect(rootVars["--bg-deep"]).toBe("#050507");
+    expect(rootVars["--bg-surface"]).toBe("#0e0e12");
+    expect(rootVars["--bg-panel"]).toBe("#15151b");
+    expect(rootVars["--accent"]).toBe("#c084fc");
+    expect(rootVars["--accent-secondary"]).toBe("#ff5ec4");
+    expect(rootVars["--btn-primary-bg"]).toBe("#c91878");
+    expect(rootVars["--bg-active"]).toBe("#1e1229");
+
+    const navy = getThemeById("soclens-navy");
+    expect(navy.id).toBe("soclens-navy");
+    expect(navy.mode).toBe("dark");
+    expect(navy.vars?.["--bg-canvas"]).toBe("#090d14");
+    expect(navy.vars?.["--bg-surface"]).toBe("#151e31");
+    expect(navy.vars?.["--accent"]).toBe("#549cff");
+
+    expect(isSafeCssColorValue("#c084fc")).toBe(true);
+    expect(isSafeCssColorValue("rgba(192, 132, 252, 0.15)")).toBe(true);
+    expect(isSafeCssColorValue("hsl(270 80% 70% / 0.5)")).toBe(true);
+    expect(isSafeCssColorValue("var(--bg-canvas)")).toBe(false);
+    expect(isSafeCssColorValue("url(evil.png)")).toBe(false);
+    expect(isSafeCssColorValue("color-mix(in oklab, white 10%, transparent)")).toBe(false);
+    expect(isSafeCssColorValue("#050507; color: red")).toBe(false);
+  });
+
+  it("verifies Adaline 3-elevation CSS tokens, oklab hairline borders, and forced-colors fallbacks", () => {
+    const indexCss = readUiSrcFile("index.css");
+    expect(indexCss).toContain("--elev-shell:");
+    expect(indexCss).toContain("--elev-sheet:");
+    expect(indexCss).toContain("--elev-drawer:");
+    expect(indexCss).toContain("--border-hairline:");
+    expect(indexCss).toContain("color-mix(in oklab,");
+    expect(indexCss).toContain("border-color: var(--border-hairline, currentColor);");
+    expect(indexCss).toContain("@media (forced-colors: active)");
+    expect(indexCss).toContain("--dock-offset-bottom: 80px;");
+    expect(indexCss).toContain(".sl-toast-stack");
   });
 
   it("verifies Light Modern elevation, High Contrast AAA, and Aura Dark theme signatures", () => {
@@ -432,6 +497,9 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
       "themes/oklchEngine.ts",
       "themes/presets.ts",
       "themes/themeRegistry.ts",
+      "components/redesign/keybindingsStore.ts",
+      "components/redesign/toastStore.ts",
+      "components/redesign/ToastStackOverlay.tsx",
       "components/ui/select.tsx",
       "views/settings/AppearanceSection.tsx",
       "views/settings/ThemePreviewCard.tsx",

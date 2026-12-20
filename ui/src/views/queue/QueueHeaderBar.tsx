@@ -8,7 +8,7 @@ import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import {
-  DEFAULT_QUEUE_COLUMN_ORDER, DEFAULT_VISIBLE_QUEUE_COLS, normalizeQueueColumnOrder,
+  DEFAULT_QUEUE_COLUMN_ORDER, DEFAULT_VISIBLE_QUEUE_COLS, isOperationalQueueSourceId, normalizeQueueColumnOrder,
 } from "../../lib/alertProviders";
 import { cn } from "../../lib/utils";
 import type { QueueColKey, QueueCopilotMode, QueueDensity, QueuePreset } from "../../types";
@@ -220,6 +220,10 @@ export function QueueHeaderBar({
     onTimeframeChange, onCustomFromChange, onCustomToChange,
   ]);
 
+  const operationalSources = useMemo(
+    () => sources.filter((src) => isOperationalQueueSourceId(src.id)),
+    [sources],
+  );
   const activeFacetCount = activeFacetChips.length;
   const hasAnyFilter = Boolean(activePresetId || !allSourcesEnabled || search.trim() || activeFacetCount > 0);
 
@@ -228,7 +232,7 @@ export function QueueHeaderBar({
       {/* Row 1: Title + Counts + Search + Filters + View & Actions + Refresh */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bar px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
-          <strong className="shrink-0 text-xs text-bright">Unified Security Queue</strong>
+          <strong className="shrink-0 text-xs text-bright">Queue</strong>
           <Badge variant="meta" className="shrink-0 font-mono text-[0.65625rem]">
             {visibleCount}{visibleCount !== totalCount ? ` / ${totalCount}` : ""} Visible
           </Badge>
@@ -473,7 +477,7 @@ export function QueueHeaderBar({
                       size="xs"
                       className="w-full justify-start"
                       onClick={() => { setColsOpen(false); onOpenShiftHandoff(); }}
-                      title="Open SLA settings and Shift Handoff digest"
+                      title="Open Shift Handoff digest"
                     >
                       <ClipboardList className="h-3 w-3" />
                       <span>Shift Handoff</span>
@@ -588,8 +592,8 @@ export function QueueHeaderBar({
             All Sources ({totalCount})
           </button>
           {(showEmptySources
-            ? sources
-            : sources.filter((src) => src.count > 0 || !src.enabled)
+            ? operationalSources
+            : operationalSources.filter((src) => src.count > 0 || !src.enabled)
           ).map((src) => (
             <button
               key={src.id}
@@ -610,7 +614,7 @@ export function QueueHeaderBar({
               <span className="font-mono text-[9.5px] opacity-75">({src.count})</span>
             </button>
           ))}
-          {sources.some((src) => src.count === 0 && src.enabled) && (
+          {operationalSources.some((src) => src.count === 0 && src.enabled) && (
             <button
               type="button"
               onClick={() => setShowEmptySources((v) => !v)}
@@ -618,7 +622,7 @@ export function QueueHeaderBar({
             >
               {showEmptySources
                 ? "Hide 0-count"
-                : `+${sources.filter((src) => src.count === 0 && src.enabled).length} idle`}
+                : `+${operationalSources.filter((src) => src.count === 0 && src.enabled).length} idle`}
             </button>
           )}
         </div>

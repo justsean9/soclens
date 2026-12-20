@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AlertQueueItem, ProviderDescriptor } from "../types";
 import {
   decodeSafeHtmlEntities,
+  formatAgeTimeDisplay,
   formatBytes,
   formatCompactExternalId,
   formatDispositionFallbackLabel,
@@ -494,5 +495,34 @@ describe("inspector & explorer formatting upgrades", () => {
     // Must not use raw YYYY-MM-DD HH:MM:SS slice format
     expect(timelineTime?.textContent).not.toBe("2026-12-19 01:32:12");
     expect(timelineTime?.textContent).toContain("2026");
+  });
+});
+
+describe("queueFormatters — AGE / TIME dual readout", () => {
+  it("renders concise relative age AND actual date + time synchronized to the active SOC Clock timezone", () => {
+    const eventIso = "2026-12-19T20:41:00.000Z";
+    const nowMs = Date.parse("2026-12-19T20:52:00.000Z");
+
+    const utc = formatAgeTimeDisplay(eventIso, "UTC", nowMs);
+    expect(utc.age).toBe("11m ago");
+    expect(utc.dateTime).toBe("Dec 19, 20:41 UTC");
+    expect(utc.iso).toBe(eventIso);
+
+    const ny = formatAgeTimeDisplay(eventIso, "America/New_York", nowMs);
+    expect(ny.age).toBe("11m ago");
+    expect(ny.dateTime).toContain("Dec 19");
+    expect(ny.dateTime).toContain("15:41");
+    expect(ny.dateTime).toMatch(/EST/);
+
+    // Invalid timezone must fall back safely to UTC without throwing
+    const fallback = formatAgeTimeDisplay(eventIso, "Mars/Olympus_Mons", nowMs);
+    expect(fallback.age).toBe("11m ago");
+    expect(fallback.dateTime).toBe("Dec 19, 20:41 UTC");
+
+    // Older durations stay compact
+    const hours = formatAgeTimeDisplay("2026-12-19T17:52:00.000Z", "UTC", nowMs);
+    expect(hours.age).toBe("3h ago");
+    const justNow = formatAgeTimeDisplay("2026-12-19T20:51:40.000Z", "UTC", nowMs);
+    expect(justNow.age).toBe("just now");
   });
 });

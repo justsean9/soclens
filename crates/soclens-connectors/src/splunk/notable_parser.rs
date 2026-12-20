@@ -8,7 +8,7 @@ use crate::splunk::es_workflow::{
 };
 use chrono::{DateTime, NaiveDateTime, Utc};
 use soclens_core::entity_map::{
-    classify_entity_value, extract_entities_and_edges_from_alert, EntityKind,
+    classify_entity_value, extract_alert_display_entity_names, EntityKind,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_core::{
@@ -627,17 +627,9 @@ pub fn parse_es_notable_row(
         notes: inline_notes,
         ..AlertQueueItem::default()
     };
-    let extracted = extract_entities_and_edges_from_alert(&item);
-    for ent in extracted.entities {
-        if matches!(ent.entity_type, EntityKind::Rule | EntityKind::SplunkIndex) {
-            continue;
-        }
-        if !item
-            .entities
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(&ent.canonical_name))
-        {
-            item.entities.push(ent.canonical_name);
+    for name in extract_alert_display_entity_names(&item) {
+        if !item.entities.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
+            item.entities.push(name);
         }
     }
     item

@@ -27,6 +27,13 @@ export interface HumanTimestampOptions {
   includeZone?: boolean;
 }
 
+export interface AgeTimeDisplay {
+  age: string;
+  dateTime: string;
+  fullTitle: string;
+  iso?: string;
+}
+
 export type FormattedFieldKind =
   | "empty" | "timestamp" | "bytes" | "duration" | "boolean" | "sentinel"
   | "status" | "disposition" | "chips" | "json_object" | "json_array" | "kv_pairs" | "text";
@@ -233,6 +240,111 @@ export function formatRelativeTimestamp(value: unknown, nowMs = Date.now()): str
     }
   }
   return amount < 0 ? `${Math.abs(amount)}${unit[0]} ago` : `in ${Math.abs(amount)}${unit[0]}`;
+}
+
+function getShortDateTimeFormatter(timezone?: string | null): { fmt: Intl.DateTimeFormat; isUtc: boolean } {
+  const rawTz = (timezone ?? "").trim();
+  const requestedTz = rawTz && rawTz.toLowerCase() !== "local" && rawTz.toLowerCase() !== "system" ? rawTz : "";
+  const cacheKey = `short|${requestedTz}`;
+  const cached = dtfCache.get(cacheKey);
+  if (cached) {
+    return {
+      fmt: cached,
+      isUtc: requestedTz.toUpperCase() === "UTC" || cached.resolvedOptions().timeZone === "UTC",
+    };
+  }
+
+  const opts: Intl.DateTimeFormatOptions = {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+  };
+  let fmt: Intl.DateTimeFormat;
+  if (requestedTz) {
+    try {
+      fmt = new Intl.DateTimeFormat("en-US", { ...opts, timeZone: requestedTz });
+    } catch {
+      fmt = new Intl.DateTimeFormat("en-US", { ...opts, timeZone: "UTC" });
+    }
+  } else {
+    fmt = new Intl.DateTimeFormat("en-US", opts);
+  }
+  if (dtfCache.size >= MAX_DTF_CACHE) {
+    const firstKey = dtfCache.keys().next().value;
+    if (firstKey !== undefined) dtfCache.delete(firstKey);
+  }
+  dtfCache.set(cacheKey, fmt);
+  return {
+    fmt,
+    isUtc: requestedTz.toUpperCase() === "UTC" || fmt.resolvedOptions().timeZone === "UTC",
+  };
+}
+
+/** Compact relative age string (e.g., `just now`, `11m ago`, `3h ago`, `2d ago`). */
+export function formatCompactAge(value: unknown, nowMs = Date.now()): string {
+  const dt = parseFlexibleTimestamp(value);
+  if (!dt) return value === null || value === undefined ? "" : String(value);
+  const diffSec = Math.round((dt.getTime() - nowMs) / 1000);
+  const absSec = Math.abs(diffSec);
+  if (absSec < 45) return "just now";
+  let num: number;
+  let suffix: string;
+  if (absSec < 3600) {
+    num = Math.max(1, Math.round(absSec / 60));
+    suffix = "m";
+  } else if (absSec < 86_400) {
+    num = Math.max(1, Math.round(absSec / 3600));
+    suffix = "h";
+  } else if (absSec < 86_400 * 30) {
+    num = Math.max(1, Math.round(absSec / 86_400));
+    suffix = "d";
+  } else if (absSec < 86_400 * 365) {
+    num = Math.max(1, Math.round(absSec / (86_400 * 30)));
+    suffix = "mo";
+  } else {
+    num = Math.max(1, Math.round(absSec / (86_400 * 365)));
+    suffix = "y";
+  }
+  return diffSec < 0 ? `${num}${suffix} ago` : `in ${num}${suffix}`;
+}
+
+/** Short date + time string synchronized to the SOC Clock timezone (e.g., `Dec 19, 20:41 UTC`). */
+export function formatShortDateTime(value: unknown, timezone?: string | null): string {
+  const dt = parseFlexibleTimestamp(value);
+  if (!dt) return value === null || value === undefined ? "" : String(value);
+  const { fmt, isUtc } = getShortDateTimeFormatter(timezone);
+  const parts = fmt.formatToParts(dt);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  const month = get("month");
+  const day = get("day");
+  const hour = get("hour");
+  const minute = get("minute");
+  let tz = get("timeZoneName");
+  if (isUtc && (tz === "GMT" || !tz)) tz = "UTC";
+  if (!month || !day || !hour || !minute) return fmt.format(dt);
+  return tz ? `${month} ${day}, ${hour}:${minute} ${tz}` : `${month} ${day}, ${hour}:${minute}`;
+}
+
+/** Dual `AGE / TIME` readout synchronized to the active SOC Clock timezone. */
+export function formatAgeTimeDisplay(
+  value: unknown,
+  timezone?: string | null,
+  nowMs = Date.now(),
+): AgeTimeDisplay {
+  const dt = parseFlexibleTimestamp(value);
+  if (!dt) {
+    const fallback = value === null || value === undefined ? "" : String(value);
+    return { age: fallback, dateTime: "", fullTitle: fallback };
+  }
+  return {
+    age: formatCompactAge(dt, nowMs),
+    dateTime: formatShortDateTime(dt, timezone),
+    fullTitle: formatHumanTimestamp(dt, timezone),
+    iso: dt.toISOString(),
+  };
 }
 
 export function formatBytes(bytes: number | string | null | undefined): string {

@@ -18,15 +18,19 @@ import {
 import {
   computeAlertClusters,
   isSingleTenantSelection,
+  isSplunkInfraHost,
   severityRank,
   worstSeverity,
   type AlertCluster,
+  type ClusterPivotKind,
   type SingleTenantCheck,
 } from "./queueClustering";
 import { computeSitePrefix } from "./queueSiteResolver";
 
-export { computeAlertClusters, isSingleTenantSelection, severityRank, worstSeverity };
-export type { AlertCluster, SingleTenantCheck };
+export const DEFAULT_GROUP_BY_TENANT = true;
+
+export { computeAlertClusters, isSingleTenantSelection, isSplunkInfraHost, severityRank, worstSeverity };
+export type { AlertCluster, ClusterPivotKind, SingleTenantCheck };
 
 const GROUP_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ENTITY_SENTINELS = new Set(["unknown", "none", "n/a", "na", "null", "-", "unassigned"]);
@@ -58,6 +62,9 @@ export interface QueueAlertGroup {
   fpReviewAlertIds: string[];
   canCorrelate: boolean;
   cluster?: AlertCluster;
+  isTenantContainer?: boolean;
+  tenantId?: string;
+  subgroups?: QueueAlertGroup[];
 }
 
 export interface QueueGroupBuildContext {
@@ -67,6 +74,7 @@ export interface QueueGroupBuildContext {
   clusters?: readonly AlertCluster[];
   resolveProv?: (src: string) => ProviderDescriptor;
   discoveredTenants?: readonly DiscoveredTenant[];
+  groupByTenant?: boolean;
 }
 
 export function pickPreferredTenantLabel(existing: string, candidate: string): string {
@@ -303,6 +311,45 @@ function finalizeGroup(
   };
 }
 
+function buildClusterGroupsForBucket(
+  alerts: readonly AlertQueueItem[],
+  siteByAlertId: ReadonlyMap<string, string>,
+  resolveProv: (src: string) => ProviderDescriptor,
+  providedClusterMap?: ReadonlyMap<string, AlertCluster>,
+  tenantScopeKey?: string,
+): QueueAlertGroup[] {
+  const clusterByAlertId = providedClusterMap ?? computeAlertClusters(alerts, siteByAlertId).clusterByAlertId;
+  const grouped = new Map<string, { cluster: AlertCluster; alerts: AlertQueueItem[] }>();
+  const standalone: AlertQueueItem[] = [];
+
+  for (const a of alerts) {
+    const c = clusterByAlertId.get(a.id);
+    if (!c) {
+      standalone.push(a);
+      continue;
+    }
+    const entry = grouped.get(c.id);
+    if (entry) entry.alerts.push(a);
+    else grouped.set(c.id, { cluster: c, alerts: [a] });
+  }
+
+  const out: QueueAlertGroup[] = Array.from(grouped.values())
+    .sort(
+      (a, b) =>
+        b.alerts.length - a.alerts.length ||
+        (a.cluster.pivotPriority ?? 99) - (b.cluster.pivotPriority ?? 99) ||
+        severityRank(b.cluster.worstSeverity) - severityRank(a.cluster.worstSeverity),
+    )
+    .map(({ cluster, alerts: list }) =>
+      finalizeGroup(cluster.id, cluster.label, list, resolveProv, cluster.reason, cluster),
+    );
+  if (standalone.length > 0) {
+    const soloKey = tenantScopeKey ? `unclustered::${tenantScopeKey}` : "unclustered";
+    out.push(finalizeGroup(soloKey, "Standalone Alerts", standalone, resolveProv));
+  }
+  return out;
+}
+
 export function filterQueueGroupsToAlerts(
   groups: readonly QueueAlertGroup[],
   visibleAlerts: readonly AlertQueueItem[],
@@ -315,10 +362,17 @@ export function filterQueueGroupsToAlerts(
   for (const g of groups) {
     const kept = g.alerts.filter((a) => visibleIds.has(a.id));
     if (kept.length === 0) continue;
-    if (kept.length === g.alerts.length && g.verdictSummary) {
+    const filteredSubs = g.subgroups?.length
+      ? filterQueueGroupsToAlerts(g.subgroups, visibleAlerts, provFn)
+      : undefined;
+    if (kept.length === g.alerts.length && g.verdictSummary && !filteredSubs) {
       out.push(g);
     } else {
-      out.push(finalizeGroup(g.key, g.label, kept, provFn, g.sublabel, g.cluster));
+      const next = finalizeGroup(g.key, g.label, kept, provFn, g.sublabel, g.cluster);
+      if (g.isTenantContainer) next.isTenantContainer = true;
+      if (g.tenantId !== undefined) next.tenantId = g.tenantId;
+      if (filteredSubs) next.subgroups = filteredSubs;
+      out.push(next);
     }
   }
   return out;
@@ -332,35 +386,55 @@ export function buildQueueGroups(
   if (groupBy === "none" || alerts.length === 0) return [];
   const resolveProv = ctx.resolveProv ?? ((src: string) => resolveProviderDescriptor(src));
 
-  if (groupBy === "clusters") {
-    const clusterByAlertId = ctx.clusterByAlertId ?? computeAlertClusters(alerts, ctx.siteByAlertId).clusterByAlertId;
-    const grouped = new Map<string, { cluster: AlertCluster; alerts: AlertQueueItem[] }>();
-    const standalone: AlertQueueItem[] = [];
-
-    for (const a of alerts) {
-      const c = clusterByAlertId.get(a.id);
-      if (!c) {
-        standalone.push(a);
-        continue;
-      }
-      const entry = grouped.get(c.id);
-      if (entry) entry.alerts.push(a);
-      else grouped.set(c.id, { cluster: c, alerts: [a] });
-    }
-
-    const out: QueueAlertGroup[] = Array.from(grouped.values()).map(({ cluster, alerts: list }) =>
-      finalizeGroup(cluster.id, cluster.label, list, resolveProv, cluster.reason, cluster),
-    );
-    if (standalone.length > 0) {
-      out.push(finalizeGroup("unclustered", "Standalone Alerts", standalone, resolveProv));
-    }
-    return out;
-  }
-
   const canonicalTenantLabels = new Map<string, string>();
   for (const dt of ctx.discoveredTenants ?? []) {
     const clean = (dt.tenant_id || "").trim();
     if (clean) canonicalTenantLabels.set(clean.toLowerCase(), clean);
+  }
+
+  if (groupBy === "clusters") {
+    const useTenantFirst = ctx.groupByTenant ?? DEFAULT_GROUP_BY_TENANT;
+    if (!useTenantFirst) {
+      return buildClusterGroupsForBucket(alerts, ctx.siteByAlertId, resolveProv, ctx.clusterByAlertId);
+    }
+
+    const tenantBuckets = new Map<string, { label: string; alerts: AlertQueueItem[] }>();
+    for (const a of alerts) {
+      const raw = (a.tenant_id || "").trim();
+      const key = raw ? raw.toLowerCase() : "__unscoped__";
+      const label = raw ? (canonicalTenantLabels.get(key) ?? raw) : "Unscoped";
+      const existing = tenantBuckets.get(key);
+      if (existing) {
+        existing.alerts.push(a);
+        if (key !== "__unscoped__") {
+          existing.label = pickPreferredTenantLabel(existing.label, label);
+        }
+      } else {
+        tenantBuckets.set(key, { label, alerts: [a] });
+      }
+    }
+
+    const out: QueueAlertGroup[] = Array.from(tenantBuckets.entries()).map(([key, bucket]) => {
+      const tenantGroup = finalizeGroup(key, bucket.label, bucket.alerts, resolveProv);
+      tenantGroup.isTenantContainer = true;
+      tenantGroup.tenantId = key === "__unscoped__" ? "" : bucket.label;
+      tenantGroup.subgroups = buildClusterGroupsForBucket(
+        bucket.alerts,
+        ctx.siteByAlertId,
+        resolveProv,
+        undefined,
+        key,
+      );
+      return tenantGroup;
+    });
+
+    out.sort((a, b) => {
+      const aEmpty = a.key === "__unscoped__";
+      const bEmpty = b.key === "__unscoped__";
+      if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+      return b.count - a.count || GROUP_COLLATOR.compare(a.label, b.label);
+    });
+    return out;
   }
 
   const buckets = new Map<string, { label: string; alerts: AlertQueueItem[]; sortRank?: number }>();

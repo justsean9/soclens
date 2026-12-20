@@ -15,12 +15,11 @@ import { resolveDispositionDisplayLabel, resolveStatusDisplayLabel } from "../..
 import { isDefaultDisposition } from "../../lib/esWorkflow/workflow";
 import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
 import {
+  formatAgeTimeDisplay,
   formatCompactExternalId,
-  formatHumanTimestamp,
   formatOwnerDisplay,
-  formatRelativeTimestamp,
-  toIsoTimestamp,
 } from "../../lib/queueFormatters";
+import { cn } from "../../lib/utils";
 import {
   getHydratedAlertDescription,
   getHydratedAlertTitle,
@@ -288,9 +287,11 @@ export function QueueInspectorSheet({
   const compactExternalId = formatCompactExternalId(alert.external_id);
   const ownerDisplay = formatOwnerDisplay(alert.assignee, alert.raw_json);
   const hasAssignedOwner = ownerDisplay !== "Unassigned";
-  const occurredIso = toIsoTimestamp(alert.occurred_at) ?? undefined;
-  const occurredHuman = formatHumanTimestamp(alert.occurred_at, timezone);
-  const occurredRelative = formatRelativeTimestamp(alert.occurred_at);
+  const ageTime = formatAgeTimeDisplay(alert.occurred_at, timezone);
+  const occurredIso = ageTime.iso;
+  const occurredHuman = ageTime.fullTitle;
+  const occurredRelative = ageTime.age;
+  const occurredLabel = ageTime.dateTime ? `${ageTime.age} · ${ageTime.dateTime}` : ageTime.age;
   const configuredTenantField = settings?.custom_fields?.splunk_es_tenant_field;
   const tenantAliases = settings?.custom_fields?.splunk_es_tenant_aliases;
 
@@ -302,7 +303,7 @@ export function QueueInspectorSheet({
     { label: "User / Sender", value: alert.evidence?.endpoint?.username || alert.evidence?.endpoint?.user || alert.evidence?.email?.sender_email },
     { label: "Process / IP", value: alert.evidence?.endpoint?.process_name || alert.evidence?.network?.src_ip || alert.evidence?.network?.dest_ip },
     { label: "Event ID", value: compactExternalId, title: alert.external_id },
-    { label: "Occurred", value: occurredHuman || occurredRelative, title: occurredHuman || alert.occurred_at, isTime: true },
+    { label: "Occurred", value: occurredLabel || occurredHuman, title: occurredHuman || alert.occurred_at, isTime: true },
     { label: "Assignee", value: ownerDisplay, title: alert.assignee || ownerDisplay },
   ];
   const highlightFields = rawHighlights.filter(
@@ -318,7 +319,13 @@ export function QueueInspectorSheet({
   return (
     <div
       data-drawer={isDrawer ? "true" : undefined}
-      className="sl-inspector-shell flex h-full min-h-0 flex-col bg-background"
+      data-detached={isDrawer ? "true" : undefined}
+      data-elevation={isDrawer ? "2" : undefined}
+      style={{ containerType: "inline-size" }}
+      className={cn(
+        "sl-inspector-shell flex h-full min-h-0 flex-col overflow-hidden",
+        isDrawer ? "rounded-xl border border-border-strong bg-panel shadow-2xl" : "bg-background",
+      )}
     >
       {/* Row 1: Provider Badge + 2-line Wrapping Hydrated Title + Calm Utility Controls */}
       <div className="shrink-0 border-b border-border/55 bg-header px-3.5 py-2.5">
@@ -467,8 +474,8 @@ export function QueueInspectorSheet({
                 {alert.tenant_id}
               </span>
             )}
-            <time dateTime={occurredIso} className="text-[0.65625rem] text-dim" title={occurredHuman || alert.occurred_at}>
-              {occurredRelative}
+            <time dateTime={occurredIso} className="font-mono text-[0.625rem] text-dim tabular-nums" title={occurredHuman || alert.occurred_at}>
+              {occurredRelative}{ageTime.dateTime ? ` · ${ageTime.dateTime}` : ""}
             </time>
           </div>
 

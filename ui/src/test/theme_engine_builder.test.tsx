@@ -15,7 +15,7 @@ import {
 import { evaluateThemeContrast } from "../themes/contrast";
 import { AppearanceSection } from "../views/settings/AppearanceSection";
 
-describe("OKLCH Theme Engine, 18 Presets, Security Validation & Postman/Langdock AppearanceSection", () => {
+describe("OKLCH Theme Engine, 19 Presets, Security Validation & Postman/Langdock AppearanceSection", () => {
   afterEach(() => {
     cleanup();
     document.documentElement.removeAttribute("data-theme");
@@ -23,15 +23,17 @@ describe("OKLCH Theme Engine, 18 Presets, Security Validation & Postman/Langdock
     document.documentElement.removeAttribute("data-theme-hc");
   });
 
-  it("exposes 18 curated presets synchronously and falls back safely for unknown IDs", () => {
-    expect(BUILTIN_THEMES).toHaveLength(18);
+  it("exposes 19 curated presets synchronously and falls back safely for unknown IDs", () => {
+    expect(BUILTIN_THEMES).toHaveLength(19);
+    expect(getThemeById("default").name).toBe("Cyberpunk Pulse");
+    expect(getThemeById("soclens-navy").category).toBe("ide");
     expect(getThemeById("aura-dark").category).toBe("cyberpunk");
     expect(getThemeById("github-light").mode).toBe("light");
     expect(getThemeById("does-not-exist").id).toBe("default");
     expect(getThemeDefinitionById("unknown-id").id).toBe("default");
   });
 
-  it("evaluates WCAG AA contrast checks for all 18 curated presets and edge-case custom OKLCH seeds", () => {
+  it("evaluates WCAG AA contrast checks for all 19 curated presets and edge-case custom OKLCH seeds", () => {
     for (const def of getAllThemeDefinitions()) {
       const summary = evaluateThemeContrast(def.tokens);
       expect(summary.checks.length).toBe(6);
@@ -106,13 +108,13 @@ describe("OKLCH Theme Engine, 18 Presets, Security Validation & Postman/Langdock
       />,
     );
 
-    expect(screen.getByText("Themes (18 Presets + Custom)")).toBeInTheDocument();
+    expect(screen.getByText("Themes (19 Presets + Custom)")).toBeInTheDocument();
     expect(screen.getByTestId("os-appearance-sync-card")).toBeInTheDocument();
     expect(screen.getByTestId("theme-card-aura-dark")).toBeInTheDocument();
     expect(screen.getByTestId("theme-card-custom")).toBeInTheDocument();
 
     // Filter to Cyberpunk & Neon
-    await user.click(screen.getByRole("button", { name: "Cyberpunk & Neon (6)" }));
+    await user.click(screen.getByRole("button", { name: "Cyberpunk & Neon (7)" }));
     expect(screen.getByTestId("theme-card-aura-dark")).toBeInTheDocument();
     expect(screen.getByTestId("theme-card-synthwave-84")).toBeInTheDocument();
     expect(screen.queryByTestId("theme-card-github-light")).not.toBeInTheDocument();

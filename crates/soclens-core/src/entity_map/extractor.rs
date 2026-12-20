@@ -191,13 +191,15 @@ fn ingest_json_object_into_graph(
     }
 }
 
-pub fn extract_entities_and_edges_from_alert(alert: &AlertQueueItem) -> ExtractedEntityGraph {
-    let mut gb = GraphBuilder::new(
+pub fn try_extract_entities_and_edges_from_alert(
+    alert: &AlertQueueItem,
+) -> Result<ExtractedEntityGraph, String> {
+    let mut gb = GraphBuilder::try_new(
         &alert.tenant_id,
         alert.source.as_str(),
         &risk_from_alert(alert),
         alert.occurred_at,
-    );
+    )?;
     let ctx = alert.title.as_str();
 
     for ent in &alert.entities {
@@ -314,7 +316,33 @@ pub fn extract_entities_and_edges_from_alert(alert: &AlertQueueItem) -> Extracte
         gb.add_classified(m.as_str(), Some("service_account"));
     }
 
-    gb.finish()
+    Ok(gb.finish())
+}
+
+pub fn extract_entities_and_edges_from_alert(alert: &AlertQueueItem) -> ExtractedEntityGraph {
+    try_extract_entities_and_edges_from_alert(alert).unwrap_or_default()
+}
+
+/// Extract display-only canonical entity/observable names from an alert without
+/// creating persisted `SocEntity`/`SocEntityEdge` rows (preserving the strict
+/// zero-`"global"` invariant on persisted entity graphs).
+pub fn extract_alert_display_entity_names(alert: &AlertQueueItem) -> Vec<String> {
+    let mut scoped = alert.clone();
+    if crate::entity_map::require_explicit_entity_tenant(&scoped.tenant_id).is_err() {
+        scoped.tenant_id = "__display_only__".to_string();
+    }
+    try_extract_entities_and_edges_from_alert(&scoped)
+        .map(|graph| {
+            graph
+                .entities
+                .into_iter()
+                .filter(|ent| {
+                    !matches!(ent.entity_type, EntityKind::Rule | EntityKind::SplunkIndex)
+                })
+                .map(|ent| ent.canonical_name)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn extract_predicates_from_text(text: &str) -> Vec<String> {
@@ -351,7 +379,9 @@ pub fn extract_predicates_from_text(text: &str) -> Vec<String> {
     preds.into_iter().collect()
 }
 
-pub fn extract_entities_from_knowledge(entry: &SocLearningEntry) -> ExtractedEntityGraph {
+pub fn try_extract_entities_from_knowledge(
+    entry: &SocLearningEntry,
+) -> Result<ExtractedEntityGraph, String> {
     let risk = if entry.category.contains("false_positive") || entry.category == "benign_tool" {
         "benign"
     } else if entry.category.contains("ttp") || entry.category.contains("incident") {
@@ -359,7 +389,7 @@ pub fn extract_entities_from_knowledge(entry: &SocLearningEntry) -> ExtractedEnt
     } else {
         "neutral"
     };
-    let mut gb = GraphBuilder::new(&entry.tenant_id, &entry.source, risk, entry.created_at);
+    let mut gb = GraphBuilder::try_new(&entry.tenant_id, &entry.source, risk, entry.created_at)?;
     let text = format!("{} {}", entry.title, entry.lesson);
     for ent in &entry.linked_entities {
         gb.add_classified(ent, None);
@@ -379,5 +409,9 @@ pub fn extract_entities_from_knowledge(entry: &SocLearningEntry) -> ExtractedEnt
     for m in MITRE_RE.find_iter(&text) {
         gb.add_classified(m.as_str(), None);
     }
-    gb.finish()
+    Ok(gb.finish())
+}
+
+pub fn extract_entities_from_knowledge(entry: &SocLearningEntry) -> ExtractedEntityGraph {
+    try_extract_entities_from_knowledge(entry).unwrap_or_default()
 }

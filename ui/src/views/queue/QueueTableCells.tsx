@@ -16,15 +16,12 @@ import {
 } from "../../lib/esWorkflow/workflow";
 import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
 import {
+  formatAgeTimeDisplay,
   formatCompactExternalId,
-  formatHumanTimestamp,
   formatOwnerDisplay,
-  formatRelativeTimestamp,
-  toIsoTimestamp,
 } from "../../lib/queueFormatters";
 import type { AlertCluster, QueueAlertGroup } from "../../lib/queueGrouping";
 import { getHydratedAlertDescription, getHydratedAlertTitle, getRawAlertTitleTemplate } from "../../lib/queueHydrate";
-import { computeAlertSla, type QueueSlaConfig } from "../../lib/queueSla";
 import { cn } from "../../lib/utils";
 import type { AlertQueueItem, ProviderDescriptor, QueueColKey, QueueDensity } from "../../types";
 
@@ -98,8 +95,10 @@ export interface RenderCellContext {
   allowTwoLineWrap: boolean;
   ultraTight: boolean;
   timezone?: string | null;
-  slaConfig: QueueSlaConfig;
-  slaHighlightMode: boolean;
+  /** @deprecated Ignored; SLA tracking has been removed. */
+  slaConfig?: unknown;
+  /** @deprecated Ignored; SLA tracking has been removed. */
+  slaHighlightMode?: boolean;
   triagingAlertIds?: ReadonlySet<string>;
   siteByAlertId?: ReadonlyMap<string, string>;
   clusterByAlertId?: ReadonlyMap<string, AlertCluster>;
@@ -122,7 +121,7 @@ export function renderQueueTableCell(
   const vp = verdictPillInfo(item, prov);
   const hydratedDesc = getHydratedAlertDescription(item);
   const draftPreview = (item.closeout_note || item.ai_triage?.executive_summary || hydratedDesc || "").replace(/\*\*/g, "");
-  const { cellPad, rowPadding, density, allowTwoLineWrap, ultraTight, slaConfig, slaHighlightMode } = ctx;
+  const { cellPad, rowPadding, density, allowTwoLineWrap, ultraTight } = ctx;
 
   switch (colKey) {
     case "source": {
@@ -145,27 +144,9 @@ export function renderQueueTableCell(
       );
     }
     case "severity": {
-      const sla = slaConfig.enabled ? computeAlertSla(item, slaConfig, Date.now(), prov) : null;
-      const isHighSev = ["critical", "p1", "high", "p2"].includes(item.severity.toLowerCase());
-      const emphasizeSla = Boolean(sla && (isHighSev || slaHighlightMode));
       return (
         <TableCell key="severity" className={cellPad}>
-          <div className="flex flex-col items-start gap-0.5">
-            <Badge variant={severityVariant(item.severity)} className="shrink-0 whitespace-nowrap capitalize">{item.severity}</Badge>
-            {sla && sla.status !== "closed" && (
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 whitespace-nowrap font-mono text-[0.625rem] tabular-nums leading-tight",
-                  emphasizeSla && sla.status === "breached" ? "font-semibold text-destructive-bright" : emphasizeSla && sla.status === "at_risk" ? "text-warn-bright" : "text-dim",
-                )}
-                title={`SLA ${sla.status.replace("_", " ")} (target ${sla.targetMins}m)`}
-              >
-                {emphasizeSla && sla.status === "breached" && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-bright" aria-hidden="true" />}
-                {emphasizeSla && sla.status === "at_risk" && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn-bright" aria-hidden="true" />}
-                <span>{sla.label}</span>
-              </span>
-            )}
-          </div>
+          <Badge variant={severityVariant(item.severity)} className="shrink-0 whitespace-nowrap capitalize">{item.severity}</Badge>
         </TableCell>
       );
     }
@@ -315,11 +296,15 @@ export function renderQueueTableCell(
       );
     }
     case "time": {
-      const iso = toIsoTimestamp(item.occurred_at) ?? undefined;
-      const human = formatHumanTimestamp(item.occurred_at, ctx.timezone);
+      const dt = formatAgeTimeDisplay(item.occurred_at, ctx.timezone);
       return (
-        <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono text-[0.6875rem] text-dim")} title={human || item.occurred_at}>
-          <time dateTime={iso}>{formatRelativeTimestamp(item.occurred_at)}</time>
+        <TableCell key="time" className={cn(cellPad, "whitespace-nowrap font-mono")} title={dt.fullTitle || item.occurred_at}>
+          <time dateTime={dt.iso} className="flex flex-col items-start leading-tight">
+            <span className="text-[0.6875rem] font-medium text-bright tabular-nums">{dt.age}</span>
+            {dt.dateTime && (
+              <span className="text-[0.625rem] text-dim tabular-nums">{dt.dateTime}</span>
+            )}
+          </time>
         </TableCell>
       );
     }
@@ -343,7 +328,7 @@ export function renderQueueTableCell(
 }
 
 export function QueueTableGroupRow({
-  group, collapsed, colSpan, rowRef, checkedIds, providers,
+  group, collapsed, colSpan, rowRef, checkedIds, providers, depth = 0, testIdPrefix = "queue-table-group",
   onToggleCollapse, onSelectGroupAlerts, onStartGroupAlerts, onCloseGroupAlerts,
   onReviewGroupFps, onCorrelateGroup,
 }: {
@@ -353,6 +338,8 @@ export function QueueTableGroupRow({
   rowRef: (el: HTMLTableRowElement | null) => void;
   checkedIds: ReadonlySet<string>;
   providers: ProviderDescriptor[];
+  depth?: 0 | 1;
+  testIdPrefix?: string;
   onToggleCollapse: () => void;
   onSelectGroupAlerts?: (ids: string[]) => void;
   onStartGroupAlerts?: (ids: string[]) => void | Promise<void>;
@@ -367,13 +354,24 @@ export function QueueTableGroupRow({
     .map((a) => a.id);
   const verdictSummary = formatVerdictBreakdown(group);
   return (
-    <TableRow ref={rowRef} data-testid={`queue-table-group-${group.key}`} className="bg-bar/70 hover:bg-bar/90">
-      <TableCell colSpan={colSpan} className="px-2.5 py-1.5">
+    <TableRow
+      ref={rowRef}
+      data-testid={`${testIdPrefix}-${group.key}`}
+      data-group-depth={depth}
+      className={cn(depth === 1 ? "bg-surface/65 hover:bg-hover/60" : "bg-bar/70 hover:bg-bar/90")}
+    >
+      <TableCell colSpan={colSpan} className={cn("py-1.5", depth === 1 ? "pl-7 pr-2.5" : "px-2.5")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button type="button" aria-expanded={!collapsed} onClick={onToggleCollapse} className="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-bright">
             {collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />}
             <span className="truncate">{group.label}</span>
-            {group.sublabel && <span className="truncate text-[0.6875rem] font-normal text-dim">{group.sublabel}</span>}
+            {group.sublabel && (
+              depth === 1 && group.cluster ? (
+                <Badge variant="cyan" className="h-4 shrink-0 px-1.5 text-[0.59375rem] font-medium">{group.sublabel}</Badge>
+              ) : (
+                <span className="truncate text-[0.6875rem] font-normal text-dim">{group.sublabel}</span>
+              )
+            )}
             <Badge variant="meta" className="h-4 px-1.5 font-mono text-[0.625rem]">{group.count}</Badge>
             <Badge variant={severityVariant(group.worstSeverity)} className="h-4 px-1.5 text-[0.59375rem] capitalize">{group.worstSeverity}</Badge>
             {verdictSummary && <span className="hidden text-[0.6875rem] font-normal text-muted-foreground sm:inline">{verdictSummary}</span>}

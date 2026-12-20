@@ -23,10 +23,8 @@ import {
 } from "../../lib/esWorkflow/workflow";
 import { resolveAlertInstanceLabel } from "../../lib/integrationFields";
 import {
-  formatHumanTimestamp,
+  formatAgeTimeDisplay,
   formatOwnerDisplay,
-  formatRelativeTimestamp,
-  toIsoTimestamp,
 } from "../../lib/queueFormatters";
 import { getHydratedAlertTitle, getRawAlertTitleTemplate } from "../../lib/queueHydrate";
 import { cn } from "../../lib/utils";
@@ -49,6 +47,8 @@ export interface QueueCardGroup {
   fpReadyIds: string[];
   verdictSummary?: string;
   worstSeverity?: string;
+  isTenantContainer?: boolean;
+  subgroups?: QueueCardGroup[];
 }
 
 export interface QueueCardListProps {
@@ -80,7 +80,7 @@ export interface QueueCardListProps {
 }
 
 type VirtualCardRow =
-  | { kind: "group"; group: QueueCardGroup; collapsed: boolean }
+  | { kind: "group"; group: QueueCardGroup; collapsed: boolean; depth: 0 | 1 }
   | { kind: "card"; alert: AlertQueueItem };
 
 function severityAccentBar(sev: string): string {
@@ -136,8 +136,17 @@ export function QueueCardList({
       const out: VirtualCardRow[] = [];
       for (const group of groups) {
         const collapsed = collapsedGroups.has(group.key);
-        out.push({ kind: "group", group, collapsed });
-        if (!collapsed) {
+        out.push({ kind: "group", group, collapsed, depth: 0 });
+        if (collapsed) continue;
+        if (group.subgroups && group.subgroups.length > 0) {
+          for (const sub of group.subgroups) {
+            const subCollapsed = collapsedGroups.has(sub.key);
+            out.push({ kind: "group", group: sub, collapsed: subCollapsed, depth: 1 });
+            if (!subCollapsed) {
+              for (const alert of sub.items) out.push({ kind: "card", alert });
+            }
+          }
+        } else {
           for (const alert of group.items) {
             out.push({ kind: "card", alert });
           }
@@ -197,7 +206,7 @@ export function QueueCardList({
           if (!row) return null;
 
           if (row.kind === "group") {
-            const { group, collapsed } = row;
+            const { group, collapsed, depth } = row;
             const groupIds = group.items.map((a) => a.id);
             const allSelected = groupIds.length > 0 && groupIds.every((id) => checkedIds.has(id));
             const startableIds = group.items
@@ -207,10 +216,14 @@ export function QueueCardList({
 
             return (
               <div
-                key={`group-${group.key}`}
+                key={`${depth === 1 ? "subgroup" : "group"}-${group.key}`}
                 ref={virtualizer.measureElement(vItem.index)}
-                data-testid={`queue-card-group-${group.key}`}
-                className="mb-1 flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-bar/80 px-2 py-1.5 text-xs"
+                data-testid={`${depth === 1 ? "queue-card-subgroup" : "queue-card-group"}-${group.key}`}
+                data-group-depth={depth}
+                className={cn(
+                  "mb-1 flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs",
+                  depth === 1 ? "ml-3 border-border/55 bg-surface/75" : "border-border/70 bg-bar/80",
+                )}
               >
                 <button
                   type="button"
@@ -321,8 +334,7 @@ export function QueueCardList({
           const canStart = Boolean(onQuickStartInProgress && canQuickStartInProgress(alert, provider));
           const canReopen = Boolean(onQuickReopen && isClosed && canQuickReopenInProgress(alert, provider));
           const ownerDisplay = formatOwnerDisplay(alert.assignee, alert.raw_json);
-          const occurredIso = toIsoTimestamp(alert.occurred_at) ?? undefined;
-          const occurredHuman = formatHumanTimestamp(alert.occurred_at, timezone);
+          const ageTime = formatAgeTimeDisplay(alert.occurred_at, timezone);
           const resolvedSite =
             resolvedSitesById?.get(alert.id) ??
             alert.evidence?.endpoint?.site_name ??
@@ -397,11 +409,14 @@ export function QueueCardList({
                     {statusLabel}
                   </Badge>
                   <time
-                    dateTime={occurredIso}
-                    title={occurredHuman || alert.occurred_at}
-                    className="ml-auto font-mono text-[0.625rem] text-dim tabular-nums"
+                    dateTime={ageTime.iso}
+                    title={ageTime.fullTitle || alert.occurred_at}
+                    className="ml-auto flex shrink-0 flex-col items-end font-mono leading-tight tabular-nums"
                   >
-                    {formatRelativeTimestamp(alert.occurred_at)}
+                    <span className="text-[0.625rem] font-medium text-bright">{ageTime.age}</span>
+                    {ageTime.dateTime && (
+                      <span className="text-[0.5625rem] text-dim">{ageTime.dateTime}</span>
+                    )}
                   </time>
 
                   <div

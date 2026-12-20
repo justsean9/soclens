@@ -45,7 +45,13 @@
   --color-accent-brand: var(--accent);
   --color-accent-bright: var(--accent-bright);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-secondary: var(--accent-secondary);
   --color-accent-foreground: var(--text-bright);
+  --color-elev-shell: var(--elev-shell);
+  --color-elev-sheet: var(--elev-sheet);
+  --color-elev-drawer: var(--elev-drawer);
+  --color-border-hairline: var(--border-hairline);
+  --color-border-hairline-strong: var(--border-hairline-strong);
   --color-destructive: var(--danger);
   --color-destructive-bright: var(--danger-bright);
   --color-destructive-bg: var(--danger-bg);
@@ -134,31 +140,40 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --bg-canvas: #090d14;
-    --bg-deep: #06090f;
-    --bg-header: #0f1523;
-    --bg-bar: #121a2b;
-    --bg-surface: #151e31;
+    --bg-canvas: #050507;
+    --bg-deep: #050507;
+    --bg-header: #050507;
+    --bg-bar: #050507;
+    --bg-surface: #0e0e12;
     --bg-surface-subtle: color-mix(in srgb, var(--bg-canvas) 45%, var(--bg-surface));
-    --bg-panel: #19243a;
-    --bg-hover: #1f2d48;
-    --bg-active: #1c3159;
-    --bg-btn: #202e49;
+    --bg-panel: #15151b;
+    --bg-hover: #1e1e28;
+    --bg-active: #1e1229;
+    --bg-btn: #1b1b23;
     --bg-table: var(--bg-surface);
     --bg-table-head: var(--bg-bar);
     --bg-table-head-hover: var(--bg-hover);
-    --border: #273655;
-    --border-strong: #5772a3;
-    --accent: #549cff;
-    --accent-bright: #6eb0ff;
-    --accent-soft: #8ac4ff;
-    --btn-primary-bg: #1f6feb;
-    --btn-primary-hover: #185ecc;
+    --border: #262630;
+    --border-strong: #8b64bd;
+    --border-hairline: color-mix(in oklab, var(--text-bright) 10%, transparent);
+    --border-hairline-strong: color-mix(in oklab, var(--text-bright) 18%, transparent);
+    --elev-shell: var(--bg-deep);
+    --elev-sheet: var(--bg-surface);
+    --elev-drawer: var(--bg-panel);
+    --elev-sheet-shadow: 0 0 0 1px var(--border-hairline), 0 8px 24px rgba(0, 0, 0, 0.36);
+    --elev-drawer-shadow: 0 0 0 1px var(--border-hairline-strong), 0 18px 46px rgba(0, 0, 0, 0.56);
+    --dock-offset-bottom: 80px;
+    --accent: #c084fc;
+    --accent-bright: #d8b4fe;
+    --accent-soft: #e9d5ff;
+    --accent-secondary: #ff5ec4;
+    --btn-primary-bg: #c91878;
+    --btn-primary-hover: #b01469;
     --btn-primary-fg: #ffffff;
-    --btn-primary-border: #58a6ff;
-    --text: #e6edf7;
-    --text-muted: #9fb2d6;
-    --text-dim: #8296ba;
+    --btn-primary-border: #ff5ec4;
+    --text: #eceef2;
+    --text-muted: #a8acb8;
+    --text-dim: #9196a6;
     --text-bright: #ffffff;
     --ok: #3fb950;
     --ok-bright: #56d364;
@@ -180,8 +195,8 @@
     --badge-meta-bg: rgba(148, 163, 184, 0.12);
     --badge-meta-border: rgba(148, 163, 184, 0.20);
     --badge-meta-text: var(--text-muted);
-    --purple: #b589ff;
-    --purple-bg: rgba(181, 137, 255, 0.15);
+    --purple: #c084fc;
+    --purple-bg: rgba(192, 132, 252, 0.15);
     --cyan: #39c5cf;
     --cyan-bright: #7ee7ef;
     --cyan-bg: rgba(57, 197, 207, 0.15);
@@ -205,6 +220,10 @@
 
   [data-theme-mode="light"] {
     color-scheme: light;
+    --border-hairline: color-mix(in oklab, var(--text) 14%, transparent);
+    --border-hairline-strong: color-mix(in oklab, var(--text) 24%, transparent);
+    --elev-sheet-shadow: 0 0 0 1px var(--border-hairline), 0 4px 14px rgba(15, 23, 42, 0.08);
+    --elev-drawer-shadow: 0 0 0 1px var(--border-hairline-strong), 0 14px 36px rgba(15, 23, 42, 0.16);
     --badge-meta-bg: rgba(15, 23, 42, 0.06);
     --badge-meta-border: rgba(15, 23, 42, 0.10);
     --badge-meta-text: var(--text-muted);
@@ -217,8 +236,12 @@
     --sev-high-border: rgba(194, 65, 12, 0.38);
   }
 
-  * {
-    @apply border-border;
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--border-hairline, currentColor);
   }
 
   button:not(:disabled),
@@ -732,4 +755,50 @@ dialog.sl-native-dialog::backdrop {
     position: sticky;
     top: 0;
   }
+}
+
+/* Adaline 3-Elevation hairline & high-contrast fallbacks */
+@supports not (color: color-mix(in oklab, white, black)) {
+  :root,
+  [data-theme-mode="dark"],
+  [data-theme-mode="light"] {
+    --border-hairline: var(--border);
+    --border-hairline-strong: var(--border-strong);
+  }
+}
+
+@media (forced-colors: active) {
+  :root,
+  [data-theme-mode="dark"],
+  [data-theme-mode="light"] {
+    --border-hairline: CanvasText;
+    --border-hairline-strong: Highlight;
+    --elev-shell: Canvas;
+    --elev-sheet: Canvas;
+    --elev-drawer: Canvas;
+    --elev-sheet-shadow: none;
+    --elev-drawer-shadow: none;
+  }
+}
+
+/* Unified Toast Stack Overlay anchored above bottom-right tool dock */
+.sl-toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: var(--dock-offset-bottom, 80px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.sl-toast-card {
+  pointer-events: auto;
+  background: var(--elev-drawer);
+  border: 1px solid var(--border-hairline-strong);
+  border-radius: calc(var(--radius) + 2px);
+  box-shadow: var(--elev-drawer-shadow);
+  color: var(--text);
 }

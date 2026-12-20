@@ -501,3 +501,363 @@ pub fn parse_rf_playbook_alert(row: &serde_json::Value, workspace_id: &str) -> A
         ..AlertQueueItem::default()
     }
 }
+
+const MAX_SIGMA_YAML_CHARS: usize = 64 * 1024;
+const MAX_CTI_TEXT_CHARS: usize = 2000;
+const MAX_CTI_ITEMS: usize = 500;
+
+fn rf_rows<'a>(json: &'a serde_json::Value, keys: &[&str]) -> &'a [serde_json::Value] {
+    for ptr in ["/data/results", "/data", "/result", "/identities"] {
+        if let Some(arr) = json.pointer(ptr).and_then(serde_json::Value::as_array) {
+            return arr.as_slice();
+        }
+    }
+    for k in keys {
+        if let Some(arr) = json.get(*k).and_then(serde_json::Value::as_array) {
+            return arr.as_slice();
+        }
+    }
+    &[]
+}
+
+fn clean_cti_str(raw: &str, api_token: &str, max_chars: usize) -> String {
+    let tok = api_token.trim();
+    let scrubbed = crate::osint::scrub_secret(raw.trim(), (!tok.is_empty()).then_some(tok));
+    let stripped = crate::http_guards::strip_forbidden_invisible_chars(&scrubbed);
+    crate::osint::truncate_chars(&stripped, max_chars)
+}
+
+fn clean_cti_ptr(
+    row: &serde_json::Value,
+    ptrs: &[&str],
+    api_token: &str,
+    max_chars: usize,
+) -> String {
+    clean_cti_str(&first_ptr_str(row, ptrs), api_token, max_chars)
+}
+
+fn is_sigma_kind(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case("sigma")
+}
+
+fn extract_sigma_entries(
+    row: &serde_json::Value,
+    rule_id: &str,
+    title: &str,
+    api_token: &str,
+) -> Vec<super::cti_queries::RfSigmaRule> {
+    let mut out = Vec::new();
+    let row_type = first_ptr_str(row, &["/type", "/rule_type", "/format"]);
+    let direct = if is_sigma_kind(&row_type) {
+        first_ptr_str(row, &["/content", "/sigma", "/sigma_yaml", "/body", "/raw"])
+    } else {
+        first_ptr_str(row, &["/sigma_yaml", "/sigma_rule", "/sigma"])
+    };
+    if !direct.is_empty() {
+        let yaml = clean_cti_str(&direct, api_token, MAX_SIGMA_YAML_CHARS);
+        let file_name = clean_cti_ptr(row, &["/file_name", "/filename"], api_token, 200);
+        out.push(super::cti_queries::RfSigmaRule {
+            rule_id: rule_id.into(),
+            title: title.into(),
+            file_name,
+            yaml,
+        });
+    }
+    for sub in row
+        .get("rules")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let sub_type = first_ptr_str(sub, &["/type", "/rule_type", "/format"]);
+        if !is_sigma_kind(&sub_type) {
+            continue;
+        }
+        let content = first_ptr_str(sub, &["/content", "/body", "/raw"]);
+        if content.is_empty() {
+            continue;
+        }
+        out.push(super::cti_queries::RfSigmaRule {
+            rule_id: rule_id.into(),
+            title: title.into(),
+            file_name: clean_cti_ptr(sub, &["/file_name", "/filename", "/name"], api_token, 200),
+            yaml: clean_cti_str(&content, api_token, MAX_SIGMA_YAML_CHARS),
+        });
+    }
+    out
+}
+
+fn is_sensitive_cred_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "password"
+            | "passwd"
+            | "pwd"
+            | "exposed_secret"
+            | "secret"
+            | "plaintext"
+            | "credential_value"
+            | "token"
+            | "api_key"
+            | "hash"
+            | "ntlm"
+            | "sha256_password"
+    ) || lower.contains("password")
+        || lower.contains("secret")
+}
+
+fn redact_rf_credential_json(val: &serde_json::Value, api_token: &str) -> serde_json::Value {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if is_sensitive_cred_key(k) {
+                    out.insert(k.clone(), serde_json::Value::String("[REDACTED]".into()));
+                } else {
+                    out.insert(k.clone(), redact_rf_credential_json(v, api_token));
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|v| redact_rf_credential_json(v, api_token))
+                .collect(),
+        ),
+        serde_json::Value::String(s) => {
+            serde_json::Value::String(clean_cti_str(s, api_token, MAX_CTI_TEXT_CHARS))
+        }
+        other => other.clone(),
+    }
+}
+
+pub(super) fn parse_rf_threat_maps(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfThreatMapsResponse {
+    let items = rf_rows(json, &["maps"])
+        .iter()
+        .take(MAX_CTI_ITEMS)
+        .map(|row| super::cti_queries::RfThreatMapItem {
+            id: clean_cti_ptr(row, &["/id"], api_token, 200),
+            name: clean_cti_ptr(row, &["/name", "/title"], api_token, 240),
+            category: clean_cti_ptr(row, &["/category", "/type"], api_token, 120),
+            description: clean_cti_ptr(row, &["/description"], api_token, MAX_CTI_TEXT_CHARS),
+        })
+        .collect();
+    super::cti_queries::RfThreatMapsResponse {
+        items,
+        untrusted_source: "recorded_future:threat_maps".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}
+
+pub(super) fn parse_rf_vulnerabilities(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfVulnerabilitiesResponse {
+    let items = rf_rows(json, &["results"])
+        .iter()
+        .take(MAX_CTI_ITEMS)
+        .map(|row| super::cti_queries::RfVulnerabilityItem {
+            id: clean_cti_ptr(row, &["/entity/id", "/id"], api_token, 200),
+            cve: clean_cti_ptr(row, &["/entity/name", "/cve", "/name"], api_token, 120),
+            risk_score: row
+                .pointer("/risk/score")
+                .or_else(|| row.get("risk_score"))
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            criticality: clean_cti_ptr(
+                row,
+                &["/risk/criticalityLabel", "/criticality"],
+                api_token,
+                80,
+            ),
+            summary: clean_cti_ptr(
+                row,
+                &["/risk/riskString", "/description", "/summary"],
+                api_token,
+                MAX_CTI_TEXT_CHARS,
+            ),
+        })
+        .collect();
+    super::cti_queries::RfVulnerabilitiesResponse {
+        items,
+        untrusted_source: "recorded_future:vulnerabilities".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}
+
+pub(super) fn parse_rf_detection_rules(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfDetectionRulesResponse {
+    let mut items = Vec::new();
+    let mut sigma_rules = Vec::new();
+    for row in rf_rows(json, &["rules"]).iter().take(MAX_CTI_ITEMS) {
+        let id = clean_cti_ptr(row, &["/id"], api_token, 200);
+        let title = clean_cti_ptr(row, &["/title", "/name"], api_token, 240);
+        let rule_type = clean_cti_ptr(row, &["/type", "/rule_type", "/format"], api_token, 80);
+        let description = clean_cti_ptr(row, &["/description"], api_token, MAX_CTI_TEXT_CHARS);
+        let extracted = extract_sigma_entries(row, &id, &title, api_token);
+        let sigma_yaml = extracted.first().map(|s| s.yaml.clone());
+        sigma_rules.extend(extracted);
+        items.push(super::cti_queries::RfDetectionRuleItem {
+            id,
+            title,
+            rule_type,
+            description,
+            sigma_yaml,
+        });
+    }
+    super::cti_queries::RfDetectionRulesResponse {
+        items,
+        sigma_rules,
+        untrusted_source: "recorded_future:detection_rules".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}
+
+pub(super) fn parse_rf_analyst_notes(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfAnalystNotesResponse {
+    let items = rf_rows(json, &["notes"])
+        .iter()
+        .take(MAX_CTI_ITEMS)
+        .map(|row| {
+            let topics = row
+                .pointer("/attributes/topic")
+                .or_else(|| row.pointer("/attributes/topics"))
+                .or_else(|| row.get("topics"))
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|t| {
+                    t.as_str()
+                        .or_else(|| t.get("name").and_then(serde_json::Value::as_str))
+                        .map(|s| clean_cti_str(s, api_token, 120))
+                        .filter(|s| !s.is_empty())
+                })
+                .take(20)
+                .collect();
+            super::cti_queries::RfAnalystNoteItem {
+                id: clean_cti_ptr(row, &["/id"], api_token, 200),
+                title: clean_cti_ptr(
+                    row,
+                    &["/attributes/title", "/title", "/name"],
+                    api_token,
+                    300,
+                ),
+                summary: clean_cti_ptr(
+                    row,
+                    &[
+                        "/attributes/text",
+                        "/attributes/summary",
+                        "/text",
+                        "/summary",
+                    ],
+                    api_token,
+                    MAX_CTI_TEXT_CHARS,
+                ),
+                published_at: clean_cti_ptr(
+                    row,
+                    &["/attributes/published", "/published"],
+                    api_token,
+                    80,
+                ),
+                topics,
+            }
+        })
+        .collect();
+    super::cti_queries::RfAnalystNotesResponse {
+        items,
+        untrusted_source: "recorded_future:analyst_notes".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}
+
+pub(super) fn parse_rf_lists(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfListsResponse {
+    let items = rf_rows(json, &["lists"])
+        .iter()
+        .take(MAX_CTI_ITEMS)
+        .map(|row| super::cti_queries::RfListItem {
+            id: clean_cti_ptr(row, &["/id"], api_token, 200),
+            name: clean_cti_ptr(row, &["/name", "/title"], api_token, 240),
+            list_type: clean_cti_ptr(row, &["/type", "/list_type"], api_token, 100),
+            owner: clean_cti_ptr(row, &["/owner/name", "/owner"], api_token, 160),
+        })
+        .collect();
+    super::cti_queries::RfListsResponse {
+        items,
+        untrusted_source: "recorded_future:lists".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}
+
+pub(super) fn parse_rf_identity_credentials(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfIdentityCredentialsResponse {
+    let items = rf_rows(json, &["credentials"])
+        .iter()
+        .take(MAX_CTI_ITEMS)
+        .map(|row| {
+            let safe_raw =
+                crate::email_util::redact_json_value(&redact_rf_credential_json(row, api_token));
+            super::cti_queries::RfIdentityCredentialItem {
+                login: clean_cti_ptr(row, &["/login", "/username", "/identity"], api_token, 240),
+                domain: clean_cti_ptr(row, &["/domain"], api_token, 240),
+                dump_name: clean_cti_ptr(
+                    row,
+                    &["/dump/name", "/dump_name", "/breach"],
+                    api_token,
+                    240,
+                ),
+                exposed_at: clean_cti_ptr(
+                    row,
+                    &["/exposed", "/discovered", "/date"],
+                    api_token,
+                    80,
+                ),
+                raw_redacted: safe_raw,
+            }
+        })
+        .collect();
+    super::cti_queries::RfIdentityCredentialsResponse {
+        items,
+        untrusted_source: "recorded_future:identity_credentials".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}
+
+pub(super) fn parse_rf_collective_insights(
+    json: &serde_json::Value,
+    api_token: &str,
+) -> super::cti_queries::RfCollectiveInsightsResponse {
+    let items = rf_rows(json, &["insights"])
+        .iter()
+        .take(MAX_CTI_ITEMS)
+        .map(|row| super::cti_queries::RfCollectiveInsightItem {
+            id: clean_cti_ptr(row, &["/id"], api_token, 200),
+            ioc: clean_cti_ptr(row, &["/ioc", "/entity/name", "/value"], api_token, 240),
+            sightings: row
+                .get("sightings")
+                .or_else(|| row.get("count"))
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            source: clean_cti_ptr(row, &["/source", "/source_name"], api_token, 120),
+            last_seen: clean_cti_ptr(row, &["/last_seen", "/timestamp", "/date"], api_token, 80),
+        })
+        .collect();
+    super::cti_queries::RfCollectiveInsightsResponse {
+        items,
+        untrusted_source: "recorded_future:collective_insights".into(),
+        untrusted_notice: super::cti_queries::RF_UNTRUSTED_NOTICE.into(),
+    }
+}

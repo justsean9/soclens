@@ -1,14 +1,52 @@
 import type { ThemePresetSeed } from "./oklchEngine";
 
 /**
- * 18 curated SOCLens presets driven by the OKLCH seed engine:
- * - 6 Cyberpunk & Neon (purple/pink forward)
- * - 7 IDE & SOC Workhorses
+ * 19 curated SOCLens presets driven by the OKLCH seed engine:
+ * - 7 Cyberpunk & Neon (Cyberpunk Pulse default + 6 purple/pink forward)
+ * - 7 IDE & SOC Workhorses (including preserved Classic Navy)
  * - 3 Clean Light Themes
  * - 2 Stylized Terminal Palettes
  */
 export const THEME_PRESETS: readonly ThemePresetSeed[] = [
-  // --- Cyberpunk & Neon (6) ---
+  // --- Cyberpunk & Neon (7) ---
+  {
+    id: "default",
+    name: "Cyberpunk Pulse",
+    category: "cyberpunk",
+    mode: "dark",
+    description: "Blackout obsidian shell with matte black sheets, electric purple, and neon pink accents",
+    base: "#050507",
+    accent: "#c084fc",
+    secondary: "#ff5ec4",
+    contrast: 72,
+    overrides: {
+      "--bg-deep": "#050507",
+      "--bg-canvas": "#050507",
+      "--bg-header": "#050507",
+      "--bg-bar": "#050507",
+      "--bg-surface": "#0e0e12",
+      "--bg-panel": "#15151b",
+      "--bg-hover": "#1e1e28",
+      "--bg-active": "#1e1229",
+      "--bg-btn": "#1b1b23",
+      "--border": "#262630",
+      "--border-strong": "#8b64bd",
+      "--accent": "#c084fc",
+      "--accent-bright": "#d8b4fe",
+      "--accent-soft": "#e9d5ff",
+      "--accent-secondary": "#ff5ec4",
+      "--btn-primary-bg": "#c91878",
+      "--btn-primary-hover": "#b01469",
+      "--btn-primary-fg": "#ffffff",
+      "--btn-primary-border": "#ff5ec4",
+      "--text": "#eceef2",
+      "--text-muted": "#a8acb8",
+      "--text-dim": "#9196a6",
+      "--text-bright": "#ffffff",
+      "--purple": "#c084fc",
+      "--purple-bg": "rgba(192, 132, 252, 0.15)",
+    },
+  },
   {
     id: "aura-dark",
     name: "Aura Dark",
@@ -78,15 +116,55 @@ export const THEME_PRESETS: readonly ThemePresetSeed[] = [
 
   // --- IDE & SOC Workhorses (7) ---
   {
-    id: "default",
-    name: "SOCLens Default",
+    id: "soclens-navy",
+    name: "SOCLens Classic Navy",
     category: "ide",
     mode: "dark",
-    description: "Original SOCLens deep navy dark palette (respects Admin branding)",
+    description: "Original SOCLens deep navy dark palette",
     base: "#090d14",
     accent: "#549cff",
     secondary: "#39c5cf",
     contrast: 55,
+    overrides: {
+      "--bg-canvas": "#090d14",
+      "--bg-deep": "#06090f",
+      "--bg-header": "#0f1523",
+      "--bg-bar": "#121a2b",
+      "--bg-surface": "#151e31",
+      "--bg-panel": "#19243a",
+      "--bg-hover": "#1f2d48",
+      "--bg-active": "#1c3159",
+      "--bg-btn": "#202e49",
+      "--border": "#273655",
+      "--border-strong": "#5772a3",
+      "--accent": "#549cff",
+      "--accent-bright": "#6eb0ff",
+      "--accent-soft": "#8ac4ff",
+      "--accent-secondary": "#39c5cf",
+      "--btn-primary-bg": "#1f6feb",
+      "--btn-primary-hover": "#185ecc",
+      "--btn-primary-fg": "#ffffff",
+      "--btn-primary-border": "#58a6ff",
+      "--text": "#e6edf7",
+      "--text-muted": "#9fb2d6",
+      "--text-dim": "#8296ba",
+      "--text-bright": "#ffffff",
+      "--ok": "#3fb950",
+      "--ok-bright": "#56d364",
+      "--ok-bg": "rgba(63, 185, 80, 0.14)",
+      "--warn": "#d29922",
+      "--warn-bright": "#f0b72f",
+      "--warn-bg": "rgba(210, 153, 34, 0.15)",
+      "--danger": "#ff7068",
+      "--danger-bright": "#ff918a",
+      "--danger-bg": "rgba(255, 112, 104, 0.15)",
+      "--sev-high": "#ff7b3a",
+      "--purple": "#b589ff",
+      "--purple-bg": "rgba(181, 137, 255, 0.15)",
+      "--cyan": "#39c5cf",
+      "--cyan-bright": "#7ee7ef",
+      "--cyan-bg": "rgba(57, 197, 207, 0.15)",
+    },
   },
   {
     id: "dracula",

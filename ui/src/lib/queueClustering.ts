@@ -4,6 +4,14 @@ const CLUSTER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
+export type ClusterPivotKind =
+  | "sha256"
+  | "public_ip"
+  | "domain_sender"
+  | "user"
+  | "host"
+  | "rule";
+
 export interface AlertCluster {
   id: string;
   tenantId: string;
@@ -13,6 +21,8 @@ export interface AlertCluster {
   alertIds: string[];
   sources: string[];
   worstSeverity: string;
+  pivotKind?: ClusterPivotKind;
+  pivotPriority?: number;
 }
 
 export interface SingleTenantCheck {
@@ -116,9 +126,30 @@ function normalizeSubjectOrRule(raw: string): string {
     .toLowerCase();
 }
 
+const SPLUNK_INFRA_PREFIX_RE = /^(?:sh|idx|cm|hf|uf|ds)-/i;
+const IGNORED_USERS = new Set([
+  "unknown", "none", "n/a", "na", "null", "-", "unassigned",
+  "system", "nt authority\\system", "anonymous logon", "local service", "network service",
+]);
+
+/** Return true for loopback or Splunk infrastructure hostnames that must never drive clustering. */
+export function isSplunkInfraHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.+$/, "");
+  if (!h) return true;
+  if (h === "localhost" || h === "localhost.localdomain" || h === "127.0.0.1" || h === "::1") {
+    return true;
+  }
+  const firstLabel = h.split(".")[0] ?? h;
+  return firstLabel === "splunk-dev" || SPLUNK_INFRA_PREFIX_RE.test(firstLabel);
+}
+
 function isValidHost(host: string): boolean {
-  const h = host.trim().toLowerCase();
-  return Boolean(h) && h !== "localhost" && h !== "localhost.localdomain" && h !== "127.0.0.1";
+  return Boolean(host.trim()) && !isSplunkInfraHost(host);
+}
+
+function isValidUser(user: string): boolean {
+  const u = user.trim().toLowerCase();
+  return Boolean(u) && !IGNORED_USERS.has(u);
 }
 
 class UnionFind {
@@ -147,38 +178,39 @@ class UnionFind {
 
 interface SignalKey {
   key: string;
+  kind: ClusterPivotKind;
+  priority: number;
   reason: string;
   label: string;
 }
 
+/**
+ * Extract tenant-prefixed clustering signals in strict priority order:
+ * SHA256 (1) > public IP (2) > external domain/sender (3) > user (4) > endpoint host (5) > rule title (6).
+ */
 function extractSignalKeys(
   item: AlertQueueItem,
   tenantKey: string,
   resolvedSite: string,
 ): SignalKey[] {
   const signals: SignalKey[] = [];
+  const seenKeys = new Set<string>();
   const prefix = `${tenantKey}::`;
-
-  const host = (item.evidence?.endpoint?.hostname ?? "").trim();
-  if (isValidHost(host)) {
-    signals.push({ key: `${prefix}host::${host.toLowerCase()}`, reason: "Shared Host", label: host });
-  }
-
-  const addIp = (ip?: string | null) => {
-    const clean = (ip ?? "").trim();
-    if (clean && isPublicRoutableIp(clean)) {
-      signals.push({ key: `${prefix}ip::${clean.toLowerCase()}`, reason: "Shared IOC", label: clean });
-    }
+  const pushSig = (sig: SignalKey) => {
+    if (seenKeys.has(sig.key)) return;
+    seenKeys.add(sig.key);
+    signals.push(sig);
   };
-  addIp(item.evidence?.network?.src_ip);
-  addIp(item.evidence?.network?.dest_ip);
 
+  // 1. SHA256 (highest priority)
   const addSha256 = (hash?: string | null) => {
     const clean = (hash ?? "").trim();
     if (SHA256_RE.test(clean)) {
-      signals.push({
+      pushSig({
         key: `${prefix}sha256::${clean.toLowerCase()}`,
-        reason: "Shared IOC",
+        kind: "sha256",
+        priority: 1,
+        reason: "Shared SHA256",
         label: `${clean.slice(0, 12)}…`,
       });
     }
@@ -188,51 +220,129 @@ function extractSignalKeys(
     addSha256(att.sha256);
   }
 
+  // 2. Public routable IP (never RFC 1918 / loopback / link-local)
+  const addIp = (ip?: string | null) => {
+    const clean = (ip ?? "").trim();
+    if (clean && isPublicRoutableIp(clean)) {
+      pushSig({
+        key: `${prefix}ip::${clean.toLowerCase()}`,
+        kind: "public_ip",
+        priority: 2,
+        reason: "Shared Public IP",
+        label: clean,
+      });
+    }
+  };
+  addIp(item.evidence?.network?.src_ip);
+  addIp(item.evidence?.network?.dest_ip);
+
+  // 3. External domain / sender
   const senderEmail = (item.evidence?.email?.sender_email ?? "").trim().toLowerCase();
   if (senderEmail) {
-    signals.push({ key: `${prefix}sender::${senderEmail}`, reason: "Shared Sender", label: senderEmail });
+    pushSig({
+      key: `${prefix}sender::${senderEmail}`,
+      kind: "domain_sender",
+      priority: 3,
+      reason: "Shared Sender",
+      label: senderEmail,
+    });
   }
-  const senderDomain = (item.evidence?.email?.sender_domain ?? "").trim().toLowerCase();
-  if (senderDomain) {
-    signals.push({ key: `${prefix}domain::${senderDomain}`, reason: "Shared Domain", label: senderDomain });
-  }
+  const addDomain = (dom?: string | null) => {
+    const clean = (dom ?? "").trim().toLowerCase();
+    if (clean && !isSplunkInfraHost(clean) && !IPV4_RE.test(clean)) {
+      pushSig({
+        key: `${prefix}domain::${clean}`,
+        kind: "domain_sender",
+        priority: 3,
+        reason: "Shared Domain",
+        label: clean,
+      });
+    }
+  };
+  addDomain(item.evidence?.email?.sender_domain);
+  addDomain(item.evidence?.network?.dest_domain);
 
+  // 4. User (excluding generic/system sentinels)
+  const addUser = (u?: string | null) => {
+    const clean = (u ?? "").trim();
+    if (isValidUser(clean)) {
+      pushSig({
+        key: `${prefix}user::${clean.toLowerCase()}`,
+        kind: "user",
+        priority: 4,
+        reason: "Shared User",
+        label: clean,
+      });
+    }
+  };
+  addUser(item.evidence?.endpoint?.username);
+  addUser(item.evidence?.endpoint?.user);
+
+  // 5. Endpoint host (excluding localhost and Splunk infrastructure hosts)
+  const addHost = (host?: string | null) => {
+    const clean = (host ?? "").trim();
+    if (isValidHost(clean) && !IPV4_RE.test(clean)) {
+      pushSig({
+        key: `${prefix}host::${clean.toLowerCase()}`,
+        kind: "host",
+        priority: 5,
+        reason: "Shared Host",
+        label: clean,
+      });
+    }
+  };
+  addHost(item.evidence?.endpoint?.hostname);
+
+  // Observables & entities mapped to strict priority tiers
   for (const obs of item.evidence?.observables ?? []) {
     const val = (obs.value ?? "").trim();
     if (!val) continue;
+    const kind = (obs.kind ?? "").toLowerCase();
     const rep = (obs.reputation ?? "").toLowerCase();
-    if (rep === "malicious" || rep === "suspicious") {
-      signals.push({
-        key: `${prefix}obs::${obs.kind.toLowerCase()}::${val.toLowerCase()}`,
+    if (SHA256_RE.test(val)) {
+      addSha256(val);
+    } else if (kind.includes("ip")) {
+      addIp(val);
+    } else if (kind.includes("domain") || kind.includes("email") || kind.includes("sender") || kind.includes("url")) {
+      addDomain(val);
+    } else if (kind.includes("user")) {
+      addUser(val);
+    } else if (kind.includes("host")) {
+      addHost(val);
+    } else if (rep === "malicious" || rep === "suspicious") {
+      pushSig({
+        key: `${prefix}obs::${kind}::${val.toLowerCase()}`,
+        kind: "domain_sender",
+        priority: 3,
         reason: "Shared IOC",
         label: val,
       });
-    } else if (obs.kind.toLowerCase().includes("ip") && isPublicRoutableIp(val)) {
-      addIp(val);
-    } else if (SHA256_RE.test(val)) {
-      addSha256(val);
     }
   }
 
   for (const ent of item.entities) {
     const clean = ent.trim();
-    if (isPublicRoutableIp(clean)) addIp(clean);
-    else if (SHA256_RE.test(clean)) addSha256(clean);
+    if (SHA256_RE.test(clean)) addSha256(clean);
+    else if (isPublicRoutableIp(clean)) addIp(clean);
   }
 
+  // 6. Rule title + resolved site (lowest priority)
   const siteNorm = resolvedSite.trim().toLowerCase();
   const ruleOrSubject =
     normalizeSubjectOrRule(item.evidence?.network?.rule_name ?? "") ||
     normalizeSubjectOrRule(item.evidence?.email?.subject ?? "") ||
     normalizeSubjectOrRule(item.title);
   if (siteNorm && ruleOrSubject) {
-    signals.push({
+    pushSig({
       key: `${prefix}rule_site::${siteNorm}::${ruleOrSubject}`,
+      kind: "rule",
+      priority: 6,
       reason: "Same Rule & Site",
       label: item.evidence?.network?.rule_name || item.evidence?.email?.subject || item.title,
     });
   }
 
+  signals.sort((a, b) => a.priority - b.priority);
   return signals;
 }
 
@@ -261,16 +371,13 @@ export function computeAlertClusters(
   });
 
   const lastIdxByKey = new Map<string, number>();
-  const primarySignalByIdx = new Map<number, SignalKey>();
+  const matchedSignals: Array<{ idx: number; sig: SignalKey }> = [];
 
   for (const idx of sortedIndices) {
     const item = alerts[idx];
     const tKey = tenantKeys[idx];
     const site = siteByAlertId.get(item.id) ?? item.evidence?.endpoint?.site_name ?? item.tenant_id;
     const signals = extractSignalKeys(item, tKey, site);
-    if (signals.length > 0 && !primarySignalByIdx.has(idx)) {
-      primarySignalByIdx.set(idx, signals[0]);
-    }
 
     for (const sig of signals) {
       const prevIdx = lastIdxByKey.get(sig.key);
@@ -278,6 +385,7 @@ export function computeAlertClusters(
         const dt = Math.abs((timestamps[idx] || 0) - (timestamps[prevIdx] || 0));
         if (Number.isFinite(timestamps[idx]) && Number.isFinite(timestamps[prevIdx]) && dt <= CLUSTER_WINDOW_MS) {
           uf.union(prevIdx, idx);
+          matchedSignals.push({ idx, sig });
         }
       }
       lastIdxByKey.set(sig.key, idx);
@@ -294,6 +402,15 @@ export function computeAlertClusters(
     }
   }
 
+  const bestSignalByRoot = new Map<number, SignalKey>();
+  for (const { idx, sig } of matchedSignals) {
+    const root = uf.find(idx);
+    const prev = bestSignalByRoot.get(root);
+    if (!prev || sig.priority < prev.priority) {
+      bestSignalByRoot.set(root, sig);
+    }
+  }
+
   const components = new Map<number, number[]>();
   for (let i = 0; i < n; i += 1) {
     const root = uf.find(i);
@@ -303,10 +420,10 @@ export function computeAlertClusters(
   }
 
   const clusters: AlertCluster[] = [];
-  for (const members of components.values()) {
+  for (const [root, members] of components.entries()) {
     if (members.length < 2) continue;
     const memberAlerts = members.map((i) => alerts[i]);
-    const sig = primarySignalByIdx.get(members[0]);
+    const sig = bestSignalByRoot.get(root);
     const sortedIds = memberAlerts.map((a) => a.id).sort();
     const tenantId = memberAlerts[0].tenant_id || "";
     const cluster: AlertCluster = {
@@ -318,6 +435,8 @@ export function computeAlertClusters(
       alertIds: memberAlerts.map((a) => a.id),
       sources: Array.from(new Set(memberAlerts.map((a) => a.source))),
       worstSeverity: worstSeverity(memberAlerts),
+      pivotKind: sig?.kind,
+      pivotPriority: sig?.priority,
     };
     clusters.push(cluster);
     for (const a of memberAlerts) {
@@ -326,7 +445,10 @@ export function computeAlertClusters(
   }
 
   clusters.sort(
-    (a, b) => b.alerts.length - a.alerts.length || severityRank(b.worstSeverity) - severityRank(a.worstSeverity),
+    (a, b) =>
+      b.alerts.length - a.alerts.length ||
+      (a.pivotPriority ?? 99) - (b.pivotPriority ?? 99) ||
+      severityRank(b.worstSeverity) - severityRank(a.worstSeverity),
   );
   return { clusters, clusterByAlertId };
 }

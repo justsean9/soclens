@@ -203,6 +203,7 @@ export const INTEGRATION_TO_PROVIDER_ALIAS_MAP: Readonly<Record<string, string>>
 };
 
 const NON_ALERT_PRODUCING_IDS = new Set([
+  "recorded_future",
   "servicenow",
   "salesforce",
   "slack",
@@ -215,6 +216,12 @@ const NON_ALERT_PRODUCING_IDS = new Set([
   "webhooks",
   "osint",
 ]);
+
+/** Return true if a source ID is allowed in operational Queue source filters. */
+export function isOperationalQueueSourceId(sourceId: string): boolean {
+  const norm = normalizeSourceKey(sourceId);
+  return Boolean(norm) && norm !== "rf" && !NON_ALERT_PRODUCING_IDS.has(norm);
+}
 
 const NON_ALERT_PRODUCING_CATEGORIES = new Set(["itsm", "collaboration"]);
 
@@ -303,7 +310,6 @@ export const DEFAULT_QUEUE_PRESETS: QueuePreset[] = [
   { id: "unassigned", label: "Unassigned", description: "Open alerts with no owner assigned", builtin: true, statuses: ["new", "in_progress", "pending"], searchQuery: "owner:unassigned" },
   { id: "my_queue", label: "My Queue", description: "Open alerts assigned to you", builtin: true, onlyMine: true, statuses: ["new", "in_progress", "pending"] },
   { id: "high_critical", label: "High / Critical", description: "Urgent findings across all providers", builtin: true, severities: ["critical", "high"], statuses: ["new", "in_progress", "pending"] },
-  { id: "sla_at_risk", label: "SLA At Risk", description: "Open alerts nearing or past SLA target", builtin: true, statuses: ["new", "in_progress", "pending"] },
   { id: "closed", label: "Closed", description: "Resolved & closed alerts", builtin: true, onlyClosed: true, statuses: ["closed", "resolved"] },
   { id: "ai_safe_close", label: "Ready (FP / Benign)", description: "Open alerts with high-confidence FP/benign AI verdicts for review", builtin: true, statuses: ["new", "in_progress", "pending"], aiBucket: "safe_close", onlyAiReady: true },
   { id: "ai_threats", label: "Flagged Threats", description: "Open alerts flagged as true positive, threat, or suspicious by AI", builtin: true, statuses: ["new", "in_progress", "pending"], aiBucket: "threats", onlyAiReady: true },

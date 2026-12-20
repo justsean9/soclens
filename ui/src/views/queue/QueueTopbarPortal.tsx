@@ -1,4 +1,4 @@
-import { Columns2, Layers, Loader2, RefreshCw, Table2, X } from "lucide-react";
+import { Building2, Columns2, Grid3X3, Layers, Loader2, RefreshCw, Table2, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -13,6 +13,9 @@ export interface QueueTopbarPortalProps {
   triagingCount: number;
   viewMode: QueueViewMode;
   syncing: boolean;
+  groupByTenant?: boolean;
+  onToggleGroupByTenant?: () => void;
+  onOpenAttackMatrix?: () => void;
   onChangeViewMode: (mode: QueueViewMode) => void;
   onRefreshQueue: () => void;
 }
@@ -24,6 +27,9 @@ export function QueueTopbarPortal({
   triagingCount,
   viewMode,
   syncing,
+  groupByTenant = true,
+  onToggleGroupByTenant,
+  onOpenAttackMatrix,
   onChangeViewMode,
   onRefreshQueue,
 }: QueueTopbarPortalProps) {
@@ -36,7 +42,7 @@ export function QueueTopbarPortal({
       className="flex min-w-0 flex-1 items-center justify-between gap-2"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <span className="truncate text-xs font-semibold text-bright">Queue &amp; Closeout</span>
+        <span className="truncate text-xs font-semibold text-bright">Queue</span>
         <Badge data-testid="queue-visible-count" variant="meta" className="shrink-0 font-mono text-[0.625rem] tabular-nums">
           {countLabel}
         </Badge>
@@ -49,6 +55,38 @@ export function QueueTopbarPortal({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {onToggleGroupByTenant && (
+          <Button
+            type="button"
+            size="xs"
+            variant={groupByTenant ? "secondary" : "ghost"}
+            data-testid="queue-group-by-tenant-toggle"
+            aria-pressed={groupByTenant}
+            title="Nest IOC-first Auto-Clusters inside each tenant"
+            onClick={onToggleGroupByTenant}
+            className="h-6 gap-1 px-2 text-[0.6875rem]"
+          >
+            <Building2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="hidden @[640px]:inline">By Tenant</span>
+          </Button>
+        )}
+
+        {onOpenAttackMatrix && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-testid="queue-attack-matrix-btn"
+            aria-label="Open ATT&CK Matrix"
+            title="Open MITRE ATT&CK Coverage Matrix"
+            onClick={onOpenAttackMatrix}
+            className="h-6 gap-1 px-2 text-[0.6875rem]"
+          >
+            <Grid3X3 className="h-3 w-3 shrink-0 text-cyan-bright" aria-hidden="true" />
+            <span className="hidden @[560px]:inline">ATT&amp;CK Matrix</span>
+          </Button>
+        )}
+
         <div
           role="group"
           aria-label="Queue layout mode"

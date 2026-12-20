@@ -24,6 +24,7 @@ mod queue_notes_merge;
 pub mod queue_repo;
 pub mod role_passwords_repo;
 pub mod saved_commands_repo;
+pub mod splunk_catalog;
 pub mod static_context_repo;
 pub mod swarm_repo;
 pub mod swarm_v2_repo;

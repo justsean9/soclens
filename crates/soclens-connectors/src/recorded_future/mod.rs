@@ -4,9 +4,22 @@ use crate::http_client::{
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
 
+pub mod capabilities;
 mod client;
+pub mod cti_queries;
 mod parsers;
 
+pub use capabilities::{
+    classify_rf_403_status, static_separate_auth_modules, RfCapabilitiesReport, RfCapabilityEntry,
+    RfCapabilityStatus, RfProbeRetryConfig, RF_CORE_PROBE_COUNT, RF_SEPARATE_AUTH_COUNT,
+};
+pub use cti_queries::{
+    format_untrusted_rf_context, RfAnalystNoteItem, RfAnalystNotesResponse,
+    RfCollectiveInsightItem, RfCollectiveInsightsResponse, RfDetectionRuleItem,
+    RfDetectionRulesResponse, RfIdentityCredentialItem, RfIdentityCredentialsResponse, RfListItem,
+    RfListsResponse, RfSigmaRule, RfThreatMapItem, RfThreatMapsResponse, RfVulnerabilitiesResponse,
+    RfVulnerabilityItem, RF_MAX_QUERY_FILTER_LEN, RF_MAX_QUERY_LIMIT, RF_UNTRUSTED_NOTICE,
+};
 pub use parsers::{
     append_rf_classic_note, build_rf_classic_update_payload,
     build_rf_classic_update_payload_with_assignee, build_rf_playbook_update_payload,
@@ -16,6 +29,8 @@ pub use parsers::{
     validate_rf_playbook_response,
 };
 
+#[cfg(test)]
+mod capabilities_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,11 +42,28 @@ pub struct RfEnrichment {
     pub summary: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RecordedFutureConnector {
     pub base_url: String,
     pub api_token: String,
     pub verify_ssl: bool,
+}
+
+impl std::fmt::Debug for RecordedFutureConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedFutureConnector")
+            .field("base_url", &self.base_url)
+            .field(
+                "api_token",
+                &if self.api_token.trim().is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("verify_ssl", &self.verify_ssl)
+            .finish()
+    }
 }
 
 impl Default for RecordedFutureConnector {

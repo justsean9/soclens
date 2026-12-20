@@ -3,7 +3,8 @@ use chrono::{DateTime, Utc};
 use soclens_core::entity_drift::reconcile_entities_and_detect_drift;
 use soclens_core::entity_map::{
     extract_entities_and_edges_from_alert, extract_entities_from_knowledge,
-    extract_predicates_from_text, EntityAlertRef, EntityKind, EntityMapRebuildReport,
+    extract_predicates_from_text, try_extract_entities_and_edges_from_alert,
+    try_extract_entities_from_knowledge, EntityAlertRef, EntityKind, EntityMapRebuildReport,
     EntityNeighborhood, ExtractedEntityGraph, SocEntity, SocEntityEdge,
 };
 use soclens_core::{AlertQueueItem, SocLearningEntry};
@@ -11,16 +12,7 @@ use sqlx::{QueryBuilder, Row};
 use std::collections::{BTreeSet, HashSet};
 
 fn tenant_matches(entry_tid: &str, scope: Option<&str>) -> bool {
-    let et = entry_tid.trim();
-    match scope.map(str::trim) {
-        Some(raw) if raw.is_empty() || raw.eq_ignore_ascii_case("global") => {
-            et.is_empty() || et.eq_ignore_ascii_case("global")
-        }
-        Some(tid) => {
-            et.eq_ignore_ascii_case(tid) || et.is_empty() || et.eq_ignore_ascii_case("global")
-        }
-        None => true,
-    }
+    crate::splunk_catalog::entity_tenant_matches(entry_tid, scope)
 }
 
 fn risk_rank(r: &str) -> u8 {
@@ -311,6 +303,7 @@ async fn upsert_entity_sqlite(
     conn: &mut sqlx::SqliteConnection,
     entity: &SocEntity,
 ) -> Result<(), StorageError> {
+    crate::splunk_catalog::validate_entity_tenant(&entity.tenant_id)?;
     let existing = get_entity_by_id_sqlite(conn, &entity.entity_id).await?;
     let merged = merge_entity_fields(existing, entity)?;
     sqlx::query(
@@ -346,6 +339,7 @@ async fn upsert_entity_pg(
     conn: &mut sqlx::PgConnection,
     entity: &SocEntity,
 ) -> Result<(), StorageError> {
+    crate::splunk_catalog::validate_entity_tenant(&entity.tenant_id)?;
     let existing = get_entity_by_id_pg(conn, &entity.entity_id).await?;
     let merged = merge_entity_fields(existing, entity)?;
     sqlx::query(
@@ -378,6 +372,7 @@ async fn upsert_entity_pg(
 }
 
 pub async fn upsert_entity(pool: &DbPool, entity: &SocEntity) -> Result<(), StorageError> {
+    crate::splunk_catalog::validate_entity_tenant(&entity.tenant_id)?;
     match pool {
         DbPool::Sqlite(sq) => {
             let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
@@ -397,6 +392,7 @@ async fn upsert_edge_sqlite(
     conn: &mut sqlx::SqliteConnection,
     edge: &SocEntityEdge,
 ) -> Result<(), StorageError> {
+    crate::splunk_catalog::validate_entity_tenant(&edge.tenant_id)?;
     let first_s = edge.first_seen_at.to_rfc3339();
     let last_s = edge.last_seen_at.to_rfc3339();
     sqlx::query(
@@ -424,6 +420,7 @@ async fn upsert_edge_pg(
     conn: &mut sqlx::PgConnection,
     edge: &SocEntityEdge,
 ) -> Result<(), StorageError> {
+    crate::splunk_catalog::validate_entity_tenant(&edge.tenant_id)?;
     let first_s = edge.first_seen_at.to_rfc3339();
     let last_s = edge.last_seen_at.to_rfc3339();
     sqlx::query(
@@ -448,6 +445,7 @@ async fn upsert_edge_pg(
 }
 
 pub async fn upsert_edge(pool: &DbPool, edge: &SocEntityEdge) -> Result<(), StorageError> {
+    crate::splunk_catalog::validate_entity_tenant(&edge.tenant_id)?;
     match pool {
         DbPool::Sqlite(sq) => {
             let mut conn = sq.acquire().await?;
@@ -481,7 +479,8 @@ pub async fn ingest_alert_entities(
     pool: &DbPool,
     alert: &AlertQueueItem,
 ) -> Result<(usize, usize), StorageError> {
-    let graph = extract_entities_and_edges_from_alert(alert);
+    let graph =
+        try_extract_entities_and_edges_from_alert(alert).map_err(StorageError::Validation)?;
     ingest_extracted_graph(pool, &graph).await
 }
 
@@ -489,7 +488,7 @@ pub async fn ingest_learning_entities(
     pool: &DbPool,
     entry: &SocLearningEntry,
 ) -> Result<(usize, usize), StorageError> {
-    let graph = extract_entities_from_knowledge(entry);
+    let graph = try_extract_entities_from_knowledge(entry).map_err(StorageError::Validation)?;
     ingest_extracted_graph(pool, &graph).await
 }
 
@@ -502,29 +501,36 @@ pub async fn list_entities(
 ) -> Result<Vec<SocEntity>, StorageError> {
     let max_n = limit.clamp(1, 500);
     if let Some(tid) = tenant_id {
-        if let DbPool::Sqlite(sq) = pool {
+        if crate::splunk_catalog::validate_entity_tenant(tid).is_err() {
+            return Ok(Vec::new());
+        }
+        let mut rows = if let DbPool::Sqlite(sq) = pool {
             if let Some(fast) = crate::lookup_fast_engine(sq) {
-                return crate::perf::rusqlite_hotpaths::list_entities_fast(
+                crate::perf::rusqlite_hotpaths::list_entities_fast(
                     &fast,
                     tid,
                     entity_type,
                     query,
                     max_n,
                 )
-                .await;
+                .await?
+            } else {
+                let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+                crate::perf::fast_queries::list_entities_sql(
+                    &read_pool,
+                    tid,
+                    entity_type,
+                    query,
+                    max_n,
+                )
+                .await?
             }
-            let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
-            return crate::perf::fast_queries::list_entities_sql(
-                &read_pool,
-                tid,
-                entity_type,
-                query,
-                max_n,
-            )
-            .await;
-        }
-        return crate::perf::fast_queries::list_entities_sql(pool, tid, entity_type, query, max_n)
-            .await;
+        } else {
+            crate::perf::fast_queries::list_entities_sql(pool, tid, entity_type, query, max_n)
+                .await?
+        };
+        rows.retain(|e| tenant_matches(&e.tenant_id, Some(tid)));
+        return Ok(rows);
     }
     let sql = "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC";
     let all = match pool {
@@ -578,15 +584,21 @@ pub async fn list_edges_for_tenant(
 ) -> Result<Vec<SocEntityEdge>, StorageError> {
     let max_n = limit.clamp(1, 1000);
     if let Some(tid) = tenant_id {
-        if let DbPool::Sqlite(sq) = pool {
-            if let Some(fast) = crate::lookup_fast_engine(sq) {
-                return crate::perf::rusqlite_hotpaths::list_edges_fast(&fast, tid, None, max_n)
-                    .await;
-            }
-            let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
-            return crate::perf::fast_queries::list_edges_sql(&read_pool, tid, None, max_n).await;
+        if crate::splunk_catalog::validate_entity_tenant(tid).is_err() {
+            return Ok(Vec::new());
         }
-        return crate::perf::fast_queries::list_edges_sql(pool, tid, None, max_n).await;
+        let mut rows = if let DbPool::Sqlite(sq) = pool {
+            if let Some(fast) = crate::lookup_fast_engine(sq) {
+                crate::perf::rusqlite_hotpaths::list_edges_fast(&fast, tid, None, max_n).await?
+            } else {
+                let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+                crate::perf::fast_queries::list_edges_sql(&read_pool, tid, None, max_n).await?
+            }
+        } else {
+            crate::perf::fast_queries::list_edges_sql(pool, tid, None, max_n).await?
+        };
+        rows.retain(|e| tenant_matches(&e.tenant_id, Some(tid)));
+        return Ok(rows);
     }
     let sql = "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC";
     let all = match pool {
@@ -679,46 +691,37 @@ async fn list_edges_for_entity(
     entity_id: &str,
     eff_scope: &str,
 ) -> Result<Vec<SocEntityEdge>, StorageError> {
-    let scope_clean = eff_scope.trim();
-    let is_global = scope_clean.is_empty() || scope_clean.eq_ignore_ascii_case("global");
+    let Ok(scope_clean) = crate::splunk_catalog::validate_entity_tenant(eff_scope) else {
+        return Ok(Vec::new());
+    };
     let rows = match pool {
         DbPool::Sqlite(sq) => {
             let read_pool = crate::lookup_read_pool(sq);
-            let sql: &'static str = if is_global {
-                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = ?1 OR dst_entity_id = ?1) AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
-            } else {
-                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = ?1 OR dst_entity_id = ?1) AND (LOWER(TRIM(tenant_id)) = LOWER(?2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
-            };
-            let q = sqlx::query(sql).bind(entity_id);
-            if is_global {
-                q.fetch_all(&read_pool).await?
-            } else {
-                q.bind(scope_clean).fetch_all(&read_pool).await?
-            }
-            .iter()
-            .map(map_edge_row)
-            .collect::<Result<Vec<_>, _>>()?
+            let sql = concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = ?1 OR dst_entity_id = ?1) AND LOWER(TRIM(tenant_id)) = LOWER(?2) ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500");
+            sqlx::query(sql)
+                .bind(entity_id)
+                .bind(&scope_clean)
+                .fetch_all(&read_pool)
+                .await?
+                .iter()
+                .map(map_edge_row)
+                .collect::<Result<Vec<_>, _>>()?
         }
         DbPool::Postgres(pg) => {
-            let sql: &'static str = if is_global {
-                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = $1 OR dst_entity_id = $1) AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
-            } else {
-                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = $1 OR dst_entity_id = $1) AND (LOWER(TRIM(tenant_id)) = LOWER($2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
-            };
-            let q = sqlx::query(sql).bind(entity_id);
-            if is_global {
-                q.fetch_all(pg).await?
-            } else {
-                q.bind(scope_clean).fetch_all(pg).await?
-            }
-            .iter()
-            .map(map_edge_row)
-            .collect::<Result<Vec<_>, _>>()?
+            let sql = concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = $1 OR dst_entity_id = $1) AND LOWER(TRIM(tenant_id)) = LOWER($2) ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500");
+            sqlx::query(sql)
+                .bind(entity_id)
+                .bind(&scope_clean)
+                .fetch_all(pg)
+                .await?
+                .iter()
+                .map(map_edge_row)
+                .collect::<Result<Vec<_>, _>>()?
         }
     };
     Ok(rows
         .into_iter()
-        .filter(|e| tenant_matches(&e.tenant_id, Some(eff_scope)))
+        .filter(|e| tenant_matches(&e.tenant_id, Some(&scope_clean)))
         .collect())
 }
 

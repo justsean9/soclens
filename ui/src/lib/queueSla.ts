@@ -1,6 +1,12 @@
 import type { AlertQueueItem, ProviderDescriptor } from "../types";
 import { isAlertClosed, isStatusClosed, resolveProviderDescriptor } from "./alertProviders";
 
+/**
+ * @deprecated SLA tracking was removed in the Queue redesign.
+ * Retained strictly as minimal no-op compatibility stubs for unowned files
+ * (`ShiftHandoffModal.tsx`, `QueueCloseoutModals.tsx`, `useQueueFilteringAndSort.ts`,
+ * `queueQueryParser.ts`, and older tests) until reconciliation finishes.
+ */
 export interface QueueSlaConfig {
   enabled: boolean;
   criticalMins: number;
@@ -9,16 +15,19 @@ export interface QueueSlaConfig {
   lowMins: number;
 }
 
+/** @deprecated SLA tracking has been removed. */
 export const DEFAULT_QUEUE_SLA_CONFIG: QueueSlaConfig = {
-  enabled: true,
-  criticalMins: 15,
-  highMins: 60,
-  mediumMins: 240,
-  lowMins: 1440,
+  enabled: false,
+  criticalMins: 0,
+  highMins: 0,
+  mediumMins: 0,
+  lowMins: 0,
 };
 
+/** @deprecated SLA tracking has been removed. */
 export type SlaStatusKind = "on_track" | "at_risk" | "breached" | "closed";
 
+/** @deprecated SLA tracking has been removed. */
 export interface AlertSlaEvaluation {
   status: SlaStatusKind;
   targetMins: number;
@@ -27,6 +36,7 @@ export interface AlertSlaEvaluation {
   label: string;
 }
 
+/** @deprecated Use `isStatusClosed` from `./alertProviders`. */
 export function isAlertClosedStatus(
   status: string,
   provider?: ProviderDescriptor | null,
@@ -34,84 +44,33 @@ export function isAlertClosedStatus(
   return isStatusClosed(status, provider);
 }
 
-export function targetMinutesForSeverity(severity: string, cfg: QueueSlaConfig): number {
-  switch (severity.trim().toLowerCase()) {
-    case "critical":
-    case "p1":
-      return Math.max(1, cfg.criticalMins);
-    case "high":
-    case "p2":
-      return Math.max(1, cfg.highMins);
-    case "medium":
-    case "moderate":
-    case "p3":
-      return Math.max(1, cfg.mediumMins);
-    default:
-      return Math.max(1, cfg.lowMins);
-  }
+/** @deprecated SLA tracking has been removed; always returns `0`. */
+export function targetMinutesForSeverity(_severity: string, _cfg: QueueSlaConfig): number {
+  return 0;
 }
 
-export function formatMinutesCompact(mins: number): string {
-  const abs = Math.abs(Math.round(mins));
-  if (abs < 60) return `${abs}m`;
-  if (abs >= 1440) {
-    const days = Math.floor(abs / 1440);
-    const hrs = Math.floor((abs % 1440) / 60);
-    return `${days}d ${hrs}h`;
-  }
-  const hrs = Math.floor(abs / 60);
-  const rem = abs % 60;
-  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+/** @deprecated SLA tracking has been removed; always returns `""`. */
+export function formatMinutesCompact(_mins: number): string {
+  return "";
 }
 
+/** @deprecated SLA tracking has been removed; returns an inert empty evaluation. */
 export function computeAlertSla(
-  alert: AlertQueueItem,
-  cfg: QueueSlaConfig = DEFAULT_QUEUE_SLA_CONFIG,
-  nowMs: number = Date.now(),
-  provider?: ProviderDescriptor | null,
+  _alert: AlertQueueItem,
+  _cfg: QueueSlaConfig = DEFAULT_QUEUE_SLA_CONFIG,
+  _nowMs: number = Date.now(),
+  _provider?: ProviderDescriptor | null,
 ): AlertSlaEvaluation {
-  const targetMins = targetMinutesForSeverity(alert.severity, cfg);
-  if (isAlertClosed(alert, provider)) {
-    return {
-      status: "closed",
-      targetMins,
-      elapsedMins: 0,
-      remainingMins: targetMins,
-      label: "SLA Met",
-    };
-  }
-  const occurredMs = Date.parse(alert.occurred_at);
-  const elapsedMins = Number.isFinite(occurredMs)
-    ? Math.max(0, Math.round((nowMs - occurredMs) / 60000))
-    : 0;
-  const remainingMins = targetMins - elapsedMins;
-  if (remainingMins < 0) {
-    return {
-      status: "breached",
-      targetMins,
-      elapsedMins,
-      remainingMins,
-      label: `SLA -${formatMinutesCompact(remainingMins)}`,
-    };
-  }
-  if (remainingMins <= Math.max(5, Math.round(targetMins * 0.25))) {
-    return {
-      status: "at_risk",
-      targetMins,
-      elapsedMins,
-      remainingMins,
-      label: `${formatMinutesCompact(remainingMins)} left`,
-    };
-  }
   return {
-    status: "on_track",
-    targetMins,
-    elapsedMins,
-    remainingMins,
-    label: `${formatMinutesCompact(remainingMins)} left`,
+    status: "closed",
+    targetMins: 0,
+    elapsedMins: 0,
+    remainingMins: 0,
+    label: "",
   };
 }
 
+/** Build a Shift Handoff Digest without any SLA metrics or sections. */
 export function buildShiftHandoffDigest(args: {
   alerts: AlertQueueItem[];
   slaConfig: QueueSlaConfig;
@@ -129,12 +88,6 @@ export function buildShiftHandoffDigest(args: {
     return undefined;
   };
   const openAlerts = args.alerts.filter((a) => !isAlertClosed(a, resolveProv(a.source)));
-  const evaluated = openAlerts.map((a) => ({
-    alert: a,
-    sla: computeAlertSla(a, args.slaConfig, now, resolveProv(a.source)),
-  }));
-  const breached = evaluated.filter((x) => x.sla.status === "breached");
-  const atRisk = evaluated.filter((x) => x.sla.status === "at_risk");
   const critHigh = openAlerts.filter((a) => {
     const s = a.severity.toLowerCase();
     return s === "critical" || s === "high";
@@ -147,20 +100,10 @@ export function buildShiftHandoffDigest(args: {
     `# SOC Shift Handoff Digest`,
     `- **Outgoing Analyst:** ${args.analystId || "unassigned"}`,
     `- **Generated:** ${new Date(now).toISOString()}`,
-    `- **Open Queue:** ${openAlerts.length} (${critHigh.length} Critical/High) | **SLA Breached:** ${breached.length} | **At Risk:** ${atRisk.length}`,
+    `- **Open Queue:** ${openAlerts.length} (${critHigh.length} Critical/High)`,
     `- **Active AI Runs:** ${args.activeRunsCount ?? 0} | **Pending Knowledge Reviews:** ${args.pendingKnowledgeCount ?? 0}`,
     "",
   ];
-
-  if (breached.length > 0 || atRisk.length > 0) {
-    lines.push("## Priority SLA Risks & Breaches");
-    for (const item of [...breached, ...atRisk].slice(0, 10)) {
-      lines.push(
-        `- **[${item.alert.severity.toUpperCase()}] ${item.alert.title}** (${item.alert.source}, ${item.sla.label}) — Owner: ${item.alert.assignee || "Unassigned"}`,
-      );
-    }
-    lines.push("");
-  }
 
   if (mine.length > 0) {
     lines.push("## Assigned to Outgoing Analyst");

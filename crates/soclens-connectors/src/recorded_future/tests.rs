@@ -61,6 +61,10 @@ async fn lookup_entity_rejects_private_and_obfuscated_indicators_before_egress()
     };
     for (kind, val) in [
         ("ip", "10.0.0.1"),
+        ("ip", "127.0.0.1"),
+        ("ip", "169.254.169.254"),
+        ("ip", "100.64.0.1"),
+        ("ip", "fd00::1"),
         ("ip", "010.0.0.1"),
         ("url", "http://127.0.0.1/admin"),
     ] {
@@ -70,6 +74,19 @@ async fn lookup_entity_rejects_private_and_obfuscated_indicators_before_egress()
             .expect_err("expected private/obfuscated RF lookup blocked");
         assert!(matches!(err, ConnectorError::GuardBlocked(_)));
     }
+}
+
+#[test]
+fn debug_redacts_api_token() {
+    let tok = ["rf_dbg_", "canary_secret_77"].concat();
+    let conn = RecordedFutureConnector {
+        base_url: "https://api.recordedfuture.com".into(),
+        api_token: tok.clone(),
+        verify_ssl: true,
+    };
+    let dbg = format!("{conn:?}");
+    assert!(!dbg.contains(&tok));
+    assert!(dbg.contains("[REDACTED]"));
 }
 
 #[test]

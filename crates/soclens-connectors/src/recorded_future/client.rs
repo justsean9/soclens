@@ -20,7 +20,7 @@ use soclens_core::redaction::redact_secrets;
 use soclens_core::{AlertNote, AlertQueueItem};
 
 impl RecordedFutureConnector {
-    fn root_base(&self) -> String {
+    pub(super) fn root_base(&self) -> String {
         let trimmed = self.base_url.trim().trim_end_matches('/');
         if trimmed.is_empty() {
             "https://api.recordedfuture.com".to_string()
@@ -33,13 +33,32 @@ impl RecordedFutureConnector {
         }
     }
 
-    fn validated_root_base(&self) -> Result<String, ConnectorError> {
+    pub(super) fn validated_root_base(&self) -> Result<String, ConnectorError> {
         let base = self.root_base();
         validate_outbound_url(&base)?;
         Ok(base)
     }
 
-    fn prepare_client(
+    pub(super) fn scrub_rf_text(&self, text: &str) -> String {
+        let tok = self.api_token.trim();
+        crate::osint::scrub_secret(text, (!tok.is_empty()).then_some(tok))
+    }
+
+    pub(super) fn scrub_rf_error(&self, err: ConnectorError) -> ConnectorError {
+        match err {
+            ConnectorError::Http(msg) => ConnectorError::Http(self.scrub_rf_text(&msg)),
+            ConnectorError::Upstream { status, detail } => ConnectorError::Upstream {
+                status,
+                detail: self.scrub_rf_text(&detail),
+            },
+            ConnectorError::GuardBlocked(msg) => {
+                ConnectorError::GuardBlocked(self.scrub_rf_text(&msg))
+            }
+            ConnectorError::NotConfigured(msg) => ConnectorError::NotConfigured(msg),
+        }
+    }
+
+    pub(super) fn prepare_client(
         &self,
         timeout_secs: u64,
         ca_bundle: Option<&str>,
@@ -61,7 +80,7 @@ impl RecordedFutureConnector {
         Ok((client, base))
     }
 
-    async fn finish_rf_json(
+    pub(super) async fn finish_rf_json(
         &self,
         res: reqwest::Response,
     ) -> Result<serde_json::Value, ConnectorError> {
@@ -71,13 +90,14 @@ impl RecordedFutureConnector {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
-            let tok = self.api_token.trim();
             return Err(ConnectorError::Upstream {
                 status,
-                detail: crate::osint::scrub_secret(&detail, (!tok.is_empty()).then_some(tok)),
+                detail: self.scrub_rf_text(&detail),
             });
         }
-        read_bounded_json(res, MAX_PAYLOAD_BYTES).await
+        read_bounded_json(res, MAX_PAYLOAD_BYTES)
+            .await
+            .map_err(|e| self.scrub_rf_error(e))
     }
 
     async fn finish_rf_mutation_response(
@@ -91,21 +111,21 @@ impl RecordedFutureConnector {
             let detail = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
-            let tok = self.api_token.trim();
             return Err(ConnectorError::Upstream {
                 status: code,
-                detail: crate::osint::scrub_secret(&detail, (!tok.is_empty()).then_some(tok)),
+                detail: self.scrub_rf_text(&detail),
             });
         }
-        let body = read_bounded_text(res, MAX_PAYLOAD_BYTES).await?;
+        let body = read_bounded_text(res, MAX_PAYLOAD_BYTES)
+            .await
+            .map_err(|e| self.scrub_rf_error(e))?;
         let trimmed = body.trim();
         if !trimmed.is_empty() {
             let json: serde_json::Value =
                 serde_json::from_str(trimmed).map_err(|e| ConnectorError::Upstream {
                     status: code,
-                    detail: redact_secrets(&format!(
-                        "Invalid JSON in Recorded Future response: {e}"
-                    )),
+                    detail: self
+                        .scrub_rf_text(&format!("Invalid JSON in Recorded Future response: {e}")),
                 })?;
             if is_playbook {
                 validate_rf_playbook_response(&json)?;
@@ -131,7 +151,7 @@ impl RecordedFutureConnector {
             .header("X-RFToken", self.api_token.trim())
             .send()
             .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+            .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         let status = res.status().as_u16();
         crate::http_client::ensure_no_redirect_status(status, "Recorded Future")?;
         if status < 400 {
@@ -143,7 +163,7 @@ impl RecordedFutureConnector {
                 .header("X-RFToken", self.api_token.trim())
                 .send()
                 .await
-                .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+                .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
             let fb_status = fb.status().as_u16();
             crate::http_client::ensure_no_redirect_status(fb_status, "Recorded Future v2")?;
             if fb_status < 400 {
@@ -177,7 +197,7 @@ impl RecordedFutureConnector {
             .header("X-RFToken", self.api_token.trim())
             .send()
             .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+            .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         let json = self.finish_rf_json(res).await?;
         let rows = json
             .pointer("/data/results")
@@ -214,7 +234,7 @@ impl RecordedFutureConnector {
             .json(&serde_json::json!({ "limit": limit }))
             .send()
             .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+            .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         let json = self.finish_rf_json(res).await?;
         let rows = json
             .get("data")
@@ -252,7 +272,7 @@ impl RecordedFutureConnector {
             .header("X-RFToken", self.api_token.trim())
             .send()
             .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+            .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         let json = self.finish_rf_json(res).await?;
         Ok(parse_rf_enrichment_json(value, &json, &self.api_token))
     }
@@ -340,7 +360,7 @@ impl RecordedFutureConnector {
                 .send()
                 .await
         }
-        .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+        .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         self.finish_rf_mutation_response(res, is_playbook).await?;
         let eff_st = if is_playbook {
             map_rf_playbook_status(status)
@@ -390,7 +410,7 @@ impl RecordedFutureConnector {
                 .send()
                 .await
         }
-        .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+        .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         self.finish_rf_mutation_response(res, is_playbook).await?;
         Ok(CloseoutWritebackResult {
             synced: true,
@@ -419,7 +439,7 @@ impl RecordedFutureConnector {
             .header("X-RFToken", self.api_token.trim())
             .send()
             .await
-            .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+            .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         let json = self.finish_rf_json(res).await?;
         let data = json.get("data").unwrap_or(&json);
         Ok(if is_playbook {
@@ -460,7 +480,7 @@ impl RecordedFutureConnector {
                 .send()
                 .await
         }
-        .map_err(|e| ConnectorError::Http(redact_secrets(&e.to_string())))?;
+        .map_err(|e| ConnectorError::Http(self.scrub_rf_text(&e.to_string())))?;
         let json = self.finish_rf_json(res).await?;
         if is_playbook {
             validate_rf_playbook_response(&json)?;

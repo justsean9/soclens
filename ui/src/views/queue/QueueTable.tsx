@@ -9,7 +9,6 @@ import { usePersistentScroll } from "../../hooks/usePersistentScroll";
 import { DEFAULT_QUEUE_COLUMN_ORDER, normalizeQueueColumnOrder, resolveProviderDescriptor } from "../../lib/alertProviders";
 import { canQuickStartInProgress } from "../../lib/esWorkflow/workflow";
 import { isSingleTenantSelection, type AlertCluster, type QueueAlertGroup } from "../../lib/queueGrouping";
-import { DEFAULT_QUEUE_SLA_CONFIG, type QueueSlaConfig } from "../../lib/queueSla";
 import { cn } from "../../lib/utils";
 import type { AlertQueueItem, ProviderDescriptor, QueueColKey, QueueDensity, QueueSortBy, ViewId } from "../../types";
 import { QueueTableGroupRow, renderQueueTableCell } from "./QueueTableCells";
@@ -38,6 +37,7 @@ export interface QueueTableProps {
   siteByAlertId?: ReadonlyMap<string, string>;
   clusterByAlertId?: ReadonlyMap<string, AlertCluster>;
   currentAnalystId?: string;
+  /** @deprecated Ignored; SLA tracking has been removed. */
   slaHighlightMode?: boolean;
   onSelectAlert: (alert: AlertQueueItem) => void;
   onToggleChecked: (alertId: string) => void;
@@ -62,11 +62,12 @@ export interface QueueTableProps {
   onResetFilters?: () => void;
   onOpenView: (v: ViewId) => void;
   onRowContextMenu?: (alert: AlertQueueItem, x: number, y: number) => void;
-  slaConfig?: QueueSlaConfig;
+  /** @deprecated Ignored; SLA tracking has been removed. */
+  slaConfig?: unknown;
 }
 
 type VirtualRow =
-  | { kind: "group"; group: QueueAlertGroup; collapsed: boolean }
+  | { kind: "group"; group: QueueAlertGroup; collapsed: boolean; depth: 0 | 1 }
   | { kind: "alert"; alert: AlertQueueItem };
 
 const SORTABLE_COL: Partial<Record<QueueColKey, QueueSortKey>> = {
@@ -96,7 +97,7 @@ export function QueueTable({
   totalItemCount, selectedAlert, checkedIds, checkedAlerts,
   providers, visibleCols, columnOrder, density, sortKey, sortDir, syncing, timezone,
   triagingAlertIds, paneWidth = 0, siteByAlertId, clusterByAlertId,
-  currentAnalystId = "", slaHighlightMode = false, slaConfig = DEFAULT_QUEUE_SLA_CONFIG,
+  currentAnalystId = "",
   onSelectAlert, onToggleChecked, onToggleAllVisible, onClearChecked, onSort,
   onReorderColumn, onCorrelateSelected, onOpenBulkCloseout, onBulkAssignToSelf, onBulkMarkInProgress,
   onAssignToSelf, onOpenCloseoutDialog, onQuickStartInProgress, onQuickReopen,
@@ -130,8 +131,19 @@ export function QueueTable({
       const out: VirtualRow[] = [];
       for (const group of groups) {
         const collapsed = collapsedGroups.has(group.key);
-        out.push({ kind: "group", group, collapsed });
-        if (!collapsed) for (const alert of group.alerts) out.push({ kind: "alert", alert });
+        out.push({ kind: "group", group, collapsed, depth: 0 });
+        if (collapsed) continue;
+        if (group.subgroups && group.subgroups.length > 0) {
+          for (const sub of group.subgroups) {
+            const subCollapsed = collapsedGroups.has(sub.key);
+            out.push({ kind: "group", group: sub, collapsed: subCollapsed, depth: 1 });
+            if (!subCollapsed) {
+              for (const alert of sub.alerts) out.push({ kind: "alert", alert });
+            }
+          }
+        } else {
+          for (const alert of group.alerts) out.push({ kind: "alert", alert });
+        }
       }
       return out;
     }
@@ -181,7 +193,7 @@ export function QueueTable({
       case "rule": return { label: "FINDING / RULE", className: cn("cursor-pointer", compactSplit ? "px-1.5" : "min-w-[220px] px-2") };
       case "notes": return { label: ultraTight ? "AI" : "AI VERDICT & DRAFT", className: cn(ultraTight ? "w-[82px] px-1.5 whitespace-nowrap" : compactSplit ? "w-[32%] px-1.5" : "min-w-[250px] px-2") };
       case "assignee": return { label: "OWNER", className: "cursor-pointer w-24 whitespace-nowrap px-2" };
-      case "time": return { label: "AGE", className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-12 px-1.5" : "w-14 px-2") };
+      case "time": return { label: "AGE / TIME", className: cn("cursor-pointer whitespace-nowrap", compactSplit ? "w-[118px] px-1.5" : "w-[144px] px-2") };
       case "id": return { label: "EVENT ID", className: "w-32 whitespace-nowrap px-2" };
       case "status": return { label: "STATUS", className: "cursor-pointer w-32 whitespace-nowrap px-2" };
       case "entities": return { label: "ENTITIES", className: "min-w-[160px] px-2" };
@@ -190,7 +202,7 @@ export function QueueTable({
   }
 
   const cellCtx = {
-    cellPad, rowPadding, density, allowTwoLineWrap, ultraTight, timezone, slaConfig, slaHighlightMode,
+    cellPad, rowPadding, density, allowTwoLineWrap, ultraTight, timezone,
     triagingAlertIds, siteByAlertId, clusterByAlertId, currentAnalystId, openClusterId, setOpenClusterId,
     onSelectAlert, onAssignToSelf, onOpenCloseoutDialog, onQuickStartInProgress, onQuickReopen,
   };
@@ -282,10 +294,12 @@ export function QueueTable({
                   const row = rows[vi.index];
                   if (!row) return null;
                   if (row.kind === "group") {
-                    const { group, collapsed } = row;
+                    const { group, collapsed, depth } = row;
+                    const prefix = depth === 1 ? "queue-table-subgroup" : "queue-table-group";
                     return (
                       <QueueTableGroupRow
-                        key={`grp-${group.key}`} group={group} collapsed={collapsed}
+                        key={`${depth === 1 ? "sub" : "grp"}-${group.key}`} group={group} collapsed={collapsed}
+                        depth={depth} testIdPrefix={prefix}
                         colSpan={effectiveOrderedCols.length + 1} rowRef={measureElement(vi.index)}
                         checkedIds={checkedIds} providers={providers}
                         onToggleCollapse={() => toggleGroup(group.key)}

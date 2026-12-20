@@ -31,9 +31,9 @@ export interface Oklch {
 
 export const DEFAULT_CUSTOM_SEED: CustomThemeSeed = {
   mode: "dark",
-  base: "#15141b",
-  accent: "#a277ff",
-  contrast: 55,
+  base: "#0e0e12",
+  accent: "#c084fc",
+  contrast: 65,
 };
 
 const STRICT_HEX6_RE = /^#[0-9a-fA-F]{6}$/;
@@ -240,6 +240,12 @@ export function deriveTokensFromSeed(seed: {
     5.2,
     dir,
   );
+  const accentSecondary = ensureContrast(
+    { l: isDark ? Math.max(0.70, rawSecondary.l) : Math.min(0.50, rawSecondary.l), c: clamp(rawSecondary.c, 0.10, 0.22), h: rawSecondary.h },
+    bgSurface,
+    4.6,
+    dir,
+  );
 
   // Ensure primary button background achieves >= 4.5:1 against either white or near-black foreground.
   let btnBg = oklchToHex(
@@ -292,6 +298,7 @@ export function deriveTokensFromSeed(seed: {
     "--accent": accent,
     "--accent-bright": accentBright,
     "--accent-soft": accentSoft,
+    "--accent-secondary": accentSecondary,
     "--btn-primary-bg": btnBg,
     "--btn-primary-hover": btnHover,
     "--btn-primary-fg": btnFg,

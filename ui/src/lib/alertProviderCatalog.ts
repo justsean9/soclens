@@ -159,6 +159,7 @@ export const DEFAULT_BUILT_IN_PROVIDERS: ProviderDescriptor[] = [
       act("resolve_confirmed", "Resolve Confirmed Alert", "resolved", "true_positive"),
       act("dismiss_no_action", "Dismiss (No Action)", "no-action", "false_positive"),
     ],
+    { supports_polling: false },
   ),
   builtin(
     "checkpoint_harmony_email", "Check Point Harmony Email", "CP-EMAIL", "email_security", "email_security", "rose",

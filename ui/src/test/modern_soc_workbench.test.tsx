@@ -191,8 +191,8 @@ describe("4C: EvidenceExportModal", () => {
   });
 });
 
-describe("4D: queueSla & ShiftHandoffModal", () => {
-  it("computes on_track, at_risk, breached, and closed SLA states accurately", () => {
+describe("4D: queueSla (removed) & ShiftHandoffModal", () => {
+  it("keeps queueSla stubs inert and omits SLA lines from ShiftHandoffDigest", () => {
     const now = Date.now();
     const onTrack = makeAlert({
       severity: "critical",
@@ -212,10 +212,9 @@ describe("4D: queueSla & ShiftHandoffModal", () => {
       occurred_at: new Date(now - 90 * 60_000).toISOString(),
     });
 
-    expect(computeAlertSla(onTrack, DEFAULT_QUEUE_SLA_CONFIG, now).status).toBe("on_track");
-    expect(computeAlertSla(atRisk, DEFAULT_QUEUE_SLA_CONFIG, now).status).toBe("at_risk");
-    expect(computeAlertSla(breached, DEFAULT_QUEUE_SLA_CONFIG, now).status).toBe("breached");
-    expect(computeAlertSla(closed, DEFAULT_QUEUE_SLA_CONFIG, now).status).toBe("closed");
+    for (const item of [onTrack, atRisk, breached, closed]) {
+      expect(computeAlertSla(item, DEFAULT_QUEUE_SLA_CONFIG, now).status).toBe("closed");
+    }
 
     const digest = buildShiftHandoffDigest({
       alerts: [onTrack, atRisk, breached, closed],
@@ -224,7 +223,7 @@ describe("4D: queueSla & ShiftHandoffModal", () => {
       nowMs: now,
     });
     expect(digest).toContain("# SOC Shift Handoff Digest");
-    expect(digest).toContain("**SLA Breached:** 1");
+    expect(digest).not.toContain("SLA Breached");
   });
 
   it("renders ShiftHandoffModal and opens SendNotificationModal", async () => {
@@ -243,7 +242,9 @@ describe("4D: queueSla & ShiftHandoffModal", () => {
     );
 
     expect(screen.getByText(/Shift Handoff Digest & SLA Targets/i)).toBeTruthy();
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain("**SLA Breached:** 1");
+    const digestVal = (screen.getByRole("textbox") as HTMLTextAreaElement).value;
+    expect(digestVal).toContain("# SOC Shift Handoff Digest");
+    expect(digestVal).not.toContain("SLA Breached");
 
     fireEvent.click(screen.getByRole("button", { name: /Send via Slack \/ Teams \/ Webhook/i }));
     await waitFor(() => {

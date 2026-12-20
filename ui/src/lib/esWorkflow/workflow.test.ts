@@ -375,10 +375,10 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
     });
   });
 
-  describe("e) queueSla treats arbitrary custom End Statuses as closed via provider is_closed or closed_at", () => {
-    it("marks alerts in custom End Statuses as SLA closed via provider.statuses is_closed", () => {
+  describe("e) custom End Status closure detection & inert queueSla stubs", () => {
+    it("marks alerts in custom End Statuses as closed via provider.statuses is_closed while keeping queueSla inert", () => {
       const provider = makeEnforcedSplunkProvider();
-      const now = Date.parse("2026-12-19T14:00:00.000Z"); // 4 hours past occurred_at -> would breach high SLA (60m) if open
+      const now = Date.parse("2026-12-19T14:00:00.000Z");
       const customClosed = makeAlert({
         status: "6",
         status_label: "Closed - Tuning Needed",
@@ -392,11 +392,12 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
       });
 
       expect(isAlertClosedStatus("6", provider)).toBe(true);
+      expect(isAlertClosedStatus("9", provider)).toBe(false);
       expect(computeAlertSla(customClosed, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("closed");
-      expect(computeAlertSla(openPriorNine, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("breached");
+      expect(computeAlertSla(openPriorNine, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("closed");
     });
 
-    it("marks alerts with non-empty closed_at as SLA closed even when provider descriptor is omitted", () => {
+    it("detects reopened vs closed_at alerts accurately and omits SLA metrics from digest", () => {
       const now = Date.parse("2026-12-19T14:00:00.000Z");
       const closedByTimestamp = makeAlert({
         status: "11",
@@ -412,10 +413,10 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
       });
       const provider = makeEnforcedSplunkProvider();
 
-      expect(computeAlertSla(closedByTimestamp, DEFAULT_QUEUE_SLA_CONFIG, now).status).toBe("closed");
+      expect(isAlertClosed(closedByTimestamp)).toBe(true);
       // Reopened alert with explicit is_closed=false and cleared closed_at must NOT be treated as closed by stale raw_json.
       expect(isAlertClosed(reopenedAlert, provider)).toBe(false);
-      expect(computeAlertSla(reopenedAlert, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("breached");
+      expect(computeAlertSla(reopenedAlert, DEFAULT_QUEUE_SLA_CONFIG, now, provider).status).toBe("closed");
 
       const digest = buildShiftHandoffDigest({
         alerts: [closedByTimestamp, reopenedAlert],
@@ -424,8 +425,8 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
         nowMs: now,
         providers: [provider],
       });
-      expect(digest).toContain("**Open Queue:** 1");
-      expect(digest).toContain("**SLA Breached:** 1");
+      expect(digest).toContain("# SOC Shift Handoff Digest");
+      expect(digest).not.toContain("SLA Breached");
     });
   });
 
@@ -541,13 +542,11 @@ describe("esWorkflow dynamic transition graph & policy helpers", () => {
       ).toBe("Status 6");
     });
 
-    it("formats SLA durations cleanly with day-balanced units for >= 24h while preserving compact hours/minutes", () => {
-      expect(formatMinutesCompact(45)).toBe("45m");
-      expect(formatMinutesCompact(60)).toBe("1h");
-      expect(formatMinutesCompact(90)).toBe("1h 30m");
-      expect(formatMinutesCompact(1440)).toBe("1d 0h");
-      expect(formatMinutesCompact(48 * 60 + 15)).toBe("2d 0h");
-      expect(formatMinutesCompact(50 * 60 + 20)).toBe("2d 2h");
+    it("returns empty string from deprecated formatMinutesCompact SLA stub", () => {
+      expect(formatMinutesCompact(45)).toBe("");
+      expect(formatMinutesCompact(60)).toBe("");
+      expect(formatMinutesCompact(90)).toBe("");
+      expect(formatMinutesCompact(1440)).toBe("");
     });
   });
 

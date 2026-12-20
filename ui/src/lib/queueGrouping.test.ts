@@ -6,7 +6,13 @@ import { useQueueFilteringAndSort } from "../hooks/useQueueFilteringAndSort";
 import { useQueueViewDerived } from "../hooks/useQueueViewDerived";
 import { DEFAULT_BUILT_IN_PROVIDERS, DEFAULT_QUEUE_UI_PREFS, resolveProviderDescriptor } from "./alertProviders";
 import { getIntegrationFieldSpecs } from "./integrationFields";
-import { buildQueueGroups, summarizeVerdicts } from "./queueGrouping";
+import {
+  buildQueueGroups,
+  computeAlertClusters,
+  DEFAULT_GROUP_BY_TENANT,
+  isSingleTenantSelection,
+  summarizeVerdicts,
+} from "./queueGrouping";
 import { buildQueueAutocomplete, matchesQueueQuery, parseQueueQuery } from "./queueQueryParser";
 import {
   resetWorkspaceUiStateStore,
@@ -500,5 +506,271 @@ describe("Queue Tenant Mapping, Filtering, Sorting & Grouping (TDD)", () => {
 
     await user.click(within(section).getByTestId("queue-sidebar-tenant-__all__"));
     expect(onSelectTenant).toHaveBeenCalledWith("__all__");
+  });
+
+  it("defaults groupByTenant = true for 2-level Tenant-First -> IOC-First Auto-Clusters and allows toggling flat", () => {
+    expect(DEFAULT_GROUP_BY_TENANT).toBe(true);
+    const shaA = "a".repeat(64);
+    const shaB = "b".repeat(64);
+    const alerts = [
+      makeAlert("t1-1", {
+        tenant_id: "acme-corp",
+        title: "Encoded PowerShell A",
+        evidence: {
+          ui_card_type: "endpoint_process",
+          endpoint: { hostname: "ws-acme-01", username: "alice", sha256: shaA },
+          network: { src_ip: "203.0.113.10", rule_name: "Encoded PowerShell" },
+          facts: [],
+          observables: [],
+        },
+      }),
+      makeAlert("t1-2", {
+        tenant_id: "ACME-CORP",
+        title: "Encoded PowerShell B",
+        evidence: {
+          ui_card_type: "endpoint_process",
+          endpoint: { hostname: "ws-acme-02", username: "bob", sha256: shaA },
+          network: { src_ip: "198.51.100.22", rule_name: "Encoded PowerShell" },
+          facts: [],
+          observables: [],
+        },
+      }),
+      makeAlert("t1-solo", {
+        tenant_id: "acme-corp",
+        title: "Standalone Event",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { hostname: "ws-acme-99" }, facts: [], observables: [] },
+      }),
+      makeAlert("t2-1", {
+        tenant_id: "globex-corp",
+        title: "Malware Hash Match 1",
+        evidence: {
+          ui_card_type: "endpoint_process",
+          endpoint: { hostname: "ws-glx-01", sha256: shaB },
+          facts: [],
+          observables: [],
+        },
+      }),
+      makeAlert("t2-2", {
+        tenant_id: "globex-corp",
+        title: "Malware Hash Match 2",
+        evidence: {
+          ui_card_type: "endpoint_process",
+          endpoint: { hostname: "ws-glx-02", sha256: shaB },
+          facts: [],
+          observables: [],
+        },
+      }),
+    ];
+
+    const nested = buildQueueGroups(alerts, "clusters", {
+      siteByAlertId: new Map(),
+      resolveProv: resolveCustomProv,
+    });
+
+    // Level 1: Tenants (default groupByTenant = true)
+    expect(nested).toHaveLength(2);
+    expect(nested[0].isTenantContainer).toBe(true);
+    expect(nested[0].label).toBe("ACME-CORP");
+    expect(nested[0].count).toBe(3);
+    expect(nested[0].singleTenant.ok).toBe(true);
+    // Level 2: IOC-first cluster nested strictly inside acme-corp + Standalone Alerts
+    expect(nested[0].subgroups).toHaveLength(2);
+    expect(nested[0].subgroups?.[0].cluster?.pivotKind).toBe("sha256");
+    expect(nested[0].subgroups?.[0].sublabel).toBe("Shared SHA256");
+    expect(nested[0].subgroups?.[0].count).toBe(2);
+    expect(nested[0].subgroups?.[1].label).toBe("Standalone Alerts");
+
+    expect(nested[1].isTenantContainer).toBe(true);
+    expect(nested[1].label).toBe("globex-corp");
+    expect(nested[1].subgroups).toHaveLength(1);
+    expect(nested[1].subgroups?.[0].cluster?.pivotKind).toBe("sha256");
+
+    // Toggleable flat mode (groupByTenant = false) keeps clusters tenant-isolated
+    const flat = buildQueueGroups(alerts, "clusters", {
+      siteByAlertId: new Map(),
+      resolveProv: resolveCustomProv,
+      groupByTenant: false,
+    });
+    expect(flat.every((g) => !g.isTenantContainer)).toBe(true);
+    expect(flat.map((g) => g.label)).toContain("Standalone Alerts");
+    expect(flat.filter((g) => Boolean(g.cluster))).toHaveLength(2);
+    for (const g of flat) {
+      expect(g.singleTenant.ok).toBe(true);
+    }
+  });
+
+  it("prioritizes IOC pivots strictly: SHA256 > public IP > external domain/sender > user > endpoint host > rule title", () => {
+    const sha = "c".repeat(64);
+    const pair = (idSuffix: string, evidence: AlertQueueItem["evidence"], title = "Shared Rule Title") => [
+      makeAlert(`${idSuffix}-1`, { tenant_id: "acme", title, evidence }),
+      makeAlert(`${idSuffix}-2`, { tenant_id: "acme", title, evidence }),
+    ];
+
+    const shaCluster = computeAlertClusters(
+      pair("sha", {
+        ui_card_type: "endpoint_process",
+        endpoint: { hostname: "ws-01", username: "jdoe", sha256: sha },
+        network: { src_ip: "203.0.113.5", dest_domain: "evil.example", rule_name: "Same Rule" },
+        email: { sender_email: "phish@evil.example", sender_domain: "evil.example", recipients: [], cc: [], subject: "Hi", auth: { spf: "", dkim: "", dmarc: "" }, pab_reported: false, is_simulated_phish: false, attachments: [], links: [], headers: [] },
+        facts: [],
+        observables: [],
+      }),
+      new Map(),
+    ).clusters[0];
+    expect(shaCluster?.pivotKind).toBe("sha256");
+    expect(shaCluster?.reason).toBe("Shared SHA256");
+
+    const ipCluster = computeAlertClusters(
+      pair("ip", {
+        ui_card_type: "siem_notable",
+        endpoint: { hostname: "ws-01", username: "jdoe" },
+        network: { src_ip: "203.0.113.5", dest_domain: "evil.example", rule_name: "Same Rule" },
+        facts: [],
+        observables: [],
+      }),
+      new Map(),
+    ).clusters[0];
+    expect(ipCluster?.pivotKind).toBe("public_ip");
+    expect(ipCluster?.reason).toBe("Shared Public IP");
+
+    const domainCluster = computeAlertClusters(
+      pair("dom", {
+        ui_card_type: "email_security",
+        endpoint: { hostname: "ws-01", username: "jdoe" },
+        email: { sender_email: "phish@evil.example", sender_domain: "evil.example", recipients: [], cc: [], subject: "Hi", auth: { spf: "", dkim: "", dmarc: "" }, pab_reported: false, is_simulated_phish: false, attachments: [], links: [], headers: [] },
+        network: { rule_name: "Same Rule" },
+        facts: [],
+        observables: [],
+      }),
+      new Map(),
+    ).clusters[0];
+    expect(domainCluster?.pivotKind).toBe("domain_sender");
+
+    const userCluster = computeAlertClusters(
+      pair("usr", {
+        ui_card_type: "endpoint_process",
+        endpoint: { hostname: "ws-01", username: "jdoe" },
+        network: { rule_name: "Same Rule" },
+        facts: [],
+        observables: [],
+      }),
+      new Map(),
+    ).clusters[0];
+    expect(userCluster?.pivotKind).toBe("user");
+    expect(userCluster?.reason).toBe("Shared User");
+
+    const hostCluster = computeAlertClusters(
+      pair("hst", {
+        ui_card_type: "endpoint_process",
+        endpoint: { hostname: "ws-01" },
+        network: { rule_name: "Same Rule" },
+        facts: [],
+        observables: [],
+      }),
+      new Map(),
+    ).clusters[0];
+    expect(hostCluster?.pivotKind).toBe("host");
+    expect(hostCluster?.reason).toBe("Shared Host");
+
+    const ruleCluster = computeAlertClusters(
+      pair("rul", {
+        ui_card_type: "siem_notable",
+        network: { rule_name: "Rare Detection Rule" },
+        facts: [],
+        observables: [],
+      }),
+      new Map([
+        ["rul-1", "site-alpha"],
+        ["rul-2", "site-alpha"],
+      ]),
+    ).clusters[0];
+    expect(ruleCluster?.pivotKind).toBe("rule");
+    expect(ruleCluster?.reason).toBe("Same Rule & Site");
+
+    // Verify strict priority ordering numbers
+    expect(shaCluster!.pivotPriority!).toBeLessThan(ipCluster!.pivotPriority!);
+    expect(ipCluster!.pivotPriority!).toBeLessThan(domainCluster!.pivotPriority!);
+    expect(domainCluster!.pivotPriority!).toBeLessThan(userCluster!.pivotPriority!);
+    expect(userCluster!.pivotPriority!).toBeLessThan(hostCluster!.pivotPriority!);
+    expect(hostCluster!.pivotPriority!).toBeLessThan(ruleCluster!.pivotPriority!);
+  });
+
+  it("never clusters on Splunk instance hostnames (splunk-dev, sh-*, idx-*), private IPs, or across tenants, and keeps unscoped bulk guards fail-closed", () => {
+    const splunkAlerts = [
+      makeAlert("sp-1", {
+        tenant_id: "acme",
+        title: "Unique Finding Alpha",
+        evidence: {
+          ui_card_type: "siem_notable",
+          endpoint: { hostname: "splunk-dev" },
+          network: { src_ip: "10.1.2.3" },
+          facts: [],
+          observables: [{ kind: "ip", value: "10.1.2.3", role: "src", reputation: "malicious" }],
+        },
+      }),
+      makeAlert("sp-2", {
+        tenant_id: "acme",
+        title: "Unique Finding Beta",
+        evidence: {
+          ui_card_type: "siem_notable",
+          endpoint: { hostname: "splunk-dev" },
+          network: { src_ip: "10.1.2.3" },
+          facts: [],
+          observables: [{ kind: "ip", value: "10.1.2.3", role: "src", reputation: "malicious" }],
+        },
+      }),
+      makeAlert("sh-1", {
+        tenant_id: "acme",
+        title: "Search Head Gamma",
+        evidence: { ui_card_type: "siem_notable", endpoint: { hostname: "sh-01.splunk.example" }, facts: [], observables: [] },
+      }),
+      makeAlert("sh-2", {
+        tenant_id: "acme",
+        title: "Search Head Delta",
+        evidence: { ui_card_type: "siem_notable", endpoint: { hostname: "sh-01.splunk.example" }, facts: [], observables: [] },
+      }),
+      makeAlert("idx-1", {
+        tenant_id: "acme",
+        title: "Indexer Epsilon",
+        evidence: { ui_card_type: "siem_notable", endpoint: { hostname: "idx-02.internal" }, facts: [], observables: [] },
+      }),
+      makeAlert("idx-2", {
+        tenant_id: "acme",
+        title: "Indexer Zeta",
+        evidence: { ui_card_type: "siem_notable", endpoint: { hostname: "idx-02.internal" }, facts: [], observables: [] },
+      }),
+    ];
+
+    expect(computeAlertClusters(splunkAlerts, new Map()).clusters).toHaveLength(0);
+
+    // Cross-tenant identical SHA256 + public IP + user must NEVER cluster
+    const sha = "d".repeat(64);
+    const crossTenant = [
+      makeAlert("ct-1", {
+        tenant_id: "tenant-one",
+        title: "Shared Threat",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: sha, username: "alice", hostname: "ws-1" }, network: { src_ip: "198.51.100.77" }, facts: [], observables: [] },
+      }),
+      makeAlert("ct-2", {
+        tenant_id: "tenant-two",
+        title: "Shared Threat",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: sha, username: "alice", hostname: "ws-1" }, network: { src_ip: "198.51.100.77" }, facts: [], observables: [] },
+      }),
+      makeAlert("un-1", { tenant_id: "", title: "No Tenant A", evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: sha }, facts: [], observables: [] } }),
+      makeAlert("un-2", { tenant_id: "", title: "No Tenant B", evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: sha }, facts: [], observables: [] } }),
+    ];
+    expect(computeAlertClusters(crossTenant, new Map()).clusters).toHaveLength(0);
+    expect(isSingleTenantSelection([crossTenant[0], crossTenant[1]]).ok).toBe(false);
+    expect(isSingleTenantSelection([crossTenant[2], crossTenant[3]]).ok).toBe(false);
+
+    const nested = buildQueueGroups(crossTenant, "clusters", {
+      siteByAlertId: new Map(),
+      resolveProv: resolveCustomProv,
+    });
+    const unscoped = nested.find((g) => g.key === "__unscoped__");
+    expect(unscoped).toBeDefined();
+    expect(unscoped?.singleTenant.ok).toBe(false);
+    expect(unscoped?.canCorrelate).toBe(false);
+    expect(unscoped?.fpReviewCount).toBe(0);
   });
 });
