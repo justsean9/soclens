@@ -203,4 +203,30 @@ describe("offlineDecoders", () => {
     const ipCandidates = detectContextualIndicators("192.168.1.5");
     expect(ipCandidates.some((c) => c.kind === "ipv4" && c.isPrivateOrReserved)).toBe(true);
   });
+
+  it("blocks .home.arpa, percent-encoded hosts, ports, and single-label hostnames", () => {
+    const pctLoopback = ["127", "%2e0%2e0%2e1"].join("");
+    const pctUrl = ["http://", pctLoopback, "/admin"].join("");
+    const blocked = [
+      "home.arpa",
+      "router.home.arpa",
+      "http://router.home.arpa/api",
+      pctLoopback,
+      pctUrl,
+      "intranet",
+      "localhost",
+      "splunk-dev",
+      "10.0.0.1:8080",
+      "http://intranet/admin",
+    ];
+    for (const target of blocked) {
+      expect(isPrivateOrReservedTarget(target), `expected ${target} to be blocked`).toBe(true);
+    }
+
+    const hashCandidates = detectContextualIndicators(
+      "d41d8cd98f00b204e9800998ecf8427e CVE-2026-1234",
+    );
+    expect(hashCandidates.find((c) => c.kind === "md5")?.isPrivateOrReserved).toBe(false);
+    expect(hashCandidates.find((c) => c.kind === "cve")?.isPrivateOrReserved).toBe(false);
+  });
 });

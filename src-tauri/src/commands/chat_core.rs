@@ -35,17 +35,40 @@ pub(crate) async fn ensure_scope_access(
     scope_id: &str,
     analyst_id: &str,
 ) -> Result<(), String> {
-    if scope_type.trim().eq_ignore_ascii_case("channel") {
-        let allowed = channels_repo::can_access_channel(&state.pool(), scope_id, analyst_id)
-            .await
-            .map_err(|e| e.to_string())?;
-        if !allowed {
-            return Err(format!(
-                "Permission denied: cannot access channel `{scope_id}`."
-            ));
-        }
+    let norm_scope = scope_type.trim().to_ascii_lowercase();
+    let clean_id = scope_id.trim();
+    if clean_id.is_empty() {
+        return Err("Permission denied: scope_id is required.".into());
     }
-    Ok(())
+    match norm_scope.as_str() {
+        "channel" => {
+            let allowed = channels_repo::can_access_channel(&state.pool(), clean_id, analyst_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !allowed {
+                return Err(format!(
+                    "Permission denied: cannot access channel `{clean_id}`."
+                ));
+            }
+            Ok(())
+        }
+        "queue" => {
+            let alert = queue_repo::get_queue_item(&state.pool(), clean_id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Permission denied: queue alert `{clean_id}` not found."))?;
+            if alert.workspace_id.trim().is_empty() {
+                return Err(format!(
+                    "Permission denied: queue alert `{clean_id}` has no workspace scope."
+                ));
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "Permission denied: unsupported scope_type `{}`.",
+            redact_secrets(other)
+        )),
+    }
 }
 
 pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapState, String> {
@@ -441,12 +464,19 @@ pub async fn send_chat_message_with_stream_inner(
 ) -> Result<ChatMessage, String> {
     let start_epoch = crate::commands::auth::require_unlocked_epoch(state)?;
     let identity = resolve_verified_identity(state)?;
+    let norm_scope = scope_type.trim().to_ascii_lowercase();
+    if norm_scope != "channel" && norm_scope != "queue" {
+        return Err(format!(
+            "Unsupported chat scope_type `{}`.",
+            redact_secrets(scope_type.trim())
+        ));
+    }
     let pre_run_id = format!("run_{}", uuid::Uuid::new_v4().simple());
     let pre_cancel_tok = state
         .kill_switch
         .try_register_run(soclens_ai::orchestrator::ActiveRunInfo {
             run_id: pre_run_id.clone(),
-            scope_type: scope_type.clone(),
+            scope_type: norm_scope.clone(),
             scope_id: scope_id.clone(),
             sub_id: sub_id.clone(),
             analyst: identity.analyst_id.clone(),
@@ -469,12 +499,12 @@ pub async fn send_chat_message_with_stream_inner(
     };
     crate::commands::auth::ensure_still_unlocked_at_epoch(state, start_epoch)?;
 
-    ensure_scope_access(state, &scope_type, &scope_id, &identity.analyst_id).await?;
+    ensure_scope_access(state, &norm_scope, &scope_id, &identity.analyst_id).await?;
     let _ = refresh_active_db_admin_rows(state).await?;
     let caller_role = resolve_caller_role(state)?;
     let caller_can_operate_swarm = caller_role >= CallerRole::Tier2Analyst;
     let caller_id = identity.analyst_id.clone();
-    let eff_tenant_id = if scope_type.trim().eq_ignore_ascii_case("queue") {
+    let eff_tenant_id = if norm_scope == "queue" {
         let alert = queue_repo::get_queue_item(&state.pool(), scope_id.trim())
             .await
             .map_err(|e| e.to_string())?
@@ -493,15 +523,17 @@ pub async fn send_chat_message_with_stream_inner(
             }
         }
         let t = alert.tenant_id.trim();
-        match soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant("queue", t)? {
+        match soclens_ai::tool_exec::ToolTenantScope::from_canonical_scope_and_tenant("queue", t)? {
             soclens_ai::tool_exec::ToolTenantScope::Scoped(tid) => tid,
             soclens_ai::tool_exec::ToolTenantScope::UnscopedHunt => {
                 return Err("Queue scope must resolve to an explicit tenant.".into());
             }
         }
     } else {
-        let _ =
-            soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant(&scope_type, &tenant_id)?;
+        let _ = soclens_ai::tool_exec::ToolTenantScope::from_canonical_scope_and_tenant(
+            &norm_scope,
+            &tenant_id,
+        )?;
         tenant_id
     };
     if pre_cancel_tok.is_cancelled() {
@@ -518,7 +550,7 @@ pub async fn send_chat_message_with_stream_inner(
         &state.storage(),
         &state.kill_switch,
         ChatTurnParams {
-            scope_type,
+            scope_type: norm_scope,
             scope_id,
             sub_id,
             analyst: identity.analyst_id,
@@ -965,4 +997,85 @@ pub async fn assign_alert_to_self(
     assign_alert_to_self_inner(&state, alert_id)
         .await
         .map_err(crate::ipc_error::IpcError::from)
+}
+
+#[cfg(test)]
+mod scope_access_security_tests {
+    use super::*;
+    use crate::commands::test_support::{set_analyst, TestWorkspace};
+
+    #[tokio::test]
+    async fn rejects_non_canonical_scope_types_targeting_private_channel() {
+        let ws = TestWorkspace::new("chat_scope_alias_reject");
+        let state = ws.state().await;
+        set_analyst(&state, "owner.analyst");
+        let priv_ch = create_channel_inner(
+            &state,
+            "Owner Private".into(),
+            "hunt_channel".into(),
+            "secret".into(),
+            false,
+            Some(ShareScope::Private),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        set_analyst(&state, "intruder.analyst");
+        for bad in [
+            "hunt",
+            "standalone_swarm",
+            "hunt_swarm",
+            "alert",
+            "alert_swarm",
+            "unknown",
+        ] {
+            let err_access = ensure_scope_access(&state, bad, &priv_ch.id, "intruder.analyst")
+                .await
+                .expect_err("ensure_scope_access must fail closed on non-canonical scope");
+            assert!(
+                err_access.contains("unsupported scope_type"),
+                "got: {err_access}"
+            );
+
+            let err_send = send_chat_message_with_stream_inner(
+                &state,
+                bad.into(),
+                priv_ch.id.clone(),
+                "default".into(),
+                "probe".into(),
+                String::new(),
+                String::new(),
+                None,
+                None,
+                None,
+                Some(false),
+                None,
+                None,
+            )
+            .await
+            .expect_err("send_chat_message_with_stream_inner must reject scope alias");
+            assert!(
+                err_send.contains("Unsupported chat scope_type")
+                    || err_send.contains("unsupported scope_type"),
+                "got: {err_send}"
+            );
+        }
+        assert!(
+            ensure_scope_access(&state, "channel", &priv_ch.id, "intruder.analyst")
+                .await
+                .is_err()
+        );
+        assert!(
+            ensure_scope_access(&state, "queue", "missing_alert_xyz", "intruder.analyst")
+                .await
+                .is_err()
+        );
+        assert!(
+            ensure_scope_access(&state, "channel", &priv_ch.id, "owner.analyst")
+                .await
+                .is_ok()
+        );
+    }
 }

@@ -1,10 +1,14 @@
 mod turn_runner;
 
 use crate::providers::{resolve_llm_api_key, LlmStreamRequest};
-use crate::tool_exec::build_native_tool_declarations;
+use crate::tool_exec::{
+    build_native_tool_declarations_with_rf_capabilities, is_rf_tool_permitted_by_capabilities,
+    load_rf_capabilities_from_settings,
+};
 use crate::AiError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use soclens_connectors::recorded_future::RfCapabilitiesReport;
 use soclens_core::redaction::redact_secrets;
 use soclens_core::tools::READONLY_TOOL_CATALOG;
 use soclens_core::{AIPolicyConfig, ChatMessage, ChatToolConfig, ConnectorSettings, LiveChatState};
@@ -176,28 +180,46 @@ pub struct ChatTurnParams {
     pub pre_registered_run: Option<(String, CancellationToken)>,
 }
 
-/// Fail-closed tenant scope binding for queue alert triage threads:
-/// when `scope_type == "queue"`, loads the alert from storage, fails closed if missing,
-/// and unconditionally overrides `tenant_id` with the alert's authoritative `tenant_id`
-/// (falling back only to `"global"` if the alert's tenant is empty).
+/// Fail-closed tenant scope binding for Dual-Chat turns:
+/// restricts `scope_type` strictly to `"channel"` or `"queue"`; when `"queue"`, loads the alert
+/// from storage, fails closed if missing or lacking a non-empty non-`"global"` `tenant_id`, and
+/// unconditionally overrides `tenant_id` with the alert's authoritative `tenant_id`.
 pub async fn bind_queue_tenant_scope(
     storage: &StorageEngine,
     params: &ChatTurnParams,
 ) -> Result<ChatTurnParams, AiError> {
     let mut bound = params.clone();
-    bound.scope_type = bound.scope_type.trim().to_string();
+    let norm_scope = bound.scope_type.trim().to_ascii_lowercase();
     bound.scope_id = bound.scope_id.trim().to_string();
-    if bound.scope_type.eq_ignore_ascii_case("queue") {
-        let alert = queue_repo::get_queue_item(&storage.pool, &bound.scope_id)
-            .await?
-            .ok_or_else(|| {
-                StorageError::NotFound(format!("Queue alert `{}` not found.", bound.scope_id))
-            })?;
-        bound.tenant_id = if alert.tenant_id.trim().is_empty() {
-            "global".to_string()
-        } else {
-            alert.tenant_id.trim().to_string()
-        };
+    match norm_scope.as_str() {
+        "queue" => {
+            bound.scope_type = "queue".to_string();
+            let alert = queue_repo::get_queue_item(&storage.pool, &bound.scope_id)
+                .await?
+                .ok_or_else(|| {
+                    StorageError::NotFound(format!("Queue alert `{}` not found.", bound.scope_id))
+                })?;
+            let alert_tenant = alert.tenant_id.trim();
+            if alert_tenant.is_empty()
+                || alert_tenant.eq_ignore_ascii_case("global")
+                || alert_tenant.eq_ignore_ascii_case("unscoped_hunt")
+            {
+                return Err(AiError::PermissionDenied(format!(
+                    "Queue alert `{}` requires an explicit non-global tenant_id; failing closed.",
+                    bound.scope_id
+                )));
+            }
+            bound.tenant_id = alert_tenant.to_string();
+        }
+        "channel" => {
+            bound.scope_type = "channel".to_string();
+        }
+        other => {
+            return Err(AiError::PermissionDenied(format!(
+                "Unsupported chat scope_type `{}`.",
+                redact_secrets(other)
+            )));
+        }
     }
     Ok(bound)
 }
@@ -504,6 +526,15 @@ pub fn resolve_effective_llm_request_with_tools(
     params: &ChatTurnParams,
     effective_cfg: &ChatToolConfig,
 ) -> LlmStreamRequest {
+    let rf_caps = load_rf_capabilities_from_settings(&params.settings);
+    resolve_effective_llm_request_with_tools_and_rf_caps(params, effective_cfg, rf_caps.as_ref())
+}
+
+pub(super) fn resolve_effective_llm_request_with_tools_and_rf_caps(
+    params: &ChatTurnParams,
+    effective_cfg: &ChatToolConfig,
+    rf_caps: Option<&RfCapabilitiesReport>,
+) -> LlmStreamRequest {
     let configured_provider =
         crate::providers::normalize_ai_provider_id(&params.settings.llm_provider);
     let eff_provider = crate::providers::resolve_effective_provider(
@@ -604,7 +635,8 @@ pub fn resolve_effective_llm_request_with_tools(
         eff_provider.as_str(),
         "gemini" | "openai" | "ollama" | "copilot_directline"
     ) {
-        let mut decls = build_native_tool_declarations(params, effective_cfg);
+        let mut decls =
+            build_native_tool_declarations_with_rf_capabilities(params, effective_cfg, rf_caps);
         let model_max_len = crate::providers::routing::lookup_model_max_len(&eff_model, &routing);
         if model_max_len < 65_536 && decls.len() > 28 {
             decls = crate::tool_exec::scope_compact_model_tools(decls, &params.prompt, 28);
@@ -632,11 +664,15 @@ pub fn resolve_effective_llm_request_with_tools(
                         .disabled_tools
                         .iter()
                         .any(|d| d.trim().eq_ignore_ascii_case(t.name))
+                    && rf_caps.is_none_or(|r| is_rf_tool_permitted_by_capabilities(t.name, r))
             })
             .count();
         let active_tools: Vec<&str> = READONLY_TOOL_CATALOG
             .iter()
-            .filter(|t| check_tool_allowed(t.name, params, effective_cfg).is_ok())
+            .filter(|t| {
+                check_tool_allowed(t.name, params, effective_cfg).is_ok()
+                    && rf_caps.is_none_or(|r| is_rf_tool_permitted_by_capabilities(t.name, r))
+            })
             .map(|t| t.name)
             .collect();
         if active_tools.is_empty() {

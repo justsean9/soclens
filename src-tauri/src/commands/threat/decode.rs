@@ -2,9 +2,14 @@
 //! and secret redaction. Zero `eval`, zero network calls, zero JWT signature exposure.
 
 use serde::{Deserialize, Serialize};
+use soclens_connectors::http_client::{is_public_ip, validate_external_ioc_target};
 use soclens_core::ioc::{extract_iocs, IocKind};
 use soclens_core::redaction::redact_secrets;
-use std::net::Ipv4Addr;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv6Addr};
+
+const MAX_JWT_REDACT_DEPTH: usize = 32;
+const MAX_DECODED_IPV6_IOCS: usize = 64;
 
 pub const MAX_DECODE_BYTES: usize = 65_536;
 
@@ -128,17 +133,68 @@ fn percent_decode(raw: &str) -> Result<Vec<u8>, DecErr> {
     Ok(out)
 }
 
+fn is_sensitive_jwt_key(key: &str) -> bool {
+    let low = key.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "private_key",
+        "hash",
+        "ntlm",
+        "bcrypt",
+        "argon",
+        "salt",
+        "plaintext",
+        "credential",
+        "cookie",
+        "session_id",
+        "authorization",
+        "bearer",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
+}
+
 fn redact_json_leaves(v: &mut serde_json::Value) {
+    redact_json_leaves_depth(v, 0);
+}
+
+fn redact_json_leaves_depth(v: &mut serde_json::Value, depth: usize) {
+    if depth >= MAX_JWT_REDACT_DEPTH
+        && matches!(
+            v,
+            serde_json::Value::Object(_) | serde_json::Value::Array(_)
+        )
+    {
+        *v = serde_json::Value::String("[REDACTED:depth]".into());
+        return;
+    }
     match v {
         serde_json::Value::String(s) => *s = redact_secrets(s),
-        serde_json::Value::Array(arr) => arr.iter_mut().for_each(redact_json_leaves),
-        serde_json::Value::Object(map) => map.values_mut().for_each(redact_json_leaves),
+        serde_json::Value::Array(arr) => arr
+            .iter_mut()
+            .for_each(|item| redact_json_leaves_depth(item, depth + 1)),
+        serde_json::Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if is_sensitive_jwt_key(k) {
+                    *val = serde_json::Value::String("[REDACTED]".into());
+                } else {
+                    redact_json_leaves_depth(val, depth + 1);
+                }
+            }
+        }
         _ => {}
     }
 }
 
 fn collect_decoded_iocs(text: &str) -> Vec<DecodedIoc> {
-    extract_iocs(text)
+    let mut out: Vec<DecodedIoc> = extract_iocs(text)
         .into_iter()
         .filter_map(|ioc| {
             let kind = match ioc.kind {
@@ -151,23 +207,52 @@ fn collect_decoded_iocs(text: &str) -> Vec<DecodedIoc> {
                 IocKind::Email => "email",
                 IocKind::Sha1 => return None,
             };
-            let priv_flag = (kind == "ipv4"
-                && ioc.value.parse::<Ipv4Addr>().is_ok_and(|ip| {
-                    ip.is_private()
-                        || ip.is_loopback()
-                        || ip.is_link_local()
-                        || ip.is_broadcast()
-                        || ip.is_multicast()
-                        || ip.is_unspecified()
-                }))
-            .then_some(true);
+            let priv_flag = match kind {
+                "ipv4" => ioc
+                    .value
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| !is_public_ip(ip))
+                    .then_some(true),
+                "url" | "domain" | "email" => validate_external_ioc_target(&ioc.value, Some(kind))
+                    .is_err()
+                    .then_some(true),
+                _ => None,
+            };
             Some(DecodedIoc {
                 kind: kind.to_string(),
                 value: ioc.value,
                 is_private_or_reserved: priv_flag,
             })
         })
-        .collect()
+        .collect();
+
+    let mut seen_v6 = BTreeSet::new();
+    for raw in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';' | '=' | '{' | '}'
+            )
+    }) {
+        if seen_v6.len() >= MAX_DECODED_IPV6_IOCS {
+            break;
+        }
+        if raw.contains("://") || !raw.contains(':') {
+            continue;
+        }
+        let cand = raw.trim_matches('.');
+        if let Ok(v6) = cand.parse::<Ipv6Addr>() {
+            let norm = cand.to_ascii_lowercase();
+            if seen_v6.insert(norm) {
+                out.push(DecodedIoc {
+                    kind: "ipv6".to_string(),
+                    value: cand.to_string(),
+                    is_private_or_reserved: (!is_public_ip(IpAddr::V6(v6))).then_some(true),
+                });
+            }
+        }
+    }
+    out
 }
 
 fn decode_mode_inner(

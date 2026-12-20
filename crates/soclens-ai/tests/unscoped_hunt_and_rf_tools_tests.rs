@@ -239,6 +239,20 @@ fn tool_tenant_scope_resolution_and_cross_tenant_filters_fail_closed() {
     assert!(ToolTenantScope::from_scope_and_tenant("queue", "global").is_err());
     assert!(ToolTenantScope::from_scope_and_tenant("queue", "  GLOBAL  ").is_err());
     assert!(ToolTenantScope::from_scope_and_tenant("unknown_scope", "tenant-alpha").is_err());
+    assert_eq!(
+        ToolTenantScope::from_canonical_scope_and_tenant("channel", ""),
+        Ok(ToolTenantScope::UnscopedHunt)
+    );
+    assert_eq!(
+        ToolTenantScope::from_canonical_scope_and_tenant("channel", "unscoped_hunt"),
+        Ok(ToolTenantScope::UnscopedHunt)
+    );
+    assert_eq!(
+        ToolTenantScope::from_canonical_scope_and_tenant("channel", "tenant-alpha"),
+        Ok(ToolTenantScope::Scoped("tenant-alpha".into()))
+    );
+    assert!(ToolTenantScope::from_canonical_scope_and_tenant("queue", "unscoped_hunt").is_err());
+    assert!(ToolTenantScope::from_canonical_scope_and_tenant("hunt", "").is_err());
 
     let hunt = ToolTenantScope::UnscopedHunt;
     let alpha = ToolTenantScope::Scoped("tenant-alpha".into());
@@ -635,4 +649,211 @@ async fn rf_cti_tools_redact_secrets_and_wrap_untrusted_delimiters() {
     let pq = pb_q.result_json.to_string();
     assert!(!pq.contains(&secret));
     assert!(pq.contains("Alpha PB") && !pq.contains("Beta PB"));
+}
+
+#[tokio::test]
+async fn rf_playbook_scoped_excludes_untagged_and_unconfigured_fallback_fields() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/playbook-alert/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                { "playbook_alert_id": "pb-tagged", "title": "Tagged Org PB", "category": "domain_abuse", "priority": "High", "org_id": "tenant-alpha" },
+                { "playbook_alert_id": "pb-untagged", "title": "Untagged Global PB", "category": "domain_abuse", "priority": "High" },
+                { "playbook_alert_id": "pb-fallback", "title": "Fallback Customer PB", "category": "domain_abuse", "priority": "High", "customer": "tenant-alpha" },
+                { "playbook_alert_id": "pb-other", "title": "Other Org PB", "category": "domain_abuse", "priority": "High", "org_id": "tenant-beta" }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().unwrap();
+    let engine = StorageEngine::connect_sqlite(&dir.path().join("rf_pb_strict.db"))
+        .await
+        .unwrap();
+    let ks = KillSwitchController::default();
+    let cfg = ChatToolConfig::default();
+
+    let mut q_params = make_params("queue", "tenant-alpha", server.uri());
+    q_params.policy.env_tenant_fields = vec!["org_id".into()];
+    let pb_scoped = execute_native_tool_with_scope(
+        &engine,
+        &ks,
+        &q_params,
+        &cfg,
+        &ToolTenantScope::Scoped("tenant-alpha".into()),
+        "rf_search_playbook_alerts",
+        &json!({ "limit": 10 }),
+    )
+    .await;
+    assert_eq!(pb_scoped.status, "ok");
+    let ps = pb_scoped.result_json.to_string();
+    assert!(
+        ps.contains("Tagged Org PB"),
+        "configured org_id match must remain"
+    );
+    assert!(
+        !ps.contains("Untagged Global PB"),
+        "untagged global alert must fail closed in Scoped mode"
+    );
+    assert!(
+        !ps.contains("Fallback Customer PB"),
+        "unconfigured fallback field `customer` must not match"
+    );
+    assert!(
+        !ps.contains("Other Org PB"),
+        "cross-tenant org_id must be excluded"
+    );
+
+    let mut h_params = make_params("channel", "", server.uri());
+    h_params.policy.env_tenant_fields = vec!["org_id".into()];
+    let pb_hunt = execute_native_tool_with_scope(
+        &engine,
+        &ks,
+        &h_params,
+        &cfg,
+        &ToolTenantScope::UnscopedHunt,
+        "rf_search_playbook_alerts",
+        &json!({ "limit": 10 }),
+    )
+    .await;
+    assert_eq!(pb_hunt.status, "ok");
+    let ph = pb_hunt.result_json.to_string();
+    assert!(ph.contains("Tagged Org PB"));
+    assert!(ph.contains("Untagged Global PB"));
+    assert!(ph.contains("Fallback Customer PB"));
+    assert!(ph.contains("Other Org PB"));
+    assert!(ph.contains("<<<UNTRUSTED_RECORDED_FUTURE_DATA"));
+}
+
+#[tokio::test]
+async fn bind_queue_rejects_empty_or_global_and_turn_runner_wires_scope_and_rf_caps() {
+    use soclens_ai::orchestrator::{bind_queue_tenant_scope, execute_dual_chat_turn};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let (_dir, engine) = seed_multi_tenant_store().await;
+    queue_repo::upsert_queue_item(
+        &engine.pool,
+        &make_alert("a-empty", "", "Empty Tenant", "198.51.100.33"),
+    )
+    .await
+    .unwrap();
+    queue_repo::upsert_queue_item(
+        &engine.pool,
+        &make_alert("a-global", "global", "Global Tenant", "198.51.100.44"),
+    )
+    .await
+    .unwrap();
+
+    for bad_id in ["a-empty", "a-global"] {
+        let p = make_params("queue", "tenant-alpha", String::new());
+        let mut bad_p = p;
+        bad_p.scope_id = bad_id.into();
+        let err = match bind_queue_tenant_scope(&engine, &bad_p).await {
+            Ok(_) => {
+                panic!("queue scope with empty/global alert tenant must fail closed for {bad_id}")
+            }
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("non-global"),
+            "unexpected err for {bad_id}: {err}"
+        );
+    }
+
+    // Verify turn_runner rejects non-canonical scope aliases fail-closed.
+    for bad_scope in [
+        "hunt",
+        "standalone_swarm",
+        "hunt_swarm",
+        "alert_swarm",
+        "unknown",
+    ] {
+        let p = make_params(bad_scope, "tenant-alpha", String::new());
+        assert!(
+            bind_queue_tenant_scope(&engine, &p).await.is_err(),
+            "scope_type `{bad_scope}` must fail closed"
+        );
+    }
+
+    // Wiremock LLM proves live turn_runner (a) routes channel + tenant_id == "" through
+    // ToolTenantScope::UnscopedHunt for local_lookup_splunk_catalog, and (b) omits denied
+    // RF capability tools from runtime declarations.
+    let llm_server = MockServer::start().await;
+    let call_idx = Arc::new(AtomicUsize::new(0));
+    let call_idx_c = Arc::clone(&call_idx);
+    let captured_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_bodies_c = Arc::clone(&captured_bodies);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            captured_bodies_c.lock().unwrap().push(body);
+            if call_idx_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_cat\",\"type\":\"function\",\"function\":{\"name\":\"local_lookup_splunk_catalog\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n")
+            } else {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"choices\":[{\"delta\":{\"content\":\"Catalog hunt complete\"}}]}\n\ndata: [DONE]\n\n")
+            }
+        })
+        .mount(&llm_server)
+        .await;
+
+    let report = RfCapabilitiesReport {
+        base_url: "https://rf.example".into(),
+        probed_at: Utc::now().to_rfc3339(),
+        capabilities: vec![
+            make_cap_entry("playbook_alerts", RfCapabilityStatus::Active, Some(200)),
+            make_cap_entry("threat_maps", RfCapabilityStatus::Unauthorized, Some(401)),
+            make_cap_entry(
+                "vulnerabilities_v2",
+                RfCapabilityStatus::MissingApiPrivileges,
+                Some(403),
+            ),
+        ],
+        separate_auth_modules: vec![],
+        active_count: 1,
+        total_probed: 3,
+    };
+
+    let mut params = make_params("channel", "", "https://rf.example".into());
+    params.settings.llm_provider = "openai".into();
+    params.settings.llm_base_url = format!("{}/v1", llm_server.uri());
+    params.settings.llm_model = "gpt-4o".into();
+    params.settings.custom_fields.insert(
+        "rf_capabilities_report_json".into(),
+        serde_json::to_string(&report).unwrap(),
+    );
+    let llm_key = ["sk-proj-", "MockOpenAiTurnKey123456789012"].concat();
+    params.secrets.insert("openai_api_key".into(), llm_key);
+    params.prompt = "Check Splunk catalog across tenants".into();
+
+    let ks = KillSwitchController::default();
+    let msg = execute_dual_chat_turn(&engine, &ks, params).await.unwrap();
+    assert!(
+        msg.tool_calls
+            .iter()
+            .any(|t| t.tool_name == "local_lookup_splunk_catalog" && t.status == "ok"),
+        "expected UnscopedHunt local_lookup_splunk_catalog to succeed with empty tenant_id, got: {:?}",
+        msg.tool_calls
+    );
+    let bodies = captured_bodies.lock().unwrap();
+    assert!(bodies.len() >= 2, "expected tool follow-up request");
+    assert!(
+        bodies[1].contains("idx_alpha_edr") && bodies[1].contains("idx_beta_fw"),
+        "UnscopedHunt tool result must include both tenants' catalogs"
+    );
+    assert!(
+        bodies[0].contains("rf_search_playbook_alerts"),
+        "active RF tool must remain declared"
+    );
+    assert!(
+        !bodies[0].contains("rf_get_threat_maps")
+            && !bodies[0].contains("rf_search_vulnerabilities"),
+        "401/403 RF tools must be omitted at runtime from LLM declarations"
+    );
 }

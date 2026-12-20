@@ -3,7 +3,9 @@ use super::parsers::{
     parse_rf_identity_credentials, parse_rf_lists, parse_rf_threat_maps, parse_rf_vulnerabilities,
 };
 use super::RecordedFutureConnector;
-use crate::http_client::{contains_forbidden_invisible_char, validate_external_ioc_target};
+use crate::http_client::{
+    contains_forbidden_invisible_char, validate_external_ioc_target, validate_scheme_tokens_in_text,
+};
 use crate::http_guards::strip_forbidden_invisible_chars;
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
@@ -202,6 +204,68 @@ fn looks_like_numeric_or_ip_token(val: &str) -> bool {
         })
 }
 
+fn strip_token_port(tok: &str) -> &str {
+    if tok.starts_with('[') {
+        if let Some(close) = tok.find(']') {
+            return &tok[..=close];
+        }
+        return tok;
+    }
+    if let Some((host, port)) = tok.rsplit_once(':') {
+        if !host.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            return host;
+        }
+    }
+    tok
+}
+
+fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
+    let tok = raw_tok.trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ',' | ';'));
+    if tok.is_empty() {
+        return Ok(());
+    }
+    let lower = tok.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("hxxp://")
+        || lower.starts_with("hxxps://")
+        || tok.contains("://")
+    {
+        return validate_external_ioc_target(tok, Some("url"));
+    }
+    if tok.contains('@') {
+        return validate_external_ioc_target(tok, Some("email"));
+    }
+    let host = strip_token_port(tok);
+    let host_bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    let host_low = host_bare.to_ascii_lowercase();
+    if host.contains('%') && (host.contains('.') || host.contains(':') || host_low.contains("%2e"))
+    {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked obfuscated or percent-encoded host/IP filter token.".into(),
+        ));
+    }
+    if looks_like_numeric_or_ip_token(host) {
+        return validate_external_ioc_target(host, Some("ip"));
+    }
+    if host_low == "home.arpa" || host_low.ends_with(".home.arpa") {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound query targeting reserved home.arpa domain.".into(),
+        ));
+    }
+    if host_low == "localhost"
+        || host_low.ends_with(".localhost")
+        || host_low.ends_with(".internal")
+        || host_low.ends_with(".local")
+    {
+        return validate_external_ioc_target(host, Some("domain"));
+    }
+    Ok(())
+}
+
 fn validate_cti_query_filter(query: Option<&str>) -> Result<Option<String>, ConnectorError> {
     let Some(raw) = query else {
         return Ok(None);
@@ -220,26 +284,9 @@ fn validate_cti_query_filter(query: Option<&str>) -> Result<Option<String>, Conn
             "Recorded Future query filter contains control or invisible characters.".into(),
         ));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let has_ws = trimmed.chars().any(char::is_whitespace);
-    if !has_ws {
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("hxxp://")
-            || lower.starts_with("hxxps://")
-        {
-            validate_external_ioc_target(trimmed, Some("url"))?;
-        } else if trimmed.contains('@') {
-            validate_external_ioc_target(trimmed, Some("email"))?;
-        } else if looks_like_numeric_or_ip_token(trimmed) {
-            validate_external_ioc_target(trimmed, Some("ip"))?;
-        } else if lower == "localhost"
-            || lower.ends_with(".localhost")
-            || lower.ends_with(".internal")
-            || lower.ends_with(".local")
-        {
-            validate_external_ioc_target(trimmed, Some("domain"))?;
-        }
+    validate_scheme_tokens_in_text(trimmed)?;
+    for tok in trimmed.split_whitespace() {
+        validate_cti_token(tok)?;
     }
     Ok(Some(trimmed.to_string()))
 }

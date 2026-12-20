@@ -26,6 +26,11 @@ impl ToolTenantScope {
     ///
     /// Queue/alert-launched scopes MUST resolve a non-empty, non-`"global"` `tenant_id`.
     /// Unknown scope types fail closed with an error.
+    ///
+    /// IPC entry points (`chat_core.rs`, `swarm.rs`) MUST use `from_canonical_scope_and_tenant`
+    /// so caller-supplied aliases are never accepted and `"queue"` tenant scope comes solely
+    /// from storage. Backend-internal aliases (`"hunt"`, `"standalone_swarm"`, `"hunt_swarm"`,
+    /// `"alert"`, `"alert_swarm"`) remain accepted here strictly for trusted internal callers.
     pub fn from_scope_and_tenant(scope_type: &str, tenant_id: &str) -> Result<Self, String> {
         match scope_type.trim().to_ascii_lowercase().as_str() {
             "channel" | "hunt" | "standalone_swarm" | "hunt_swarm" => Ok(Self::UnscopedHunt),
@@ -40,6 +45,38 @@ impl ToolTenantScope {
                 Ok(Self::Scoped(tid.to_string()))
             }
             other => Err(format!("Unsupported tool tenant scope_type `{other}`.")),
+        }
+    }
+
+    /// Derive a fail-closed `ToolTenantScope` strictly from canonical `"channel"` or `"queue"`.
+    /// Rejects all scope aliases and fails closed on empty, `"global"`, or `"unscoped_hunt"`
+    /// queue tenant IDs. On `"channel"`, empty/`"global"`/`"unscoped_hunt"` resolves to
+    /// `UnscopedHunt`, while an explicit tenant ID stays strictly `Scoped(tenant_id)`.
+    pub fn from_canonical_scope_and_tenant(
+        scope_type: &str,
+        tenant_id: &str,
+    ) -> Result<Self, String> {
+        let tid = tenant_id.trim();
+        let is_unscoped_marker = tid.is_empty()
+            || tid.eq_ignore_ascii_case("global")
+            || tid.eq_ignore_ascii_case("unscoped_hunt");
+        match scope_type.trim().to_ascii_lowercase().as_str() {
+            "channel" => {
+                if is_unscoped_marker {
+                    Ok(Self::UnscopedHunt)
+                } else {
+                    Ok(Self::Scoped(tid.to_string()))
+                }
+            }
+            "queue" => {
+                if is_unscoped_marker {
+                    return Err(
+                        "Queue scope requires an explicit non-global tenant_id.".to_string()
+                    );
+                }
+                Ok(Self::Scoped(tid.to_string()))
+            }
+            other => Err(format!("Unsupported canonical scope_type `{other}`.")),
         }
     }
 

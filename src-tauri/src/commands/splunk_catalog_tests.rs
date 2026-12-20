@@ -393,3 +393,205 @@ async fn bootstrap_state_reports_tool_count_and_redactor_active() {
     assert!(bs.redactor_active);
     assert!(bs.active_workspace.postgres_url.is_none());
 }
+
+#[tokio::test]
+async fn splunk_catalog_sync_fails_closed_on_untagged_and_unconfigured_tenant_rows() {
+    let server = MockServer::start().await;
+    let tok = synthetic_splunk_token();
+    let now = Utc::now();
+    let fresh_epoch = (now - Duration::hours(1)).timestamp().to_string();
+
+    // Realistic `tstats ... by index sourcetype` rows with NO "tenant" field,
+    // plus a row carrying an unconfigured "org_id" belonging to another tenant.
+    Mock::given(method("POST"))
+        .and(path("/services/search/jobs/oneshot"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "index": "shared_untagged",
+                    "sourcetype": "syslog",
+                    "count": "42",
+                    "dc(host)": "3",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch
+                },
+                {
+                    "index": "beta_secret_idx",
+                    "sourcetype": "pan:traffic",
+                    "count": "17",
+                    "dc(host)": "2",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch,
+                    "org_id": "tenant-beta"
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let ws = TestWorkspace::new("spl_cat_fail_closed");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Analyst);
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = server.uri();
+            snap.settings
+                .custom_fields
+                .insert("splunk_enabled".into(), "true".into());
+            snap.policy.env_tenant_fields = vec!["tenant".into()];
+            snap.secrets
+                .insert("splunk_token".into(), zeroize::Zeroizing::new(tok.clone()));
+        })
+        .unwrap();
+
+    let synced = sync_splunk_telemetry_catalog_inner(&state, "tenant-alpha".into(), None)
+        .await
+        .expect("sync returns empty catalog when no rows match tenant");
+    assert_eq!(
+        synced.total_indexes, 0,
+        "untagged and unconfigured-org rows must never be persisted for tenant-alpha: {synced:?}"
+    );
+    let listed = list_splunk_telemetry_catalog_inner(&state, "tenant-alpha".into(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(listed.total_indexes, 0);
+    let serialized = serde_json::to_string(&listed).unwrap();
+    assert!(!serialized.contains("shared_untagged"));
+    assert!(!serialized.contains("beta_secret_idx"));
+
+    // When neither tenant indexes nor configured tenant_fields exist, refuse cluster-wide tstats.
+    let ws_empty = TestWorkspace::new("spl_cat_no_scope");
+    let state_empty = ws_empty.state().await;
+    set_role(&state_empty, CallerRole::Analyst);
+    state_empty
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = server.uri();
+            snap.settings
+                .custom_fields
+                .insert("splunk_enabled".into(), "true".into());
+            snap.policy.env_tenant_fields = Vec::new();
+            snap.secrets
+                .insert("splunk_token".into(), zeroize::Zeroizing::new(tok.clone()));
+        })
+        .unwrap();
+    let reqs_before = server.received_requests().await.unwrap().len();
+    assert!(
+        sync_splunk_telemetry_catalog_inner(&state_empty, "tenant-alpha".into(), None)
+            .await
+            .is_err(),
+        "sync must refuse unfiltered cluster-wide tstats when no seed_indexes or tenant_fields exist"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        reqs_before,
+        "must not issue an unfiltered cluster-wide tstats request"
+    );
+}
+
+#[tokio::test]
+async fn splunk_catalog_sync_scopes_tstats_and_accepts_explicit_configured_tenant_field() {
+    let server = MockServer::start().await;
+    let tok = synthetic_splunk_token();
+    let now = Utc::now();
+    let fresh_epoch = (now - Duration::hours(1)).timestamp().to_string();
+
+    Mock::given(method("POST"))
+        .and(path("/services/search/jobs/oneshot"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                {
+                    "index": "alpha_idx",
+                    "sourcetype": "WinEventLog:Security",
+                    "count": "250",
+                    "dc(host)": "5",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch,
+                    "org_id": " tenant-alpha "
+                },
+                {
+                    "index": "alpha_idx",
+                    "sourcetype": "syslog",
+                    "count": "10",
+                    "dc(host)": "1",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch
+                },
+                {
+                    "index": "alpha_conflict",
+                    "sourcetype": "syslog",
+                    "count": "10",
+                    "dc(host)": "1",
+                    "min(_time)": fresh_epoch,
+                    "max(_time)": fresh_epoch,
+                    "org_id": "tenant-alpha",
+                    "tenant": "tenant-beta"
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let ws = TestWorkspace::new("spl_cat_scoped_pos");
+    let state = ws.state().await;
+    set_role(&state, CallerRole::Analyst);
+    state
+        .update_snapshot(|snap| {
+            snap.settings.splunk_base_url = server.uri();
+            snap.settings
+                .custom_fields
+                .insert("splunk_enabled".into(), "true".into());
+            snap.settings
+                .custom_fields
+                .insert("splunk_es_tenant_field".into(), "org_id".into());
+            snap.policy.env_tenant_fields = vec!["tenant".into()];
+            snap.secrets
+                .insert("splunk_token".into(), zeroize::Zeroizing::new(tok.clone()));
+        })
+        .unwrap();
+
+    // Seed an explicit tenant-owned index allowlist.
+    splunk_catalog::upsert_splunk_catalog(
+        &state.pool(),
+        "tenant-alpha",
+        &[SplunkCatalogRecord {
+            tenant_id: "tenant-alpha".into(),
+            instance_id: String::new(),
+            index_name: "alpha_idx".into(),
+            sourcetype: "WinEventLog:Security".into(),
+            source: String::new(),
+            event_count: 1,
+            host_count: 1,
+            first_seen_at: Some(now - Duration::hours(2)),
+            last_seen_at: Some(now - Duration::hours(2)),
+            cim_data_models: vec![],
+            updated_at: now - Duration::hours(2),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let synced = sync_splunk_telemetry_catalog_inner(&state, "tenant-alpha".into(), None)
+        .await
+        .expect("scoped sync ok");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1);
+    let body = String::from_utf8_lossy(&reqs[0].body);
+    let decoded = url::form_urlencoded::parse(body.as_bytes())
+        .find(|(k, _)| k == "search")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    assert!(
+        decoded.contains("index=\"alpha_idx\""),
+        "expected index scope in tstats SPL: {decoded}"
+    );
+    assert!(
+        decoded.contains("org_id=\"tenant-alpha\""),
+        "expected tenant filter in tstats SPL: {decoded}"
+    );
+    assert_eq!(synced.total_indexes, 1);
+    assert_eq!(synced.total_sourcetypes, 1);
+    assert_eq!(synced.indexes[0].event_count, 250);
+    assert!(!serde_json::to_string(&synced)
+        .unwrap()
+        .contains("alpha_conflict"));
+}

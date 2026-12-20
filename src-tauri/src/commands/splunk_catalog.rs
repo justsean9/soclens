@@ -11,7 +11,7 @@ use soclens_core::entity_map::require_explicit_entity_tenant;
 use soclens_core::multi_instance::{resolve_integration_instances, DEFAULT_INSTANCE_ID};
 use soclens_core::redaction::{is_forbidden_invisible_char, redact_secrets};
 use soclens_core::splunk_catalog::{
-    build_tstats_discovery_spl, tag_cim_data_models, validate_splunk_index_name,
+    build_tenant_scoped_tstats_discovery_spl, tag_cim_data_models, validate_splunk_index_name,
     validate_splunk_source_name, validate_splunk_sourcetype_name, SplunkCatalogRecord,
     SplunkTelemetryCatalogResponse, TenantKnowledgeSummary, DEFAULT_TSTATS_LOOKBACK,
     MAX_TSTATS_INDEXES,
@@ -102,19 +102,28 @@ fn parse_splunk_timestamp(val: Option<&Value>) -> Option<DateTime<Utc>> {
 }
 
 fn row_matches_tenant(row: &Value, clean_tenant: &str, tenant_fields: &[String]) -> bool {
+    let tenant = clean_tenant.trim();
+    if tenant.is_empty() || tenant.eq_ignore_ascii_case("global") || tenant_fields.is_empty() {
+        return false;
+    }
     let Some(obj) = row.as_object() else {
         return false;
     };
+    let mut matched = false;
     for field in tenant_fields {
         for (k, v) in obj {
             if k.eq_ignore_ascii_case(field) {
                 if let Some(found) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    return found.eq_ignore_ascii_case(clean_tenant);
+                    if found.eq_ignore_ascii_case(tenant) {
+                        matched = true;
+                    } else {
+                        return false;
+                    }
                 }
             }
         }
     }
-    true
+    matched
 }
 
 fn parse_tstats_rows(
@@ -224,13 +233,7 @@ pub async fn sync_splunk_telemetry_catalog_inner(
     let snap = state.snapshot()?;
     let settings = snap.settings.clone();
     let secrets = snap.effective_secrets.clone();
-    let mut tenant_fields = collect_tenant_fields(&settings, &snap.policy.env_tenant_fields);
-    if !tenant_fields
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case("tenant"))
-    {
-        tenant_fields.push("tenant".to_string());
-    }
+    let tenant_fields = collect_tenant_fields(&settings, &snap.policy.env_tenant_fields);
 
     let instances: Vec<_> = resolve_integration_instances("splunk", &settings, &secrets)
         .into_iter()
@@ -269,7 +272,25 @@ pub async fn sync_splunk_telemetry_catalog_inner(
                 .collect()
         })
         .unwrap_or_default();
-    let discovery_spl = build_tstats_discovery_spl(&seed_indexes, DEFAULT_TSTATS_LOOKBACK)?;
+    if seed_indexes.is_empty() && tenant_fields.is_empty() {
+        let msg = "Validation error: Splunk telemetry catalog sync requires either existing tenant-scoped indexes or configured tenant_fields.".to_string();
+        append_catalog_audit(
+            state,
+            &actor,
+            "sync_splunk_telemetry_catalog",
+            &clean_tenant,
+            "blocked",
+            &msg,
+        )
+        .await;
+        return Err(msg);
+    }
+    let discovery_spl = build_tenant_scoped_tstats_discovery_spl(
+        &seed_indexes,
+        DEFAULT_TSTATS_LOOKBACK,
+        &clean_tenant,
+        &tenant_fields,
+    )?;
     let now = Utc::now();
     let mut total_upserted = 0usize;
 

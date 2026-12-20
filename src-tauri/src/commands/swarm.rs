@@ -277,14 +277,15 @@ async fn bind_swarm_scope_and_tenant(
             );
         }
         let at = alert.tenant_id.trim();
-        match soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant("queue", at)? {
+        match soclens_ai::tool_exec::ToolTenantScope::from_canonical_scope_and_tenant("queue", at)?
+        {
             soclens_ai::tool_exec::ToolTenantScope::Scoped(tid) => tid,
             soclens_ai::tool_exec::ToolTenantScope::UnscopedHunt => {
                 return Err("Queue-alert Swarm scope must resolve to an explicit tenant.".into());
             }
         }
     } else {
-        let _ = soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant(
+        let _ = soclens_ai::tool_exec::ToolTenantScope::from_canonical_scope_and_tenant(
             &norm_scope,
             caller_tenant_id,
         )?;
@@ -298,8 +299,10 @@ async fn bind_swarm_scope_and_tenant(
                 );
             }
         }
+        // `swarm_v2_repo::require_scope` rejects empty tenant_id; use an explicit non-global
+        // sentinel for unscoped Hunt Swarms rather than silently persisting `"global"`.
         if caller_tenant_id.trim().is_empty() {
-            "global".to_string()
+            "unscoped_hunt".to_string()
         } else {
             caller_tenant_id.trim().to_string()
         }

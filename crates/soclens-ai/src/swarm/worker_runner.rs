@@ -20,7 +20,10 @@ use crate::providers::{
     stream_llm_completion_with_options, LlmStreamRequest, NativeToolExecutor, StreamDelta,
     StreamDeltaTx, StreamExecutionOptions, ToolLoopPolicy, MAX_SWARM_TOOL_STEPS,
 };
-use crate::tool_exec::{build_native_tool_declarations, execute_native_tool, ToolExecutionOutput};
+use crate::tool_exec::{
+    build_native_tool_declarations_with_rf_capabilities, execute_native_tool_with_scope,
+    load_cached_rf_capabilities, ToolExecutionOutput, ToolTenantScope,
+};
 use crate::AiError;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -120,6 +123,12 @@ async fn run_tool_call(
     }
     let mut wp = ZeroizeParams(build_worker_chat_params(&ctx.cfg, role));
     wp.tenant_id = ctx.tenant_id.clone();
+    let tool_scope =
+        match ToolTenantScope::from_canonical_scope_and_tenant(&ctx.cfg.scope_type, &ctx.tenant_id)
+        {
+            Ok(s) => s,
+            Err(e) => return status_out("blocked", &e),
+        };
     if name == READ_SWARM_ARTIFACT_TOOL {
         zeroize_secrets_map(&mut wp.secrets);
     }
@@ -168,7 +177,7 @@ async fn run_tool_call(
             biased;
             _ = ctx.kill_switch.wait_engaged() => status_out("cancelled", "AI Kill Switch engaged"),
             _ = sh.cancel.cancelled() => status_out("cancelled", "Run cancelled"),
-            r = execute_native_tool(&ctx.storage, &ctx.kill_switch, &wp, &ctx.cfg.effective_cfg, &name, &args) => r,
+            r = execute_native_tool_with_scope(&ctx.storage, &ctx.kill_switch, &wp, &ctx.cfg.effective_cfg, &tool_scope, &name, &args) => r,
         }
     };
     drop(wp);
@@ -337,6 +346,9 @@ pub(crate) async fn execute_swarm_worker(
         return Err(AiError::KillSwitchEngaged);
     }
     ensure_not_halted(&ctx.kill_switch, &ctx.cancel_token)?;
+    let _tool_scope =
+        ToolTenantScope::from_canonical_scope_and_tenant(&ctx.cfg.scope_type, &ctx.tenant_id)
+            .map_err(AiError::PermissionDenied)?;
     let spec = spec_for_role(inp.role);
     let (prov, model, url, custom) = resolve_worker_target(&ctx.cfg, &ctx.routing, inp.role);
     let key = resolve_provider_api_key(
@@ -383,9 +395,14 @@ pub(crate) async fn execute_swarm_worker(
                 }
             }
         }
+        let rf_caps = load_cached_rf_capabilities(&ctx.storage.pool, &wp.settings).await;
         let decls = filter_tools_for_swarm_role(
             inp.role,
-            build_native_tool_declarations(&wp, &ctx.cfg.effective_cfg),
+            build_native_tool_declarations_with_rf_capabilities(
+                &wp,
+                &ctx.cfg.effective_cfg,
+                rf_caps.as_ref(),
+            ),
         );
         if ctx.resolver.is_some() {
             wp.secrets.clear();

@@ -179,6 +179,127 @@ pub fn validate_splunk_source_name(raw: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
+/// Validate a Splunk tenant field identifier (`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`).
+pub fn validate_splunk_tenant_field(raw: &str) -> Result<String, String> {
+    if has_control_or_invisible(raw) {
+        return Err(
+            "Splunk tenant field contains forbidden control or invisible characters.".into(),
+        );
+    }
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 64 || s.contains("..") {
+        return Err("Splunk tenant field must be 1..=64 ASCII characters without '..'.".into());
+    }
+    let bytes = s.as_bytes();
+    let valid_start = bytes[0].is_ascii_alphabetic() || bytes[0] == b'_';
+    let valid_rest = bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'.' | b'-'));
+    if !valid_start || !valid_rest {
+        return Err(
+            "Splunk tenant field must start with [A-Za-z_] and contain only [A-Za-z0-9_.-].".into(),
+        );
+    }
+    Ok(s.to_string())
+}
+
+fn validate_splunk_tenant_filter_value(raw: &str) -> Result<String, String> {
+    let clean = require_explicit_entity_tenant(raw)?;
+    if clean.chars().any(|c| {
+        matches!(
+            c,
+            '"' | '\'' | '`' | '\\' | '|' | ';' | '(' | ')' | '*' | '\n' | '\r' | '\0'
+        )
+    }) {
+        return Err("Splunk tenant filter value contains forbidden SPL metacharacters.".into());
+    }
+    Ok(clean)
+}
+
+/// Generate a strictly tenant-scoped read-only `tstats` discovery SPL query.
+/// Fails closed when neither an index allowlist nor configured tenant fields are provided.
+pub fn build_tenant_scoped_tstats_discovery_spl(
+    indexes: &[String],
+    lookback: &str,
+    tenant_id: &str,
+    tenant_fields: &[String],
+) -> Result<String, String> {
+    if indexes.len() > MAX_TSTATS_INDEXES {
+        return Err(format!(
+            "Too many indexes for discovery query (max {MAX_TSTATS_INDEXES})."
+        ));
+    }
+    let clean_tenant = validate_splunk_tenant_filter_value(tenant_id)?;
+    let mut clean_indexes = BTreeSet::new();
+    for raw in indexes {
+        clean_indexes.insert(validate_splunk_index_name(raw)?);
+    }
+    let mut clean_fields = BTreeSet::new();
+    for raw in tenant_fields.iter().take(16) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            clean_fields.insert(validate_splunk_tenant_field(trimmed)?);
+        }
+    }
+    if clean_indexes.is_empty() && clean_fields.is_empty() {
+        return Err(
+            "Validation error: Splunk telemetry catalog sync requires either existing tenant-scoped indexes or configured tenant_fields."
+                .into(),
+        );
+    }
+
+    let time_clause = if lookback.is_empty() {
+        None
+    } else if lookback.trim().is_empty() {
+        return Err("Discovery SPL lookback must not be whitespace-only.".into());
+    } else {
+        let bound = validate_spl_time_bound(lookback, "earliest").map_err(|e| e.to_string())?;
+        if bound
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '|' | ';' | '"' | '\'' | '`' | '\0'))
+        {
+            return Err("Discovery SPL lookback contains forbidden characters.".into());
+        }
+        Some(format!("earliest={bound} latest=now"))
+    };
+
+    let mut where_parts = Vec::new();
+    if !clean_indexes.is_empty() {
+        let expr = clean_indexes
+            .iter()
+            .map(|idx| format!("index=\"{idx}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        where_parts.push(if clean_indexes.len() > 1 {
+            format!("({expr})")
+        } else {
+            expr
+        });
+    }
+    if !clean_fields.is_empty() {
+        let expr = clean_fields
+            .iter()
+            .map(|field| format!("{field}=\"{clean_tenant}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        where_parts.push(if clean_fields.len() > 1 {
+            format!("({expr})")
+        } else {
+            expr
+        });
+    }
+    if let Some(tc) = time_clause {
+        where_parts.push(tc);
+    }
+
+    let spl = format!(
+        "| tstats summariesonly=true count min(_time) max(_time) dc(host) where {} by index sourcetype",
+        where_parts.join(" ")
+    );
+    validate_readonly_spl(&spl).map_err(|e| e.to_string())?;
+    Ok(spl)
+}
+
 /// Generate a validated read-only `tstats` discovery SPL query over explicit indexes and lookback.
 pub fn build_tstats_discovery_spl(indexes: &[String], lookback: &str) -> Result<String, String> {
     if indexes.len() > MAX_TSTATS_INDEXES {

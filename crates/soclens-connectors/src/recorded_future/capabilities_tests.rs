@@ -611,3 +611,151 @@ async fn cti_queries_reject_redirects_oversized_limits_private_targets_and_scrub
     assert!(!err_str.contains(&tok));
     assert!(err_str.contains("[REDACTED]"));
 }
+
+#[test]
+fn identity_credentials_redacts_extended_sensitive_keys_and_caps_json_depth() {
+    let tok = canary_token();
+    let canary = |tag: &str| ["CANARY_", tag, "_99x88y"].concat();
+    let keys = [
+        ("ntlm_hash", canary("NTLM")),
+        ("access_token", canary("ACC")),
+        ("apikey", canary("APIK")),
+        ("passphrase", canary("PPHR")),
+        ("private_key", canary("PKEY")),
+        ("session_id", canary("SESS")),
+        ("hash_value", canary("HASH")),
+        ("cookie", canary("COOK")),
+    ];
+
+    let mut deep = serde_json::json!({ "leaf": canary("DEEP") });
+    for _ in 0..40 {
+        deep = serde_json::json!({ "nested": deep });
+    }
+
+    let mut row = serde_json::Map::new();
+    row.insert("login".into(), serde_json::json!("alice@example.com"));
+    row.insert("domain".into(), serde_json::json!("example.com"));
+    for (k, v) in &keys {
+        row.insert((*k).into(), serde_json::json!(v));
+    }
+    row.insert("deep_blob".into(), deep);
+
+    let parsed = super::parsers::parse_rf_identity_credentials(
+        &serde_json::json!({ "identities": [serde_json::Value::Object(row)] }),
+        &tok,
+    );
+    assert_eq!(parsed.items.len(), 1);
+    let raw = &parsed.items[0].raw_redacted;
+    let serialized = serde_json::to_string(raw).unwrap();
+    for (k, v) in &keys {
+        assert_eq!(
+            raw.get(*k).and_then(serde_json::Value::as_str),
+            Some("[REDACTED]"),
+            "key `{k}` must be replaced with [REDACTED]"
+        );
+        assert!(
+            !serialized.contains(v),
+            "canary for `{k}` leaked in raw_redacted"
+        );
+    }
+    assert!(
+        serialized.contains("[REDACTED:depth]"),
+        "deeply nested JSON must be capped with [REDACTED:depth]"
+    );
+    assert!(
+        !serialized.contains(&canary("DEEP")),
+        "deep canary must not survive depth cap"
+    );
+}
+
+#[tokio::test]
+async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_private_targets() {
+    let server = MockServer::start().await;
+    let tok = canary_token();
+    let rf = conn_for(&server, &tok);
+    let pct_loopback = ["127", "%2e0%2e0%2e1"].concat();
+    let pct_url = ["http://", "127", "%2e0%2e0%2e1/"].concat();
+
+    let blocked_targets = [
+        "10.0.0.1:8080",
+        "[::1]:8080",
+        "router.home.arpa",
+        "home.arpa",
+        "alert 10.0.0.1 seen",
+        "alert 10.0.0.1:8080 seen",
+        "check http://127.0.0.1/admin now",
+        "user alice@10.0.0.1 login",
+        "host router.home.arpa beacon",
+        pct_loopback.as_str(),
+        pct_url.as_str(),
+    ];
+
+    for bad in blocked_targets {
+        assert!(
+            matches!(
+                rf.search_identity_credentials(Some(bad), 5).await,
+                Err(ConnectorError::GuardBlocked(_))
+            ),
+            "expected identity_credentials to block `{bad}`"
+        );
+        assert!(
+            matches!(
+                rf.search_vulnerabilities(Some(bad), 5).await,
+                Err(ConnectorError::GuardBlocked(_))
+            ),
+            "expected vulnerabilities to block `{bad}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn probe_capabilities_with_options_cancellable_aborts_429_backoff_immediately() {
+    let server = MockServer::start().await;
+    let tok = canary_token();
+
+    Mock::given(method("GET"))
+        .and(path("/alert/v3"))
+        .and(query_param("limit", "1"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "5"))
+        .mount(&server)
+        .await;
+
+    let rf = conn_for(&server, &tok);
+    let slow_retry = RfProbeRetryConfig {
+        max_retries: 2,
+        base_delay_ms: 5_000,
+        max_delay_ms: 5_000,
+        timeout_secs: 5,
+    };
+
+    // Pre-cancelled token must abort before issuing any HTTP request.
+    let pre_cancel = tokio_util::sync::CancellationToken::new();
+    pre_cancel.cancel();
+    assert!(matches!(
+        rf.probe_capabilities_with_options_cancellable(None, None, slow_retry, Some(&pre_cancel))
+            .await,
+        Err(ConnectorError::GuardBlocked(_))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // Live cancellation during a 5-second 429 Retry-After sleep must abort promptly.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        cancel_trigger.cancel();
+    });
+    let started = std::time::Instant::now();
+    let res = rf
+        .probe_capabilities_with_options_cancellable(None, None, slow_retry, Some(&cancel))
+        .await;
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(res, Err(ConnectorError::GuardBlocked(_))),
+        "expected cancellation GuardBlocked, got {res:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1_000),
+        "cancellation took {elapsed:?} instead of aborting 5s 429 backoff immediately"
+    );
+}

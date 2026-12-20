@@ -21,15 +21,17 @@ fn apply_rf_playbook_tenant_hint(
         return item;
     }
     if let Some(obj) = item.raw_json.as_object() {
-        let mut keys: Vec<&str> = tenant_fields.iter().map(String::as_str).collect();
-        keys.extend(["tenant_id", "tenant", "customer", "client", "org", "bunit"]);
-        for key in keys {
+        for key in tenant_fields
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+        {
             if let Some(val) = obj
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
                 .and_then(|(_, v)| v.as_str())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("global"))
             {
                 item.tenant_id = val.to_string();
                 break;
@@ -37,6 +39,25 @@ fn apply_rf_playbook_tenant_hint(
         }
     }
     item
+}
+
+fn filter_strict_scoped_rf_alerts(
+    items: Vec<AlertQueueItem>,
+    active_tenant: &str,
+    query: &str,
+) -> Vec<AlertQueueItem> {
+    let active = active_tenant.trim();
+    if active.is_empty() || active.eq_ignore_ascii_case("global") {
+        return Vec::new();
+    }
+    let tagged: Vec<AlertQueueItem> = items
+        .into_iter()
+        .filter(|a| {
+            let t = a.tenant_id.trim();
+            !t.is_empty() && !t.eq_ignore_ascii_case("global")
+        })
+        .collect();
+    filter_rf_alerts_for_tenant(tagged, active, query)
 }
 
 fn scrub_text(raw: &str, api_token: &str) -> String {
@@ -122,8 +143,13 @@ pub(crate) async fn execute_rf_cti_tool_with_scope(
                         .map(|a| apply_rf_playbook_tenant_hint(a, &params.policy.env_tenant_fields))
                         .collect();
                     let filtered = match scope {
-                        Some(s) => filter_rf_alerts_for_scope(hinted, s, &q),
-                        None => filter_rf_alerts_for_tenant(hinted, &params.tenant_id, &q),
+                        Some(ToolTenantScope::UnscopedHunt) => {
+                            filter_rf_alerts_for_scope(hinted, &ToolTenantScope::UnscopedHunt, &q)
+                        }
+                        Some(ToolTenantScope::Scoped(tid)) => {
+                            filter_strict_scoped_rf_alerts(hinted, tid, &q)
+                        }
+                        None => filter_strict_scoped_rf_alerts(hinted, &params.tenant_id, &q),
                     };
                     let count = filtered.len();
                     let projected: Vec<Value> = filtered

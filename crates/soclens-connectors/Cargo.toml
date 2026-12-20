@@ -20,6 +20,7 @@ soclens-core = { path = "../soclens-core" }
 soclens-guards = { path = "../soclens-guards" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
+tokio-util = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }

@@ -58,6 +58,50 @@ struct ToolTestOverrides<'a> {
 }
 
 pub(crate) const MAX_TOOL_JSON_BYTES: usize = 12_288;
+pub const RF_CAPABILITIES_CACHE_KEY: &str = "rf_capabilities_report_json";
+const MAX_RF_CAPABILITIES_JSON_BYTES: usize = 64 * 1024;
+
+pub(crate) fn load_rf_capabilities_from_settings(
+    settings: &soclens_core::ConnectorSettings,
+) -> Option<soclens_connectors::recorded_future::RfCapabilitiesReport> {
+    let raw = settings
+        .custom_fields
+        .get(RF_CAPABILITIES_CACHE_KEY)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RF_CAPABILITIES_JSON_BYTES)?;
+    match serde_json::from_str(raw) {
+        Ok(report) => Some(report),
+        Err(_) => {
+            eprintln!("[soclens-ai] Ignoring invalid cached {RF_CAPABILITIES_CACHE_KEY}");
+            None
+        }
+    }
+}
+
+/// Load a cached `RfCapabilitiesReport` from `admin_settings_repo` if present,
+/// falling back to `settings.custom_fields["rf_capabilities_report_json"]`.
+pub async fn load_cached_rf_capabilities(
+    pool: &soclens_storage::DbPool,
+    settings: &soclens_core::ConnectorSettings,
+) -> Option<soclens_connectors::recorded_future::RfCapabilitiesReport> {
+    if let Ok(rows) = admin_settings_repo::load_effective_admin_rows(pool, None).await {
+        if let Some(row) = rows
+            .iter()
+            .find(|r| r.key == RF_CAPABILITIES_CACHE_KEY && !r.value_text.trim().is_empty())
+        {
+            let trimmed = row.value_text.trim();
+            if trimmed.len() <= MAX_RF_CAPABILITIES_JSON_BYTES {
+                if let Ok(report) = serde_json::from_str(trimmed) {
+                    return Some(report);
+                }
+            }
+            eprintln!("[soclens-ai] Ignoring invalid admin-cached {RF_CAPABILITIES_CACHE_KEY}");
+            return None;
+        }
+    }
+    load_rf_capabilities_from_settings(settings)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ToolExecutionOutput {
@@ -377,6 +421,27 @@ async fn execute_native_tool_inner(
         };
         record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
         return out;
+    }
+    if let Some(rf_caps) = load_cached_rf_capabilities(&storage.pool, &params.settings).await {
+        if !is_rf_tool_permitted_by_capabilities(tool_name, &rf_caps) {
+            let clean = redact_secrets(&format!(
+                "Recorded Future tool `{tool_name}` is blocked by cached entitlement probe."
+            ));
+            let out = ToolExecutionOutput {
+                summary: clean.clone(),
+                result_json: wrap_untrusted_tool_json(
+                    tool_name,
+                    json!({ "error": clean }),
+                    MAX_TOOL_JSON_BYTES,
+                ),
+                status: "blocked".into(),
+                matched_findings: vec![],
+                sigma_card: None,
+                bisection_window: None,
+            };
+            record_tool_audit(storage, params, tool_name, args, &out.status, &out.summary).await;
+            return out;
+        }
     }
 
     let routed_params = match instance_routing::resolve_params_for_multi_instance_tool(

@@ -587,27 +587,53 @@ fn extract_sigma_entries(
     out
 }
 
+const MAX_REDACT_DEPTH: usize = 32;
+
 fn is_sensitive_cred_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "password"
-            | "passwd"
-            | "pwd"
-            | "exposed_secret"
-            | "secret"
-            | "plaintext"
-            | "credential_value"
-            | "token"
-            | "api_key"
-            | "hash"
-            | "ntlm"
-            | "sha256_password"
-    ) || lower.contains("password")
-        || lower.contains("secret")
+    let low = key.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "private_key",
+        "hash",
+        "ntlm",
+        "bcrypt",
+        "argon",
+        "salt",
+        "plaintext",
+        "credential",
+        "cookie",
+        "session_id",
+        "authorization",
+        "bearer",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
 }
 
 fn redact_rf_credential_json(val: &serde_json::Value, api_token: &str) -> serde_json::Value {
+    redact_rf_credential_json_depth(val, api_token, 0)
+}
+
+fn redact_rf_credential_json_depth(
+    val: &serde_json::Value,
+    api_token: &str,
+    depth: usize,
+) -> serde_json::Value {
+    if depth >= MAX_REDACT_DEPTH
+        && matches!(
+            val,
+            serde_json::Value::Object(_) | serde_json::Value::Array(_)
+        )
+    {
+        return serde_json::Value::String("[REDACTED:depth]".into());
+    }
     match val {
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::new();
@@ -615,7 +641,10 @@ fn redact_rf_credential_json(val: &serde_json::Value, api_token: &str) -> serde_
                 if is_sensitive_cred_key(k) {
                     out.insert(k.clone(), serde_json::Value::String("[REDACTED]".into()));
                 } else {
-                    out.insert(k.clone(), redact_rf_credential_json(v, api_token));
+                    out.insert(
+                        k.clone(),
+                        redact_rf_credential_json_depth(v, api_token, depth + 1),
+                    );
                 }
             }
             serde_json::Value::Object(out)
@@ -623,7 +652,7 @@ fn redact_rf_credential_json(val: &serde_json::Value, api_token: &str) -> serde_
         serde_json::Value::Array(items) => serde_json::Value::Array(
             items
                 .iter()
-                .map(|v| redact_rf_credential_json(v, api_token))
+                .map(|v| redact_rf_credential_json_depth(v, api_token, depth + 1))
                 .collect(),
         ),
         serde_json::Value::String(s) => {

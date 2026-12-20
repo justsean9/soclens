@@ -190,6 +190,12 @@ export function isPrivateOrReservedTarget(raw: string): boolean {
   let host = trimmed;
   const lower = trimmed.toLowerCase();
   if (/^h(?:tt|xx)ps?:\/\//i.test(lower)) {
+    const rawAfterScheme = trimmed.replace(/^h(?:tt|xx)ps?:\/\//i, "");
+    const rawAuthority = rawAfterScheme.split(/[/?#\\]/, 1)[0] ?? "";
+    const rawHost = rawAuthority.includes("@")
+      ? rawAuthority.slice(rawAuthority.lastIndexOf("@") + 1)
+      : rawAuthority;
+    if (rawHost.includes("%")) return true;
     const normalized = trimmed.replace(/^hxxp(s?):\/\//i, "http$1://");
     try {
       const parsed = new URL(normalized);
@@ -201,16 +207,30 @@ export function isPrivateOrReservedTarget(raw: string): boolean {
     host = trimmed.slice(trimmed.lastIndexOf("@") + 1);
   }
 
-  host = host.trim().replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  host = host.trim();
+  if (host.includes("%")) return true;
+  if (host.startsWith("[")) {
+    const closeIdx = host.indexOf("]");
+    if (closeIdx <= 1) return true;
+    host = host.slice(1, closeIdx);
+  } else if (/^[^:\s]+:\d+$/.test(host)) {
+    host = host.slice(0, host.lastIndexOf(":"));
+  }
+  host = host.replace(/\.$/, "").toLowerCase();
   if (!host) return true;
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
+    host === "home.arpa" ||
+    host.endsWith(".home.arpa") ||
     host === "metadata" ||
     host === "metadata.google.internal"
   ) {
+    return true;
+  }
+  if (!host.includes(".") && !parseIpv6Segments(host)) {
     return true;
   }
   return isPrivateOrReservedIp(host);
@@ -459,10 +479,13 @@ export function detectContextualIndicators(rawSelection: string): ContextualIndi
     add({ value: m[0], kind: "jwt", isPrivateOrReserved: false, suggestedMode: "jwt" });
   }
   for (const ioc of extractIocs(trimmed)) {
+    const isNonHost = ioc.kind === "sha256" || ioc.kind === "md5" || ioc.kind === "cve";
     add({
       value: ioc.value,
       kind: ioc.kind,
-      isPrivateOrReserved: ioc.isPrivateOrReserved ?? isPrivateOrReservedTarget(ioc.value),
+      isPrivateOrReserved: isNonHost
+        ? false
+        : (ioc.isPrivateOrReserved ?? isPrivateOrReservedTarget(ioc.value)),
     });
   }
   if (!trimmed.includes(" ") && parseIpv6Segments(trimmed)) {

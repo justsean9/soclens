@@ -1,5 +1,5 @@
 use super::{
-    bind_queue_tenant_scope, resolve_effective_llm_request_with_tools, ChatTurnParams,
+    bind_queue_tenant_scope, resolve_effective_llm_request_with_tools_and_rf_caps, ChatTurnParams,
     KillSwitchController, StreamDeltaCallback,
 };
 use crate::naming::{generate_chat_title, slugify_title};
@@ -15,7 +15,9 @@ use crate::skills::{
     build_skill_system_augmentation, execute_fast_path_skill, parse_persona_mention,
     parse_slash_skill,
 };
-use crate::tool_exec::execute_native_tool;
+use crate::tool_exec::{
+    execute_native_tool_with_scope, load_cached_rf_capabilities, ToolTenantScope,
+};
 use crate::triage::sanitize_untrusted_delimiters;
 use crate::AiError;
 use chrono::Utc;
@@ -181,6 +183,11 @@ pub(super) async fn run_inner_turn(
         return Err(AiError::Cancelled);
     }
     let bound_params = bind_queue_tenant_scope(storage, params).await?;
+    let tool_scope = ToolTenantScope::from_canonical_scope_and_tenant(
+        &bound_params.scope_type,
+        &bound_params.tenant_id,
+    )
+    .map_err(AiError::PermissionDenied)?;
     let clean_prompt = redact_secrets(redacted_prompt);
     let trimmed = clean_prompt.trim();
     let mut tool_calls = Vec::new();
@@ -407,8 +414,13 @@ pub(super) async fn run_inner_turn(
 
         let admin_routing = load_admin_task_routing(&storage.pool).await;
         let routing = resolve_routing_config(&effective_params.settings, admin_routing.as_ref());
+        let rf_caps = load_cached_rf_capabilities(&storage.pool, &effective_params.settings).await;
 
-        let mut req = resolve_effective_llm_request_with_tools(&effective_params, effective_cfg);
+        let mut req = resolve_effective_llm_request_with_tools_and_rf_caps(
+            &effective_params,
+            effective_cfg,
+            rf_caps.as_ref(),
+        );
         req.https_proxy = if routing.llm_bypass_proxy {
             None
         } else {
@@ -493,12 +505,14 @@ pub(super) async fn run_inner_turn(
                 let ct_clone = cancel_token.clone();
                 let p_clone = effective_params.clone();
                 let cfg_clone = effective_cfg.clone();
+                let scope_clone = tool_scope.clone();
                 Some(Box::new(move |tool_name, args| {
                     let st = st_clone.clone();
                     let ks = ks_clone.clone();
                     let ct = ct_clone.clone();
                     let p = p_clone.clone();
                     let cfg = cfg_clone.clone();
+                    let scope = scope_clone.clone();
                     Box::pin(async move {
                         let cancelled_out = || crate::tool_exec::ToolExecutionOutput {
                             summary: "Cancelled on workspace lock".into(),
@@ -514,7 +528,7 @@ pub(super) async fn run_inner_turn(
                         let mut out = tokio::select! {
                             biased;
                             _ = ct.cancelled() => return cancelled_out(),
-                            out = execute_native_tool(&st, &ks, &p, &cfg, &tool_name, &args) => out,
+                            out = execute_native_tool_with_scope(&st, &ks, &p, &cfg, &scope, &tool_name, &args) => out,
                         };
                         let raw_json = out.result_json.to_string();
                         if raw_json.len() > 12 * 1024 {
@@ -917,7 +931,7 @@ pub(super) async fn run_inner_turn(
         scope_type: params.scope_type.clone(),
         scope_id: params.scope_id.clone(),
         sub_id: params.sub_id.clone(),
-        tenant_id: soclens_core::normalize_chat_tenant_id(&params.tenant_id),
+        tenant_id: soclens_core::normalize_chat_tenant_id(&bound_params.tenant_id),
         role: "assistant".into(),
         author: assistant_author,
         content: redact_secrets(&content_buf),

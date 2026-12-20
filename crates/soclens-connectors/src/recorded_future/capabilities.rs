@@ -8,6 +8,7 @@ use crate::ConnectorError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 pub const RF_CORE_PROBE_COUNT: usize = 11;
 pub const RF_SEPARATE_AUTH_COUNT: usize = 4;
@@ -280,6 +281,13 @@ fn make_entry(
     }
 }
 
+async fn wait_cancelled(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(tok) => tok.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
 impl RecordedFutureConnector {
     /// Probe all 11 official Recorded Future Core APIs and return static separate-auth descriptors.
     pub async fn probe_capabilities(&self) -> Result<RfCapabilitiesReport, ConnectorError> {
@@ -304,14 +312,41 @@ impl RecordedFutureConnector {
         https_proxy: Option<&str>,
         retry_cfg: RfProbeRetryConfig,
     ) -> Result<RfCapabilitiesReport, ConnectorError> {
+        self.probe_capabilities_with_options_cancellable(ca_bundle, https_proxy, retry_cfg, None)
+            .await
+    }
+
+    /// Probe all 11 official Recorded Future Core APIs with bounded retry/backoff and optional cancellation.
+    pub async fn probe_capabilities_with_options_cancellable(
+        &self,
+        ca_bundle: Option<&str>,
+        https_proxy: Option<&str>,
+        retry_cfg: RfProbeRetryConfig,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<RfCapabilitiesReport, ConnectorError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(ConnectorError::GuardBlocked(
+                "Recorded Future capability probe cancelled.".into(),
+            ));
+        }
         let timeout_secs = retry_cfg.timeout_secs.clamp(1, 30);
         let (client, base) = self.prepare_client(timeout_secs, ca_bundle, https_proxy)?;
         let mut capabilities = Vec::with_capacity(RF_CORE_PROBE_COUNT);
         for spec in RF_CORE_PROBES {
-            capabilities.push(
-                self.probe_single_capability(&client, &base, spec, retry_cfg)
-                    .await,
-            );
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Recorded Future capability probe cancelled.".into(),
+                ));
+            }
+            let Some(entry) = self
+                .probe_single_capability(&client, &base, spec, retry_cfg, cancel)
+                .await
+            else {
+                return Err(ConnectorError::GuardBlocked(
+                    "Recorded Future capability probe cancelled.".into(),
+                ));
+            };
+            capabilities.push(entry);
         }
         let active_count = capabilities.iter().filter(|c| c.active).count();
         Ok(RfCapabilitiesReport {
@@ -330,7 +365,8 @@ impl RecordedFutureConnector {
         base: &str,
         spec: ProbeSpec,
         retry_cfg: RfProbeRetryConfig,
-    ) -> RfCapabilityEntry {
+        cancel: Option<&CancellationToken>,
+    ) -> Option<RfCapabilityEntry> {
         let started = Instant::now();
         let url = format!("{base}{}", spec.path);
         let max_retries = retry_cfg.max_retries.min(MAX_PROBE_RETRIES_CAP);
@@ -338,6 +374,9 @@ impl RecordedFutureConnector {
         let mut attempt = 0usize;
 
         loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return None;
+            }
             let req = match spec.method {
                 ProbeMethod::Get => client.get(&url),
                 ProbeMethod::PostLimitOne => {
@@ -346,19 +385,24 @@ impl RecordedFutureConnector {
             }
             .header("X-RFToken", self.api_token.trim());
 
-            let res = match req.send().await {
+            let send_res = tokio::select! {
+                biased;
+                () = wait_cancelled(cancel) => return None,
+                res = req.send() => res,
+            };
+            let res = match send_res {
                 Ok(r) => r,
                 Err(e) => {
                     let detail =
                         truncate_chars(&self.scrub_rf_text(&e.to_string()), MAX_PROBE_DETAIL_CHARS);
-                    return make_entry(
+                    return Some(make_entry(
                         spec,
                         RfCapabilityStatus::Error,
                         None,
                         attempt,
                         started.elapsed().as_millis() as u64,
                         detail,
-                    );
+                    ));
                 }
             };
 
@@ -368,14 +412,14 @@ impl RecordedFutureConnector {
                     &self.scrub_rf_text(&err.to_string()),
                     MAX_PROBE_DETAIL_CHARS,
                 );
-                return make_entry(
+                return Some(make_entry(
                     spec,
                     RfCapabilityStatus::Blocked,
                     Some(code),
                     attempt,
                     started.elapsed().as_millis() as u64,
                     detail,
-                );
+                ));
             }
 
             if code == 429 {
@@ -388,13 +432,19 @@ impl RecordedFutureConnector {
                     let delay_ms = parse_retry_after_ms(&res, fallback, max_delay_ms);
                     attempt += 1;
                     if delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        tokio::select! {
+                            biased;
+                            () = wait_cancelled(cancel) => return None,
+                            () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        }
                     }
                     continue;
                 }
-                let raw = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
-                    .await
-                    .unwrap_or_default();
+                let raw = tokio::select! {
+                    biased;
+                    () = wait_cancelled(cancel) => return None,
+                    r = read_bounded_text(res, MAX_ERROR_BODY_BYTES) => r.unwrap_or_default(),
+                };
                 let detail = truncate_chars(
                     &self.scrub_rf_text(if raw.trim().is_empty() {
                         "Rate limited after bounded retries."
@@ -403,19 +453,24 @@ impl RecordedFutureConnector {
                     }),
                     MAX_PROBE_DETAIL_CHARS,
                 );
-                return make_entry(
+                return Some(make_entry(
                     spec,
                     RfCapabilityStatus::RateLimited,
                     Some(code),
                     attempt,
                     started.elapsed().as_millis() as u64,
                     detail,
-                );
+                ));
             }
 
             let elapsed = started.elapsed().as_millis() as u64;
             if (200..300).contains(&code) {
-                if let Err(err) = read_bounded_text(res, MAX_PAYLOAD_BYTES).await {
+                let body_res = tokio::select! {
+                    biased;
+                    () = wait_cancelled(cancel) => return None,
+                    r = read_bounded_text(res, MAX_PAYLOAD_BYTES) => r,
+                };
+                if let Err(err) = body_res {
                     let detail = truncate_chars(
                         &self.scrub_rf_text(&err.to_string()),
                         MAX_PROBE_DETAIL_CHARS,
@@ -424,21 +479,30 @@ impl RecordedFutureConnector {
                         ConnectorError::GuardBlocked(_) => RfCapabilityStatus::Blocked,
                         _ => RfCapabilityStatus::Error,
                     };
-                    return make_entry(spec, status, Some(code), attempt, elapsed, detail);
+                    return Some(make_entry(
+                        spec,
+                        status,
+                        Some(code),
+                        attempt,
+                        elapsed,
+                        detail,
+                    ));
                 }
-                return make_entry(
+                return Some(make_entry(
                     spec,
                     RfCapabilityStatus::Active,
                     Some(code),
                     attempt,
                     elapsed,
                     "Entitlement active.".into(),
-                );
+                ));
             }
 
-            let raw = read_bounded_text(res, MAX_ERROR_BODY_BYTES)
-                .await
-                .unwrap_or_default();
+            let raw = tokio::select! {
+                biased;
+                () = wait_cancelled(cancel) => return None,
+                r = read_bounded_text(res, MAX_ERROR_BODY_BYTES) => r.unwrap_or_default(),
+            };
             let detail = truncate_chars(&self.scrub_rf_text(raw.trim()), MAX_PROBE_DETAIL_CHARS);
             let status = match code {
                 401 => RfCapabilityStatus::Unauthorized,
@@ -446,7 +510,14 @@ impl RecordedFutureConnector {
                 404 => RfCapabilityStatus::NotFound,
                 _ => RfCapabilityStatus::Error,
             };
-            return make_entry(spec, status, Some(code), attempt, elapsed, detail);
+            return Some(make_entry(
+                spec,
+                status,
+                Some(code),
+                attempt,
+                elapsed,
+                detail,
+            ));
         }
     }
 }
