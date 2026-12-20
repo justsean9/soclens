@@ -499,7 +499,7 @@ mod tests {
         )
         .await
         .expect_err("unsupported scope_type must be rejected");
-        assert!(err_scope.contains("Unsupported export scope_type"));
+        assert!(err_scope.contains("Permission denied: unsupported scope_type"));
 
         let err_fmt =
             export_investigation_bundle_inner(&state, "queue".into(), "id-1".into(), "exe".into())
