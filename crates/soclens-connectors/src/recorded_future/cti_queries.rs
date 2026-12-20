@@ -4,7 +4,8 @@ use super::parsers::{
 };
 use super::RecordedFutureConnector;
 use crate::http_client::{
-    contains_forbidden_invisible_char, validate_external_ioc_target, validate_scheme_tokens_in_text,
+    contains_forbidden_invisible_char, is_disallowed_metadata_domain, validate_external_ioc_target,
+    validate_scheme_tokens_in_text,
 };
 use crate::http_guards::strip_forbidden_invisible_chars;
 use crate::ConnectorError;
@@ -270,6 +271,11 @@ fn validate_cti_leaf(leaf: &str) -> Result<(), ConnectorError> {
     if looks_like_numeric_or_ip_token(host) {
         return validate_external_ioc_target(host, Some("ip"));
     }
+    if !host_bare.is_empty() && is_disallowed_metadata_domain(host_bare) {
+        return Err(ConnectorError::GuardBlocked(
+            "Blocked outbound query targeting disallowed metadata host.".into(),
+        ));
+    }
     if host_low == "home.arpa" || host_low.ends_with(".home.arpa") {
         return Err(ConnectorError::GuardBlocked(
             "Blocked outbound query targeting reserved home.arpa domain.".into(),
@@ -285,11 +291,51 @@ fn validate_cti_leaf(leaf: &str) -> Result<(), ConnectorError> {
     Ok(())
 }
 
+fn validate_cti_subtoken(sub: &str) -> Result<(), ConnectorError> {
+    validate_cti_leaf(sub)?;
+    let ip_candidate = sub.trim_start_matches('[').trim_end_matches(']');
+    if ip_candidate.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    if sub.contains(':') {
+        for (idx, _) in sub.match_indices(':') {
+            let suffix = &sub[idx + 1..];
+            if suffix.is_empty() {
+                continue;
+            }
+            let suffix_host = strip_token_port(suffix)
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.');
+            if suffix_host.parse::<IpAddr>().is_ok() {
+                validate_cti_leaf(suffix)?;
+            }
+        }
+        for part in sub.split(':') {
+            validate_cti_leaf(part)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
     for seg in raw_tok.split(|c| {
         matches!(
             c,
-            '=' | ',' | ';' | '(' | ')' | '<' | '>' | '{' | '}' | '`' | '\'' | '"'
+            '=' | ','
+                | ';'
+                | '('
+                | ')'
+                | '<'
+                | '>'
+                | '{'
+                | '}'
+                | '`'
+                | '\''
+                | '"'
+                | '\\'
+                | '|'
+                | '&'
         )
     }) {
         let seg = seg.trim();
@@ -315,13 +361,7 @@ fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
             if sub.is_empty() {
                 continue;
             }
-            validate_cti_leaf(sub)?;
-            let ip_candidate = sub.trim_start_matches('[').trim_end_matches(']');
-            if sub.contains(':') && ip_candidate.parse::<IpAddr>().is_err() {
-                if let Some((_, rhs)) = sub.split_once(':') {
-                    validate_cti_leaf(rhs)?;
-                }
-            }
+            validate_cti_subtoken(sub)?;
         }
     }
     Ok(())

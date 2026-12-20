@@ -113,7 +113,11 @@ pub async fn probe_rf_capabilities_inner(state: &AppState) -> Result<RfCapabilit
     let start_epoch = require_unlocked_epoch(state)?;
     let probe_id = format!("rf-probe-{}", uuid::Uuid::new_v4());
     let cancel_token = tokio_util::sync::CancellationToken::new();
-    if let Ok(mut tokens) = state.swarm_cancel_tokens.lock() {
+    {
+        let mut tokens = state
+            .swarm_cancel_tokens
+            .lock()
+            .map_err(|_| "Cancellation state unavailable.".to_string())?;
         tokens.insert(probe_id.clone(), cancel_token.clone());
     }
     struct ProbeCancelGuard<'a> {

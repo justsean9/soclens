@@ -678,6 +678,7 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
     let rf = conn_for(&server, &tok);
     let pct_loopback = ["127", "%2e0%2e0%2e1"].concat();
     let pct_url = ["http://", "127", "%2e0%2e0%2e1/"].concat();
+    let azure_meta = ["metadata", ".azure", ".com"].concat();
 
     let blocked_targets = [
         "10.0.0.1:8080",
@@ -700,6 +701,20 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         "host:10.0.0.1",
         "10.0.0.1,foo",
         "0x7f000001%20",
+        "src:ip:10.0.0.1",
+        "src:ip:10.0.0.1:443",
+        "a:b:router.home.arpa",
+        "env:host:fe80::1",
+        "10.0.0.1:abc",
+        "10.0.0.1:",
+        "router.home.arpa:http",
+        r"\\10.0.0.1\c$",
+        "10.0.0.1|foo",
+        "foo&10.0.0.1",
+        "http://home.arpa/",
+        "alice@home.arpa",
+        "metadata.goog",
+        azure_meta.as_str(),
     ];
 
     for bad in blocked_targets {
@@ -731,7 +746,12 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         )
         .mount(&server)
         .await;
-    for allowed in ["1.1.1.1/24", "CVE-2026-1234", "ransomware 2026"] {
+    for allowed in [
+        "1.1.1.1/24",
+        "1.1.1.1:443",
+        "CVE-2026-1234",
+        "ransomware 2026",
+    ] {
         assert!(
             rf.search_vulnerabilities(Some(allowed), 5).await.is_ok(),
             "expected benign filter `{allowed}` to remain allowed"

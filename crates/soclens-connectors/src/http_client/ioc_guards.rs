@@ -121,6 +121,7 @@ fn check_host_blocklists(norm: &str) -> Result<(), ConnectorError> {
         || norm.ends_with(".localhost")
         || norm.ends_with(".local")
         || norm.ends_with(".internal")
+        || norm == "home.arpa"
         || norm.ends_with(".home.arpa")
         || is_disallowed_metadata_domain(norm)
     {

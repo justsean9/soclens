@@ -460,10 +460,16 @@ async fn decode_offline_flags_extended_reserved_ips_urls_ipv6_and_redacts_jwt_ke
 async fn probe_rf_capabilities_aborts_promptly_on_workspace_lock() {
     let server = MockServer::start().await;
     let tok = synthetic_rf_token();
+    let hit_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let hit_notify_resp = std::sync::Arc::clone(&hit_notify);
 
     Mock::given(method("GET"))
         .and(path("/alert/v3"))
-        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "5"))
+        .respond_with(move |_req: &wiremock::Request| {
+            hit_notify_resp.notify_one();
+            ResponseTemplate::new(429).insert_header("Retry-After", "5")
+        })
+        .expect(1..)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -479,22 +485,33 @@ async fn probe_rf_capabilities_aborts_promptly_on_workspace_lock() {
     configure_rf(&state, &server.uri(), &tok).await;
 
     let state_lock = std::sync::Arc::clone(&state);
+    let lock_time = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let lock_time_writer = std::sync::Arc::clone(&lock_time);
     let locker = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        hit_notify.notified().await;
+        // Wait briefly so the probe is inside its 429 Retry-After backoff sleep.
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        *lock_time_writer.lock().unwrap() = Some(std::time::Instant::now());
         crate::commands::auth::perform_lock_workspace_sync(&state_lock);
     });
 
-    let started = std::time::Instant::now();
     let res = probe_rf_capabilities_inner(&state).await;
-    let elapsed = started.elapsed();
+    let finished_at = std::time::Instant::now();
     locker.await.unwrap();
 
+    let err = res.expect_err("locked workspace must abort RF probe");
+    let err_low = err.to_ascii_lowercase();
     assert!(
-        res.is_err(),
-        "locked workspace must abort RF probe: {res:?}"
+        err_low.contains("cancel") || err_low.contains("lock"),
+        "expected cancellation or lock error, got: {err}"
     );
+    let locked_at = lock_time
+        .lock()
+        .unwrap()
+        .expect("probe must hit /alert/v3 before workspace lock");
+    let since_lock = finished_at.saturating_duration_since(locked_at);
     assert!(
-        elapsed < std::time::Duration::from_millis(1_500),
-        "RF probe took {elapsed:?} instead of cancelling on workspace lock"
+        since_lock < std::time::Duration::from_millis(400),
+        "RF probe took {since_lock:?} after workspace lock instead of aborting immediately"
     );
 }
