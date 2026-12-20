@@ -206,7 +206,7 @@ pub async fn delete_chat_group_as(
     let now = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             sqlx::query("UPDATE channels SET group_id = NULL, updated_at = ?1 WHERE group_id = ?2")
                 .bind(&now)
                 .bind(group_id)

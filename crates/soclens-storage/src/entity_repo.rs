@@ -380,7 +380,7 @@ async fn upsert_entity_pg(
 pub async fn upsert_entity(pool: &DbPool, entity: &SocEntity) -> Result<(), StorageError> {
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             upsert_entity_sqlite(&mut tx, entity).await?;
             tx.commit().await?;
         }
@@ -500,14 +500,43 @@ pub async fn list_entities(
     query: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SocEntity>, StorageError> {
+    let max_n = limit.clamp(1, 500);
+    if let Some(tid) = tenant_id {
+        if let DbPool::Sqlite(sq) = pool {
+            if let Some(fast) = crate::lookup_fast_engine(sq) {
+                return crate::perf::rusqlite_hotpaths::list_entities_fast(
+                    &fast,
+                    tid,
+                    entity_type,
+                    query,
+                    max_n,
+                )
+                .await;
+            }
+            let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+            return crate::perf::fast_queries::list_entities_sql(
+                &read_pool,
+                tid,
+                entity_type,
+                query,
+                max_n,
+            )
+            .await;
+        }
+        return crate::perf::fast_queries::list_entities_sql(pool, tid, entity_type, query, max_n)
+            .await;
+    }
     let sql = "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC";
     let all = match pool {
-        DbPool::Sqlite(sq) => sqlx::query(sql)
-            .fetch_all(sq)
-            .await?
-            .iter()
-            .map(map_entity_row)
-            .collect::<Result<Vec<_>, _>>()?,
+        DbPool::Sqlite(sq) => {
+            let read_pool = crate::lookup_read_pool(sq);
+            sqlx::query(sql)
+                .fetch_all(&read_pool)
+                .await?
+                .iter()
+                .map(map_entity_row)
+                .collect::<Result<Vec<_>, _>>()?
+        }
         DbPool::Postgres(pg) => sqlx::query(sql)
             .fetch_all(pg)
             .await?
@@ -523,7 +552,6 @@ pub async fn list_entities(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
-    let max_n = limit.clamp(1, 500);
     Ok(all
         .into_iter()
         .filter(|e| tenant_matches(&e.tenant_id, tenant_id))
@@ -548,14 +576,29 @@ pub async fn list_edges_for_tenant(
     tenant_id: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SocEntityEdge>, StorageError> {
+    let max_n = limit.clamp(1, 1000);
+    if let Some(tid) = tenant_id {
+        if let DbPool::Sqlite(sq) = pool {
+            if let Some(fast) = crate::lookup_fast_engine(sq) {
+                return crate::perf::rusqlite_hotpaths::list_edges_fast(&fast, tid, None, max_n)
+                    .await;
+            }
+            let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+            return crate::perf::fast_queries::list_edges_sql(&read_pool, tid, None, max_n).await;
+        }
+        return crate::perf::fast_queries::list_edges_sql(pool, tid, None, max_n).await;
+    }
     let sql = "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC";
     let all = match pool {
-        DbPool::Sqlite(sq) => sqlx::query(sql)
-            .fetch_all(sq)
-            .await?
-            .iter()
-            .map(map_edge_row)
-            .collect::<Result<Vec<_>, _>>()?,
+        DbPool::Sqlite(sq) => {
+            let read_pool = crate::lookup_read_pool(sq);
+            sqlx::query(sql)
+                .fetch_all(&read_pool)
+                .await?
+                .iter()
+                .map(map_edge_row)
+                .collect::<Result<Vec<_>, _>>()?
+        }
         DbPool::Postgres(pg) => sqlx::query(sql)
             .fetch_all(pg)
             .await?
@@ -566,7 +609,7 @@ pub async fn list_edges_for_tenant(
     Ok(all
         .into_iter()
         .filter(|e| tenant_matches(&e.tenant_id, tenant_id))
-        .take(limit.clamp(1, 1000))
+        .take(max_n)
         .collect())
 }
 
@@ -620,6 +663,17 @@ async fn list_entities_by_ids(
     }
 }
 
+macro_rules! entity_cols {
+    () => {
+        "entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at"
+    };
+}
+macro_rules! edge_cols {
+    () => {
+        "edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at"
+    };
+}
+
 async fn list_edges_for_entity(
     pool: &DbPool,
     entity_id: &str,
@@ -629,58 +683,33 @@ async fn list_edges_for_entity(
     let is_global = scope_clean.is_empty() || scope_clean.eq_ignore_ascii_case("global");
     let rows = match pool {
         DbPool::Sqlite(sq) => {
-            if is_global {
-                sqlx::query(
-                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
-                     FROM soc_entity_edges
-                     WHERE (src_entity_id = ?1 OR dst_entity_id = ?1)
-                       AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
-                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
-                )
-                .bind(entity_id)
-                .fetch_all(sq)
-                .await?
+            let read_pool = crate::lookup_read_pool(sq);
+            let sql: &'static str = if is_global {
+                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = ?1 OR dst_entity_id = ?1) AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
             } else {
-                sqlx::query(
-                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
-                     FROM soc_entity_edges
-                     WHERE (src_entity_id = ?1 OR dst_entity_id = ?1)
-                       AND (LOWER(TRIM(tenant_id)) = LOWER(?2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
-                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
-                )
-                .bind(entity_id)
-                .bind(scope_clean)
-                .fetch_all(sq)
-                .await?
+                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = ?1 OR dst_entity_id = ?1) AND (LOWER(TRIM(tenant_id)) = LOWER(?2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
+            };
+            let q = sqlx::query(sql).bind(entity_id);
+            if is_global {
+                q.fetch_all(&read_pool).await?
+            } else {
+                q.bind(scope_clean).fetch_all(&read_pool).await?
             }
             .iter()
             .map(map_edge_row)
             .collect::<Result<Vec<_>, _>>()?
         }
         DbPool::Postgres(pg) => {
-            if is_global {
-                sqlx::query(
-                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
-                     FROM soc_entity_edges
-                     WHERE (src_entity_id = $1 OR dst_entity_id = $1)
-                       AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
-                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
-                )
-                .bind(entity_id)
-                .fetch_all(pg)
-                .await?
+            let sql: &'static str = if is_global {
+                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = $1 OR dst_entity_id = $1) AND (TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
             } else {
-                sqlx::query(
-                    "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at
-                     FROM soc_entity_edges
-                     WHERE (src_entity_id = $1 OR dst_entity_id = $1)
-                       AND (LOWER(TRIM(tenant_id)) = LOWER($2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global')
-                     ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500",
-                )
-                .bind(entity_id)
-                .bind(scope_clean)
-                .fetch_all(pg)
-                .await?
+                concat!("SELECT ", edge_cols!(), " FROM soc_entity_edges WHERE (src_entity_id = $1 OR dst_entity_id = $1) AND (LOWER(TRIM(tenant_id)) = LOWER($2) OR TRIM(tenant_id) = '' OR LOWER(TRIM(tenant_id)) = 'global') ORDER BY observation_count DESC, last_seen_at DESC LIMIT 500")
+            };
+            let q = sqlx::query(sql).bind(entity_id);
+            if is_global {
+                q.fetch_all(pg).await?
+            } else {
+                q.bind(scope_clean).fetch_all(pg).await?
             }
             .iter()
             .map(map_edge_row)
@@ -715,82 +744,84 @@ async fn query_alerts_for_entity_neighborhood(
     eff_scope: &str,
     needle: &str,
 ) -> Result<Vec<EntityAlertRef>, StorageError> {
+    let fast_res = match pool {
+        DbPool::Sqlite(sq) => {
+            if let Some(fast) = crate::lookup_fast_engine(sq) {
+                crate::perf::rusqlite_hotpaths::query_alerts_for_entity_fts_fast(
+                    &fast, eff_scope, needle, 20,
+                )
+                .await
+            } else {
+                let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+                crate::perf::fast_queries::query_alerts_for_entity_fast(
+                    &read_pool, eff_scope, needle, 20,
+                )
+                .await
+            }
+        }
+        DbPool::Postgres(_) => {
+            crate::perf::fast_queries::query_alerts_for_entity_fast(pool, eff_scope, needle, 20)
+                .await
+        }
+    };
+    match fast_res {
+        Ok(rows) => {
+            return Ok(rows
+                .into_iter()
+                .map(|q| EntityAlertRef {
+                    id: q.id,
+                    title: q.title,
+                    source: q.source.as_str().to_string(),
+                    severity: q.severity,
+                    status: q.status,
+                    disposition: q.disposition,
+                    occurred_at: q.occurred_at,
+                })
+                .collect());
+        }
+        Err(StorageError::Validation(_)) => {}
+        Err(err) => return Err(err),
+    }
+
     let pattern = format!("%{}%", escape_like(needle));
     let scope_clean = eff_scope.trim();
     let is_global = scope_clean.is_empty() || scope_clean.eq_ignore_ascii_case("global");
-
-    match pool {
+    let rows = match pool {
         DbPool::Sqlite(sq) => {
-            let rows = if is_global {
-                sqlx::query(
-                    "SELECT id, title, source, severity, status, disposition, occurred_at
-                     FROM queue_items
-                     WHERE LOWER(TRIM(tenant_id)) IN ('', 'global')
-                       AND (LOWER(entities_json) LIKE ?1 ESCAPE '\\'
-                            OR LOWER(title) LIKE ?1 ESCAPE '\\'
-                            OR LOWER(summary) LIKE ?1 ESCAPE '\\'
-                            OR LOWER(raw_json) LIKE ?1 ESCAPE '\\')
-                     ORDER BY occurred_at DESC
-                     LIMIT 20",
-                )
-                .bind(&pattern)
-                .fetch_all(sq)
-                .await?
+            let read_pool = crate::lookup_read_pool(sq);
+            let sql = if is_global {
+                "SELECT id, title, source, severity, status, disposition, occurred_at FROM queue_items WHERE LOWER(TRIM(tenant_id)) IN ('', 'global') AND (LOWER(entities_json) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(raw_json) LIKE ?1 ESCAPE '\\') ORDER BY occurred_at DESC LIMIT 20"
             } else {
-                sqlx::query(
-                    "SELECT id, title, source, severity, status, disposition, occurred_at
-                     FROM queue_items
-                     WHERE LOWER(TRIM(tenant_id)) IN (LOWER(?1), '', 'global')
-                       AND (LOWER(entities_json) LIKE ?2 ESCAPE '\\'
-                            OR LOWER(title) LIKE ?2 ESCAPE '\\'
-                            OR LOWER(summary) LIKE ?2 ESCAPE '\\'
-                            OR LOWER(raw_json) LIKE ?2 ESCAPE '\\')
-                     ORDER BY occurred_at DESC
-                     LIMIT 20",
-                )
-                .bind(scope_clean)
-                .bind(&pattern)
-                .fetch_all(sq)
-                .await?
+                "SELECT id, title, source, severity, status, disposition, occurred_at FROM queue_items WHERE LOWER(TRIM(tenant_id)) IN (LOWER(?2), '', 'global') AND (LOWER(entities_json) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(raw_json) LIKE ?1 ESCAPE '\\') ORDER BY occurred_at DESC LIMIT 20"
             };
-            rows.iter().map(map_alert_ref_row).collect()
+            let q = sqlx::query(sql).bind(&pattern);
+            if is_global {
+                q.fetch_all(&read_pool).await?
+            } else {
+                q.bind(scope_clean).fetch_all(&read_pool).await?
+            }
+            .iter()
+            .map(map_alert_ref_row)
+            .collect::<Result<Vec<_>, _>>()?
         }
         DbPool::Postgres(pg) => {
-            let rows = if is_global {
-                sqlx::query(
-                    "SELECT id, title, source, severity, status, disposition, occurred_at
-                     FROM queue_items
-                     WHERE LOWER(TRIM(tenant_id)) IN ('', 'global')
-                       AND (LOWER(entities_json) LIKE $1 ESCAPE '\\'
-                            OR LOWER(title) LIKE $1 ESCAPE '\\'
-                            OR LOWER(summary) LIKE $1 ESCAPE '\\'
-                            OR LOWER(raw_json) LIKE $1 ESCAPE '\\')
-                     ORDER BY occurred_at DESC
-                     LIMIT 20",
-                )
-                .bind(&pattern)
-                .fetch_all(pg)
-                .await?
+            let sql = if is_global {
+                "SELECT id, title, source, severity, status, disposition, occurred_at FROM queue_items WHERE LOWER(TRIM(tenant_id)) IN ('', 'global') AND (LOWER(entities_json) LIKE $1 ESCAPE '\\' OR LOWER(title) LIKE $1 ESCAPE '\\' OR LOWER(summary) LIKE $1 ESCAPE '\\' OR LOWER(raw_json) LIKE $1 ESCAPE '\\') ORDER BY occurred_at DESC LIMIT 20"
             } else {
-                sqlx::query(
-                    "SELECT id, title, source, severity, status, disposition, occurred_at
-                     FROM queue_items
-                     WHERE LOWER(TRIM(tenant_id)) IN (LOWER($1), '', 'global')
-                       AND (LOWER(entities_json) LIKE $2 ESCAPE '\\'
-                            OR LOWER(title) LIKE $2 ESCAPE '\\'
-                            OR LOWER(summary) LIKE $2 ESCAPE '\\'
-                            OR LOWER(raw_json) LIKE $2 ESCAPE '\\')
-                     ORDER BY occurred_at DESC
-                     LIMIT 20",
-                )
-                .bind(scope_clean)
-                .bind(&pattern)
-                .fetch_all(pg)
-                .await?
+                "SELECT id, title, source, severity, status, disposition, occurred_at FROM queue_items WHERE LOWER(TRIM(tenant_id)) IN (LOWER($2), '', 'global') AND (LOWER(entities_json) LIKE $1 ESCAPE '\\' OR LOWER(title) LIKE $1 ESCAPE '\\' OR LOWER(summary) LIKE $1 ESCAPE '\\' OR LOWER(raw_json) LIKE $1 ESCAPE '\\') ORDER BY occurred_at DESC LIMIT 20"
             };
-            rows.iter().map(map_alert_ref_row).collect()
+            let q = sqlx::query(sql).bind(&pattern);
+            if is_global {
+                q.fetch_all(pg).await?
+            } else {
+                q.bind(scope_clean).fetch_all(pg).await?
+            }
+            .iter()
+            .map(map_alert_ref_row)
+            .collect::<Result<Vec<_>, _>>()?
         }
-    }
+    };
+    Ok(rows)
 }
 
 pub async fn get_entity_neighborhood(
@@ -921,36 +952,46 @@ pub async fn rebuild_entity_map_from_storage(
         graphs.push(graph);
     }
 
-    let suggestions = match pool {
+    let mut raw_entities = Vec::new();
+    let mut raw_edges = Vec::new();
+    for graph in &graphs {
+        raw_entities.extend(graph.entities.iter().cloned());
+        raw_edges.extend(graph.edges.iter().cloned());
+    }
+    let (merged_entities, merged_edges) =
+        crate::perf::batch_ingest::pre_merge_entities_and_edges(&raw_entities, &raw_edges)?;
+    let (ent_cnt, edge_cnt) = (merged_entities.len(), merged_edges.len());
+
+    match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             sqlx::query("DELETE FROM soc_entity_edges")
                 .execute(&mut *tx)
                 .await?;
             sqlx::query("DELETE FROM soc_entities")
                 .execute(&mut *tx)
                 .await?;
-            for graph in &graphs {
-                for ent in &graph.entities {
-                    upsert_entity_sqlite(&mut tx, ent).await?;
-                    report.entities_upserted += 1;
-                }
-                for edge in &graph.edges {
-                    upsert_edge_sqlite(&mut tx, edge).await?;
-                    report.edges_upserted += 1;
-                }
+            for ent in &merged_entities {
+                upsert_entity_sqlite(&mut tx, ent).await?;
             }
-            let mut all_entities = sqlx::query(
-                "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC LIMIT 500",
-            )
+            for edge in &merged_edges {
+                upsert_edge_sqlite(&mut tx, edge).await?;
+            }
+            let mut all_entities = sqlx::query(concat!(
+                "SELECT ",
+                entity_cols!(),
+                " FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC LIMIT 500"
+            ))
             .fetch_all(&mut *tx)
             .await?
             .iter()
             .map(map_entity_row)
             .collect::<Result<Vec<_>, _>>()?;
-            let all_edges = sqlx::query(
-                "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC LIMIT 1000",
-            )
+            let all_edges = sqlx::query(concat!(
+                "SELECT ",
+                edge_cols!(),
+                " FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC LIMIT 1000"
+            ))
             .fetch_all(&mut *tx)
             .await?
             .iter()
@@ -972,8 +1013,13 @@ pub async fn rebuild_entity_map_from_storage(
                 .execute(&mut *tx)
                 .await?;
             }
+            crate::perf::batch_ingest::upsert_entity_suggestions_tx(
+                crate::perf::batch_ingest::StorageTx::Sqlite(&mut tx),
+                &suggestions,
+                None,
+            )
+            .await?;
             tx.commit().await?;
-            suggestions
         }
         DbPool::Postgres(pg) => {
             let mut tx = pg.begin().await?;
@@ -983,27 +1029,27 @@ pub async fn rebuild_entity_map_from_storage(
             sqlx::query("DELETE FROM soc_entities")
                 .execute(&mut *tx)
                 .await?;
-            for graph in &graphs {
-                for ent in &graph.entities {
-                    upsert_entity_pg(&mut tx, ent).await?;
-                    report.entities_upserted += 1;
-                }
-                for edge in &graph.edges {
-                    upsert_edge_pg(&mut tx, edge).await?;
-                    report.edges_upserted += 1;
-                }
+            for ent in &merged_entities {
+                upsert_entity_pg(&mut tx, ent).await?;
             }
-            let mut all_entities = sqlx::query(
-                "SELECT entity_id, entity_type, canonical_name, display_name, tenant_id, aliases_json, attributes_json, source, confidence, sighting_count, risk_level, priority, category_tags_json, bunit, owner, mapping_status, source_platforms_json, first_seen_at, last_seen_at FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC LIMIT 500",
-            )
+            for edge in &merged_edges {
+                upsert_edge_pg(&mut tx, edge).await?;
+            }
+            let mut all_entities = sqlx::query(concat!(
+                "SELECT ",
+                entity_cols!(),
+                " FROM soc_entities ORDER BY sighting_count DESC, last_seen_at DESC LIMIT 500"
+            ))
             .fetch_all(&mut *tx)
             .await?
             .iter()
             .map(map_entity_row)
             .collect::<Result<Vec<_>, _>>()?;
-            let all_edges = sqlx::query(
-                "SELECT edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC LIMIT 1000",
-            )
+            let all_edges = sqlx::query(concat!(
+                "SELECT ",
+                edge_cols!(),
+                " FROM soc_entity_edges ORDER BY observation_count DESC, last_seen_at DESC LIMIT 1000"
+            ))
             .fetch_all(&mut *tx)
             .await?
             .iter()
@@ -1025,12 +1071,17 @@ pub async fn rebuild_entity_map_from_storage(
                 .execute(&mut *tx)
                 .await?;
             }
+            crate::perf::batch_ingest::upsert_entity_suggestions_tx(
+                crate::perf::batch_ingest::StorageTx::Postgres(&mut tx),
+                &suggestions,
+                None,
+            )
+            .await?;
             tx.commit().await?;
-            suggestions
         }
-    };
-
-    static_context_repo::upsert_entity_suggestions(pool, &suggestions).await?;
+    }
+    report.entities_upserted = ent_cnt;
+    report.edges_upserted = edge_cnt;
 
     Ok(report)
 }

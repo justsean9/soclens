@@ -1,5 +1,5 @@
 use super::*;
-use crate::{migrations, DbPool, StorageError};
+use crate::{DbPool, StorageError};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::Row;
 use std::collections::HashSet;
@@ -40,6 +40,32 @@ async fn open_memory_sqlite() -> SqlitePool {
         .connect("sqlite::memory:")
         .await
         .expect("open memory sqlite")
+}
+
+async fn seed_pre_v7_schema(sq: &SqlitePool) {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)",
+    )
+    .execute(sq)
+    .await
+    .unwrap();
+    for v in 1..=6 {
+        sqlx::query(
+            "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?1, 'v_pre', '2026-01-01T00:00:00Z')",
+        )
+        .bind(v)
+        .execute(sq)
+        .await
+        .unwrap();
+    }
+    for ddl in [
+        "CREATE TABLE IF NOT EXISTS queue_items (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, source TEXT NOT NULL, external_id TEXT NOT NULL, title TEXT NOT NULL, severity TEXT NOT NULL, status TEXT NOT NULL, tenant_id TEXT NOT NULL DEFAULT 'global', entities_json TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL DEFAULT '', occurred_at TEXT NOT NULL, updated_at TEXT NOT NULL, unread INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE IF NOT EXISTS soc_learnings (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'global', status TEXT NOT NULL DEFAULT 'pending', pinned INTEGER NOT NULL DEFAULT 0, fingerprint TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS soc_entities (entity_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'global', entity_type TEXT NOT NULL, canonical_name TEXT NOT NULL, sighting_count BIGINT NOT NULL DEFAULT 1, last_seen_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL, sub_id TEXT NOT NULL, tenant_id TEXT NOT NULL DEFAULT 'global', created_at TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(sq).await.unwrap();
+    }
 }
 
 async fn insert_queue_item(
@@ -194,7 +220,7 @@ async fn is_applied_is_read_only_under_query_only_before_and_after_migration() {
     );
 
     // After v6 migrations, schema_migrations exists but v7 is still not applied.
-    migrations::run_migrations(&rw_pool).await.unwrap();
+    seed_pre_v7_schema(&rw).await;
     assert!(!is_applied(&ro_pool).await.unwrap());
 
     // Apply v7 and verify read-only probe returns Ok(true).
@@ -206,7 +232,7 @@ async fn is_applied_is_read_only_under_query_only_before_and_after_migration() {
 async fn run_migrations_creates_objects_backfills_syncs_triggers_and_is_idempotent() {
     let sq = open_memory_sqlite().await;
     let pool = DbPool::Sqlite(sq.clone());
-    migrations::run_migrations(&pool).await.unwrap();
+    seed_pre_v7_schema(&sq).await;
 
     // Seed pre-v7 alerts including mixed-case entities, duplicates, empty tenant, and malformed JSON.
     insert_queue_item(

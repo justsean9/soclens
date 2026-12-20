@@ -379,14 +379,14 @@ pub async fn auto_name_chat_inner(
     ensure_scope_access(state, &scope_type, &scope_id, &actor).await?;
     let force_rename = force.unwrap_or(false);
 
-    let messages =
-        channels_repo::list_chat_messages(&state.pool(), &scope_type, &scope_id, &sub_id)
-            .await
-            .map_err(|e| e.to_string())?;
-    let first_prompt = messages
-        .iter()
-        .find(|m| m.role == "user")
-        .map(|m| m.content.clone());
+    let first_prompt = channels_repo::get_first_user_message_content(
+        &state.pool(),
+        &scope_type,
+        &scope_id,
+        &sub_id,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
 
     if scope_type == "channel" {
         let mut ch = channels_repo::get_channel(&state.pool(), &scope_id)

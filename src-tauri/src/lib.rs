@@ -21,7 +21,41 @@ pub mod tray;
 
 use state::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+
+const STORAGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+struct StorageShutdownGuard(AtomicBool);
+
+/// Run `storage.shutdown()` at most once inside a bounded timeout without blocking
+/// or panicking on an active Tokio multi-thread worker.
+pub(crate) fn shutdown_storage_once_bounded(
+    storage: soclens_storage::StorageEngine,
+    once_flag: &AtomicBool,
+    timeout: Duration,
+) -> bool {
+    if once_flag.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    storage.cancel_listener();
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let spawned = std::thread::Builder::new()
+        .name("soclens-storage-shutdown".to_string())
+        .spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let _ = rt.block_on(tokio::time::timeout(timeout, storage.shutdown()));
+            }
+            let _ = done_tx.send(());
+        });
+    if spawned.is_ok() {
+        let _ = done_rx.recv_timeout(timeout + Duration::from_millis(250));
+    }
+    true
+}
 
 /// Verify that the compiled Tauri context embeds the built `ui/dist` frontend bundle
 /// rather than pointing at `http://localhost:1420` (`devUrl`).
@@ -276,6 +310,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(app_state)
         .manage(AtomicBool::new(false))
+        .manage(StorageShutdownGuard(AtomicBool::new(false)))
         .invoke_handler(soclens_invoke_handler!())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -420,11 +455,17 @@ pub fn run() {
             }
             if let Some(st) = app_handle.try_state::<AppState>() {
                 tray::perform_tray_quit_cleanup(&st);
+                if let Some(guard) = app_handle.try_state::<StorageShutdownGuard>() {
+                    shutdown_storage_once_bounded(st.storage(), &guard.0, STORAGE_SHUTDOWN_TIMEOUT);
+                }
             }
         }
         RunEvent::Exit => {
             if let Some(st) = app_handle.try_state::<AppState>() {
                 tray::perform_tray_quit_cleanup(&st);
+                if let Some(guard) = app_handle.try_state::<StorageShutdownGuard>() {
+                    shutdown_storage_once_bounded(st.storage(), &guard.0, STORAGE_SHUTDOWN_TIMEOUT);
+                }
             }
         }
         _ => {}

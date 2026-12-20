@@ -275,14 +275,13 @@ pub async fn execute_dual_chat_turn_with_stream(
         .unwrap_or_default(),
     };
 
-    let is_first_user_message = channels_repo::list_chat_messages(
+    let is_first_user_message = !channels_repo::has_any_chat_message(
         &storage.pool,
         &params.scope_type,
         &params.scope_id,
         &params.sub_id,
     )
-    .await?
-    .is_empty();
+    .await?;
 
     if cancel_token.is_cancelled() || kill_switch.is_engaged() {
         return Err(if kill_switch.is_engaged() {

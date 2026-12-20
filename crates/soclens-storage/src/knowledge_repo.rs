@@ -78,7 +78,7 @@ pub async fn upsert_learning(pool: &DbPool, entry: &SocLearningEntry) -> Result<
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             let to_write = if check_dup {
                 if let Some(existing) = find_learning_by_fingerprint_sqlite(
                     &mut tx,
@@ -269,8 +269,27 @@ pub async fn query_relevant_learnings(
     tenant_id: Option<&str>,
     status_filter: Option<&str>,
 ) -> Result<Vec<SocLearningEntry>, StorageError> {
-    let all = list_all_learnings(pool).await?;
     let scoped = tenant_id.map(str::trim);
+    if let (Some(tid), Some(st)) = (scoped, status_filter) {
+        if st.eq_ignore_ascii_case("approved") {
+            let mut rows = match pool {
+                DbPool::Sqlite(sq) => {
+                    let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+                    crate::perf::fast_queries::query_relevant_learnings_sql(
+                        &read_pool, tid, None, 500,
+                    )
+                    .await?
+                }
+                DbPool::Postgres(_) => {
+                    crate::perf::fast_queries::query_relevant_learnings_sql(pool, tid, None, 500)
+                        .await?
+                }
+            };
+            rows.retain(|e| e.status == st);
+            return Ok(rows);
+        }
+    }
+    let all = list_all_learnings(pool).await?;
 
     Ok(all
         .into_iter()
@@ -538,7 +557,7 @@ where
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             for entry in &to_write {
                 write_learning_row_sqlite(&mut tx, entry).await?;
             }

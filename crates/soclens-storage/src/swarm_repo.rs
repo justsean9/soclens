@@ -180,7 +180,12 @@ pub(crate) async fn publish_pg_notify(
             sub_id: sub_id.to_string(),
             timestamp: Utc::now(),
         };
-        if let Ok(payload) = serde_json::to_string(&evt) {
+        let payload = if let Some(origin_id) = crate::lookup_pg_origin_id(pg) {
+            crate::perf::pg_fast::encode_origin_pg_notify(&origin_id, evt).ok()
+        } else {
+            serde_json::to_string(&evt).ok()
+        };
+        if let Some(payload) = payload {
             let _ = sqlx::query("SELECT pg_notify('soclens_events', $1)")
                 .bind(payload)
                 .execute(pg)

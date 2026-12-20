@@ -191,13 +191,48 @@ async fn load_effective_admin_rows_inner(
 ) -> Result<Vec<AdminControlledSettingRow>, StorageError> {
     let prof = normalize_profile(profile_name);
     let mut by_key: HashMap<String, AdminControlledSettingRow> = HashMap::new();
-    if prof != "default" {
-        let def_rows =
-            list_admin_rows_inner(pool, "default", encryption_key, strict_decrypt).await?;
+    if let DbPool::Postgres(pg) = pool {
+        let raw_rows = crate::perf::pg_fast::fetch_effective_raw_admin_rows_pg(pg, &prof).await?;
+        let mut def_rows = Vec::new();
+        let mut prof_rows = Vec::new();
+        for mut row in raw_rows {
+            let is_rbac_key = row
+                .key
+                .trim()
+                .eq_ignore_ascii_case("soclens_admin_analysts");
+            let row_sensitive = row.is_sensitive || is_secret_setting_key(&row.key);
+            match unseal_admin_setting_value(
+                &row.profile_name,
+                &row.key,
+                &row.value_text,
+                row_sensitive,
+                encryption_key,
+            ) {
+                Ok(plain) => row.value_text = plain,
+                Err(err) if strict_decrypt || is_rbac_key || !row.is_sensitive => return Err(err),
+                Err(_) => row.value_text = String::new(),
+            }
+            let is_default = row.profile_name == "default";
+            row.key = row.key.trim().to_ascii_lowercase();
+            if is_default {
+                def_rows.push(row);
+            } else {
+                prof_rows.push(row);
+            }
+        }
         merge_profile_rows(&mut by_key, def_rows, false);
+        if prof != "default" {
+            merge_profile_rows(&mut by_key, prof_rows, true);
+        }
+    } else {
+        if prof != "default" {
+            let def_rows =
+                list_admin_rows_inner(pool, "default", encryption_key, strict_decrypt).await?;
+            merge_profile_rows(&mut by_key, def_rows, false);
+        }
+        let prof_rows = list_admin_rows_inner(pool, &prof, encryption_key, strict_decrypt).await?;
+        merge_profile_rows(&mut by_key, prof_rows, prof != "default");
     }
-    let prof_rows = list_admin_rows_inner(pool, &prof, encryption_key, strict_decrypt).await?;
-    merge_profile_rows(&mut by_key, prof_rows, prof != "default");
     let mut out: Vec<AdminControlledSettingRow> = by_key.into_values().collect();
     out.sort_by(|a, b| a.category.cmp(&b.category).then(a.key.cmp(&b.key)));
     Ok(out)
@@ -462,7 +497,7 @@ pub async fn upsert_admin_controlled_settings_batch_with_key(
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             for item in &prepared {
                 sqlx::query(
                     "INSERT INTO admin_controlled_settings

@@ -28,7 +28,7 @@ pub async fn ensure_default_triage_thread(
     let title_locked_i = i32::from(thread.title_locked);
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             let count: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM alert_triage_threads WHERE alert_id = ?1")
                     .bind(alert_id)
@@ -89,7 +89,7 @@ pub async fn create_triage_thread(
     let now_s = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             sqlx::query("INSERT INTO alert_triage_threads (id, alert_id, title, created_by, created_at, auto_named, title_locked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
                 .bind(&thread.id)
                 .bind(&thread.alert_id)
@@ -382,7 +382,7 @@ pub async fn delete_triage_thread(
     }
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             for sql in [
                 "DELETE FROM chat_messages WHERE scope_type = 'queue' AND scope_id = ?1 AND sub_id = ?2",
                 "DELETE FROM chat_live_states WHERE scope_type = 'queue' AND scope_id = ?1 AND sub_id = ?2",

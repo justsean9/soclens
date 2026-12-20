@@ -30,7 +30,7 @@ pub async fn upsert_channel(pool: &DbPool, ch: &Channel) -> Result<(), StorageEr
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             sqlx::query(
                 "INSERT INTO channels (id, workspace_id, slug, name, kind, is_shared, share_scope, group_id, sort_order, is_pinned, auto_named, title_locked, owner, topic, persona_id, unread_count, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)

@@ -39,7 +39,7 @@ pub async fn update_channel_sharing_as(
     let now = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             if clear_private_group {
                 sqlx::query(
                     "UPDATE channels

@@ -743,13 +743,35 @@ pub(super) async fn run_inner_turn(
                                 .await;
                             }
                         }
-                        if force_flush || last_flush.elapsed() >= flush_interval {
-                            let clean_thinking = redact_secrets(thinking_buf.trim());
-                            live.thinking = if clean_thinking.is_empty() { vec![] } else { vec![clean_thinking] };
-                            live.content = content_buf.clone();
-                            live.updated_at = Utc::now();
-                            let _ = presence_repo::upsert_live_chat_state(&storage.pool, live).await;
-                            storage.emit_sync("chat_live_state", &params.scope_type, &params.scope_id, &params.sub_id);
+                        let flush_reason = if force_flush {
+                            Some(soclens_storage::perf::pg_fast::LiveChatFlushReason::ToolEvent)
+                        } else if last_flush.elapsed() >= flush_interval {
+                            Some(soclens_storage::perf::pg_fast::LiveChatFlushReason::PeriodicTick)
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = flush_reason {
+                            if soclens_storage::perf::pg_fast::should_persist_live_chat_tick(
+                                &storage.pool,
+                                reason,
+                            ) {
+                                let clean_thinking = redact_secrets(thinking_buf.trim());
+                                live.thinking = if clean_thinking.is_empty() {
+                                    vec![]
+                                } else {
+                                    vec![clean_thinking]
+                                };
+                                live.content = content_buf.clone();
+                                live.updated_at = Utc::now();
+                                let _ =
+                                    presence_repo::upsert_live_chat_state(&storage.pool, live).await;
+                                storage.emit_sync(
+                                    "chat_live_state",
+                                    &params.scope_type,
+                                    &params.scope_id,
+                                    &params.sub_id,
+                                );
+                            }
                             last_flush = Instant::now();
                         }
                     }

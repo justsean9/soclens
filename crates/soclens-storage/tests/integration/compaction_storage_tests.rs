@@ -96,7 +96,7 @@ async fn v5_to_v6_migration_adds_chat_tenant_id_and_checkpoints_table() {
     .unwrap();
 
     let pool = DbPool::Sqlite(sq.clone());
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
     let pre_v6: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations WHERE version = 6")
             .fetch_one(&sq)

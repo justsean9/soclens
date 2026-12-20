@@ -153,7 +153,7 @@ pub async fn upsert_provider_field_mapping_with_unlock(
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             let existing = sqlx::query(
                 "SELECT locked_for_analysts FROM provider_field_mappings WHERE id = ?1",
             )

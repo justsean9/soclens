@@ -213,3 +213,42 @@ pub async fn delete_embedding_vector(
     };
     Ok(affected > 0)
 }
+
+/// Batched embedding vector lookup scoped strictly to `(tenant_id, entity_kind, model_id)`.
+pub async fn get_embedding_vectors_batch(
+    pool: &DbPool,
+    tenant_id: &str,
+    entity_kind: &str,
+    model_id: &str,
+    entity_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<f32>>, StorageError> {
+    if let DbPool::Sqlite(sq) = pool {
+        if let Some(fast) = crate::lookup_fast_engine(sq) {
+            return crate::perf::rusqlite_hotpaths::get_embedding_vectors_batch_fast(
+                &fast,
+                tenant_id,
+                entity_kind,
+                model_id,
+                entity_ids,
+            )
+            .await;
+        }
+        let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+        return crate::perf::fast_queries::get_embedding_vectors_batch(
+            &read_pool,
+            tenant_id,
+            entity_kind,
+            model_id,
+            entity_ids,
+        )
+        .await;
+    }
+    crate::perf::fast_queries::get_embedding_vectors_batch(
+        pool,
+        tenant_id,
+        entity_kind,
+        model_id,
+        entity_ids,
+    )
+    .await
+}

@@ -99,7 +99,7 @@ pub async fn delete_channel_as(
     authorize_channel_management(&ch, actor_id, is_admin, "delete")?;
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             for sql in [
                 "DELETE FROM chat_messages WHERE scope_type = 'channel' AND scope_id = ?1",
                 "DELETE FROM chat_context_checkpoints WHERE scope_type = 'channel' AND scope_id = ?1",
@@ -156,7 +156,7 @@ pub async fn clear_channel_messages_as(
     authorize_channel_management(&ch, actor_id, is_admin, "clear messages in")?;
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             sqlx::query("DELETE FROM chat_messages WHERE scope_type = 'channel' AND scope_id = ?1")
                 .bind(channel_id)
                 .execute(&mut *tx)
@@ -263,7 +263,7 @@ pub async fn duplicate_channel(
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             sqlx::query(
                 "INSERT INTO channels (id, workspace_id, slug, name, kind, is_shared, share_scope, group_id, sort_order, is_pinned, auto_named, title_locked, owner, topic, persona_id, unread_count, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",

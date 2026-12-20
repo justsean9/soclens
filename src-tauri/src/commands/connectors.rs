@@ -97,27 +97,46 @@ pub(crate) async fn record_sync_batch(
 ) {
     match res {
         Ok(items) => {
-            let mut count = 0usize;
-            for item in items {
-                if let (Some(tf), Some(ts)) = (tenant_field, tenant_src) {
-                    if !item.tenant_id.trim().is_empty()
-                        && !item.tenant_id.eq_ignore_ascii_case("global")
-                    {
-                        discovered_set.insert((item.tenant_id.clone(), tf.into(), ts.into()));
-                    }
-                }
-                if queue_repo::upsert_queue_item(pool, &item).await.is_ok() {
-                    let _ = soclens_storage::entity_repo::ingest_alert_entities(pool, &item).await;
-                    count += 1;
-                }
+            let mut entities = Vec::new();
+            let mut edges = Vec::new();
+            for item in &items {
+                let graph = soclens_core::entity_map::extract_entities_and_edges_from_alert(item);
+                entities.extend(graph.entities);
+                edges.extend(graph.edges);
             }
-            *total_synced += count;
-            sources.push(ConnectorSyncSourceResult {
-                source: source.into(),
-                ok: true,
-                synced: count,
-                error: None,
-            });
+            match queue_repo::upsert_queue_items_and_entities_batch(pool, &items, &entities, &edges)
+                .await
+            {
+                Ok(report) => {
+                    if let (Some(tf), Some(ts)) = (tenant_field, tenant_src) {
+                        for item in &items {
+                            if !item.tenant_id.trim().is_empty()
+                                && !item.tenant_id.eq_ignore_ascii_case("global")
+                            {
+                                discovered_set.insert((
+                                    item.tenant_id.clone(),
+                                    tf.into(),
+                                    ts.into(),
+                                ));
+                            }
+                        }
+                    }
+                    let count = report.alerts_upserted;
+                    *total_synced += count;
+                    sources.push(ConnectorSyncSourceResult {
+                        source: source.into(),
+                        ok: true,
+                        synced: count,
+                        error: None,
+                    });
+                }
+                Err(err) => sources.push(ConnectorSyncSourceResult {
+                    source: source.into(),
+                    ok: false,
+                    synced: 0,
+                    error: Some(redact_secrets(&err.to_string())),
+                }),
+            }
         }
         Err(err) => sources.push(ConnectorSyncSourceResult {
             source: source.into(),

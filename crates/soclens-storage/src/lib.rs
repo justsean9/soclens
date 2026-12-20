@@ -32,20 +32,22 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use soclens_core::WorkspaceProfile;
 use sqlx::{
-    postgres::PgPoolOptions,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    postgres::{PgConnectOptions, PgPoolOptions},
     PgPool, SqlitePool,
 };
+use std::any::Any;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex as AsyncMutex};
 use tokio_util::sync::CancellationToken;
 
 pub use admin_crypto::AdminSettingsKey;
 pub use channels_repo::{
-    delete_context_checkpoint, get_context_checkpoint, list_chat_messages_for_tenant,
-    upsert_context_checkpoint,
+    delete_context_checkpoint, get_context_checkpoint, get_first_user_message_content,
+    has_any_chat_message, list_chat_messages_for_tenant, upsert_context_checkpoint,
 };
 pub use onboarding_probe::{
     probe_can_write_admin_settings, probe_postgres_onboarding,
@@ -107,6 +109,81 @@ pub struct StorageEngine {
     pub events_tx: broadcast::Sender<WorkspaceSyncEvent>,
     pub(crate) instance_id: String,
     pub(crate) shutdown_token: CancellationToken,
+    sqlite_pair: Option<perf::pool_config::SqlitePoolPair>,
+    sqlite_fast: Option<Arc<perf::rusqlite_engine::SqliteFastEngine>>,
+    shutdown_once: Arc<AsyncMutex<bool>>,
+}
+
+struct RegisteredPgOrigin {
+    opts: Weak<PgConnectOptions>,
+    origin_id: String,
+}
+
+fn pg_origin_registry() -> &'static RwLock<HashMap<usize, RegisteredPgOrigin>> {
+    static REGISTRY: OnceLock<RwLock<HashMap<usize, RegisteredPgOrigin>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn register_pg_origin(pool: &PgPool, origin_id: &str) {
+    let opts = pool.connect_options();
+    let key = Arc::as_ptr(&opts) as usize;
+    let mut map = pg_origin_registry()
+        .write()
+        .unwrap_or_else(|err| err.into_inner());
+    map.retain(|_, entry| entry.opts.strong_count() > 0);
+    map.insert(
+        key,
+        RegisteredPgOrigin {
+            opts: Arc::downgrade(&opts),
+            origin_id: origin_id.to_string(),
+        },
+    );
+}
+
+pub(crate) fn lookup_pg_origin_id(pool: &PgPool) -> Option<String> {
+    let opts = pool.connect_options();
+    let key = Arc::as_ptr(&opts) as usize;
+    let map = pg_origin_registry()
+        .read()
+        .unwrap_or_else(|err| err.into_inner());
+    let entry = map.get(&key)?;
+    let upgraded = entry.opts.upgrade()?;
+    Arc::ptr_eq(&upgraded, &opts).then(|| entry.origin_id.clone())
+}
+
+fn unregister_pg_origin(pool: &PgPool) {
+    let opts = pool.connect_options();
+    let key = Arc::as_ptr(&opts) as usize;
+    let mut map = pg_origin_registry()
+        .write()
+        .unwrap_or_else(|err| err.into_inner());
+    if map.get(&key).is_some_and(|entry| {
+        entry
+            .opts
+            .upgrade()
+            .is_some_and(|upgraded| Arc::ptr_eq(&upgraded, &opts))
+    }) {
+        map.remove(&key);
+    }
+    map.retain(|_, entry| entry.opts.strong_count() > 0);
+}
+
+pub(crate) fn lookup_fast_engine(
+    sq: &SqlitePool,
+) -> Option<Arc<perf::rusqlite_engine::SqliteFastEngine>> {
+    let (_, _, is_memory, fast_any) = perf::pool_config::lookup_sqlite_perf(sq)?;
+    if is_memory {
+        return None;
+    }
+    fast_any?
+        .downcast::<perf::rusqlite_engine::SqliteFastEngine>()
+        .ok()
+}
+
+pub(crate) fn lookup_read_pool(sq: &SqlitePool) -> SqlitePool {
+    perf::pool_config::lookup_sqlite_perf(sq)
+        .map(|(read_pool, _, _, _)| read_pool)
+        .unwrap_or_else(|| sq.clone())
 }
 
 /// Test PostgreSQL connectivity cleanly without spawning background LISTEN tasks.
@@ -145,54 +222,65 @@ impl StorageEngine {
         db_path: &Path,
         seed_demo_alerts: bool,
     ) -> Result<Self, StorageError> {
-        let is_memory = db_path == Path::new(":memory:");
-        if !is_memory {
-            if let Some(parent) = db_path.parent() {
-                fs_perms::ensure_private_dir(parent)?;
-            }
-            fs_perms::ensure_private_file(db_path)?;
-        }
-        let pool = if is_memory {
-            let connect_opts = SqliteConnectOptions::new()
-                .in_memory(true)
-                .busy_timeout(Duration::from_secs(5))
-                .foreign_keys(true);
-            SqlitePoolOptions::new()
-                .min_connections(1)
-                .max_connections(1)
-                .idle_timeout(None)
-                .max_lifetime(None)
-                .connect_with(connect_opts)
-                .await?
-        } else {
-            let connect_opts = SqliteConnectOptions::new()
-                .filename(db_path)
-                .create_if_missing(true)
-                .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Normal)
-                .busy_timeout(Duration::from_secs(5))
-                .foreign_keys(true);
-            SqlitePoolOptions::new()
-                .max_connections(5)
-                .connect_with(connect_opts)
-                .await?
-        };
-        if !is_memory {
-            fs_perms::restrict_sqlite_sidecars(db_path)?;
-        }
+        let pair = perf::pool_config::SqlitePoolPair::open(db_path).await?;
+        let is_memory = pair.is_memory;
         let (events_tx, _) = broadcast::channel(256);
-        let engine = Self {
-            pool: DbPool::Sqlite(pool),
+        let mut engine = Self {
+            pool: DbPool::Sqlite(pair.writer.clone()),
             events_tx,
             instance_id: uuid::Uuid::new_v4().to_string(),
             shutdown_token: CancellationToken::new(),
+            sqlite_pair: Some(pair.clone()),
+            sqlite_fast: None,
+            shutdown_once: Arc::new(AsyncMutex::new(false)),
         };
-        migrations::run_migrations(&engine.pool).await?;
-        migrations::seed_defaults_if_empty(&engine, seed_demo_alerts).await?;
-        if !is_memory {
-            fs_perms::restrict_sqlite_sidecars(db_path)?;
+        if let Err(err) = migrations::run_migrations(&engine.pool).await {
+            let _ = perf::pool_config::shutdown_sqlite_pair(&pair).await;
+            return Err(err);
         }
+        if let Err(err) = migrations::seed_defaults_if_empty(&engine, seed_demo_alerts).await {
+            let _ = perf::pool_config::shutdown_sqlite_pair(&pair).await;
+            return Err(err);
+        }
+        let fast = if is_memory {
+            None
+        } else {
+            let read_size = perf::pool_config::SQLITE_READER_MAX_CONNECTIONS as usize;
+            match perf::rusqlite_engine::SqliteFastEngine::open(db_path, read_size) {
+                Ok(maybe_fast) => maybe_fast.map(Arc::new),
+                Err(err) => {
+                    let _ = perf::pool_config::shutdown_sqlite_pair(&pair).await;
+                    return Err(err);
+                }
+            }
+        };
+        if !is_memory {
+            if let Err(err) = fs_perms::restrict_sqlite_sidecars(db_path) {
+                if let Some(ref f) = fast {
+                    let _ = f.shutdown().await;
+                }
+                let _ = perf::pool_config::shutdown_sqlite_pair(&pair).await;
+                return Err(err);
+            }
+        }
+        perf::pool_config::register_sqlite_perf(
+            &pair.writer,
+            pair.reader.clone(),
+            db_path.to_path_buf(),
+            is_memory,
+            fast.as_ref()
+                .map(|f| Arc::clone(f) as Arc<dyn Any + Send + Sync>),
+        );
+        engine.sqlite_fast = fast;
         Ok(engine)
+    }
+
+    pub fn has_fast_engine(&self) -> bool {
+        self.sqlite_fast.is_some()
+    }
+
+    pub fn sqlite_fast_engine(&self) -> Option<Arc<perf::rusqlite_engine::SqliteFastEngine>> {
+        self.sqlite_fast.clone()
     }
 
     pub async fn test_postgres_connection(postgres_url: &str) -> Result<(), StorageError> {
@@ -253,14 +341,8 @@ impl StorageEngine {
         }
         bootstrap_pool.close().await;
 
-        let connect_opts = pg_tls::build_hardened_pg_connect_options_with_insecure(
-            postgres_url,
-            allow_insecure_certs,
-        )?
-        .options([
-            ("search_path", "soclens_v4"),
-            ("statement_timeout", "30000"),
-        ]);
+        let connect_opts =
+            perf::pool_config::build_perf_pg_connect_options(postgres_url, allow_insecure_certs)?;
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(6))
@@ -271,14 +353,26 @@ impl StorageEngine {
         let tx = events_tx.unwrap_or_else(|| broadcast::channel(256).0);
         let instance_id = uuid::Uuid::new_v4().to_string();
         let shutdown_token = CancellationToken::new();
+        register_pg_origin(&pool, &instance_id);
         let engine = Self {
             pool: DbPool::Postgres(pool.clone()),
             events_tx: tx.clone(),
             instance_id: instance_id.clone(),
             shutdown_token: shutdown_token.clone(),
+            sqlite_pair: None,
+            sqlite_fast: None,
+            shutdown_once: Arc::new(AsyncMutex::new(false)),
         };
-        migrations::run_migrations(&engine.pool).await?;
-        migrations::seed_defaults_if_empty(&engine, seed_demo_alerts).await?;
+        if let Err(err) = migrations::run_migrations(&engine.pool).await {
+            unregister_pg_origin(&pool);
+            pool.close().await;
+            return Err(err);
+        }
+        if let Err(err) = migrations::seed_defaults_if_empty(&engine, seed_demo_alerts).await {
+            unregister_pg_origin(&pool);
+            pool.close().await;
+            return Err(err);
+        }
         drop(pg_pubsub::spawn_pg_listener(
             pool,
             tx,
@@ -293,11 +387,29 @@ impl StorageEngine {
     }
 
     pub async fn shutdown(&self) {
-        self.shutdown_token.cancel();
-        match &self.pool {
-            DbPool::Sqlite(sq) => sq.close().await,
-            DbPool::Postgres(pg) => pg.close().await,
+        let mut completed = self.shutdown_once.lock().await;
+        if *completed {
+            return;
         }
+        self.shutdown_token.cancel();
+        if let Some(ref fast) = self.sqlite_fast {
+            let _ = fast.shutdown().await;
+        }
+        if let Some(ref pair) = self.sqlite_pair {
+            let _ = perf::pool_config::shutdown_sqlite_pair(pair).await;
+        } else {
+            match &self.pool {
+                DbPool::Sqlite(sq) => {
+                    perf::pool_config::unregister_sqlite_perf(sq);
+                    sq.close().await;
+                }
+                DbPool::Postgres(pg) => {
+                    unregister_pg_origin(pg);
+                    pg.close().await;
+                }
+            }
+        }
+        *completed = true;
     }
 
     pub fn emit_sync(&self, event_type: &str, scope_type: &str, scope_id: &str, sub_id: &str) {
@@ -313,7 +425,7 @@ impl StorageEngine {
             let pg_clone = pg.clone();
             let instance_id = self.instance_id.clone();
             tokio::spawn(async move {
-                if let Ok(payload) = pg_pubsub::encode_sync_envelope(&instance_id, evt) {
+                if let Ok(payload) = perf::pg_fast::encode_origin_pg_notify(&instance_id, evt) {
                     let _ = sqlx::query("SELECT pg_notify('soclens_events', $1)")
                         .bind(payload)
                         .execute(&pg_clone)
@@ -338,6 +450,9 @@ impl StorageEngine {
             events_tx,
             instance_id: uuid::Uuid::new_v4().to_string(),
             shutdown_token: CancellationToken::new(),
+            sqlite_pair: None,
+            sqlite_fast: None,
+            shutdown_once: Arc::new(AsyncMutex::new(false)),
         }
     }
 

@@ -211,14 +211,38 @@ pub async fn list_static_context(
     query: Option<&str>,
     limit: usize,
 ) -> Result<Vec<StaticContextEntry>, StorageError> {
+    let q_empty = query.is_none_or(|q| q.trim().is_empty());
+    if q_empty {
+        if let Some(tid) = tenant_id {
+            let eff_limit = limit.clamp(1, 500);
+            if let DbPool::Sqlite(sq) = pool {
+                if let Some(fast) = crate::lookup_fast_engine(sq) {
+                    return crate::perf::rusqlite_hotpaths::list_static_context_fast(
+                        &fast, tid, kind, eff_limit,
+                    )
+                    .await;
+                }
+                let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+                return crate::perf::fast_queries::list_static_context_sql(
+                    &read_pool, tid, kind, eff_limit,
+                )
+                .await;
+            }
+            return crate::perf::fast_queries::list_static_context_sql(pool, tid, kind, eff_limit)
+                .await;
+        }
+    }
     let sql = "SELECT id, tenant_id, kind, lookup_key, title, body, priority, category_tags_json, bunit, owner, expected_ips_json, expected_processes_json, aliases_json, predicates_json, source, created_at, updated_at FROM soc_static_context ORDER BY updated_at DESC, title ASC";
     let mut rows: Vec<StaticContextEntry> = match pool {
-        DbPool::Sqlite(sq) => sqlx::query(sql)
-            .fetch_all(sq)
-            .await?
-            .iter()
-            .filter_map(|r| map_static_row(r).ok())
-            .collect(),
+        DbPool::Sqlite(sq) => {
+            let read_pool = crate::lookup_read_pool(sq);
+            sqlx::query(sql)
+                .fetch_all(&read_pool)
+                .await?
+                .iter()
+                .filter_map(|r| map_static_row(r).ok())
+                .collect()
+        }
         DbPool::Postgres(pg) => sqlx::query(sql)
             .fetch_all(pg)
             .await?

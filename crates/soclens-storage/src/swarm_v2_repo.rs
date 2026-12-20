@@ -657,47 +657,23 @@ pub async fn append_sequenced_event(
             seq
         }
         DbPool::Postgres(pg) => {
-            let mut tx = pg.begin().await?;
-            let locked: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM swarm_missions WHERE id = $1 AND workspace_id = $2 AND tenant_id = $3 FOR UPDATE",
+            let origin_id =
+                crate::lookup_pg_origin_id(pg).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let seq = crate::perf::pg_fast::append_sequenced_event_pg_cte(
+                pg,
+                &origin_id,
+                mission_id,
+                workspace_id,
+                tenant_id,
+                event,
             )
-            .bind(mission_id)
-            .bind(workspace_id)
-            .bind(tenant_id)
-            .fetch_optional(&mut *tx)
             .await?;
-            if locked.is_none() {
-                return Err(StorageError::NotFound(
-                    "Swarm mission not found in the requested workspace and tenant scope.".into(),
-                ));
-            }
-            let seq: i64 = sqlx::query_scalar(
-                "UPDATE swarm_missions
-                 SET last_seq_id = GREATEST(last_seq_id, COALESCE((SELECT MAX(seq_id) FROM swarm_stream_log WHERE mission_id = $2), 0)) + 1,
-                     updated_at = $1
-                 WHERE id = $2 AND workspace_id = $3 AND tenant_id = $4
-                 RETURNING last_seq_id",
-            )
-            .bind(&now_s)
-            .bind(mission_id)
-            .bind(workspace_id)
-            .bind(tenant_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO swarm_stream_log (mission_id, seq_id, workspace_id, tenant_id, event_json, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(mission_id)
-            .bind(seq)
-            .bind(workspace_id)
-            .bind(tenant_id)
-            .bind(&event_json)
-            .bind(&now_s)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            seq
+            return Ok(SwarmSequencedEvent {
+                mission_id: mission_id.to_string(),
+                seq_id: seq,
+                event: redacted_event,
+                created_at: now,
+            });
         }
     };
     publish_pg_notify(

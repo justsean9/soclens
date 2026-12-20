@@ -1,6 +1,7 @@
 mod closeout;
 mod triage_threads;
 
+pub use crate::perf::batch_ingest::upsert_queue_items_and_entities_batch;
 pub use closeout::{
     update_alert_closeout, update_alert_closeout_with_labels, update_alert_closeout_with_note,
     POSTGRES_UPDATE_ALERT_CLOSEOUT_SQL, SQLITE_UPDATE_ALERT_CLOSEOUT_SQL,
@@ -242,7 +243,7 @@ pub async fn upsert_queue_item_with_assignee_clear(
 
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             let notes_json = if item.notes.is_empty() {
                 "[]".to_string()
             } else {
@@ -370,7 +371,7 @@ pub async fn merge_and_save_alert_notes(
     let now = Utc::now().to_rfc3339();
     match pool {
         DbPool::Sqlite(sq) => {
-            let mut tx = sq.begin().await?;
+            let mut tx = crate::perf::pool_config::begin_immediate_sqlite(sq).await?;
             let (merged_json, merged) = crate::queue_notes_merge::merge_existing_notes_json_sqlite(
                 &mut tx, item_id, incoming,
             )
@@ -555,13 +556,22 @@ pub async fn list_queue_items(
 ) -> Result<Vec<AlertQueueItem>, StorageError> {
     match pool {
         DbPool::Sqlite(sq) => {
+            if let Some(fast) = crate::lookup_fast_engine(sq) {
+                return crate::perf::rusqlite_hotpaths::list_queue_items_fast_full(
+                    &fast,
+                    workspace_id,
+                    &crate::perf::QueueListOptions::default(),
+                )
+                .await;
+            }
+            let read_pool = crate::lookup_read_pool(sq);
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 queue_select_cols!(),
                 " FROM queue_items WHERE workspace_id = ?1 ORDER BY occurred_at DESC"
             ))
             .bind(workspace_id)
-            .fetch_all(sq)
+            .fetch_all(&read_pool)
             .await?;
             rows.iter().map(map_queue_row).collect()
         }

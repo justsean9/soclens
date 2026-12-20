@@ -606,11 +606,17 @@ async fn embeddings_wiremock_caches_and_reranks_learnings_and_benchmark_runs() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/embeddings"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [
-                {"index": 0, "embedding": [1.0, 0.0, 0.0]}
-            ]
-        })))
+        .respond_with(|req: &wiremock::Request| {
+            let body: serde_json::Value = req.body_json().unwrap_or_default();
+            let count = body
+                .get("input")
+                .and_then(serde_json::Value::as_array)
+                .map_or(1, |arr| arr.len());
+            let data: Vec<serde_json::Value> = (0..count)
+                .map(|i| serde_json::json!({"index": i, "embedding": [1.0, 0.0, 0.0]}))
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": data }))
+        })
         .mount(&server)
         .await;
 

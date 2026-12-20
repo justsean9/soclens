@@ -86,18 +86,28 @@ pub async fn list_chat_messages(
     sub_id: &str,
 ) -> Result<Vec<ChatMessage>, StorageError> {
     match pool {
-        DbPool::Sqlite(sq) => sqlx::query(
-            "SELECT id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
-             FROM chat_messages WHERE scope_type = ?1 AND scope_id = ?2 AND sub_id = ?3 ORDER BY created_at ASC, rowid ASC",
-        )
-        .bind(scope_type)
-        .bind(scope_id)
-        .bind(sub_id)
-        .fetch_all(sq)
-        .await?
-        .iter()
-        .map(map_message_row)
-        .collect(),
+        DbPool::Sqlite(sq) => {
+            if let Some(fast) = crate::lookup_fast_engine(sq) {
+                return crate::perf::rusqlite_hotpaths::list_chat_messages_fast(
+                    &fast, scope_type, scope_id, sub_id, None, None, None,
+                )
+                .await
+                .map(|page| page.messages);
+            }
+            let read_pool = crate::lookup_read_pool(sq);
+            sqlx::query(
+                "SELECT id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
+                 FROM chat_messages WHERE scope_type = ?1 AND scope_id = ?2 AND sub_id = ?3 ORDER BY created_at ASC, rowid ASC",
+            )
+            .bind(scope_type)
+            .bind(scope_id)
+            .bind(sub_id)
+            .fetch_all(&read_pool)
+            .await?
+            .iter()
+            .map(map_message_row)
+            .collect()
+        }
         DbPool::Postgres(pg) => sqlx::query(
             "SELECT id, scope_type, scope_id, sub_id, tenant_id, role, author, content, thinking_steps_json, tool_calls_json, matched_findings_json, sigma_card_json, learning_proposal_json, created_at
              FROM chat_messages WHERE scope_type = $1 AND scope_id = $2 AND sub_id = $3
@@ -112,6 +122,53 @@ pub async fn list_chat_messages(
         .map(map_message_row)
         .collect(),
     }
+}
+
+/// O(1) existence probe for whether a chat scope has at least one persisted message.
+pub async fn has_any_chat_message(
+    pool: &DbPool,
+    scope_type: &str,
+    scope_id: &str,
+    sub_id: &str,
+) -> Result<bool, StorageError> {
+    if let DbPool::Sqlite(sq) = pool {
+        if let Some(fast) = crate::lookup_fast_engine(sq) {
+            return crate::perf::rusqlite_hotpaths::has_any_chat_message_fast(
+                &fast, scope_type, scope_id, sub_id,
+            )
+            .await;
+        }
+        let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+        return crate::perf::fast_queries::has_any_chat_message(
+            &read_pool, scope_type, scope_id, sub_id,
+        )
+        .await;
+    }
+    crate::perf::fast_queries::has_any_chat_message(pool, scope_type, scope_id, sub_id).await
+}
+
+/// O(1) lookup of the earliest `role = 'user'` message content for a chat scope.
+pub async fn get_first_user_message_content(
+    pool: &DbPool,
+    scope_type: &str,
+    scope_id: &str,
+    sub_id: &str,
+) -> Result<Option<String>, StorageError> {
+    if let DbPool::Sqlite(sq) = pool {
+        if let Some(fast) = crate::lookup_fast_engine(sq) {
+            return crate::perf::rusqlite_hotpaths::get_first_user_message_fast(
+                &fast, scope_type, scope_id, sub_id,
+            )
+            .await;
+        }
+        let read_pool = DbPool::Sqlite(crate::lookup_read_pool(sq));
+        return crate::perf::fast_queries::get_first_user_message_content(
+            &read_pool, scope_type, scope_id, sub_id,
+        )
+        .await;
+    }
+    crate::perf::fast_queries::get_first_user_message_content(pool, scope_type, scope_id, sub_id)
+        .await
 }
 
 /// List up to `limit` chat messages for a scope strictly filtered to `tenant_id`,

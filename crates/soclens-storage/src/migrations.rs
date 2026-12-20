@@ -2,7 +2,7 @@ use crate::{DbPool, StorageEngine, StorageError};
 use chrono::Utc;
 use soclens_core::{AlertQueueItem, AlertSource};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS workspaces (
@@ -613,11 +613,62 @@ async fn is_schema_current(pool: &DbPool) -> Result<bool, StorageError> {
 pub async fn run_migrations(pool: &DbPool) -> Result<(), StorageError> {
     // Probe first without executing any DDL so least-privilege analyst roles
     // connect cleanly when the schema is already at CURRENT_SCHEMA_VERSION.
-    if is_schema_current(pool).await? && crate::migrations_swarm_v2::is_applied(pool).await? {
+    if is_schema_current(pool).await?
+        && crate::migrations_swarm_v2::is_applied(pool).await?
+        && crate::perf::migrations_perf::is_applied(pool).await?
+    {
         return Ok(());
     }
 
     run_migrations_ddl(pool).await.map_err(map_ddl_error)
+}
+
+async fn ensure_v7_prereq_tables(pool: &DbPool) -> Result<(), StorageError> {
+    for &stmt in SCHEMA_STATEMENTS {
+        if [
+            "CREATE TABLE IF NOT EXISTS chat_messages ",
+            "CREATE TABLE IF NOT EXISTS queue_items ",
+            "CREATE TABLE IF NOT EXISTS chat_live_states ",
+            "CREATE TABLE IF NOT EXISTS soc_learnings ",
+            "CREATE TABLE IF NOT EXISTS soc_entities ",
+        ]
+        .iter()
+        .any(|p| stmt.starts_with(p))
+        {
+            crate::exec_sql(pool, stmt).await?;
+        }
+    }
+    match pool {
+        DbPool::Sqlite(sq) => {
+            for stmt in SQLITE_ALTER_COLUMNS
+                .iter()
+                .copied()
+                .filter(|s| s.contains("ALTER TABLE soc_learnings "))
+                .chain(std::iter::once(
+                    "ALTER TABLE chat_messages ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'global'",
+                ))
+            {
+                if let Err(err) = sqlx::query(stmt).execute(sq).await {
+                    if !err.to_string().to_lowercase().contains("duplicate column") {
+                        return Err(StorageError::Sqlx(err));
+                    }
+                }
+            }
+        }
+        DbPool::Postgres(pg) => {
+            for stmt in POSTGRES_ALTER_COLUMNS
+                .iter()
+                .copied()
+                .filter(|s| s.contains("ALTER TABLE soc_learnings "))
+                .chain(std::iter::once(
+                    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'global'",
+                ))
+            {
+                sqlx::query(stmt).execute(pg).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
@@ -860,6 +911,10 @@ async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
     }
 
     crate::migrations_swarm_v2::run_migrations(pool).await?;
+    if !crate::perf::migrations_perf::is_applied(pool).await? {
+        ensure_v7_prereq_tables(pool).await?;
+        crate::perf::migrations_perf::run_migrations(pool).await?;
+    }
 
     Ok(())
 }
@@ -1006,6 +1061,7 @@ mod tests {
         assert!(has_migration(&pool, 1).await.unwrap());
         assert!(has_migration(&pool, 2).await.unwrap());
         assert!(has_migration(&pool, 3).await.unwrap());
+        assert!(has_migration(&pool, 7).await.unwrap());
         assert!(!has_migration(&pool, 999).await.unwrap());
 
         // Second run must be a no-op and succeed.
@@ -1013,6 +1069,7 @@ mod tests {
         assert!(has_migration(&pool, 1).await.unwrap());
         assert!(has_migration(&pool, 2).await.unwrap());
         assert!(has_migration(&pool, 3).await.unwrap());
+        assert!(has_migration(&pool, 7).await.unwrap());
 
         // Recording an already-recorded migration must be idempotent.
         record_migration(&pool, 1, "initial_schema_and_backfills")

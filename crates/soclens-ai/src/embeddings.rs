@@ -280,24 +280,80 @@ async fn rerank_by_embedding<T: Clone>(
     let Some(q_vec) = q_vecs.pop() else {
         return items;
     };
-    let mut scored = Vec::with_capacity(items.len());
-    for (idx, item) in items.into_iter().enumerate() {
-        let (id, tenant, body) = extract_meta(&item);
-        let sim = match get_or_compute_embedding(
-            storage,
-            settings,
-            secrets,
-            None,
+    let routing = resolve_routing_config(settings, None);
+    let model_id = resolve_task_model_with_routing(settings, &routing, AiTaskKind::Embedding);
+
+    let metas: Vec<(String, String, String)> = items
+        .iter()
+        .map(|it| {
+            let (id, tenant, body) = extract_meta(it);
+            (id, tenant, redact_secrets(&body))
+        })
+        .collect();
+    let mut ids_by_tenant: HashMap<&str, Vec<String>> = HashMap::new();
+    for (id, tenant, _) in &metas {
+        ids_by_tenant
+            .entry(tenant.as_str())
+            .or_default()
+            .push(id.clone());
+    }
+    let mut cached_by_key: HashMap<(String, String), Vec<f32>> = HashMap::new();
+    for (tenant, ids) in ids_by_tenant {
+        if let Ok(found) = embeddings_repo::get_embedding_vectors_batch(
+            &storage.pool,
+            tenant,
             entity_kind,
-            &id,
-            &tenant,
-            &body,
+            &model_id,
+            &ids,
         )
         .await
         {
-            Some(v) => cosine_similarity(&q_vec, &v),
-            None => 0.0,
-        };
+            for (id, vec) in found {
+                if !vec.is_empty() {
+                    cached_by_key.insert((tenant.to_string(), id), vec);
+                }
+            }
+        }
+    }
+
+    let mut vectors: Vec<Option<Vec<f32>>> = Vec::with_capacity(items.len());
+    let mut missing: Vec<(usize, String, String, String)> = Vec::new();
+    for (idx, (id, tenant, clean_body)) in metas.into_iter().enumerate() {
+        if let Some(vec) = cached_by_key.get(&(tenant.clone(), id.clone())) {
+            vectors.push(Some(vec.clone()));
+        } else {
+            vectors.push(None);
+            missing.push((idx, id, tenant, clean_body));
+        }
+    }
+    for chunk in missing.chunks(64) {
+        let batch_texts: Vec<String> = chunk.iter().map(|(_, _, _, body)| body.clone()).collect();
+        if let Some(computed) = embed_texts_with_config(settings, secrets, None, &batch_texts).await
+        {
+            for ((idx, id, tenant, body), vec) in chunk.iter().zip(computed) {
+                if vec.is_empty() {
+                    continue;
+                }
+                let rec = embeddings_repo::EmbeddingVectorRecord {
+                    entity_kind: entity_kind.to_string(),
+                    entity_id: id.clone(),
+                    tenant_id: tenant.clone(),
+                    model_id: model_id.clone(),
+                    content_hash: fnv1a_hex(body),
+                    vector_bytes: embeddings_repo::f32_slice_to_bytes(&vec),
+                    updated_at: Utc::now(),
+                };
+                let _ = embeddings_repo::upsert_embedding_vector(&storage.pool, &rec).await;
+                vectors[*idx] = Some(vec);
+            }
+        }
+    }
+
+    let mut scored = Vec::with_capacity(items.len());
+    for (idx, (item, maybe_vec)) in items.into_iter().zip(vectors).enumerate() {
+        let sim = maybe_vec
+            .as_deref()
+            .map_or(0.0, |v| cosine_similarity(&q_vec, v));
         scored.push((sim, idx, item));
     }
     scored.sort_by(|a, b| {
