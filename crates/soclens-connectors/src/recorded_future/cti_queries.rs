@@ -4,13 +4,13 @@ use super::parsers::{
 };
 use super::RecordedFutureConnector;
 use crate::http_client::{
-    contains_forbidden_invisible_char, is_disallowed_metadata_domain, validate_external_ioc_target,
-    validate_scheme_tokens_in_text,
+    contains_forbidden_invisible_char, is_disallowed_metadata_domain, is_public_ip,
+    validate_external_ioc_target, validate_scheme_tokens_in_text,
 };
 use crate::http_guards::strip_forbidden_invisible_chars;
 use crate::ConnectorError;
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 pub const RF_MAX_QUERY_LIMIT: usize = 200;
 pub const RF_MAX_QUERY_FILTER_LEN: usize = 256;
@@ -234,134 +234,218 @@ fn looks_like_numeric_or_ip_token(val: &str) -> bool {
     })
 }
 
-fn strip_token_port(tok: &str) -> &str {
-    if tok.starts_with('[') {
-        if let Some(close) = tok.find(']') {
-            return &tok[..=close];
-        }
-        return tok;
-    }
-    if let Some((host, port)) = tok.rsplit_once(':') {
-        if !host.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            return host;
-        }
-    }
-    tok
+fn fold_cti_filter_text(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
+            '\u{3002}' | '\u{FF61}' => '.',
+            '\u{3000}' => ' ',
+            other => other,
+        })
+        .collect()
 }
 
-fn validate_cti_leaf(leaf: &str) -> Result<(), ConnectorError> {
-    let tok = leaf.trim();
-    if tok.is_empty() {
-        return Ok(());
+fn is_plain_percentage_literal(tok: &str) -> bool {
+    let Some(num) = tok.strip_suffix('%') else {
+        return false;
+    };
+    if num.is_empty() {
+        return false;
     }
-    let host = strip_token_port(tok);
-    let host_bare = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
-    let host_low = host_bare.to_ascii_lowercase();
-    if has_percent_encoded_escape(tok)
-        || (host.contains('%')
-            && (host.contains('.') || host.contains(':') || host_low.contains("%2e")))
-    {
+    if let Some((int_part, frac_part)) = num.split_once('.') {
+        !int_part.is_empty()
+            && !frac_part.is_empty()
+            && int_part.bytes().all(|b| b.is_ascii_digit())
+            && frac_part.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        num.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+fn validate_percent_tokens(folded: &str) -> Result<(), ConnectorError> {
+    if has_percent_encoded_escape(folded) {
         return Err(ConnectorError::GuardBlocked(
             "Blocked obfuscated or percent-encoded host/IP filter token.".into(),
         ));
     }
-    if looks_like_numeric_or_ip_token(host) {
-        return validate_external_ioc_target(host, Some("ip"));
+    for tok in folded.split_whitespace() {
+        if tok.contains('%') && !is_plain_percentage_literal(tok) {
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked obfuscated or percent-bearing filter token.".into(),
+            ));
+        }
     }
-    if !host_bare.is_empty() && is_disallowed_metadata_domain(host_bare) {
-        return Err(ConnectorError::GuardBlocked(
-            "Blocked outbound query targeting disallowed metadata host.".into(),
-        ));
+    Ok(())
+}
+
+fn validate_embedded_urls(folded: &str) -> Result<(), ConnectorError> {
+    validate_scheme_tokens_in_text(folded)?;
+    for (idx, _) in folded.match_indices("://") {
+        let before = &folded[..idx];
+        let scheme_len = before
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            .count();
+        let start = idx - scheme_len;
+        let after_scheme = &folded[idx + 3..];
+        let end_rel = after_scheme
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+                    )
+            })
+            .unwrap_or(after_scheme.len());
+        let url_cand = &folded[start..idx + 3 + end_rel];
+        validate_external_ioc_target(url_cand, Some("url"))?;
     }
-    if host_low == "home.arpa" || host_low.ends_with(".home.arpa") {
+    Ok(())
+}
+
+fn is_blocked_metadata_domain(low: &str) -> bool {
+    let google_meta = ".metadata.google.internal";
+    let gcp_meta = ".metadata.goog";
+    let azure_meta = [".metadata", ".azure", ".com"].concat();
+    let tencent_meta = [".metadata", ".tencentyun", ".com"].concat();
+    is_disallowed_metadata_domain(low)
+        || low.ends_with(google_meta)
+        || low.ends_with(gcp_meta)
+        || low.ends_with(&azure_meta)
+        || low.ends_with(&tencent_meta)
+}
+
+fn validate_cti_host_or_ipv4(clean: &str) -> Result<(), ConnectorError> {
+    if clean.is_empty() {
+        return Ok(());
+    }
+    if looks_like_numeric_or_ip_token(clean) {
+        return validate_external_ioc_target(clean, Some("ip"));
+    }
+    let low = clean.to_ascii_lowercase();
+    if low == "home.arpa" || low.ends_with(".home.arpa") {
         return Err(ConnectorError::GuardBlocked(
             "Blocked outbound query targeting reserved home.arpa domain.".into(),
         ));
     }
-    if host_low == "localhost"
-        || host_low.ends_with(".localhost")
-        || host_low.ends_with(".internal")
-        || host_low.ends_with(".local")
+    if low == "localhost"
+        || low.ends_with(".localhost")
+        || low.ends_with(".local")
+        || low.ends_with(".internal")
     {
-        return validate_external_ioc_target(host_bare, Some("domain"));
+        return validate_external_ioc_target(clean, Some("domain"));
+    }
+    if low.contains('.') {
+        if is_blocked_metadata_domain(&low) {
+            return Err(ConnectorError::GuardBlocked(
+                "Blocked outbound query targeting disallowed metadata host.".into(),
+            ));
+        }
+        if let Ok(host) = url::Host::parse(&low) {
+            match host {
+                url::Host::Ipv4(v4) => {
+                    if !is_public_ip(IpAddr::V4(v4)) || low.parse::<IpAddr>().is_err() {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked outbound query targeting non-public or obfuscated IPv4."
+                                .into(),
+                        ));
+                    }
+                }
+                url::Host::Domain(dom) => {
+                    let dl = dom.trim_end_matches('.');
+                    if dl == "home.arpa"
+                        || dl.ends_with(".home.arpa")
+                        || dl == "localhost"
+                        || dl.ends_with(".localhost")
+                        || dl.ends_with(".local")
+                        || dl.ends_with(".internal")
+                        || is_blocked_metadata_domain(dl)
+                    {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked outbound query targeting reserved or metadata domain.".into(),
+                        ));
+                    }
+                }
+                url::Host::Ipv6(v6) => {
+                    if !is_public_ip(IpAddr::V6(v6)) {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked outbound query targeting non-public IPv6 address.".into(),
+                        ));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
 
-fn validate_cti_subtoken(sub: &str) -> Result<(), ConnectorError> {
-    validate_cti_leaf(sub)?;
-    let ip_candidate = sub.trim_start_matches('[').trim_end_matches(']');
-    if ip_candidate.parse::<IpAddr>().is_ok() {
-        return Ok(());
-    }
-    if sub.contains(':') {
-        for (idx, _) in sub.match_indices(':') {
-            let suffix = &sub[idx + 1..];
-            if suffix.is_empty() {
-                continue;
-            }
-            let suffix_host = strip_token_port(suffix)
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_end_matches('.');
-            if suffix_host.parse::<IpAddr>().is_ok() {
-                validate_cti_leaf(suffix)?;
-            }
+fn validate_host_and_ipv4_spans(folded: &str) -> Result<(), ConnectorError> {
+    for span in folded.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+    {
+        let clean = span.trim_matches(|c| matches!(c, '.' | '-' | '_'));
+        if clean.is_empty() {
+            continue;
         }
-        for part in sub.split(':') {
-            validate_cti_leaf(part)?;
+        validate_cti_host_or_ipv4(clean)?;
+        for part in clean.split(['-', '_']) {
+            if part.contains('.') {
+                let sub = part.trim_matches('.');
+                validate_cti_host_or_ipv4(sub)?;
+            }
         }
     }
     Ok(())
 }
 
-fn validate_cti_token(raw_tok: &str) -> Result<(), ConnectorError> {
-    for seg in raw_tok.split(|c| {
-        matches!(
-            c,
-            '=' | ','
-                | ';'
-                | '('
-                | ')'
-                | '<'
-                | '>'
-                | '{'
-                | '}'
-                | '`'
-                | '\''
-                | '"'
-                | '\\'
-                | '|'
-                | '&'
-        )
-    }) {
-        let seg = seg.trim();
-        if seg.is_empty() {
+fn validate_ipv6_spans(folded: &str) -> Result<(), ConnectorError> {
+    for span in folded.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.')) {
+        if span.bytes().filter(|b| *b == b':').count() < 2 {
             continue;
         }
-        let lower = seg.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("hxxp://")
-            || lower.starts_with("hxxps://")
-            || seg.contains("://")
-        {
-            validate_external_ioc_target(seg, Some("url"))?;
+        let mut s = span.trim_matches('.');
+        if s.starts_with(':') && !s.starts_with("::") {
+            s = &s[1..];
+        }
+        if s.ends_with(':') && !s.ends_with("::") {
+            s = &s[..s.len() - 1];
+        }
+        s = s.trim_matches('.');
+        if s.bytes().filter(|b| *b == b':').count() < 2 {
             continue;
         }
-        if seg.contains('@') {
-            validate_external_ioc_target(seg, Some("email"))?;
-            continue;
-        }
-        for sub in seg.split(['/', '?', '#']) {
-            let sub = sub.trim();
-            if sub.is_empty() {
-                continue;
+        if let Ok(v6) = s.parse::<Ipv6Addr>() {
+            if !is_public_ip(IpAddr::V6(v6)) {
+                return Err(ConnectorError::GuardBlocked(
+                    "Blocked outbound query containing non-public IPv6 address.".into(),
+                ));
             }
-            validate_cti_subtoken(sub)?;
+            continue;
+        }
+        let mut bounds = Vec::with_capacity(16);
+        bounds.push(0usize);
+        for (i, _) in s.match_indices(':') {
+            bounds.push(i);
+            bounds.push(i + 1);
+        }
+        bounds.push(s.len());
+        bounds.sort_unstable();
+        bounds.dedup();
+        for (bi, &start) in bounds.iter().enumerate() {
+            for &end in &bounds[bi + 1..] {
+                let sub = &s[start..end];
+                if sub.bytes().filter(|b| *b == b':').count() < 2 {
+                    continue;
+                }
+                if let Ok(v6) = sub.parse::<Ipv6Addr>() {
+                    if !is_public_ip(IpAddr::V6(v6)) {
+                        return Err(ConnectorError::GuardBlocked(
+                            "Blocked outbound query containing non-public IPv6 address.".into(),
+                        ));
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -385,10 +469,11 @@ fn validate_cti_query_filter(query: Option<&str>) -> Result<Option<String>, Conn
             "Recorded Future query filter contains control or invisible characters.".into(),
         ));
     }
-    validate_scheme_tokens_in_text(trimmed)?;
-    for tok in trimmed.split_whitespace() {
-        validate_cti_token(tok)?;
-    }
+    let folded = fold_cti_filter_text(trimmed);
+    validate_percent_tokens(&folded)?;
+    validate_embedded_urls(&folded)?;
+    validate_host_and_ipv4_spans(&folded)?;
+    validate_ipv6_spans(&folded)?;
     Ok(Some(trimmed.to_string()))
 }
 

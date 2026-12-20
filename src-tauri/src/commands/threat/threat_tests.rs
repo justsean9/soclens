@@ -489,7 +489,7 @@ async fn probe_rf_capabilities_aborts_promptly_on_workspace_lock() {
     let lock_time_writer = std::sync::Arc::clone(&lock_time);
     let locker = tokio::spawn(async move {
         hit_notify.notified().await;
-        // Wait briefly so the probe is inside its 429 Retry-After backoff sleep.
+        // Wait briefly so the probe is inside its capped (500 ms max) 429 backoff sleep.
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         *lock_time_writer.lock().unwrap() = Some(std::time::Instant::now());
         crate::commands::auth::perform_lock_workspace_sync(&state_lock);

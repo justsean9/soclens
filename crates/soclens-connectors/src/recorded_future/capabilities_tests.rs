@@ -715,6 +715,44 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         "alice@home.arpa",
         "metadata.goog",
         azure_meta.as_str(),
+        // MEDIUM-1: IPv6 suffix / trailing-colon / embedded-span bypasses
+        "fe80::1:abc",
+        "fe80::1:",
+        "::1:abc",
+        "::1:",
+        "fd00::1:http",
+        "fd12:3456:789a::1:",
+        "::ffff:0a00:0001:http",
+        "env:host:fe80::1:abc",
+        "fe80:0:0:0:0:0:0:1:abc",
+        // MEDIUM-2: operators, brackets, and URL path/nested scheme bypasses
+        "10.0.0.1+foo",
+        "+10.0.0.1",
+        "-10.0.0.1",
+        "10.0.0.1*",
+        "!10.0.0.1",
+        "~10.0.0.1",
+        "10.0.0.1^2",
+        "foo[10.0.0.1]",
+        "foo[fe80::1]",
+        "host[router.home.arpa]",
+        "router.home.arpa*",
+        "metadata.goog*",
+        ".10.0.0.1",
+        "https://example.com/10.0.0.1",
+        "https://example.com/router.home.arpa",
+        "https://example.com/http://127.0.0.1/",
+        "http://metadata/",
+        // LOW-1: fullwidth / IDNA punctuation and digit bypasses
+        "10\u{3002}0\u{3002}0\u{3002}1",
+        "127\u{FF0E}0\u{FF0E}0\u{FF0E}1",
+        "\u{FF11}\u{FF10}.\u{FF10}.\u{FF10}.\u{FF11}",
+        "router\u{3002}home\u{3002}arpa",
+        "metadata\u{3002}goog",
+        "src\u{FF1A}10.0.0.1",
+        // LOW-2: email local-part IP and trailing percent obfuscation
+        "10.0.0.1@example.com",
+        "0x7f000001%",
     ];
 
     for bad in blocked_targets {
@@ -750,7 +788,13 @@ async fn cti_queries_reject_ports_home_arpa_percent_encoded_and_whitespace_priva
         "1.1.1.1/24",
         "1.1.1.1:443",
         "CVE-2026-1234",
+        "CVE-2026-0001",
         "ransomware 2026",
+        "ransomware metadata",
+        "2001:4860:4860::8888",
+        "env:2001:4860::8888",
+        "100%",
+        "aa:bb:cc:dd:ee:ff",
     ] {
         assert!(
             rf.search_vulnerabilities(Some(allowed), 5).await.is_ok(),

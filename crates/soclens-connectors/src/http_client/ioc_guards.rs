@@ -36,6 +36,10 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         return false;
     }
     let seg = v6.segments();
+    // Enforce IANA IPv6 Global Unicast (2000::/3) after handling IPv4-mapped/compatible forms.
+    if (seg[0] & 0xe000) != 0x2000 {
+        return false;
+    }
     let is_ipv4_translated =
         seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0 && seg[4] == 0xffff && seg[5] == 0;
     let is_ula = (seg[0] & 0xfe00) == 0xfc00;
