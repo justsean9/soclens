@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, act, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "../App";
+import { getToastSnapshot, isToastStoreLocked, pushToast } from "../components/redesign/toastStore";
 import { maskOptimisticPrompt } from "../hooks/useChatMessaging";
 import { createMinimalBootstrap, createMockTauriController } from "./helpers/mockTauri";
 import { makeRoleElevationStatus, makeUnlockedAuthStatus } from "./helpers/authTestFixtures";
@@ -1172,12 +1173,21 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       expect(JSON.stringify(planCalls)).not.toContain(canary);
       expect(document.body.textContent ?? "").not.toContain(canary);
 
-      // Lock workspace and re-unlock: previous kickoff context must be scrubbed and not re-plan.
+      // Seed a sensitive toast before lock and verify workspace lock clears both active toasts and bell history
+      act(() => {
+        pushToast({ tone: "error", title: `Leak check ${canary}`, source: "shell" });
+      });
+      expect(getToastSnapshot().toasts.length).toBeGreaterThanOrEqual(1);
+      expect(getToastSnapshot().history.length).toBeGreaterThanOrEqual(1);
+
+      // Lock workspace and re-unlock: previous kickoff context & toasts must be scrubbed and not re-plan.
       const beforeLockPlans = planCalls.length;
       locked = true;
       await act(async () => {
         tauriCtrl.emit("auth:state_changed", { phase: "locked" });
       });
+      expect(getToastSnapshot().toasts).toHaveLength(0);
+      expect(getToastSnapshot().history).toHaveLength(0);
       expect(document.body.textContent ?? "").not.toContain("marker-v420");
 
       locked = false;
@@ -1190,6 +1200,319 @@ describe("Dual-Chat streaming/sync parity & App bootstrap failure recovery", () 
       expect(document.body.textContent ?? "").not.toContain(canary);
       expect(planCalls.length).toBe(beforeLockPlans);
     } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("ignores in-flight async sync notifications that settle after workspace lock", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    const tenantMarker = "tenant-secret-post-lock-7788";
+
+    try {
+      const boot = createMinimalBootstrap();
+      let locked = false;
+      let rejectDeferred: ((err: Error) => void) | null = null;
+      const deferredSync = new Promise<never>((_res, rej) => {
+        rejectDeferred = rej;
+      });
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "get_auth_status") {
+          return locked ? { ...makeUnlockedAuthStatus(), phase: "locked" } : makeUnlockedAuthStatus();
+        }
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (cmd === "sync_connectors_detailed" || cmd === "sync_connectors_now") {
+          return deferredSync;
+        }
+        if (
+          cmd === "get_chat_messages" ||
+          cmd === "get_live_chat_states" ||
+          cmd === "list_available_tools" ||
+          cmd === "list_chat_groups" ||
+          cmd === "list_known_analysts" ||
+          cmd === "list_alert_providers" ||
+          cmd === "list_knowledge" ||
+          cmd === "list_active_runs" ||
+          cmd === "list_swarm_missions" ||
+          cmd === "list_swarm_schedules" ||
+          cmd === "list_chat_skills"
+        ) {
+          return [];
+        }
+        return null;
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByTestId("statusbar-sync-btn");
+      await user.click(screen.getByTestId("statusbar-sync-btn"));
+
+      // Lock workspace BEFORE the deferred connector sync rejects
+      locked = true;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "locked" });
+      });
+
+      await act(async () => {
+        rejectDeferred?.(new Error(`Sync failed for ${tenantMarker}`));
+        await deferredSync.catch(() => {});
+      });
+
+      expect(getToastSnapshot().toasts).toHaveLength(0);
+      expect(getToastSnapshot().history).toHaveLength(0);
+      expect(document.body.textContent ?? "").not.toContain(tenantMarker);
+
+      // Unlock as another session — post-lock error must never surface
+      locked = false;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "unlocked" });
+      });
+      await screen.findByTestId("sidebar-new-hunt");
+      expect(getToastSnapshot().toasts).toHaveLength(0);
+      expect(getToastSnapshot().history).toHaveLength(0);
+      expect(document.body.textContent ?? "").not.toContain(tenantMarker);
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("ignores stale auth:state_changed unlocked getAuthStatus resolution arriving after lock", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+    const staleMarker = "stale-unlock-race-canary-5511";
+
+    try {
+      const boot = createMinimalBootstrap();
+      let resolveStaleUnlock: ((val: ReturnType<typeof makeUnlockedAuthStatus>) => void) | null = null;
+      const staleUnlockPromise = new Promise<ReturnType<typeof makeUnlockedAuthStatus>>((res) => {
+        resolveStaleUnlock = res;
+      });
+      let authCalls = 0;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "get_auth_status") {
+          authCalls += 1;
+          if (authCalls === 1) return makeUnlockedAuthStatus(); // initial boot
+          if (authCalls === 2) return staleUnlockPromise; // stale unlocked event
+          return { ...makeUnlockedAuthStatus(), phase: "locked" }; // subsequent lock event
+        }
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (cmd === "sync_connectors_detailed" || cmd === "sync_connectors_now") {
+          throw new Error(staleMarker);
+        }
+        if (
+          cmd === "get_chat_messages" ||
+          cmd === "get_live_chat_states" ||
+          cmd === "list_available_tools" ||
+          cmd === "list_chat_groups" ||
+          cmd === "list_known_analysts" ||
+          cmd === "list_alert_providers" ||
+          cmd === "list_knowledge" ||
+          cmd === "list_active_runs" ||
+          cmd === "list_swarm_missions" ||
+          cmd === "list_swarm_schedules" ||
+          cmd === "list_chat_skills"
+        ) {
+          return [];
+        }
+        return null;
+      });
+
+      render(<App />);
+      await screen.findByTestId("sidebar-new-hunt");
+
+      // Fire unlocked event whose getAuthStatus hangs, then fire lock event that settles locked
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "unlocked" });
+      });
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "locked" });
+      });
+      expect(isToastStoreLocked()).toBe(true);
+
+      // Now resolve the stale unlocked getAuthStatus response
+      await act(async () => {
+        resolveStaleUnlock?.(makeUnlockedAuthStatus());
+        await staleUnlockPromise;
+      });
+
+      expect(isToastStoreLocked()).toBe(true);
+      expect(getToastSnapshot().toasts).toHaveLength(0);
+      expect(getToastSnapshot().history).toHaveLength(0);
+      expect(document.body.textContent ?? "").not.toContain(staleMarker);
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("keeps toastStore locked when getBootstrapState rejects as locked after unlocked auth event", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+
+    try {
+      const boot = createMinimalBootstrap();
+      let locked = false;
+      let rejectBoot = false;
+      let personasCalls = 0;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "get_auth_status") {
+          return locked ? { ...makeUnlockedAuthStatus(), phase: "locked" } : makeUnlockedAuthStatus();
+        }
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") {
+          if (rejectBoot) throw new Error("Permission denied: workspace is locked");
+          return boot;
+        }
+        if (cmd === "list_personas") {
+          personasCalls += 1;
+          throw new Error("Personas error should never surface when bootstrap rejected");
+        }
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (
+          cmd === "get_chat_messages" ||
+          cmd === "get_live_chat_states" ||
+          cmd === "list_available_tools" ||
+          cmd === "list_chat_groups" ||
+          cmd === "list_known_analysts" ||
+          cmd === "list_alert_providers" ||
+          cmd === "list_knowledge" ||
+          cmd === "list_active_runs" ||
+          cmd === "list_swarm_missions" ||
+          cmd === "list_swarm_schedules" ||
+          cmd === "list_chat_skills"
+        ) {
+          return [];
+        }
+        return null;
+      });
+
+      render(<App />);
+      await screen.findByTestId("sidebar-new-hunt");
+
+      // Lock first so toastStore starts locked, then emit unlocked event where getBootstrapState rejects
+      locked = true;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "locked" });
+      });
+      expect(isToastStoreLocked()).toBe(true);
+
+      const personasBefore = personasCalls;
+      locked = false;
+      rejectBoot = true;
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "unlocked" });
+      });
+      await waitFor(() => {
+        expect(isToastStoreLocked()).toBe(true);
+      });
+      expect(personasCalls).toBe(personasBefore);
+      expect(getToastSnapshot().toasts).toHaveLength(0);
+      expect(getToastSnapshot().history).toHaveLength(0);
+    } finally {
+      if (hadTauriInternals) {
+        win.__TAURI_INTERNALS__ = prevTauriInternals;
+      } else {
+        delete win.__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it("prevents stale unlocked getAuthStatus from reopening workspace after idle auto-lock fires", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const win = window as unknown as Record<string, unknown>;
+    const hadTauriInternals = "__TAURI_INTERNALS__" in win;
+    const prevTauriInternals = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {};
+
+    try {
+      const boot = createMinimalBootstrap();
+      let resolveStaleUnlock: ((val: ReturnType<typeof makeUnlockedAuthStatus>) => void) | null = null;
+      const staleUnlockPromise = new Promise<ReturnType<typeof makeUnlockedAuthStatus>>((res) => {
+        resolveStaleUnlock = res;
+      });
+      let authCalls = 0;
+
+      tauriCtrl.invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "get_auth_status") {
+          authCalls += 1;
+          if (authCalls === 1) {
+            return { ...makeUnlockedAuthStatus(), idle_auto_lock_minutes: 1 };
+          }
+          return staleUnlockPromise;
+        }
+        if (cmd === "lock_workspace") return null;
+        if (cmd === "get_role_elevation_status") return makeRoleElevationStatus();
+        if (cmd === "get_bootstrap_state") return boot;
+        if (cmd === "get_ui_prefs") return { analyst_theme: "default" };
+        if (
+          cmd === "get_chat_messages" ||
+          cmd === "get_live_chat_states" ||
+          cmd === "list_available_tools" ||
+          cmd === "list_chat_groups" ||
+          cmd === "list_known_analysts" ||
+          cmd === "list_alert_providers" ||
+          cmd === "list_knowledge" ||
+          cmd === "list_active_runs" ||
+          cmd === "list_swarm_missions" ||
+          cmd === "list_swarm_schedules" ||
+          cmd === "list_chat_skills"
+        ) {
+          return [];
+        }
+        return null;
+      });
+
+      render(<App />);
+      await screen.findByTestId("sidebar-new-hunt");
+
+      // Fire an unlocked event whose getAuthStatus hangs
+      await act(async () => {
+        tauriCtrl.emit("auth:state_changed", { phase: "unlocked" });
+      });
+
+      // Idle auto-lock timer fires and completes BEFORE any locked auth:state_changed event arrives
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_500);
+      });
+      expect(isToastStoreLocked()).toBe(true);
+      expect(screen.queryByTestId("sidebar-new-hunt")).toBeNull();
+
+      // Now resolve the stale unlocked getAuthStatus response
+      await act(async () => {
+        resolveStaleUnlock?.({ ...makeUnlockedAuthStatus(), idle_auto_lock_minutes: 1 });
+        await staleUnlockPromise;
+      });
+
+      expect(isToastStoreLocked()).toBe(true);
+      expect(screen.queryByTestId("sidebar-new-hunt")).toBeNull();
+      expect(getToastSnapshot().toasts).toHaveLength(0);
+      expect(getToastSnapshot().history).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
       if (hadTauriInternals) {
         win.__TAURI_INTERNALS__ = prevTauriInternals;
       } else {

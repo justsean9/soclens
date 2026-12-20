@@ -22,7 +22,6 @@ import type {
   AlertQueueItem, ChatSendOptions, CustomCloseButton, DiscoveredTenant, ProviderDescriptor,
   QueueCloseoutViewProps, QueueColKey, QueuePreset, QueueUiPrefs, QueueViewMode,
 } from "../types";
-import { Button } from "../components/ui/button";
 import { buildQueueRowContextMenuSections } from "./queue/queueContextMenus";
 import { AppSidebarQueueTree } from "./queue/AppSidebarQueueTree";
 import { QueueAttackMatrixModal } from "./queue/QueueAttackMatrixModal";
@@ -454,12 +453,6 @@ export function QueueCloseoutView(
               {showSparkline && <QueueVolumeSparkline items={filtered} selectedHourStartMs={selectedHourStartMs} onToggleHour={setSelectedHourStartMs} />}
               {groupBy !== "clusters" && clusters.length > 0 && !clusterBannerDismissed && (
                 <QueueClusterBanner clusters={clusters} onGroupByClusters={() => setGroupBy("clusters")} onDismiss={() => setClusterBannerDismissed(true)} />
-              )}
-              {triage.syncFeedback && (
-                <div role={triage.syncFeedback.isError ? "alert" : "status"} className={cn("flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 text-xs", triage.syncFeedback.isError ? "border-destructive/60 bg-destructive-bg text-destructive-bright" : "border-border bg-bar text-foreground")}>
-                  <span className="truncate">{triage.syncFeedback.text}</span>
-                  <Button type="button" variant="ghost" size="xs" onClick={() => triage.setSyncFeedback(null)}>Dismiss</Button>
-                </div>
               )}
               {viewMode === "table" ? (
                 <QueueTable

@@ -14,6 +14,8 @@ afterEach(async () => {
   }
   const { resetWorkspaceUiStateStore } = await import("../lib/workspaceUiState");
   resetWorkspaceUiStateStore();
+  const { resetToastStore } = await import("../components/redesign/toastStore");
+  resetToastStore();
 });
 
 class ResizeObserverStub {

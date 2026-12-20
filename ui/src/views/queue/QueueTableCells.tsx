@@ -358,9 +358,16 @@ export function QueueTableGroupRow({
       ref={rowRef}
       data-testid={`${testIdPrefix}-${group.key}`}
       data-group-depth={depth}
-      className={cn(depth === 1 ? "bg-surface/65 hover:bg-hover/60" : "bg-bar/70 hover:bg-bar/90")}
+      className={cn(
+        depth === 1
+          ? "border-b border-border-hairline bg-surface/65 hover:bg-hover/60"
+          : "border-y border-border/60 bg-bar/80 hover:bg-bar/95",
+      )}
     >
-      <TableCell colSpan={colSpan} className={cn("py-1.5", depth === 1 ? "pl-7 pr-2.5" : "px-2.5")}>
+      <TableCell colSpan={colSpan} className={cn("py-1.5", depth === 1 ? "relative pl-7 pr-2.5" : "px-2.5")}>
+        {depth === 1 && (
+          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-[16px] w-px bg-border/60" />
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button type="button" aria-expanded={!collapsed} onClick={onToggleCollapse} className="flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-bright">
             {collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />}

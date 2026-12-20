@@ -1,4 +1,5 @@
 import type { AlertQueueItem } from "../types";
+import { FORBIDDEN_INVISIBLE_RE } from "./promptRedaction";
 
 const CLUSTER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SHA256_RE = /^[a-f0-9]{64}$/i;
@@ -126,10 +127,60 @@ function normalizeSubjectOrRule(raw: string): string {
     .toLowerCase();
 }
 
+const PLACEHOLDER_SHA256 = new Set([
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", // SHA-256("")
+  "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b", // SHA-256("\n")
+  "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", // SHA-256("[]")
+  "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", // SHA-256("{}")
+  "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d", // SHA-256("\0")
+  "0".repeat(64),
+  "f".repeat(64),
+]);
+
+const PRIMARY_RAW_USER_KEYS = [
+  "user",
+  "target_user",
+  "target_users",
+  "dest_user",
+  "targetusername",
+  "username",
+  "user_name",
+  "membername",
+  "principal",
+] as const;
+
+const FALLBACK_RAW_USER_KEYS = [
+  "src_user",
+  "subjectusername",
+  "account_name",
+  "actor",
+] as const;
+
+const MAX_USERS_PER_RAW_FIELD = 3;
+const MAX_USER_ARRAY_SCAN = 32;
+const MAX_RAW_KEYS_PER_CONTAINER = 256;
+const MAX_USER_LEN = 160;
+const MAX_USER_RAW_CHARS = 2048;
+// eslint-disable-next-line no-control-regex
+const C0_C1_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+
+/** Strip ASCII/C1 control, zero-width format, tag, and BiDi override characters. */
+export function stripInvisibleAndControl(raw: string): string {
+  return raw.replace(FORBIDDEN_INVISIBLE_RE, "").replace(C0_C1_CONTROL_RE, "");
+}
+
+/** Return true only for valid, non-placeholder 64-hex SHA-256 digests suitable for alert clustering. */
+export function isValidClusterSha256(hash: string): boolean {
+  const clean = hash.trim().toLowerCase();
+  return SHA256_RE.test(clean) && !PLACEHOLDER_SHA256.has(clean);
+}
+
 const SPLUNK_INFRA_PREFIX_RE = /^(?:sh|idx|cm|hf|uf|ds)-/i;
 const IGNORED_USERS = new Set([
   "unknown", "none", "n/a", "na", "null", "-", "unassigned",
   "system", "nt authority\\system", "anonymous logon", "local service", "network service",
+  "nt authority\\local service", "nt authority\\network service",
+  "nt authority\\anonymous logon", "nt authority\\iusr",
 ]);
 
 /** Return true for loopback or Splunk infrastructure hostnames that must never drive clustering. */
@@ -148,8 +199,95 @@ function isValidHost(host: string): boolean {
 }
 
 function isValidUser(user: string): boolean {
-  const u = user.trim().toLowerCase();
-  return Boolean(u) && !IGNORED_USERS.has(u);
+  const trimmed = stripInvisibleAndControl(user).trim();
+  if (!trimmed || trimmed.length > MAX_USER_LEN) return false;
+  if (trimmed.endsWith("$")) return false;
+  const u = trimmed.toLowerCase();
+  return !IGNORED_USERS.has(u);
+}
+
+function getRawContainerObjects(rawJson: unknown): Record<string, unknown>[] {
+  if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) return [];
+  const root = rawJson as Record<string, unknown>;
+  const out: Record<string, unknown>[] = [root];
+  for (const nestedKey of ["fields", "additional_fields"]) {
+    if (!Object.prototype.hasOwnProperty.call(root, nestedKey)) continue;
+    const nested = root[nestedKey];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      out.push(nested as Record<string, unknown>);
+    }
+  }
+  return out;
+}
+
+function buildLowerOwnKeyIndex(containers: readonly Record<string, unknown>[]): Map<string, unknown> {
+  const index = new Map<string, unknown>();
+  for (const obj of containers) {
+    let scanned = 0;
+    for (const key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+      if (scanned >= MAX_RAW_KEYS_PER_CONTAINER) break;
+      scanned += 1;
+      const val = obj[key];
+      if (val === undefined || val === null) continue;
+      const lc = key.toLowerCase();
+      if (!index.has(lc)) {
+        index.set(lc, val);
+      }
+    }
+  }
+  return index;
+}
+
+function collectValidUsersFromValue(val: unknown): string[] {
+  if (typeof val === "string") {
+    if (val.length > MAX_USER_RAW_CHARS) return [];
+    const clean = stripInvisibleAndControl(val).trim();
+    return isValidUser(clean) ? [clean] : [];
+  }
+  if (!Array.isArray(val) || val.length > MAX_USER_ARRAY_SCAN) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (let i = 0; i < val.length; i += 1) {
+    const entry = val[i];
+    if (typeof entry !== "string" || entry.length > MAX_USER_RAW_CHARS) continue;
+    const clean = stripInvisibleAndControl(entry).trim();
+    if (!isValidUser(clean)) continue;
+    const norm = clean.toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    valid.push(clean);
+    if (valid.length > MAX_USERS_PER_RAW_FIELD) {
+      // Skip broadcast-style multi-user fields so unrelated accounts are never bridged together.
+      return [];
+    }
+  }
+  return valid;
+}
+
+function extractRawUserValues(rawJson: unknown): { primary: string[]; fallback: string[] } {
+  const containers = getRawContainerObjects(rawJson);
+  if (containers.length === 0) return { primary: [], fallback: [] };
+  const keyIndex = buildLowerOwnKeyIndex(containers);
+
+  const primary: string[] = [];
+  for (const key of PRIMARY_RAW_USER_KEYS) {
+    primary.push(...collectValidUsersFromValue(keyIndex.get(key)));
+  }
+
+  const riskType = keyIndex.get("risk_object_type");
+  if (typeof riskType === "string" && stripInvisibleAndControl(riskType).trim().toLowerCase() === "user") {
+    primary.push(...collectValidUsersFromValue(keyIndex.get("risk_object")));
+  }
+
+  const fallback: string[] = [];
+  for (const key of FALLBACK_RAW_USER_KEYS) {
+    fallback.push(...collectValidUsersFromValue(keyIndex.get(key)));
+  }
+
+  return { primary, fallback };
 }
 
 class UnionFind {
@@ -195,19 +333,19 @@ function extractSignalKeys(
 ): SignalKey[] {
   const signals: SignalKey[] = [];
   const seenKeys = new Set<string>();
-  const prefix = `${tenantKey}::`;
+  const makeKey = (...parts: string[]) => JSON.stringify([tenantKey, ...parts]);
   const pushSig = (sig: SignalKey) => {
     if (seenKeys.has(sig.key)) return;
     seenKeys.add(sig.key);
     signals.push(sig);
   };
 
-  // 1. SHA256 (highest priority)
+  // 1. SHA256 (highest priority, rejecting empty/placeholder digests)
   const addSha256 = (hash?: string | null) => {
     const clean = (hash ?? "").trim();
-    if (SHA256_RE.test(clean)) {
+    if (isValidClusterSha256(clean)) {
       pushSig({
-        key: `${prefix}sha256::${clean.toLowerCase()}`,
+        key: makeKey("sha256", clean.toLowerCase()),
         kind: "sha256",
         priority: 1,
         reason: "Shared SHA256",
@@ -225,7 +363,7 @@ function extractSignalKeys(
     const clean = (ip ?? "").trim();
     if (clean && isPublicRoutableIp(clean)) {
       pushSig({
-        key: `${prefix}ip::${clean.toLowerCase()}`,
+        key: makeKey("ip", clean.toLowerCase()),
         kind: "public_ip",
         priority: 2,
         reason: "Shared Public IP",
@@ -240,7 +378,7 @@ function extractSignalKeys(
   const senderEmail = (item.evidence?.email?.sender_email ?? "").trim().toLowerCase();
   if (senderEmail) {
     pushSig({
-      key: `${prefix}sender::${senderEmail}`,
+      key: makeKey("sender", senderEmail),
       kind: "domain_sender",
       priority: 3,
       reason: "Shared Sender",
@@ -251,7 +389,7 @@ function extractSignalKeys(
     const clean = (dom ?? "").trim().toLowerCase();
     if (clean && !isSplunkInfraHost(clean) && !IPV4_RE.test(clean)) {
       pushSig({
-        key: `${prefix}domain::${clean}`,
+        key: makeKey("domain", clean),
         kind: "domain_sender",
         priority: 3,
         reason: "Shared Domain",
@@ -262,12 +400,14 @@ function extractSignalKeys(
   addDomain(item.evidence?.email?.sender_domain);
   addDomain(item.evidence?.network?.dest_domain);
 
-  // 4. User (excluding generic/system sentinels)
-  const addUser = (u?: string | null) => {
-    const clean = (u ?? "").trim();
+  // 4. User (excluding generic/system sentinels, machine accounts, and invisible chars)
+  let hasPrimaryUser = false;
+  const addUser = (u?: string | null, markPrimary = true) => {
+    const clean = stripInvisibleAndControl(u ?? "").trim();
     if (isValidUser(clean)) {
+      if (markPrimary) hasPrimaryUser = true;
       pushSig({
-        key: `${prefix}user::${clean.toLowerCase()}`,
+        key: makeKey("user", clean.toLowerCase()),
         kind: "user",
         priority: 4,
         reason: "Shared User",
@@ -283,7 +423,7 @@ function extractSignalKeys(
     const clean = (host ?? "").trim();
     if (isValidHost(clean) && !IPV4_RE.test(clean)) {
       pushSig({
-        key: `${prefix}host::${clean.toLowerCase()}`,
+        key: makeKey("host", clean.toLowerCase()),
         kind: "host",
         priority: 5,
         reason: "Shared Host",
@@ -311,7 +451,7 @@ function extractSignalKeys(
       addHost(val);
     } else if (rep === "malicious" || rep === "suspicious") {
       pushSig({
-        key: `${prefix}obs::${kind}::${val.toLowerCase()}`,
+        key: makeKey("obs", kind, val.toLowerCase()),
         kind: "domain_sender",
         priority: 3,
         reason: "Shared IOC",
@@ -326,6 +466,16 @@ function extractSignalKeys(
     else if (isPublicRoutableIp(clean)) addIp(clean);
   }
 
+  const rawUsers = extractRawUserValues(item.raw_json);
+  for (const u of rawUsers.primary) {
+    addUser(u, true);
+  }
+  if (!hasPrimaryUser) {
+    for (const u of rawUsers.fallback) {
+      addUser(u, false);
+    }
+  }
+
   // 6. Rule title + resolved site (lowest priority)
   const siteNorm = resolvedSite.trim().toLowerCase();
   const ruleOrSubject =
@@ -334,7 +484,7 @@ function extractSignalKeys(
     normalizeSubjectOrRule(item.title);
   if (siteNorm && ruleOrSubject) {
     pushSig({
-      key: `${prefix}rule_site::${siteNorm}::${ruleOrSubject}`,
+      key: makeKey("rule_site", siteNorm, ruleOrSubject),
       kind: "rule",
       priority: 6,
       reason: "Same Rule & Site",
@@ -360,7 +510,10 @@ export function computeAlertClusters(
 
   const uf = new UnionFind(n);
   const timestamps = alerts.map((a) => Date.parse(a.occurred_at));
-  const tenantKeys = alerts.map((a) => (a.tenant_id || "").trim().toLowerCase() || `__no_tenant_${a.id}`);
+  const tenantKeys = alerts.map((a) => {
+    const raw = (a.tenant_id || "").trim().toLowerCase();
+    return raw ? `t:${raw}` : `u:${a.id}`;
+  });
   const idToIndex = new Map<string, number>();
   alerts.forEach((a, idx) => idToIndex.set(a.id, idx));
 
@@ -427,7 +580,7 @@ export function computeAlertClusters(
     const sortedIds = memberAlerts.map((a) => a.id).sort();
     const tenantId = memberAlerts[0].tenant_id || "";
     const cluster: AlertCluster = {
-      id: `cluster_${tenantKeys[members[0]]}_${sortedIds[0]}`,
+      id: `cluster:${encodeURIComponent(tenantKeys[members[0]])}:${encodeURIComponent(sortedIds[0])}`,
       tenantId,
       label: sig?.label || memberAlerts[0].title,
       reason: sig?.reason || "AI Correlated",

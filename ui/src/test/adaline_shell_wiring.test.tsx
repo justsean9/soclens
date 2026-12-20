@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -8,7 +8,8 @@ import {
   setKeybinding,
   setShowShortcutHints,
 } from "../components/redesign/keybindingsStore";
-import { pushToast, resetToastStore } from "../components/redesign/toastStore";
+import { useAdalineShellState } from "../components/redesign/useAdalineShellState";
+import { getToastSnapshot, pushToast, resetToastStore } from "../components/redesign/toastStore";
 import { resetToolDockStore } from "../components/redesign/tools/toolDockStore";
 import { SettingsOverlayDialog } from "../components/redesign/SettingsOverlayDialog";
 import { AppSidebar } from "../components/shell/AppSidebar";
@@ -663,5 +664,125 @@ describe("Adaline Floating Shell Wiring", () => {
       input: "aGVsbG8=",
       mode: "base64",
     });
+  });
+
+  it("routes long status/error notifications strictly to ToastStackOverlay without truncation or topbar banners", async () => {
+    const longErr =
+      "Provider action failed: Splunk ES rejected transition/update (local alert unchanged): Upstream API error (400): Splunk MC bulk_update error: Finding/Investigation is inaccessible. Error Content: Invalid finding/investigation id";
+    const baseImpl = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "sync_connectors_detailed") {
+        throw new Error(longErr);
+      }
+      if (cmd === "sync_connectors_now") {
+        throw new Error(longErr);
+      }
+      return baseImpl ? baseImpl(cmd, args) : null;
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId("app-shell");
+    await user.click(screen.getByTestId("statusbar-sync-btn"));
+
+    const stack = await screen.findByTestId("toast-stack-overlay");
+    expect(within(stack).getByText(/Invalid finding\/investigation id/i)).toBeInTheDocument();
+    // Must render inside toast stack only — never in a topbar status banner
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(getToastSnapshot().toasts.length).toBeGreaterThanOrEqual(1);
+    const toast = getToastSnapshot().toasts[getToastSnapshot().toasts.length - 1];
+    expect(toast.title).toContain("Connector sync failed");
+    expect(toast.message).toContain("Invalid finding/investigation id");
+  });
+
+  it("redacts secrets BEFORE splitToastContent across colon, Bearer-at-120, PEM, and hard-slice boundaries", async () => {
+    const colonCanary = ["pw", "Canary", "ColonSecret987654"].join("_");
+    const apiKeyCanary = ["xk", "Canary", "ApiHeaderSecret654321"].join("_");
+    const bearerCanary = ["br", "Canary", "BearerSecret1234567890"].join("_");
+    const skCanary = ["sk-", "proj-", "HardSliceCanary999888777666555"].join("");
+    const pemBody = "MIIEowIBAAKCAQEAtestCanaryPemBody999888777666555444333222111";
+
+    const cases: Array<{ label: string; payload: string; forbidden: string[] }> = [
+      {
+        label: "colon-password",
+        payload: `${"Sync failed, "}${"pass" + "word"}: ${colonCanary} ${"x".repeat(140)}`,
+        forbidden: [colonCanary],
+      },
+      {
+        label: "colon-x-api-key",
+        payload: `${"Sync failed, "}${"x-api-" + "key"}: ${apiKeyCanary} ${"x".repeat(140)}`,
+        forbidden: [apiKeyCanary],
+      },
+      {
+        label: "bearer-space-at-120",
+        payload: `${"A".repeat(113)} ${"Bea" + "rer"} ${bearerCanary} ${"z".repeat(45)}`,
+        forbidden: [bearerCanary],
+      },
+      {
+        label: "pem-straddling-120",
+        payload: `${"X".repeat(95)} ${"-----BEGIN " + "PRIVATE KEY-----"}\n${pemBody}\n${"-----END " + "PRIVATE KEY-----"} ${"y".repeat(60)}`,
+        forbidden: ["testCanaryPemBody999888777666555444333222111"],
+      },
+      {
+        label: "hard-slice-sk",
+        payload: `${"Q".repeat(104)}-${skCanary}-${"Z".repeat(55)}`,
+        forbidden: ["HardSliceCanary999888777666555", skCanary],
+      },
+    ];
+
+    for (const c of cases) {
+      resetToastStore();
+      const baseImpl = mockInvoke.getMockImplementation();
+      mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === "sync_connectors_detailed" || cmd === "sync_connectors_now") {
+          throw new Error(c.payload);
+        }
+        return baseImpl ? baseImpl(cmd, args) : null;
+      });
+      const user = userEvent.setup();
+      const { unmount } = render(<App />);
+      await screen.findByTestId("app-shell");
+      await user.click(screen.getByTestId("statusbar-sync-btn"));
+      await screen.findByTestId("toast-stack-overlay");
+
+      const snapStr = JSON.stringify(getToastSnapshot());
+      const domStr = document.body.textContent ?? "";
+      for (const secret of c.forbidden) {
+        expect(snapStr, `${c.label} leaked into toastStore`).not.toContain(secret);
+        expect(domStr, `${c.label} leaked into DOM`).not.toContain(secret);
+      }
+      unmount();
+    }
+
+    // Exercise raw useAdalineShellState.setStatusBanner with no ": " prefix so splitToastContent hits the 120-char hard slice directly
+    resetToastStore();
+    let capturedRaw = "";
+    const { result } = renderHook(() =>
+      useAdalineShellState({
+        isAdminRef: { current: true },
+        setActiveView: vi.fn(),
+        setPreviousNonSettingsView: vi.fn(),
+        setSettingsSection: vi.fn(),
+        setActiveSettingsSection: vi.fn(),
+        setSettingsIntegrationId: vi.fn(),
+        setNavRevision: vi.fn(),
+        setStatusBannerRaw: (action) => {
+          capturedRaw = typeof action === "function" ? action(capturedRaw) : action;
+        },
+      }),
+    );
+    const noSpaceSecret = `${"Q".repeat(104)}-${skCanary}-${"Z".repeat(55)}`;
+    act(() => {
+      result.current.setStatusBanner(noSpaceSecret);
+    });
+    expect(capturedRaw).not.toContain("HardSliceCanary999888777666555");
+    expect(JSON.stringify(getToastSnapshot())).not.toContain("HardSliceCanary999888777666555");
+
+    const noSpacePem = `${"X".repeat(95)}_${"-----BEGIN " + "PRIVATE KEY-----"}\n${pemBody}\n${"-----END " + "PRIVATE KEY-----"}_${"y".repeat(60)}`;
+    act(() => {
+      result.current.setStatusBanner(noSpacePem);
+    });
+    expect(capturedRaw).not.toContain(pemBody);
+    expect(JSON.stringify(getToastSnapshot())).not.toContain(pemBody);
   });
 });

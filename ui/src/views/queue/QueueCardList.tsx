@@ -81,7 +81,7 @@ export interface QueueCardListProps {
 
 type VirtualCardRow =
   | { kind: "group"; group: QueueCardGroup; collapsed: boolean; depth: 0 | 1 }
-  | { kind: "card"; alert: AlertQueueItem };
+  | { kind: "card"; alert: AlertQueueItem; depth: 0 | 1 | 2 };
 
 function severityAccentBar(sev: string): string {
   const s = sev.toLowerCase();
@@ -131,6 +131,15 @@ export function QueueCardList({
   const [hoveredClusterAlertId, setHoveredClusterAlertId] = useState<string | null>(null);
   const collapsedGroups = controlledCollapsed ?? localCollapsed;
 
+  const collapseResetKey = useMemo(
+    () =>
+      JSON.stringify([
+        groups?.map((g) => [g.key, g.subgroups?.length ?? 0]) ?? [],
+        Array.from(collapsedGroups).sort(),
+      ]),
+    [groups, collapsedGroups],
+  );
+
   const rows = useMemo<VirtualCardRow[]>(() => {
     if (groups && groups.length > 0) {
       const out: VirtualCardRow[] = [];
@@ -143,18 +152,18 @@ export function QueueCardList({
             const subCollapsed = collapsedGroups.has(sub.key);
             out.push({ kind: "group", group: sub, collapsed: subCollapsed, depth: 1 });
             if (!subCollapsed) {
-              for (const alert of sub.items) out.push({ kind: "card", alert });
+              for (const alert of sub.items) out.push({ kind: "card", alert, depth: 2 });
             }
           }
         } else {
           for (const alert of group.items) {
-            out.push({ kind: "card", alert });
+            out.push({ kind: "card", alert, depth: 1 });
           }
         }
       }
       return out;
     }
-    return items.map((alert) => ({ kind: "card", alert }));
+    return items.map((alert) => ({ kind: "card", alert, depth: 0 }));
   }, [groups, items, collapsedGroups]);
 
   const cardEstimate = density === "compact" ? 78 : density === "spacious" ? 104 : 90;
@@ -165,6 +174,7 @@ export function QueueCardList({
     overscan: 6,
     scrollElementRef: scrollRef,
     gap: 4,
+    resetKey: collapseResetKey,
   });
 
   function toggleGroupCollapsed(key: string) {
@@ -222,7 +232,7 @@ export function QueueCardList({
                 data-group-depth={depth}
                 className={cn(
                   "mb-1 flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs",
-                  depth === 1 ? "ml-3 border-border/55 bg-surface/75" : "border-border/70 bg-bar/80",
+                  depth === 1 ? "ml-4 border-border/55 border-l-2 border-l-border-strong bg-surface/75" : "border-border/70 bg-bar/80",
                 )}
               >
                 <button
@@ -320,7 +330,7 @@ export function QueueCardList({
             );
           }
 
-          const { alert } = row;
+          const { alert, depth } = row;
           const isSelected = selectedAlert?.id === alert.id;
           const isChecked = checkedIds.has(alert.id);
           const isTriaging = triagingAlertIds?.has(alert.id) ?? false;
@@ -351,8 +361,12 @@ export function QueueCardList({
               key={alert.id}
               ref={virtualizer.measureElement(vItem.index)}
               data-testid={`queue-card-${alert.id}`}
+              data-alert-depth={depth}
               data-selected={isSelected ? "true" : undefined}
-              className="sl-split-card group relative mb-0.5 flex cursor-pointer overflow-hidden transition-colors"
+              className={cn(
+                "sl-split-card group relative mb-0.5 flex cursor-pointer overflow-hidden transition-colors",
+                depth === 2 ? "ml-8" : depth === 1 ? "ml-4" : "",
+              )}
               onClick={() => onSelectAlert(alert)}
               onContextMenu={(e) => {
                 if (!onRowContextMenu) return;

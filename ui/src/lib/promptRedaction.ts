@@ -8,7 +8,7 @@
 
 import { isWhitespace, redactUriUserinfo } from "./promptRedactionUri";
 
-const FORBIDDEN_INVISIBLE_RE =
+export const FORBIDDEN_INVISIBLE_RE =
   /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u1806\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
 
 const FORBIDDEN_INVISIBLE_PROBE_RE =

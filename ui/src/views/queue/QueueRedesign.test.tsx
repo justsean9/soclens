@@ -208,7 +208,7 @@ describe("Plan 2 Task 5 — Queue Redesign", () => {
   });
 
   it("renders 2-level Tenant-First -> IOC-First Auto-Clusters cleanly inside QueueTable", () => {
-    const sha = "f".repeat(64);
+    const sha = "44d88612fea8a8f36de82e1278abb02f8b0c0a5c8a1f3f1d8c7b6a5e4d3c2b1a";
     const items = [
       makeAlert("c1", {
         tenant_id: "acme-corp",
@@ -252,6 +252,91 @@ describe("Plan 2 Task 5 — Queue Redesign", () => {
     const subKey = groups[0].subgroups?.[0]?.key;
     expect(subKey).toBeTruthy();
     expect(screen.getByTestId(`queue-table-subgroup-${subKey}`)).toHaveTextContent("Shared SHA256");
+    const nestedRow = screen.getByTestId("queue-row-c1");
+    expect(nestedRow).toHaveAttribute("data-alert-depth", "2");
+    expect(nestedRow.firstElementChild?.className).toContain("pl-11");
+  });
+
+  it("nests alert rows and cards under dropdowns and hides children when collapsed", async () => {
+    const user = userEvent.setup();
+    const sha = "44d88612fea8a8f36de82e1278abb02f8b0c0a5c8a1f3f1d8c7b6a5e4d3c2b1a";
+    const items = [
+      makeAlert("n1", {
+        tenant_id: "acme-corp",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: sha }, facts: [], observables: [] },
+      }),
+      makeAlert("n2", {
+        tenant_id: "acme-corp",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: sha }, facts: [], observables: [] },
+      }),
+    ];
+    const groups = buildQueueGroups(items, "clusters", { siteByAlertId: new Map() });
+    const subKey = groups[0].subgroups?.[0]?.key!;
+
+    const { unmount } = render(
+      <QueueTable
+        items={items}
+        groups={groups}
+        totalItemCount={2}
+        selectedAlert={null}
+        checkedIds={new Set()}
+        checkedAlerts={[]}
+        providers={DEFAULT_BUILT_IN_PROVIDERS}
+        visibleCols={DEFAULT_VISIBLE_QUEUE_COLS}
+        density="comfortable"
+        sortKey="time"
+        sortDir="desc"
+        syncing={false}
+        onSelectAlert={vi.fn()}
+        onToggleChecked={vi.fn()}
+        onToggleAllVisible={vi.fn()}
+        onClearChecked={vi.fn()}
+        onSort={vi.fn()}
+        onCorrelateSelected={vi.fn()}
+        onOpenBulkCloseout={vi.fn()}
+        onBulkAssignToSelf={async () => {}}
+        onRefreshQueue={vi.fn()}
+        onOpenView={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("queue-row-n1")).toHaveAttribute("data-alert-depth", "2");
+    await user.click(within(screen.getByTestId(`queue-table-subgroup-${subKey}`)).getByRole("button", { expanded: true }));
+    expect(screen.queryByTestId("queue-row-n1")).toBeNull();
+    unmount();
+
+    const cardGroups = groups.map((g) => ({
+      key: g.key,
+      label: g.label,
+      items: g.alerts,
+      singleTenant: g.singleTenant.ok,
+      fpReadyIds: g.fpReviewAlertIds,
+      isTenantContainer: g.isTenantContainer,
+      subgroups: g.subgroups?.map((s) => ({
+        key: s.key,
+        label: s.label,
+        reasonBadge: s.cluster?.reason,
+        items: s.alerts,
+        singleTenant: s.singleTenant.ok,
+        fpReadyIds: s.fpReviewAlertIds,
+      })),
+    }));
+    render(
+      <QueueCardList
+        items={items}
+        groups={cardGroups}
+        selectedAlert={null}
+        checkedIds={new Set()}
+        providers={DEFAULT_BUILT_IN_PROVIDERS}
+        onSelectAlert={vi.fn()}
+        onToggleChecked={vi.fn()}
+        onOpenCloseout={vi.fn()}
+      />,
+    );
+    const nestedCard = screen.getByTestId("queue-card-n1");
+    expect(nestedCard).toHaveAttribute("data-alert-depth", "2");
+    expect(nestedCard.className).toContain("ml-8");
+    await user.click(within(screen.getByTestId(`queue-card-subgroup-${subKey}`)).getByRole("button", { expanded: true }));
+    expect(screen.queryByTestId("queue-card-n1")).toBeNull();
   });
 
   it("renders QueueAttackMatrixModal as hovering Elevation 2 overlay above scrim, switches modes, inspects alert, and deep-links to Knowledge -> Sigma Studio", async () => {
@@ -298,6 +383,13 @@ describe("Plan 2 Task 5 — Queue Redesign", () => {
     expect(Number(scrim.style.zIndex)).toBe(20);
     expect(Number(modal.style.zIndex)).toBeGreaterThan(Number(scrim.style.zIndex));
     expect(modal).toHaveAttribute("data-elevation", "2");
+    expect(modal.className).not.toContain("inset-4");
+    expect(within(modal).getByRole("button", { name: "Active Only" })).toHaveAttribute("aria-pressed", "true");
+    // Defaults to active tactics only when hits exist, expanding to full matrix when toggled off
+    expect(within(modal).queryByTestId("attack-matrix-cell-T1595")).toBeNull();
+    await user.click(within(modal).getByRole("button", { name: "Active Only" }));
+    expect(within(modal).getByTestId("attack-matrix-cell-T1595")).toBeInTheDocument();
+    await user.click(within(modal).getByRole("button", { name: "Active Only" }));
 
     // Clicking card or technique cell must NOT close modal
     await user.click(modal);

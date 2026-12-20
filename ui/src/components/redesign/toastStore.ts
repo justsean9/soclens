@@ -52,6 +52,7 @@ function sanitizeText(raw: string, maxLen: number): string {
 }
 
 let seq = 0;
+let locked = false;
 let toasts: ToastItem[] = [];
 let history: ToastItem[] = [];
 let bellOpen = false;
@@ -99,8 +100,13 @@ export function useToasts(): ToastSnapshot {
   return useSyncExternalStore(subscribeToasts, getToastSnapshot, getToastSnapshot);
 }
 
+export function isToastStoreLocked(): boolean {
+  return locked;
+}
+
 /**
  * Push a redacted toast notification, enforcing visible stack cap and newest-first bell history.
+ * Fails closed while locked by returning an ephemeral redacted item without mutating state.
  */
 export function pushToast(input: ToastInput): ToastItem {
   seq += 1;
@@ -118,7 +124,7 @@ export function pushToast(input: ToastInput): ToastItem {
     source: input.source ? sanitizeText(input.source, MAX_SOURCE_LEN) : undefined,
     createdAt: Date.now(),
     durationMs,
-    read: false,
+    read: locked,
     action: input.action
       ? {
           label: sanitizeText(input.action.label, MAX_ACTION_LABEL_LEN),
@@ -126,6 +132,10 @@ export function pushToast(input: ToastInput): ToastItem {
         }
       : undefined,
   };
+
+  if (locked) {
+    return item;
+  }
 
   clearTimer(id);
   toasts = [...toasts.filter((t) => t.id !== id), item];
@@ -196,8 +206,27 @@ export function toggleToastBell(): void {
   rebuildAndEmit();
 }
 
+export function lockAndResetToastStore(): void {
+  locked = true;
+  for (const id of timers.keys()) clearTimer(id);
+  toasts = [];
+  history = [];
+  bellOpen = false;
+  rebuildAndEmit();
+}
+
+export function unlockToastStore(): void {
+  for (const id of timers.keys()) clearTimer(id);
+  toasts = [];
+  history = [];
+  bellOpen = false;
+  locked = false;
+  rebuildAndEmit();
+}
+
 export function resetToastStore(): void {
   for (const id of timers.keys()) clearTimer(id);
+  locked = false;
   toasts = [];
   history = [];
   bellOpen = false;

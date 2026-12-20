@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { unlockToastStore } from "../components/redesign/toastStore";
 import { formatIpcError, ipcListen, soclensApi } from "../ipc/client";
 import type { AuthStatusPayload, BootstrapState } from "../types";
 
@@ -76,12 +77,14 @@ export function useAppAuthLifecycle({
   const [authStatus, setAuthStatus] = useState<AuthStatusPayload | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [roleElevationTarget, setRoleElevationTarget] = useState<"tier2" | "admin" | null>(null);
+  const authSeqRef = useRef(0);
 
   const refreshAuthAndBoot = useCallback(async () => {
+    const seq = ++authSeqRef.current;
     try {
       setBootstrapError("");
       const status = await soclensApi.getAuthStatus();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== authSeqRef.current) return;
       setAuthStatus(status);
       setAuthLoading(false);
       if (status.phase === "unlocked") {
@@ -90,7 +93,7 @@ export function useAppAuthLifecycle({
         clearSensitiveState();
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== authSeqRef.current) return;
       setAuthLoading(false);
       setBootstrapError(formatIpcError(err));
     }
@@ -105,6 +108,7 @@ export function useAppAuthLifecycle({
     let unlistenFn: (() => void) | null = null;
     void ipcListen<{ phase?: string }>("auth:state_changed", (payload) => {
       if (disposed) return;
+      const seq = ++authSeqRef.current;
       if (payload && typeof payload.phase === "string" && payload.phase !== "unlocked") {
         clearSensitiveState();
         setAuthStatus((prev) =>
@@ -116,7 +120,7 @@ export function useAppAuthLifecycle({
       void soclensApi
         .getAuthStatus()
         .then((next) => {
-          if (disposed || !mountedRef.current) return;
+          if (disposed || !mountedRef.current || seq !== authSeqRef.current) return;
           setAuthStatus(next);
           if (next.phase === "unlocked") {
             void loadUnlockedWorkspace();
@@ -137,11 +141,13 @@ export function useAppAuthLifecycle({
 
   const handleAuthUnlocked = useCallback(
     (nextBootstrap: BootstrapState) => {
+      const seq = ++authSeqRef.current;
+      unlockToastStore();
       applyBootstrap(nextBootstrap);
       void soclensApi
         .getAuthStatus()
         .then((s) => {
-          if (mountedRef.current) setAuthStatus(s);
+          if (mountedRef.current && seq === authSeqRef.current) setAuthStatus(s);
         })
         .catch(() => { /* ignore */ });
       void refreshPersonas().catch(() => { /* ignore */ });
@@ -152,32 +158,47 @@ export function useAppAuthLifecycle({
   );
 
   const handleLockWorkspace = useCallback(async () => {
+    const seq = ++authSeqRef.current;
     try {
       await soclensApi.lockWorkspace();
       clearSensitiveState();
       const next = await soclensApi.getAuthStatus();
-      if (mountedRef.current) setAuthStatus(next);
+      if (mountedRef.current && seq === authSeqRef.current) setAuthStatus(next);
     } catch (err) {
-      setStatusBanner(`Failed to lock workspace: ${formatIpcError(err)}`);
+      if (mountedRef.current && seq === authSeqRef.current) {
+        setStatusBanner(`Failed to lock workspace: ${formatIpcError(err)}`);
+      }
     }
   }, [clearSensitiveState, mountedRef, setStatusBanner]);
 
   const handleDropElevatedRole = useCallback(async () => {
+    const seq = authSeqRef.current;
     try {
       await soclensApi.dropElevatedRole();
       const next = await soclensApi.getAuthStatus();
-      if (mountedRef.current) setAuthStatus(next);
+      if (!mountedRef.current || seq !== authSeqRef.current) return;
+      setAuthStatus(next);
       await loadBootstrap();
-      setStatusBanner("Session role dropped back to Tier 1.");
+      if (mountedRef.current && seq === authSeqRef.current) {
+        setStatusBanner("Session role dropped back to Tier 1.");
+      }
     } catch (err) {
-      setStatusBanner(`Failed to drop role: ${formatIpcError(err)}`);
+      if (mountedRef.current && seq === authSeqRef.current) {
+        setStatusBanner(`Failed to drop role: ${formatIpcError(err)}`);
+      }
     }
   }, [loadBootstrap, mountedRef, setStatusBanner]);
+
+  const handleIdleLocked = useCallback(() => {
+    authSeqRef.current += 1;
+    clearSensitiveState();
+    setAuthStatus((prev) => (prev ? { ...prev, phase: "locked" } : prev));
+  }, [clearSensitiveState]);
 
   useIdleAutoLock({
     enabled: authStatus?.phase === "unlocked",
     idleMinutes: authStatus?.idle_auto_lock_minutes ?? 0,
-    onLocked: clearSensitiveState,
+    onLocked: handleIdleLocked,
   });
 
   return {

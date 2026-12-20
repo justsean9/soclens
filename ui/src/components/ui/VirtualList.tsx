@@ -23,6 +23,7 @@ export interface UseVirtualListOptions {
   scrollElementRef: RefObject<HTMLElement | null>;
   initialViewportHeight?: number;
   gap?: number;
+  resetKey?: string | number;
 }
 
 export interface UseVirtualListResult {
@@ -55,14 +56,25 @@ export function useVirtualList({
   scrollElementRef,
   initialViewportHeight = 600,
   gap = 0,
+  resetKey,
 }: UseVirtualListOptions): UseVirtualListResult {
   const measuredRef = useRef<Map<number, number>>(new Map());
   const observersRef = useRef<Map<number, ResizeObserver>>(new Map());
   const refCallbacksRef = useRef<Map<number, (el: HTMLElement | null) => void>>(new Map());
+  const prevResetKeyRef = useRef<string | number | undefined>(resetKey);
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(initialViewportHeight);
   const [measureVersion, setMeasureVersion] = useState(0);
+
+  // Clear index-keyed cached heights whenever group collapse/expand layout shifts
+  useEffect(() => {
+    if (prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      measuredRef.current.clear();
+      setMeasureVersion((v) => v + 1);
+    }
+  }, [resetKey]);
 
   // Prune stale measurements when list shrinks
   useEffect(() => {

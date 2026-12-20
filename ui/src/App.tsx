@@ -6,8 +6,9 @@ import { Topbar } from "./components/shell/Topbar";
 import { WorkspaceSheetFrame } from "./components/shell/WorkspaceSheetFrame";
 import { SettingsOverlayDialog } from "./components/redesign/SettingsOverlayDialog";
 import { ToastStackOverlay } from "./components/redesign/ToastStackOverlay";
+import { lockAndResetToastStore, unlockToastStore } from "./components/redesign/toastStore";
 import { ContextualToolDock } from "./components/redesign/tools/ContextualToolDock";
-import { isErrorBannerMessage, useAdalineShellState } from "./components/redesign/useAdalineShellState";
+import { useAdalineShellState } from "./components/redesign/useAdalineShellState";
 import { Button } from "./components/ui/button";
 import { ChatSyncProvider } from "./contexts/ChatSyncContext";
 import { QueueProvider } from "./contexts/QueueContext";
@@ -224,16 +225,27 @@ export function App() {
     setActiveView, setActiveChannelId, setActiveQueueThreadId, setSelectedAlert,
   });
 
-  const loadBootstrap = useCallback(async () => {
+  const authEpochRef = useRef(0);
+  const loadBootstrapChecked = useCallback(async (expectedEpoch?: number): Promise<boolean> => {
+    const startEpoch = expectedEpoch ?? authEpochRef.current;
     try {
       setBootstrapError("");
       const state = await soclensApi.getBootstrapState();
+      if (!mountedRef.current || authEpochRef.current !== startEpoch) return false;
       applyBootstrap(state);
       void loadPendingKnowledge();
+      return true;
     } catch (err) {
-      setBootstrapError(formatIpcError(err));
+      if (mountedRef.current && authEpochRef.current === startEpoch) {
+        setBootstrapError(formatIpcError(err));
+      }
+      return false;
     }
   }, [applyBootstrap, loadPendingKnowledge]);
+
+  const loadBootstrap = useCallback(async () => {
+    await loadBootstrapChecked();
+  }, [loadBootstrapChecked]);
 
   const handleAlertMutated = useCallback((alert: AlertQueueItem) => {
     setSelectedAlert((prev) => (prev?.id === alert.id ? alert : prev));
@@ -351,6 +363,7 @@ export function App() {
   }, []);
 
   const clearSensitiveState = useCallback(() => {
+    authEpochRef.current += 1;
     setBootstrap(null);
     bootstrapAppliedRef.current = false;
     activeChannelRef.current = "";
@@ -365,17 +378,25 @@ export function App() {
     setCallerRbac(undefined);
     setChatSkills([]);
     setStatusBanner("");
+    lockAndResetToastStore();
   }, [resetChatMessagingState, setCallerRbac, setSwarmKickoffContext]);
 
   const loadUnlockedWorkspace = useCallback(async () => {
-    await loadBootstrap().catch((err) => setStatusBanner(`Failed to load workspace: ${formatIpcError(err)}`));
-    void refreshPersonas().catch((err) => setStatusBanner(`Failed to load personas: ${formatIpcError(err)}`));
+    const startEpoch = authEpochRef.current;
+    const ok = await loadBootstrapChecked(startEpoch);
+    if (!ok || !mountedRef.current || authEpochRef.current !== startEpoch) return;
+    unlockToastStore();
+    void refreshPersonas().catch((err) => {
+      if (mountedRef.current && authEpochRef.current === startEpoch) {
+        setStatusBanner(`Failed to load personas: ${formatIpcError(err)}`);
+      }
+    });
     void refreshSavedCommands().catch(() => { /* non-fatal */ });
     void refreshActiveRuns().catch(() => { /* non-fatal */ });
     void soclensApi.listChatSkills().then((skills) => {
-      if (mountedRef.current && Array.isArray(skills)) setChatSkills(skills);
+      if (mountedRef.current && authEpochRef.current === startEpoch && Array.isArray(skills)) setChatSkills(skills);
     }).catch(() => { /* ignore */ });
-  }, [loadBootstrap, refreshActiveRuns, refreshPersonas, refreshSavedCommands]);
+  }, [loadBootstrapChecked, refreshActiveRuns, refreshPersonas, refreshSavedCommands]);
 
   const {
     authStatus, setAuthStatus, authLoading,
@@ -799,20 +820,6 @@ export function App() {
                 ) : (
                   <span className="text-[11px] font-medium">Contact an administrator to release.</span>
                 )}
-              </div>
-            )}
-
-            {statusBanner && (
-              <div
-                role="status"
-                className={
-                  isErrorBannerMessage(statusBanner)
-                    ? "flex items-center justify-between border-b border-destructive/60 bg-destructive-bg/40 px-4 py-1.5 text-xs text-destructive-bright"
-                    : "flex items-center justify-between border-b border-border bg-bar px-4 py-1.5 text-xs text-foreground"
-                }
-              >
-                <span>{statusBanner}</span>
-                <Button variant="ghost" size="xs" onClick={() => setStatusBanner("")}>Dismiss</Button>
               </div>
             )}
 

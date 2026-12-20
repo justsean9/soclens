@@ -20,6 +20,7 @@ import {
   isSingleTenantSelection,
   isSplunkInfraHost,
   severityRank,
+  stripInvisibleAndControl,
   worstSeverity,
   type AlertCluster,
   type ClusterPivotKind,
@@ -36,7 +37,9 @@ const GROUP_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity
 const ENTITY_SENTINELS = new Set(["unknown", "none", "n/a", "na", "null", "-", "unassigned"]);
 const MITRE_ID_RE = /^T\d{4}(?:\.\d{3})?$/i;
 const RAW_ENTITY_KEYS = [
-  "dest", "src", "host", "hostname", "asset", "user", "src_user", "dest_user", "src_ip", "dest_ip", "entity",
+  "dest", "src", "host", "hostname", "asset",
+  "user", "target_user", "target_users", "TargetUserName", "src_user", "dest_user", "SubjectUserName",
+  "src_ip", "dest_ip", "entity",
 ] as const;
 
 export interface VerdictBreakdown {
@@ -142,26 +145,49 @@ export function getStatusWorkflowRank(alert: AlertQueueItem, prov?: ProviderDesc
   return 50;
 }
 
-function cleanEntityCandidate(raw: unknown): string {
-  if (typeof raw !== "string") return "";
-  const trimmed = raw.trim();
-  if (!trimmed || ENTITY_SENTINELS.has(trimmed.toLowerCase())) return "";
-  return trimmed;
+const USER_ENTITY_SENTINELS = new Set([
+  "system", "nt authority\\system", "anonymous logon", "local service", "network service",
+  "nt authority\\local service", "nt authority\\network service",
+  "nt authority\\anonymous logon", "nt authority\\iusr",
+]);
+const RAW_USER_ENTITY_KEYS = new Set([
+  "user", "target_user", "target_users", "TargetUserName", "src_user", "dest_user", "SubjectUserName",
+]);
+
+function cleanEntityCandidate(raw: unknown, isUserKey = false): string {
+  if (typeof raw === "string") {
+    const trimmed = stripInvisibleAndControl(raw).trim();
+    if (!trimmed) return "";
+    const low = trimmed.toLowerCase();
+    if (ENTITY_SENTINELS.has(low)) return "";
+    if (isUserKey && (trimmed.endsWith("$") || USER_ENTITY_SENTINELS.has(low))) return "";
+    return trimmed;
+  }
+  if (Array.isArray(raw)) {
+    const limit = Math.min(raw.length, 32);
+    for (let i = 0; i < limit; i += 1) {
+      const entry = raw[i];
+      if (typeof entry !== "string") continue;
+      const clean = cleanEntityCandidate(entry, isUserKey);
+      if (clean) return clean;
+    }
+  }
+  return "";
 }
 
 export function resolvePrimaryEntity(alert: AlertQueueItem): string {
-  const direct = [
-    alert.evidence?.endpoint?.hostname,
-    alert.evidence?.network?.src_host,
-    alert.evidence?.network?.dest_host,
-    alert.evidence?.endpoint?.username,
-    alert.evidence?.endpoint?.user,
-    alert.evidence?.email?.sender_email,
-    alert.evidence?.network?.src_ip,
-    alert.evidence?.network?.dest_ip,
+  const direct: Array<[unknown, boolean]> = [
+    [alert.evidence?.endpoint?.hostname, false],
+    [alert.evidence?.network?.src_host, false],
+    [alert.evidence?.network?.dest_host, false],
+    [alert.evidence?.endpoint?.username, true],
+    [alert.evidence?.endpoint?.user, true],
+    [alert.evidence?.email?.sender_email, false],
+    [alert.evidence?.network?.src_ip, false],
+    [alert.evidence?.network?.dest_ip, false],
   ];
-  for (const candidate of direct) {
-    const clean = cleanEntityCandidate(candidate);
+  for (const [candidate, isUserKey] of direct) {
+    const clean = cleanEntityCandidate(candidate, isUserKey);
     if (clean) return clean;
   }
   let firstMitre = "";
@@ -174,7 +200,7 @@ export function resolvePrimaryEntity(alert: AlertQueueItem): string {
   if (alert.raw_json && typeof alert.raw_json === "object") {
     const raw = alert.raw_json as Record<string, unknown>;
     for (const key of RAW_ENTITY_KEYS) {
-      const clean = cleanEntityCandidate(raw[key]);
+      const clean = cleanEntityCandidate(raw[key], RAW_USER_ENTITY_KEYS.has(key));
       if (clean) return clean;
     }
   }

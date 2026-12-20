@@ -453,10 +453,10 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     await user.type(noteBox, "Do not lose this analyst note");
     await user.click(within(closeDialog).getByRole("button", { name: /Add Note Only/i }));
 
-    const matches = await screen.findAllByText(/Personal Splunk ES token required/i);
-    expect(matches.length).toBeGreaterThanOrEqual(1);
+    const toastStack = await screen.findByTestId("toast-stack-overlay");
+    expect(within(toastStack).getByText("Add note failed")).toBeInTheDocument();
     expect(
-      await screen.findByText(/Add note failed: Personal Splunk ES token required/i),
+      within(toastStack).getByText(/Personal Splunk ES token required.*Settings → Personal Vault/i),
     ).toBeInTheDocument();
     expect(within(closeDialog).getByLabelText(/Analyst Note/i)).toHaveValue(
       "Do not lose this analyst note",

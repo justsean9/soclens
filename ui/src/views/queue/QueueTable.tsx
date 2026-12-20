@@ -68,7 +68,7 @@ export interface QueueTableProps {
 
 type VirtualRow =
   | { kind: "group"; group: QueueAlertGroup; collapsed: boolean; depth: 0 | 1 }
-  | { kind: "alert"; alert: AlertQueueItem };
+  | { kind: "alert"; alert: AlertQueueItem; depth: 0 | 1 | 2 };
 
 const SORTABLE_COL: Partial<Record<QueueColKey, QueueSortKey>> = {
   source: "source",
@@ -126,6 +126,20 @@ export function QueueTable({
     setSortAnnouncement(`Sorted by ${SORT_LABEL[sortKey]} ${sortDir === "asc" ? "ascending" : "descending"}`);
   }, [sortKey, sortDir]);
 
+  const hasGroups = Boolean(groups && groups.length > 0);
+  const hasSubgroups = useMemo(
+    () => Boolean(groups?.some((g) => (g.subgroups?.length ?? 0) > 0)),
+    [groups],
+  );
+  const collapseResetKey = useMemo(
+    () =>
+      JSON.stringify([
+        groups?.map((g) => [g.key, g.subgroups?.length ?? 0]) ?? [],
+        Array.from(collapsedGroups).sort(),
+      ]),
+    [groups, collapsedGroups],
+  );
+
   const rows = useMemo<VirtualRow[]>(() => {
     if (groups && groups.length > 0) {
       const out: VirtualRow[] = [];
@@ -138,16 +152,16 @@ export function QueueTable({
             const subCollapsed = collapsedGroups.has(sub.key);
             out.push({ kind: "group", group: sub, collapsed: subCollapsed, depth: 1 });
             if (!subCollapsed) {
-              for (const alert of sub.alerts) out.push({ kind: "alert", alert });
+              for (const alert of sub.alerts) out.push({ kind: "alert", alert, depth: 2 });
             }
           }
         } else {
-          for (const alert of group.alerts) out.push({ kind: "alert", alert });
+          for (const alert of group.alerts) out.push({ kind: "alert", alert, depth: 1 });
         }
       }
       return out;
     }
-    return items.map((alert) => ({ kind: "alert", alert }));
+    return items.map((alert) => ({ kind: "alert", alert, depth: 0 }));
   }, [groups, items, collapsedGroups]);
 
   const scrollBind = usePersistentScroll("queue-table");
@@ -157,6 +171,7 @@ export function QueueTable({
     estimateSize: (idx) => (rows[idx]?.kind === "group" ? 40 : estimatedRowHeight),
     overscan: 6,
     scrollElementRef: scrollBind.ref,
+    resetKey: collapseResetKey,
   });
 
   const allVisibleChecked = items.length > 0 && items.every((item) => checkedIds.has(item.id));
@@ -222,7 +237,7 @@ export function QueueTable({
           <caption id={captionId} className="sr-only">Security Alert Queue ({items.length} of {totalItemCount} alerts)</caption>
           <TableHeader className="sticky top-0 z-10 bg-elev-sheet">
             <TableRow>
-              <TableHead scope="col" className="w-8 px-2">
+              <TableHead scope="col" className={cn("px-2", hasSubgroups ? "w-16" : hasGroups ? "w-11" : "w-8")}>
                 <Checkbox aria-label="Select all visible alerts" checked={allVisibleChecked} indeterminate={checkedAlerts.length > 0 && !allVisibleChecked} onChange={onToggleAllVisible} />
               </TableHead>
               {effectiveOrderedCols.map((colKey) => {
@@ -310,14 +325,19 @@ export function QueueTable({
                       />
                     );
                   }
-                  const { alert: item } = row;
+                  const { alert: item, depth } = row;
                   const active = selectedAlert?.id === item.id;
                   const checked = checkedIds.has(item.id);
                   const prov = resolveProviderDescriptor(item.source, providers);
                   return (
                     <TableRow
-                      key={item.id} ref={measureElement(vi.index)} tabIndex={0} data-testid={`queue-row-${item.id}`} data-state={active ? "selected" : undefined}
-                      className={cn("group cursor-pointer border-b border-border-hairline transition-colors [outline-offset:-2px] hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring", active && "bg-accent-active hover:bg-accent-active")}
+                      key={item.id} ref={measureElement(vi.index)} tabIndex={0} data-testid={`queue-row-${item.id}`} data-alert-depth={depth} data-state={active ? "selected" : undefined}
+                      className={cn(
+                        "group cursor-pointer border-b border-border-hairline transition-colors [outline-offset:-2px] hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                        depth === 2 && !active && "bg-surface/20",
+                        depth === 1 && !active && "bg-surface/10",
+                        active && "bg-accent-active hover:bg-accent-active",
+                      )}
                       onClick={() => onSelectAlert(item)}
                       onContextMenu={(e) => {
                         if (!onRowContextMenu) return;
@@ -326,7 +346,20 @@ export function QueueTable({
                       }}
                       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onSelectAlert(item); } }}
                     >
-                      <TableCell className={cn(rowPadding, "px-2")} onClick={(e) => e.stopPropagation()}>
+                      <TableCell
+                        className={cn(
+                          rowPadding,
+                          "relative",
+                          depth === 2 ? "pl-11 pr-2" : depth === 1 ? "pl-6 pr-2" : "px-2",
+                        )}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {depth >= 1 && (
+                          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-[16px] w-px bg-border/60" />
+                        )}
+                        {depth === 2 && (
+                          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-[34px] w-px bg-border/60" />
+                        )}
                         <Checkbox aria-label={`Select ${item.external_id}`} checked={checked} onChange={() => onToggleChecked(item.id)} />
                       </TableCell>
                       {effectiveOrderedCols.map((colKey) => renderQueueTableCell(colKey, item, prov, cellCtx))}

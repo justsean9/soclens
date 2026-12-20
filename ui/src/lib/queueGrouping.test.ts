@@ -11,6 +11,7 @@ import {
   computeAlertClusters,
   DEFAULT_GROUP_BY_TENANT,
   isSingleTenantSelection,
+  resolvePrimaryEntity,
   summarizeVerdicts,
 } from "./queueGrouping";
 import { buildQueueAutocomplete, matchesQueueQuery, parseQueueQuery } from "./queueQueryParser";
@@ -772,5 +773,210 @@ describe("Queue Tenant Mapping, Filtering, Sorting & Grouping (TDD)", () => {
     expect(unscoped?.singleTenant.ok).toBe(false);
     expect(unscoped?.canCorrelate).toBe(false);
     expect(unscoped?.fpReviewCount).toBe(0);
+  });
+
+  it("rejects empty-string and placeholder SHA-256 digests and clusters Windows AD alerts by user", () => {
+    const emptySha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const newlineSha = "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b";
+    const zerosSha = "0".repeat(64);
+    const fsSha = "f".repeat(64);
+
+    const placeholderAlerts = [
+      makeAlert("ph-1", {
+        tenant_id: "2185",
+        title: "Unique AD Event Alpha",
+        entities: [emptySha],
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: emptySha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-2", {
+        tenant_id: "2185",
+        title: "Unique AD Event Beta",
+        entities: [emptySha],
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: emptySha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-3", {
+        tenant_id: "2185",
+        title: "Unique AD Event Gamma",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: newlineSha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-4", {
+        tenant_id: "2185",
+        title: "Unique AD Event Delta",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: newlineSha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-5", {
+        tenant_id: "2185",
+        title: "Unique AD Event Epsilon",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: zerosSha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-6", {
+        tenant_id: "2185",
+        title: "Unique AD Event Zeta",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: zerosSha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-7", {
+        tenant_id: "2185",
+        title: "Unique AD Event Eta",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: fsSha }, facts: [], observables: [] },
+      }),
+      makeAlert("ph-8", {
+        tenant_id: "2185",
+        title: "Unique AD Event Theta",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: fsSha }, facts: [], observables: [] },
+      }),
+    ];
+    expect(computeAlertClusters(placeholderAlerts, new Map()).clusters).toHaveLength(0);
+
+    const adAlerts = [
+      makeAlert("ad-1", {
+        tenant_id: "2185",
+        title: "[2185] Windows AD Privilege Change A",
+        entities: [emptySha],
+        evidence: { ui_card_type: "siem_notable", endpoint: { sha256: emptySha }, facts: [], observables: [] },
+        raw_json: { TargetUserName: "alice.smith", SubjectUserName: "DC01$" },
+      }),
+      makeAlert("ad-2", {
+        tenant_id: "2185",
+        title: "[2185] Windows AD Privilege Change B",
+        entities: [emptySha],
+        evidence: { ui_card_type: "siem_notable", facts: [], observables: [] },
+        raw_json: { target_users: ["ALICE.SMITH"], risk_object_type: "user", risk_object: "alice.smith" },
+      }),
+      makeAlert("ad-3", {
+        tenant_id: "2185",
+        title: "[2185] Windows AD Privilege Change C",
+        entities: [emptySha],
+        evidence: { ui_card_type: "siem_notable", facts: [], observables: [] },
+        raw_json: { TargetUserName: "bob.jones", SubjectUserName: "DC01$" },
+      }),
+    ];
+    const adClusters = computeAlertClusters(adAlerts, new Map()).clusters;
+    expect(adClusters).toHaveLength(1);
+    expect(adClusters[0].pivotKind).toBe("user");
+    expect(adClusters[0].reason).toBe("Shared User");
+    expect(adClusters[0].alertIds.sort()).toEqual(["ad-1", "ad-2"]);
+  });
+
+  it("blocks cross-tenant :: and __no_tenant_ collisions, bounds broadcast arrays, and strips invisible/BiDi chars", () => {
+    // 1. Delimiter collision via `::` inside resolvedSite/title vs tenant_id
+    const colonCollision = [
+      makeAlert("col-1", { tenant_id: "tenant-a", title: "alice" }),
+      makeAlert("col-2", {
+        tenant_id: "tenant-a::rule_site::s1",
+        title: "Different Title",
+        raw_json: { TargetUserName: "alice" },
+      }),
+    ];
+    const siteMap = new Map([["col-1", "s1::user"]]);
+    expect(computeAlertClusters(colonCollision, siteMap).clusters).toHaveLength(0);
+
+    // 2. Empty tenant_id + id="victim1" vs literal tenant_id="__no_tenant_victim1"
+    const unscopedCollision = [
+      makeAlert("victim1", { tenant_id: "", title: "Shared Rule", raw_json: { TargetUserName: "bob" } }),
+      makeAlert("other2", {
+        tenant_id: "__no_tenant_victim1",
+        title: "Shared Rule",
+        raw_json: { TargetUserName: "bob" },
+      }),
+    ];
+    expect(computeAlertClusters(unscopedCollision, new Map()).clusters).toHaveLength(0);
+
+    // 3. 100k-element repeated-string array must be skipped quickly without bridging
+    const hugeUsers = new Array<string>(100_000).fill("alice.smith");
+    const dosAlerts = [
+      makeAlert("dos-1", { tenant_id: "2185", title: "Alpha", raw_json: { target_users: hugeUsers } }),
+      makeAlert("dos-2", { tenant_id: "2185", title: "Beta", raw_json: { target_users: hugeUsers } }),
+    ];
+    expect(computeAlertClusters(dosAlerts, new Map()).clusters).toHaveLength(0);
+
+    // 4. Invisible Unicode / BiDi chars must not bypass machine-account/SYSTEM filters or taint labels
+    const uniAlerts = [
+      makeAlert("uni-1", {
+        tenant_id: "2185",
+        title: "Unique A",
+        raw_json: { TargetUserName: "DC01$\u200B", SubjectUserName: "NT AUTHORITY\\SYSTEM\u200B" },
+      }),
+      makeAlert("uni-2", {
+        tenant_id: "2185",
+        title: "Unique B",
+        raw_json: { TargetUserName: "DC01$\u200B", SubjectUserName: "NT AUTHORITY\\SYSTEM\u200B" },
+      }),
+      makeAlert("uni-3", {
+        tenant_id: "2185",
+        title: "Unique C",
+        raw_json: { TargetUserName: "carol\u202E.lee" },
+      }),
+      makeAlert("uni-4", {
+        tenant_id: "2185",
+        title: "Unique D",
+        raw_json: { TargetUserName: "carol.lee" },
+      }),
+    ];
+    const uniClusters = computeAlertClusters(uniAlerts, new Map()).clusters;
+    expect(uniClusters).toHaveLength(1);
+    expect(uniClusters[0].label).toBe("carol.lee");
+    expect(uniClusters[0].alertIds.sort()).toEqual(["uni-3", "uni-4"]);
+
+    // 5. resolvePrimaryEntity ignores machine/SYSTEM accounts and reads array target_users
+    expect(
+      resolvePrimaryEntity(
+        makeAlert("rpe-1", {
+          entities: [],
+          raw_json: { user: "DC01$", SubjectUserName: "NT AUTHORITY\\SYSTEM", target_users: ["alice.smith"] },
+        }),
+      ),
+    ).toBe("alice.smith");
+
+    // 6. Extended BiDi/control chars (LRM U+200E, RLM U+200F, C1 NEL U+0085) rejected/stripped
+    const extUniAlerts = [
+      makeAlert("xu-1", {
+        tenant_id: "2185",
+        title: "Unique E",
+        raw_json: { TargetUserName: "DC01$\u200E", SubjectUserName: "NT AUTHORITY\\SYSTEM\u200F" },
+      }),
+      makeAlert("xu-2", {
+        tenant_id: "2185",
+        title: "Unique F",
+        raw_json: { TargetUserName: "DC01$\u0085", SubjectUserName: "NT AUTHORITY\\SYSTEM\u200F" },
+      }),
+      makeAlert("xu-3", { tenant_id: "2185", title: "Unique G", raw_json: { TargetUserName: "carol\u200F.lee" } }),
+      makeAlert("xu-4", { tenant_id: "2185", title: "Unique H", raw_json: { TargetUserName: "carol.lee" } }),
+    ];
+    const extClusters = computeAlertClusters(extUniAlerts, new Map()).clusters;
+    expect(extClusters).toHaveLength(1);
+    expect(extClusters[0].label).toBe("carol.lee");
+    expect(extClusters[0].alertIds.sort()).toEqual(["xu-3", "xu-4"]);
+
+    // 7. Deeply nested array in target_users must not throw RangeError
+    let nestedArr: unknown = "alice.smith";
+    for (let i = 0; i < 200; i += 1) {
+      nestedArr = [nestedArr];
+    }
+    expect(
+      resolvePrimaryEntity(
+        makeAlert("rpe-nested", {
+          entities: [],
+          raw_json: { target_users: nestedArr },
+        }),
+      ),
+    ).toBe("");
+
+    // 8. Soft hyphen U+00AD, ALM U+061C, tag char U+E0001, and SHA-256("{}") rejected/stripped
+    const emptyObjSha = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    const moreUniAlerts = [
+      makeAlert("mu-1", {
+        tenant_id: "2185",
+        title: "Unique I",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: emptyObjSha }, facts: [], observables: [] },
+        raw_json: { TargetUserName: "DC01$\u00AD", SubjectUserName: "NT AUTHORITY\\SYSTEM\u061C" },
+      }),
+      makeAlert("mu-2", {
+        tenant_id: "2185",
+        title: "Unique J",
+        evidence: { ui_card_type: "endpoint_process", endpoint: { sha256: emptyObjSha }, facts: [], observables: [] },
+        raw_json: { TargetUserName: "DC01$\u{E0001}", SubjectUserName: "NT AUTHORITY\\SYSTEM\u061C" },
+      }),
+    ];
+    expect(computeAlertClusters(moreUniAlerts, new Map()).clusters).toHaveLength(0);
   });
 });

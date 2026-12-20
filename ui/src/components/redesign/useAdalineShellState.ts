@@ -1,10 +1,11 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { soclensApi } from "../../ipc/client";
 import type { SettingsSectionId } from "../../lib/navigation";
+import { maskOptimisticPrompt } from "../../lib/promptRedaction";
 import { updateEphemeralUiState } from "../../lib/workspaceUiState";
 import type { ViewId } from "../../types";
 import type { SettingsOverlayOrigin } from "./SettingsOverlayDialog";
-import { pushToast, type ToastTone } from "./toastStore";
+import { isToastStoreLocked, pushToast, type ToastTone } from "./toastStore";
 import { isPrivateOrReservedTarget } from "./tools/offlineDecoders";
 import { openToolPill } from "./tools/toolDockStore";
 
@@ -33,6 +34,54 @@ export interface UseAdalineShellStateOpts {
   setStatusBannerRaw: Dispatch<SetStateAction<string>>;
 }
 
+function adjustOutsideRedactedToken(text: string, idx: number): number {
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf("[REDACTED", pos);
+    if (start === -1 || start >= idx) break;
+    const endIdx = text.indexOf("]", start + 9);
+    if (endIdx === -1) break;
+    const end = endIdx + 1;
+    if (idx > start && idx < end) {
+      return start >= 12 ? start : end;
+    }
+    pos = end;
+  }
+  return idx;
+}
+
+function splitToastContent(safeMsg: string): { title: string; message?: string } {
+  if (safeMsg.length <= 160) return { title: safeMsg };
+  const colonIdx = safeMsg.indexOf(": ");
+  const dotIdx = safeMsg.indexOf(" · ");
+  let splitIdx = -1;
+  let sepLen = 0;
+  if (colonIdx >= 12 && colonIdx <= 140) {
+    splitIdx = colonIdx;
+    sepLen = 2;
+  } else if (dotIdx >= 12 && dotIdx <= 140) {
+    splitIdx = dotIdx;
+    sepLen = 3;
+  } else {
+    const wsIdx = safeMsg.lastIndexOf(" ", 120);
+    if (wsIdx >= 12) {
+      splitIdx = wsIdx;
+      sepLen = 1;
+    } else {
+      splitIdx = 120;
+      sepLen = 0;
+    }
+  }
+  const adjusted = adjustOutsideRedactedToken(safeMsg, splitIdx);
+  if (adjusted !== splitIdx) {
+    splitIdx = adjusted;
+    sepLen = 0;
+  }
+  const title = safeMsg.slice(0, splitIdx).trim();
+  const message = safeMsg.slice(splitIdx + sepLen).trim();
+  return message ? { title, message } : { title: safeMsg };
+}
+
 /**
  * Manages Adaline floating shell overlay state, redacted toast forwarding,
  * Sigma Studio handoffs into Knowledge, and fail-closed Tool Dock OSINT lookups.
@@ -53,20 +102,43 @@ export function useAdalineShellState({
   const [sigmaStudioSourceLabel, setSigmaStudioSourceLabel] = useState<string>("");
   const [huntTenantId, setHuntTenantId] = useState("");
   const lastStatusRef = useRef("");
+  const lastPushRef = useRef<{ msg: string; at: number }>({ msg: "", at: 0 });
 
   const setStatusBanner: Dispatch<SetStateAction<string>> = useCallback(
     (action) => {
       const msg = typeof action === "function" ? action(lastStatusRef.current) : action;
-      const prev = lastStatusRef.current;
-      lastStatusRef.current = msg;
-      setStatusBannerRaw(msg);
-      if (msg.trim() && msg !== prev) {
-        pushToast({
-          tone: inferToastTone(msg),
-          title: msg,
-          source: "shell",
-        });
+      if (msg === "") {
+        lastStatusRef.current = "";
+        lastPushRef.current = { msg: "", at: 0 };
+        setStatusBannerRaw("");
+        return;
       }
+      if (isToastStoreLocked()) {
+        return;
+      }
+      // Redact BEFORE updating refs, React state, or splitting across toast title/message.
+      const safeMsg = maskOptimisticPrompt(msg);
+      lastStatusRef.current = safeMsg;
+      setStatusBannerRaw(safeMsg);
+      const trimmed = safeMsg.trim();
+      if (!trimmed) {
+        lastPushRef.current = { msg: "", at: 0 };
+        return;
+      }
+      const now = Date.now();
+      if (safeMsg === lastPushRef.current.msg && now - lastPushRef.current.at < 500) {
+        return;
+      }
+      lastPushRef.current = { msg: safeMsg, at: now };
+      const tone = inferToastTone(safeMsg);
+      const { title, message } = splitToastContent(trimmed);
+      pushToast({
+        tone,
+        title,
+        message,
+        source: "shell",
+        durationMs: tone === "error" ? 9000 : undefined,
+      });
     },
     [setStatusBannerRaw],
   );

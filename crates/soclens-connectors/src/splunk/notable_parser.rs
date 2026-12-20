@@ -1,3 +1,8 @@
+use super::notable_sanitize::{
+    extract_non_placeholder_hash_from_value, is_placeholder_sha256,
+    is_rejected_display_user_or_machine, sanitize_ad_user, sanitize_entity_text,
+    strip_invisible_and_control,
+};
 use crate::provider::compute_alert_fingerprint;
 use crate::splunk::es_schema::{
     builtin_disposition_value_for_id, builtin_status_label_for_code, builtin_status_value_for_code,
@@ -59,6 +64,29 @@ fn get_in_obj_ci(obj: &serde_json::Map<String, serde_json::Value>, key: &str) ->
 fn get_top_field_ci(row: &serde_json::Value, key: &str) -> Option<String> {
     let obj = row.as_object()?;
     get_in_obj_ci(obj, key)
+}
+
+/// Lookup raw JSON value across top-level finding attributes, then nested `fields`, then `additional_fields`.
+fn get_raw_value_ci<'a>(row: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    let obj = row.as_object()?;
+    let find_in = |map: &'a serde_json::Map<String, serde_json::Value>| {
+        map.get(key).or_else(|| {
+            map.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v)
+        })
+    };
+    find_in(obj)
+        .or_else(|| {
+            obj.get("fields")
+                .and_then(serde_json::Value::as_object)
+                .and_then(find_in)
+        })
+        .or_else(|| {
+            obj.get("additional_fields")
+                .and_then(serde_json::Value::as_object)
+                .and_then(find_in)
+        })
 }
 
 /// Lookup across top-level finding attributes, then nested `fields`, then nested `additional_fields`.
@@ -492,7 +520,43 @@ pub fn parse_es_notable_row_with_server_host(
         }
     }
 
-    let mut entities = Vec::new();
+    let risk_is_user = get_field_ci(row, "risk_object_type").is_some_and(|t| {
+        strip_invisible_and_control(&t)
+            .trim()
+            .eq_ignore_ascii_case("user")
+    });
+    let sanitized_users: Vec<(&str, &str, String)> = [
+        ("user", "Splunk ES user"),
+        ("target_user", "Splunk ES target_user"),
+        ("target_users", "Splunk ES target_users"),
+        ("dest_user", "Splunk ES dest_user"),
+        ("TargetUserName", "Splunk ES TargetUserName"),
+        ("src_user", "Splunk ES src_user"),
+        ("SubjectUserName", "Splunk ES SubjectUserName"),
+        ("username", "Splunk ES username"),
+        ("user_name", "Splunk ES user_name"),
+    ]
+    .into_iter()
+    .filter_map(|(k, detail)| {
+        let raw = get_field_ci(row, k)?;
+        sanitize_ad_user(&raw).map(|clean| (k, detail, clean))
+    })
+    .chain(if risk_is_user {
+        get_field_ci(row, "risk_object")
+            .and_then(|raw| sanitize_ad_user(&raw))
+            .map(|clean| ("risk_object", "Splunk ES risk_object", clean))
+    } else {
+        None
+    })
+    .collect();
+    let lookup_user = |key: &str| -> Option<String> {
+        sanitized_users
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, _, v)| v.clone())
+    };
+
+    let mut entities: Vec<String> = Vec::new();
     for key in [
         "src",
         "dest",
@@ -500,18 +564,41 @@ pub fn parse_es_notable_row_with_server_host(
         "asset",
         "dvc",
         "user",
+        "target_user",
+        "dest_user",
+        "TargetUserName",
+        "src_user",
+        "SubjectUserName",
         "orig_host",
         "risk_object",
         "entity",
         "target_users",
     ] {
-        let val_opt = if key == "host" {
-            filtered_host.clone()
+        let is_user_key = matches!(
+            key,
+            "user"
+                | "target_user"
+                | "target_users"
+                | "dest_user"
+                | "TargetUserName"
+                | "src_user"
+                | "SubjectUserName"
+        ) || (key == "risk_object" && risk_is_user);
+        let val_opt = if is_user_key {
+            lookup_user(key)
         } else {
-            get_field_ci(row, key)
+            let raw_opt = if key == "host" {
+                filtered_host.as_deref().and_then(sanitize_entity_text)
+            } else {
+                get_field_ci(row, key).and_then(|v| sanitize_entity_text(&v))
+            };
+            raw_opt.filter(|v| {
+                !is_placeholder_sha256(v)
+                    && (key != "entity" || !is_rejected_display_user_or_machine(v))
+            })
         };
         if let Some(val) = val_opt {
-            if !entities.iter().any(|e| e == &val) {
+            if !entities.iter().any(|e| e.eq_ignore_ascii_case(&val)) {
                 entities.push(val);
             }
         }
@@ -577,8 +664,11 @@ pub fn parse_es_notable_row_with_server_host(
         .or_else(|| get_field_ci(row, "CommandLine"))
         .or_else(|| get_field_ci(row, "commands"))
         .unwrap_or_default();
-    let file_hash = get_field_ci(row, "sha256")
-        .or_else(|| get_field_ci(row, "hashes"))
+    let file_hash = get_raw_value_ci(row, "sha256")
+        .and_then(extract_non_placeholder_hash_from_value)
+        .or_else(|| {
+            get_raw_value_ci(row, "hashes").and_then(extract_non_placeholder_hash_from_value)
+        })
         .unwrap_or_default();
     let endpoint_ev = (!proc_name.is_empty()
         || !cmd_line.is_empty()
@@ -589,7 +679,7 @@ pub fn parse_es_notable_row_with_server_host(
             .or_else(|| get_field_ci(row, "orig_host"))
             .or_else(|| filtered_host.clone())
             .unwrap_or_else(|| dest_ip.clone()),
-        username: get_field_ci(row, "user").unwrap_or_default(),
+        username: lookup_user("user").unwrap_or_default(),
         process_name: proc_name.clone(),
         parent_process: parent_proc,
         command_line: redact_secrets(&cmd_line),
@@ -618,13 +708,19 @@ pub fn parse_es_notable_row_with_server_host(
     };
     push_obs(&mut observables, &src_ip, "source", "Splunk ES src");
     push_obs(&mut observables, &dest_ip, "destination", "Splunk ES dest");
-    if let Some(u) = get_field_ci(row, "user").filter(|u| !u.eq_ignore_ascii_case("unknown")) {
+    for (_, detail, clean) in &sanitized_users {
+        if observables
+            .iter()
+            .any(|o| o.kind == "user" && o.value.eq_ignore_ascii_case(clean))
+        {
+            continue;
+        }
         observables.push(NormalizedObservable {
             kind: "user".into(),
-            value: u,
+            value: clean.clone(),
             role: "actor".into(),
             reputation: "unknown".into(),
-            detail: "Splunk ES user".into(),
+            detail: (*detail).into(),
         });
     }
     if !proc_name.is_empty() {
@@ -730,7 +826,13 @@ pub fn parse_es_notable_row_with_server_host(
         notes: inline_notes,
         ..AlertQueueItem::default()
     };
-    for name in extract_alert_display_entity_names(&item) {
+    for raw_name in extract_alert_display_entity_names(&item) {
+        let Some(name) = sanitize_entity_text(&raw_name) else {
+            continue;
+        };
+        if is_placeholder_sha256(&name) || is_rejected_display_user_or_machine(&name) {
+            continue;
+        }
         let norm = normalize_host_token(&name);
         if excluded_infra_hosts.iter().any(|ex| ex == &norm) {
             continue;
@@ -741,6 +843,10 @@ pub fn parse_es_notable_row_with_server_host(
     }
     item
 }
+
+#[cfg(test)]
+#[path = "notable_parser_tests.rs"]
+mod extra_tests;
 
 #[cfg(test)]
 mod tests {

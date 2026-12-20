@@ -122,7 +122,6 @@ export function useQueueTriageActions({
   const [similarAlerts, setSimilarAlerts] = useState<AlertQueueItem[]>([]);
   const [assigningAlertId, setAssigningAlertId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
   const lastAutoFetchedNotesIdRef = useRef<string | null>(null);
   const localInFlightTriageRef = useRef<Set<string>>(new Set());
@@ -519,23 +518,31 @@ export function useQueueTriageActions({
   }, [selectedAlert, selectedProvider, safetyGateRequired, safetyConfirmed, prefs.autoAdvanceOnClose, filtered, resolveProv, onExecuteProviderAction, selectedActionId, selectedStatus, selectedDisposition, closeoutNote, teachKnowledge, onSelectAlert, showToast]);
 
   const handleRefreshQueue = useCallback(async () => {
-    setSyncing(true); setSyncFeedback(null);
+    setSyncing(true);
     try {
       const detailed = await soclensApi.syncConnectorsDetailed();
+      if (!mountedRef.current) return;
       if (detailed && typeof detailed === "object" && "total_synced" in detailed) {
         const { summary, hasErrors } = formatSyncReportSummary(detailed);
-        setSyncFeedback({ text: summary, isError: hasErrors }); onStatus?.(summary);
+        if (onStatus) onStatus(summary);
+        else showToast(summary, hasErrors);
       } else {
         const count = await soclensApi.syncConnectorsNow();
+        if (!mountedRef.current) return;
         const msg = `Synced ${typeof count === "number" ? count : 0} queue item(s).`;
-        setSyncFeedback({ text: msg, isError: false }); onStatus?.(msg);
+        if (onStatus) onStatus(msg);
+        else showToast(msg, false);
       }
       await onSynced();
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = `Queue sync failed: ${formatIpcError(err)}`;
-      setSyncFeedback({ text: msg, isError: true }); onStatus?.(msg);
-    } finally { setSyncing(false); }
-  }, [onSynced, onStatus]);
+      if (onStatus) onStatus(msg);
+      else showToast(msg, true);
+    } finally {
+      if (mountedRef.current) setSyncing(false);
+    }
+  }, [mountedRef, onSynced, onStatus, showToast]);
 
   return {
     closeoutDialogOpen, setCloseoutDialogOpen, closeoutDialogMode, setCloseoutDialogMode,
@@ -544,7 +551,7 @@ export function useQueueTriageActions({
     selectedStatus, setSelectedStatus, teachKnowledge, setTeachKnowledge,
     safetyConfirmed, setSafetyConfirmed, activeTriagingIds,
     openingEventLinkId, submittingCloseout, quickActionBusyId, notesLoading, addingNote, similarAlerts,
-    assigningAlertId, syncing, syncFeedback, setSyncFeedback,
+    assigningAlertId, syncing,
     pendingOpenCloseoutDialogRef, selectedAlertIdRef,
     openCloseoutWithSeed, loadAlertNotes, handleOpenInSource, handleAssignAlertToSelf,
     handleRunTriage, handleRefineNote, handleAddNoteOnly, handleApproveAndClose,

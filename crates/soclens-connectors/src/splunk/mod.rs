@@ -1,6 +1,7 @@
 pub mod es_schema;
 pub mod es_workflow;
 mod notable_parser;
+mod notable_sanitize;
 pub mod notes;
 mod spl_guard;
 pub mod users;
