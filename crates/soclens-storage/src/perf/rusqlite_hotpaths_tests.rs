@@ -470,6 +470,48 @@ async fn queue_reads_match_sqlx_across_1050_rows_with_summary_omission_and_pagin
     .await;
     assert!(matches!(bad_cursor, Err(StorageError::Validation(_))));
 
+    // M-03: explicit opts.limit = Some(usize::MAX) clamps to MAX_QUEUE_LIMIT (1000).
+    let clamped_summary = list_queue_items_fast_summary(
+        &db.fast_engine,
+        WS_ID,
+        &QueueListOptions {
+            limit: Some(usize::MAX),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("clamped summary");
+    assert_eq!(clamped_summary.len(), 1000);
+    let clamped_full = list_queue_items_fast_full(
+        &db.fast_engine,
+        WS_ID,
+        &QueueListOptions {
+            limit: Some(usize::MAX),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("clamped full");
+    assert_eq!(clamped_full.len(), 1000);
+
+    // M-03: status "all" / "__all__" matches fast_queries.rs (literal filter, not wildcard).
+    for status_lit in ["all", "__all__"] {
+        let rows = list_queue_items_fast_summary(
+            &db.fast_engine,
+            WS_ID,
+            &QueueListOptions {
+                status: Some(status_lit.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("literal status filter");
+        assert!(
+            rows.is_empty(),
+            "status={status_lit} must not act as wildcard"
+        );
+    }
+
     db.shutdown().await;
 }
 
@@ -678,6 +720,175 @@ async fn batch_upsert_preserves_closed_at_merges_notes_and_rolls_back_on_cross_t
     );
     assert!(
         entity_repo::get_entity_by_id(&db.sqlx_engine.pool, "ent_in_batch")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // H-02 (a): Cross-tenant edge_id collision against existing Tenant A edge rolls back ALL writes.
+    let edge_a_v1 = SocEntityEdge {
+        edge_id: "edge_obs_test".into(),
+        src_entity_id: "ent_shared_a".into(),
+        rel_type: "connected_to".into(),
+        dst_entity_id: "ent_dst".into(),
+        tenant_id: "tenant-a".into(),
+        source: "alert".into(),
+        evidence_summary: "first".into(),
+        confidence: 0.6,
+        observation_count: 2,
+        first_seen_at: t0 + Duration::seconds(10),
+        last_seen_at: t0 + Duration::seconds(20),
+    };
+    let edge_a_v2 = SocEntityEdge {
+        evidence_summary: "second".into(),
+        confidence: 0.9,
+        observation_count: 3,
+        first_seen_at: t0 + Duration::seconds(5),
+        last_seen_at: t0 + Duration::seconds(30),
+        ..edge_a_v1.clone()
+    };
+    upsert_queue_items_and_entities_fast(&db.fast_engine, &[], &[], &[edge_a_v1, edge_a_v2])
+        .await
+        .expect("in-batch same-tenant edge pre-merge");
+    let merged_edge =
+        entity_repo::list_edges_for_tenant(&db.sqlx_engine.pool, Some("tenant-a"), 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.edge_id == "edge_obs_test")
+            .expect("edge_obs_test stored");
+    assert_eq!(merged_edge.observation_count, 5);
+    assert_eq!(merged_edge.first_seen_at, t0 + Duration::seconds(5));
+    assert_eq!(merged_edge.last_seen_at, t0 + Duration::seconds(30));
+    assert!((merged_edge.confidence - 0.9).abs() < f64::EPSILON);
+
+    let edge_a_v3 = SocEntityEdge {
+        evidence_summary: "third".into(),
+        confidence: 0.7,
+        observation_count: 4,
+        first_seen_at: t0,
+        last_seen_at: t0 + Duration::seconds(40),
+        ..merged_edge.clone()
+    };
+    upsert_queue_items_and_entities_fast(&db.fast_engine, &[], &[], &[edge_a_v3])
+        .await
+        .expect("second upsert adds observation_count");
+    let updated_edge =
+        entity_repo::list_edges_for_tenant(&db.sqlx_engine.pool, Some("tenant-a"), 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.edge_id == "edge_obs_test")
+            .unwrap();
+    assert_eq!(updated_edge.observation_count, 9);
+    assert_eq!(updated_edge.first_seen_at, t0);
+    assert_eq!(updated_edge.last_seen_at, t0 + Duration::seconds(40));
+    assert!((updated_edge.confidence - 0.9).abs() < f64::EPSILON);
+
+    let edge_rb_alert = make_alert(101, "tenant-b", t0 + Duration::seconds(101));
+    let edge_rb_ent = make_entity(5, "ent_edge_rb", "tenant-b", t0);
+    let edge_spoof = make_edge("edge_obs_test", "ent_edge_rb", "ent_dst", "tenant-b", t0);
+    let edge_err = upsert_queue_items_and_entities_fast(
+        &db.fast_engine,
+        std::slice::from_ref(&edge_rb_alert),
+        &[edge_rb_ent],
+        &[edge_spoof],
+    )
+    .await
+    .expect_err("cross-tenant edge_id collision must fail closed");
+    assert!(
+        matches!(edge_err, StorageError::Validation(ref m) if m.contains("Cross-tenant edge_id collision")),
+        "unexpected edge collision error: {edge_err}"
+    );
+    assert!(
+        queue_repo::get_queue_item(&db.sqlx_engine.pool, &edge_rb_alert.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        entity_repo::get_entity_by_id(&db.sqlx_engine.pool, "ent_edge_rb")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let kept_edge = entity_repo::list_edges_for_tenant(&db.sqlx_engine.pool, Some("tenant-a"), 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.edge_id == "edge_obs_test")
+        .unwrap();
+    assert_eq!(kept_edge.tenant_id, "tenant-a");
+    assert_eq!(kept_edge.observation_count, 9);
+
+    // H-02 (b): Same-batch cross-tenant edge_id collision rolls back atomically.
+    let same_edge_alert = make_alert(102, "tenant-a", t0 + Duration::seconds(102));
+    let same_edge_err = upsert_queue_items_and_entities_fast(
+        &db.fast_engine,
+        std::slice::from_ref(&same_edge_alert),
+        &[],
+        &[
+            make_edge("edge_in_batch", "a", "b", "tenant-a", t0),
+            make_edge("edge_in_batch", "a", "b", "tenant-b", t0),
+        ],
+    )
+    .await
+    .expect_err("in-batch cross-tenant edge_id collision must fail closed");
+    assert!(
+        matches!(same_edge_err, StorageError::Validation(ref m) if m.contains("Cross-tenant edge_id collision"))
+    );
+    assert!(
+        queue_repo::get_queue_item(&db.sqlx_engine.pool, &same_edge_alert.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // M-01: Existing-DB and intra-batch cross-tenant queue_items.id collision (empty notes).
+    let mut alert_takeover = make_alert(1, "tenant-b", t0 + Duration::seconds(200));
+    alert_takeover.id = "alert_closed".into();
+    alert_takeover.notes = vec![];
+    alert_takeover.entities = vec!["hijack.example".into()];
+    let bystander = make_alert(103, "tenant-b", t0 + Duration::seconds(103));
+    let q_err = upsert_queue_items_and_entities_fast(
+        &db.fast_engine,
+        &[bystander.clone(), alert_takeover],
+        &[],
+        &[],
+    )
+    .await
+    .expect_err("cross-tenant queue_items.id collision must fail closed");
+    assert!(
+        matches!(q_err, StorageError::Validation(ref m) if m.contains("Cross-tenant queue_items.id collision")),
+        "unexpected queue collision error: {q_err}"
+    );
+    let kept_closed = queue_repo::get_queue_item(&db.sqlx_engine.pool, "alert_closed")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept_closed.tenant_id, "tenant-a");
+    assert!(
+        queue_repo::get_queue_item(&db.sqlx_engine.pool, &bystander.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let dup_q_a = make_alert(104, "tenant-a", t0);
+    let mut dup_q_b = make_alert(104, "tenant-b", t0);
+    dup_q_b.id = dup_q_a.id.clone();
+    let dup_q_err = upsert_queue_items_and_entities_fast(
+        &db.fast_engine,
+        &[dup_q_a.clone(), dup_q_b],
+        &[],
+        &[],
+    )
+    .await
+    .expect_err("in-batch cross-tenant queue_items.id collision must fail closed");
+    assert!(
+        matches!(dup_q_err, StorageError::Validation(ref m) if m.contains("Cross-tenant queue_items.id collision"))
+    );
+    assert!(
+        queue_repo::get_queue_item(&db.sqlx_engine.pool, &dup_q_a.id)
             .await
             .unwrap()
             .is_none()
@@ -976,6 +1187,7 @@ async fn entities_edges_fts_learnings_static_context_and_embeddings_parity_and_i
     for bad in [
         "",
         "   ",
+        "bad\0needle",
         oversized.as_str(),
         "a b c d e f g h i",
         "*** \"\" ()",
@@ -985,6 +1197,47 @@ async fn entities_edges_fts_learnings_static_context_and_embeddings_parity_and_i
             .await
             .expect_err("invalid FTS5 needle must fail closed");
         assert!(matches!(err, StorageError::Validation(_)));
+    }
+
+    // M-03: limit == 0 short-circuits empty across readers, and \0 / >512-byte queries fail closed.
+    assert!(
+        list_entities_fast(&db.fast_engine, "tenant-a", None, None, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(list_edges_fast(&db.fast_engine, "tenant-a", None, 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        query_alerts_for_entity_fts_fast(&db.fast_engine, "tenant-a", "Kerberoasting", 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        query_relevant_learnings_fast(&db.fast_engine, "tenant-a", None, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_static_context_fast(&db.fast_engine, "tenant-a", None, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let long_q = "q".repeat(513);
+    for bad_q in ["bad\0query", long_q.as_str()] {
+        assert!(matches!(
+            list_entities_fast(&db.fast_engine, "tenant-a", None, Some(bad_q), 10).await,
+            Err(StorageError::Validation(_))
+        ));
+        assert!(matches!(
+            query_relevant_learnings_fast(&db.fast_engine, "tenant-a", Some(bad_q), 10).await,
+            Err(StorageError::Validation(_))
+        ));
     }
 
     // Learnings parity + isolation.
@@ -1018,13 +1271,55 @@ async fn entities_edges_fts_learnings_static_context_and_embeddings_parity_and_i
             .await
             .unwrap();
     }
-    let sqlx_learn =
+    // H-01: seed pending/rejected/draft learnings for both tenant-a and global.
+    for (tid, status) in [
+        ("tenant-a", "pending"),
+        ("tenant-a", "rejected"),
+        ("tenant-a", "draft"),
+        ("global", "pending"),
+        ("global", "rejected"),
+        ("global", "draft"),
+    ] {
+        knowledge_repo::upsert_learning(
+            &db.sqlx_engine.pool,
+            &SocLearningEntry {
+                id: format!("learn_bad_{tid}_{status}"),
+                tenant_id: tid.into(),
+                tenant_field: "tenant".into(),
+                tenant_scope: tid.into(),
+                category: "environment_fact".into(),
+                title: format!("Unapproved rule {status} {tid}"),
+                lesson: format!("Should never be returned rule 12 {status}"),
+                status: status.into(),
+                source: "manual_ui".into(),
+                created_at: t0 + Duration::seconds(100),
+                ..SocLearningEntry::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let sqlx_learn_all =
         knowledge_repo::query_relevant_learnings(&db.sqlx_engine.pool, Some("tenant-a"), None)
             .await
             .unwrap();
+    let sqlx_learn = knowledge_repo::query_relevant_learnings(
+        &db.sqlx_engine.pool,
+        Some("tenant-a"),
+        Some("approved"),
+    )
+    .await
+    .unwrap();
     let fast_learn = query_relevant_learnings_fast(&db.fast_engine, "  tenant-a  ", None, 500)
         .await
         .unwrap();
+    assert_eq!(sqlx_learn_all.len(), sqlx_learn.len() + 6);
+    assert!(
+        fast_learn
+            .iter()
+            .all(|l| l.status.trim().eq_ignore_ascii_case("approved")),
+        "H-01: query_relevant_learnings_fast must NEVER return non-approved rows"
+    );
     assert_eq!(
         serde_json::to_value(&fast_learn).unwrap(),
         serde_json::to_value(&sqlx_learn).unwrap()
@@ -1038,6 +1333,22 @@ async fn entities_edges_fts_learnings_static_context_and_embeddings_parity_and_i
             .unwrap();
     assert_eq!(fast_learn_filtered.len(), 1);
     assert_eq!(fast_learn_filtered[0].id, "learn_012");
+    // M-03: SQL LIKE parity matches title/lesson/category/tags_json only (not linked_entities/predicates), and escapes '%'.
+    assert!(query_relevant_learnings_fast(
+        &db.fast_engine,
+        "tenant-a",
+        Some("host-12.example"),
+        50
+    )
+    .await
+    .unwrap()
+    .is_empty());
+    assert!(
+        query_relevant_learnings_fast(&db.fast_engine, "tenant-a", Some("%"), 50)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // Static context parity + isolation.
     for i in 0..24usize {

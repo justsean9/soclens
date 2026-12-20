@@ -95,8 +95,34 @@ fn tenant_ok(entry_tid: &str, scope: &str) -> bool {
     e == "global" || e == scope
 }
 
-fn is_invisible(ch: char) -> bool {
+pub(crate) fn is_invisible(ch: char) -> bool {
     matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{E0000}'..='\u{E007F}')
+}
+
+pub(crate) fn clean_entity_needle(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|ch| !ch.is_control() && !is_invisible(*ch))
+        .collect()
+}
+
+pub(crate) fn check_entity_needle(needle: &str) -> Result<bool, StorageError> {
+    if needle.trim().is_empty() {
+        return Ok(false);
+    }
+    if needle.contains('\0') || needle.len() > 256 || needle.split_whitespace().count() > 8 {
+        return Err(StorageError::Validation(
+            "Invalid entity search needle".into(),
+        ));
+    }
+    Ok(true)
+}
+
+pub(crate) fn is_visible_punctuation_err(needle: &str, msg: &str) -> bool {
+    msg.contains("no searchable terms")
+        && needle
+            .chars()
+            .any(|c| !c.is_control() && !is_invisible(c) && !c.is_whitespace())
 }
 
 fn parse_dt(raw: &str) -> DateTime<Utc> {
@@ -131,7 +157,7 @@ fn escape_like(raw: &str) -> String {
     out
 }
 
-fn like_pattern(query: Option<&str>) -> Result<Option<String>, StorageError> {
+pub(crate) fn like_pattern(query: Option<&str>) -> Result<Option<String>, StorageError> {
     let Some(raw) = query else { return Ok(None) };
     if raw.contains('\0') {
         return Err(StorageError::Validation(
@@ -685,11 +711,8 @@ pub async fn query_alerts_for_entity_fast(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let entity_lc = trimmed
-        .chars()
-        .filter(|ch| !ch.is_control() && !is_invisible(*ch))
-        .collect::<String>()
-        .to_lowercase();
+    let sanitized_needle = clean_entity_needle(trimmed);
+    let entity_lc = sanitized_needle.to_lowercase();
     let (tid, lim) = (norm_tid(tenant_id), lim_i64(limit, MAX_LIST_LIMIT));
     let is_global = tid == "global";
     let mut rows = match pool {
@@ -714,12 +737,12 @@ pub async fn query_alerts_for_entity_fast(
             let q = if is_global {
                 sqlx::query(QUERY_ALERTS_FOR_ENTITY_PG_GLOBAL_SQL)
                     .bind(&entity_lc)
-                    .bind(trimmed)
+                    .bind(&sanitized_needle)
                     .bind(lim)
             } else {
                 sqlx::query(QUERY_ALERTS_FOR_ENTITY_PG_TENANT_SQL)
                     .bind(&entity_lc)
-                    .bind(trimmed)
+                    .bind(&sanitized_needle)
                     .bind(&tid)
                     .bind(lim)
             };

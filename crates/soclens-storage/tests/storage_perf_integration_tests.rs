@@ -618,3 +618,64 @@ async fn concurrent_begin_immediate_writes_succeed_without_busy_snapshot() {
     assert_eq!(alerts.len(), 16);
     engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn m02_entity_neighborhood_fails_closed_on_invalid_needles_and_l04_rejects_parent_dir() {
+    use soclens_storage::perf::pool_config::SqlitePoolPair;
+    use soclens_storage::StorageError;
+
+    // L-04: SqlitePoolPair::open rejects path traversal (`..`) fail-closed.
+    let dir = TempDir::new().unwrap();
+    let bad_path = dir.path().join("..").join("escape.db");
+    let err = match SqlitePoolPair::open(&bad_path).await {
+        Ok(_) => panic!("path with '..' must be rejected"),
+        Err(e) => e,
+    };
+    assert!(matches!(err, StorageError::Validation(_)), "got {err:?}");
+
+    // M-02: test both file-backed (rusqlite fast engine) and :memory: (fast_queries).
+    let file_db = dir.path().join("m02_check.db");
+    let file_engine = StorageEngine::connect_sqlite_with_options(&file_db, false)
+        .await
+        .unwrap();
+    let mem_engine = StorageEngine::connect_sqlite(Path::new(":memory:"))
+        .await
+        .unwrap();
+
+    let oversized = "a".repeat(257);
+    let too_many_tokens = "t1 t2 t3 t4 t5 t6 t7 t8 t9";
+    let bad_cases = [
+        ("ent_nul", "bad\0host"),
+        ("ent_long", oversized.as_str()),
+        ("ent_tok", too_many_tokens),
+        ("ent_inv", "\u{200b}\u{2060}"),
+    ];
+    for engine in [&file_engine, &mem_engine] {
+        // Seed a decoy alert so any LIKE fallback leak would be observable.
+        let alert = sample_alert(
+            "al_decoy",
+            "tenant-a",
+            "Decoy alert",
+            vec!["host-decoy.example"],
+        );
+        queue_repo::upsert_queue_item(&engine.pool, &alert)
+            .await
+            .unwrap();
+        for (eid, name) in bad_cases {
+            let ent = sample_entity(eid, "tenant-a", name);
+            entity_repo::upsert_entity(&engine.pool, &ent)
+                .await
+                .unwrap();
+            let err = entity_repo::get_entity_neighborhood(&engine.pool, eid, Some("tenant-a"))
+                .await
+                .expect_err(&format!("needle `{name:?}` must fail closed"));
+            assert!(
+                matches!(err, StorageError::Validation(_)),
+                "expected Validation error for `{eid}`, got: {err:?}"
+            );
+        }
+    }
+
+    mem_engine.shutdown().await;
+    file_engine.shutdown().await;
+}

@@ -134,9 +134,13 @@ impl SqlitePoolPair {
             });
         }
 
-        if db_path.as_os_str().is_empty() {
+        if db_path.as_os_str().is_empty()
+            || db_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(StorageError::Validation(
-                "SQLite database path cannot be empty.".into(),
+                "SQLite database path must be non-empty and must not contain '..'.".into(),
             ));
         }
 

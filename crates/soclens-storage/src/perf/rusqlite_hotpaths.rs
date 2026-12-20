@@ -2,6 +2,10 @@
 //! global `sqlite3_value_dup` mutex bottleneck.
 
 use crate::embeddings_repo::bytes_to_f32_vec;
+use crate::perf::batch_ingest::{
+    check_batch_item_tenants, norm_tenant, pre_merge_entities_and_edges, SQLITE_UPSERT_EDGE_SQL,
+};
+use crate::perf::fast_queries::{clean_entity_needle, like_pattern};
 use crate::perf::migrations_perf::sanitize_fts5_match_query;
 use crate::perf::rusqlite_engine::SqliteFastEngine;
 use crate::perf::{BatchIngestReport, ChatMessagePage, QueueItemSummary, QueueListOptions};
@@ -23,6 +27,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 const EMBEDDING_BATCH_CHUNK_SIZE: usize = 500;
 const MAX_QUERY_LIMIT: usize = 500;
+const MAX_QUEUE_LIMIT: usize = 1000;
 const MAX_EDGE_LIMIT: usize = 1000;
 
 const QUEUE_SUMMARY_COLS: &str = "id, workspace_id, source, external_id, title, severity, status, disposition, assignee, tenant_id, entities_json, summary, occurred_at, updated_at, unread, source_label, source_category, ai_triage_json, closeout_note, closed_at, closed_by, fingerprint, status_label, disposition_label, notes_json, instance_id, instance_name";
@@ -79,16 +84,20 @@ fn is_global(raw: &str) -> bool {
     let t = raw.trim();
     t.is_empty() || t.eq_ignore_ascii_case("global")
 }
-fn norm_tenant(raw: &str) -> String {
-    if is_global(raw) {
-        "global".into()
-    } else {
-        raw.trim().to_lowercase()
-    }
-}
 fn tenant_ok(entry_tid: &str, scope_tid: &str) -> bool {
     is_global(entry_tid)
         || (!is_global(scope_tid) && entry_tid.trim().eq_ignore_ascii_case(scope_tid.trim()))
+}
+fn push_like_sql(sql: &mut String, binds: &mut Vec<SqlValue>, cols: &[&str], pat: &str) {
+    sql.push_str(" AND (");
+    for (i, c) in cols.iter().enumerate() {
+        if i > 0 {
+            sql.push_str(" OR ");
+        }
+        sql.push_str(&format!("LOWER({c}) LIKE ? ESCAPE '\\'"));
+        binds.push(SqlValue::Text(pat.to_string()));
+    }
+    sql.push(')');
 }
 fn push_tenant_sql(sql: &mut String, binds: &mut Vec<SqlValue>, tid: &str) {
     if is_global(tid) {
@@ -156,9 +165,6 @@ fn pick_ne(inc: &str, prev: String, skip: Option<&str>) -> String {
     } else {
         prev
     }
-}
-fn ci(hay: &str, q: &str) -> bool {
-    hay.to_ascii_lowercase().contains(q)
 }
 
 fn decode_queue_summary_row(r: &Row<'_>) -> rusqlite::Result<QueueItemSummary> {
@@ -394,11 +400,11 @@ fn build_queue_query(
     if let Some(st) = opts
         .status
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all") && *s != "__all__")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
     {
         sql.push_str(" AND LOWER(TRIM(status)) = ?");
-        binds.push(SqlValue::Text(st.to_lowercase()));
+        binds.push(SqlValue::Text(st));
     }
     if let Some(occ) = before_occ {
         if let Some(id) = before_id {
@@ -416,7 +422,9 @@ fn build_queue_query(
     sql.push_str(" ORDER BY occurred_at DESC, id DESC");
     if let Some(n) = opts.limit {
         sql.push_str(" LIMIT ?");
-        binds.push(SqlValue::Integer(i64::try_from(n).unwrap_or(i64::MAX)));
+        binds.push(SqlValue::Integer(
+            i64::try_from(n.min(MAX_QUEUE_LIMIT)).unwrap_or(1000),
+        ));
     }
     Ok(Some((sql, binds)))
 }
@@ -501,18 +509,26 @@ fn upsert_queue_item_tx(
     );
     let clear_a =
         i32::from(item.assignee.trim().is_empty() && has_empty_elastic_assignees(&item.raw_json));
+    let prev: Option<(String, Option<String>)> = tx
+        .prepare_cached("SELECT tenant_id, notes_json FROM queue_items WHERE id = ?1")
+        .map_err(sql_err)?
+        .query_row(params![&item.id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(sql_err)?;
+    if let Some((ref prev_tid, _)) = prev {
+        if norm_tenant(prev_tid) != norm_tenant(&item.tenant_id) {
+            return Err(StorageError::Validation(format!(
+                "Cross-tenant queue_items.id collision rejected for `{}`",
+                item.id
+            )));
+        }
+    }
     let notes_j = if item.notes.is_empty() {
         "[]".to_string()
     } else {
-        let prev: Option<String> = tx
-            .prepare_cached("SELECT notes_json FROM queue_items WHERE id = ?1")
-            .map_err(sql_err)?
-            .query_row(params![&item.id], |r| r.get(0))
-            .optional()
-            .map_err(sql_err)?;
         serde_json::to_string(&merge_and_dedupe_notes(
             &item.notes,
-            &parse_notes_json(prev.as_deref()),
+            &parse_notes_json(prev.as_ref().and_then(|(_, n)| n.as_deref())),
         ))?
     };
     tx.prepare_cached(SQLITE_UPSERT_QUEUE_ITEM_SQL)
@@ -631,20 +647,41 @@ fn upsert_entity_tx(tx: &Transaction<'_>, e: &SocEntity) -> Result<(), StorageEr
 }
 
 fn upsert_edge_tx(tx: &Transaction<'_>, edge: &SocEntityEdge) -> Result<(), StorageError> {
-    tx.prepare_cached(
-        "INSERT INTO soc_entity_edges (edge_id, src_entity_id, rel_type, dst_entity_id, tenant_id, source, evidence_summary, confidence, observation_count, first_seen_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+1, last_seen_at=excluded.last_seen_at, evidence_summary=CASE WHEN excluded.evidence_summary <> '' THEN excluded.evidence_summary ELSE soc_entity_edges.evidence_summary END",
-    ).map_err(sql_err)?.execute(params![
-        &edge.edge_id, &edge.src_entity_id, &edge.rel_type, &edge.dst_entity_id, &edge.tenant_id,
-        &edge.source, &edge.evidence_summary, edge.confidence, edge.observation_count.max(1),
-        edge.first_seen_at.to_rfc3339(), edge.last_seen_at.to_rfc3339(),
-    ]).map_err(sql_err)?;
+    let prev_tid: Option<String> = tx
+        .prepare_cached("SELECT tenant_id FROM soc_entity_edges WHERE edge_id = ?1")
+        .map_err(sql_err)?
+        .query_row(params![&edge.edge_id], |r| r.get(0))
+        .optional()
+        .map_err(sql_err)?;
+    if let Some(prev) = prev_tid {
+        if norm_tenant(&prev) != norm_tenant(&edge.tenant_id) {
+            return Err(StorageError::Validation(format!(
+                "Cross-tenant edge_id collision rejected for `{}`",
+                edge.edge_id
+            )));
+        }
+    }
+    tx.prepare_cached(SQLITE_UPSERT_EDGE_SQL)
+        .map_err(sql_err)?
+        .execute(params![
+            &edge.edge_id,
+            &edge.src_entity_id,
+            &edge.rel_type,
+            &edge.dst_entity_id,
+            &edge.tenant_id,
+            &edge.source,
+            &edge.evidence_summary,
+            edge.confidence,
+            edge.observation_count.max(1),
+            edge.first_seen_at.to_rfc3339(),
+            edge.last_seen_at.to_rfc3339(),
+        ])
+        .map_err(sql_err)?;
     Ok(())
 }
 
 /// Atomically upsert alerts, `alert_entities`, entities, and edges inside a single
-/// `TransactionBehavior::Immediate` transaction; rolls back completely on cross-tenant `entity_id` collision.
+/// `TransactionBehavior::Immediate` transaction; rolls back completely on cross-tenant collisions.
 pub async fn upsert_queue_items_and_entities_fast(
     engine: &SqliteFastEngine,
     items: &[AlertQueueItem],
@@ -654,7 +691,9 @@ pub async fn upsert_queue_items_and_entities_fast(
     if items.is_empty() && entities.is_empty() && edges.is_empty() {
         return Ok(BatchIngestReport::default());
     }
-    let (items, entities, edges) = (items.to_vec(), entities.to_vec(), edges.to_vec());
+    let _ = check_batch_item_tenants(items)?;
+    let (entities, edges) = pre_merge_entities_and_edges(entities, edges)?;
+    let items = items.to_vec();
     engine
         .write(move |tx: &mut Transaction<'_>| {
             let mut r = BatchIngestReport::default();
@@ -769,35 +808,38 @@ pub async fn list_entities_fast(
     query: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SocEntity>, StorageError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let tf = entity_type
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "__all__")
-        .map(str::to_ascii_lowercase);
-    let ql = trim_opt(query).map(|s| s.to_ascii_lowercase());
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "__all__" && s != "all");
+    let pat = like_pattern(query)?;
     let (max_n, tid) = (limit.clamp(1, MAX_QUERY_LIMIT), tenant_id.to_string());
-    let (sql, binds) = build_tenant_sql(
-        ENTITY_COLS,
-        "soc_entities",
-        tenant_id,
-        None,
-        "sighting_count DESC, last_seen_at DESC",
-        (tf.is_none() && ql.is_none()).then_some(max_n),
-    );
+    let mut sql = format!("SELECT {ENTITY_COLS} FROM soc_entities WHERE ");
+    let mut binds = Vec::new();
+    push_tenant_sql(&mut sql, &mut binds, tenant_id);
+    if let Some(t) = tf {
+        sql.push_str(" AND LOWER(TRIM(entity_type)) = ?");
+        binds.push(SqlValue::Text(t));
+    }
+    if let Some(p) = pat.as_deref() {
+        push_like_sql(
+            &mut sql,
+            &mut binds,
+            &["canonical_name", "display_name", "aliases_json"],
+            p,
+        );
+    }
+    sql.push_str(" ORDER BY sighting_count DESC, last_seen_at DESC LIMIT ?");
+    binds.push(SqlValue::Integer(i64::try_from(max_n).unwrap_or(500)));
     query_rows(
         engine,
         sql,
         binds,
         Some(max_n),
         decode_entity_row,
-        move |e| {
-            tenant_ok(&e.tenant_id, &tid)
-                && tf.as_deref().is_none_or(|t| e.entity_type.as_str() == t)
-                && ql.as_deref().is_none_or(|q| {
-                    ci(&e.canonical_name, q)
-                        || ci(&e.display_name, q)
-                        || e.aliases.iter().any(|a| ci(a, q))
-                })
-        },
+        move |e| tenant_ok(&e.tenant_id, &tid),
     )
     .await
 }
@@ -809,6 +851,9 @@ pub async fn list_edges_fast(
     entity_id: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SocEntityEdge>, StorageError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let (max_n, tid, eid) = (
         limit.clamp(1, MAX_EDGE_LIMIT),
         tenant_id.to_string(),
@@ -839,6 +884,11 @@ pub async fn query_alerts_for_entity_fts_fast(
     needle: &str,
     limit: usize,
 ) -> Result<Vec<QueueItemSummary>, StorageError> {
+    if needle.contains('\0') {
+        return Err(StorageError::Validation(
+            "Entity search needle must not contain NUL bytes".into(),
+        ));
+    }
     let fts_query = sanitize_fts5_match_query(needle)?;
     if limit == 0 {
         return Ok(Vec::new());
@@ -857,7 +907,7 @@ pub async fn query_alerts_for_entity_fts_fast(
             format!("(LOWER(TRIM({a}tenant_id)) = ? OR TRIM(COALESCE({a}tenant_id, '')) = '' OR LOWER(TRIM({a}tenant_id)) = 'global')")
         }
     };
-    let mut binds = vec![SqlValue::Text(needle.trim().to_lowercase())];
+    let mut binds = vec![SqlValue::Text(clean_entity_needle(needle).to_lowercase())];
     if !global {
         binds.push(SqlValue::Text(norm_tenant(tenant_id)));
     }
@@ -880,43 +930,40 @@ pub async fn query_alerts_for_entity_fts_fast(
     .await
 }
 
-/// Query learnings strictly scoped to `tenant_id`, optionally filtered by substring `query`.
+/// Query approved learnings strictly scoped to `tenant_id`, optionally filtered by substring `query`.
 pub async fn query_relevant_learnings_fast(
     engine: &SqliteFastEngine,
     tenant_id: &str,
     query: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SocLearningEntry>, StorageError> {
-    let (ql, max_n, tid) = (
-        trim_opt(query).map(|s| s.to_ascii_lowercase()),
-        limit.clamp(1, MAX_QUERY_LIMIT),
-        tenant_id.to_string(),
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let pat = like_pattern(query)?;
+    let (max_n, tid) = (limit.clamp(1, MAX_QUERY_LIMIT), tenant_id.to_string());
+    let mut sql = format!(
+        "SELECT {LEARNING_COLS} FROM soc_learnings WHERE LOWER(TRIM(status)) = 'approved' AND "
     );
-    let (sql, binds) = build_tenant_sql(
-        LEARNING_COLS,
-        "soc_learnings",
-        tenant_id,
-        None,
-        "pinned DESC, created_at DESC",
-        ql.is_none().then_some(max_n),
-    );
+    let mut binds = Vec::new();
+    push_tenant_sql(&mut sql, &mut binds, tenant_id);
+    if let Some(p) = pat.as_deref() {
+        push_like_sql(
+            &mut sql,
+            &mut binds,
+            &["title", "lesson", "category", "tags_json"],
+            p,
+        );
+    }
+    sql.push_str(" ORDER BY pinned DESC, created_at DESC LIMIT ?");
+    binds.push(SqlValue::Integer(i64::try_from(max_n).unwrap_or(500)));
     query_rows(
         engine,
         sql,
         binds,
         Some(max_n),
         decode_learning_row,
-        move |e| {
-            tenant_ok(&e.tenant_id, &tid)
-                && ql.as_deref().is_none_or(|q| {
-                    ci(&e.title, q)
-                        || ci(&e.lesson, q)
-                        || ci(&e.category, q)
-                        || e.tags.iter().any(|t| ci(t, q))
-                        || e.linked_entities.iter().any(|x| ci(x, q))
-                        || e.predicates.iter().any(|p| ci(p, q))
-                })
-        },
+        move |e| e.status.trim().eq_ignore_ascii_case("approved") && tenant_ok(&e.tenant_id, &tid),
     )
     .await
 }
@@ -928,28 +975,29 @@ pub async fn list_static_context_fast(
     category: Option<&str>,
     limit: usize,
 ) -> Result<Vec<StaticContextEntry>, StorageError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let kf = category
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all") && *s != "__all__")
-        .map(str::to_ascii_lowercase);
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all" && s != "__all__");
     let (max_n, tid) = (limit.clamp(1, MAX_QUERY_LIMIT), tenant_id.to_string());
-    let (sql, binds) = build_tenant_sql(
-        STATIC_CTX_COLS,
-        "soc_static_context",
-        tenant_id,
-        None,
-        "updated_at DESC, title ASC",
-        kf.is_none().then_some(max_n),
-    );
+    let mut sql = format!("SELECT {STATIC_CTX_COLS} FROM soc_static_context WHERE ");
+    let mut binds = Vec::new();
+    push_tenant_sql(&mut sql, &mut binds, tenant_id);
+    if let Some(k) = kf {
+        sql.push_str(" AND LOWER(TRIM(kind)) = ?");
+        binds.push(SqlValue::Text(k));
+    }
+    sql.push_str(" ORDER BY updated_at DESC, title ASC LIMIT ?");
+    binds.push(SqlValue::Integer(i64::try_from(max_n).unwrap_or(500)));
     query_rows(
         engine,
         sql,
         binds,
         Some(max_n),
         decode_static_context_row,
-        move |e| {
-            tenant_ok(&e.tenant_id, &tid) && kf.as_deref().is_none_or(|k| e.kind.as_str() == k)
-        },
+        move |e| tenant_ok(&e.tenant_id, &tid),
     )
     .await
 }

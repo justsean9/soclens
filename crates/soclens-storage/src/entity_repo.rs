@@ -744,6 +744,9 @@ async fn query_alerts_for_entity_neighborhood(
     eff_scope: &str,
     needle: &str,
 ) -> Result<Vec<EntityAlertRef>, StorageError> {
+    if !crate::perf::fast_queries::check_entity_needle(needle)? {
+        return Ok(Vec::new());
+    }
     let fast_res = match pool {
         DbPool::Sqlite(sq) => {
             if let Some(fast) = crate::lookup_fast_engine(sq) {
@@ -779,7 +782,8 @@ async fn query_alerts_for_entity_neighborhood(
                 })
                 .collect());
         }
-        Err(StorageError::Validation(_)) => {}
+        Err(StorageError::Validation(ref msg))
+            if crate::perf::fast_queries::is_visible_punctuation_err(needle, msg) => {}
         Err(err) => return Err(err),
     }
 

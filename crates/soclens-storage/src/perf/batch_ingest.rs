@@ -19,19 +19,19 @@ pub const SQLITE_CHUNK_SIZE: usize = 250;
 pub const PG_UPSERT_QUEUE_ITEMS_UNNEST_SQL: &str = concat!(
     "INSERT INTO queue_items (id,workspace_id,source,external_id,title,severity,status,disposition,assignee,tenant_id,entities_json,summary,raw_json,occurred_at,updated_at,unread,source_label,source_category,ai_triage_json,evidence_json,closeout_note,closed_at,closed_by,fingerprint,status_label,disposition_label,notes_json,instance_id,instance_name) SELECT * FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::text[],$10::text[],$11::text[],$12::text[],$13::text[],$14::text[],$15::text[],$16::int4[],$17::text[],$18::text[],$19::text[],$20::text[],$21::text[],$22::text[],$23::text[],$24::text[],$25::text[],$26::text[],$27::text[],$28::text[],$29::text[]) ",
     "ON CONFLICT(id) DO UPDATE SET source=EXCLUDED.source,title=EXCLUDED.title,status=CASE WHEN queue_items.closed_at IS NOT NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('new','open','active','acknowledged','unassigned','0','1') THEN queue_items.status ELSE EXCLUDED.status END,disposition=CASE WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('','undetermined') THEN EXCLUDED.disposition ELSE queue_items.disposition END,assignee=CASE WHEN EXCLUDED.assignee <> '' THEN EXCLUDED.assignee ELSE queue_items.assignee END,",
-    "severity=EXCLUDED.severity,tenant_id=EXCLUDED.tenant_id,entities_json=EXCLUDED.entities_json,summary=EXCLUDED.summary,raw_json=EXCLUDED.raw_json,updated_at=EXCLUDED.updated_at,unread=EXCLUDED.unread,source_label=CASE WHEN EXCLUDED.source_label <> '' THEN EXCLUDED.source_label ELSE queue_items.source_label END,source_category=CASE WHEN EXCLUDED.source_category <> '' THEN EXCLUDED.source_category ELSE queue_items.source_category END,ai_triage_json=CASE WHEN EXCLUDED.ai_triage_json <> '' THEN EXCLUDED.ai_triage_json ELSE queue_items.ai_triage_json END,evidence_json=CASE WHEN EXCLUDED.evidence_json <> '' THEN EXCLUDED.evidence_json ELSE queue_items.evidence_json END,closeout_note=CASE WHEN EXCLUDED.closeout_note <> '' THEN EXCLUDED.closeout_note ELSE queue_items.closeout_note END,closed_at=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_at,queue_items.closed_at) END,closed_by=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_by,queue_items.closed_by) END,fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,status_label=CASE WHEN queue_items.closed_at IS NOT NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('new','open','active','acknowledged','unassigned','0','1') THEN queue_items.status_label WHEN EXCLUDED.status_label <> '' THEN EXCLUDED.status_label WHEN LOWER(TRIM(EXCLUDED.status)) = LOWER(TRIM(queue_items.status)) THEN queue_items.status_label ELSE EXCLUDED.status_label END,disposition_label=CASE WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('','undetermined') AND EXCLUDED.disposition_label <> '' THEN EXCLUDED.disposition_label ELSE queue_items.disposition_label END,notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END"
+    "severity=EXCLUDED.severity,entities_json=EXCLUDED.entities_json,summary=EXCLUDED.summary,raw_json=EXCLUDED.raw_json,updated_at=EXCLUDED.updated_at,unread=EXCLUDED.unread,source_label=CASE WHEN EXCLUDED.source_label <> '' THEN EXCLUDED.source_label ELSE queue_items.source_label END,source_category=CASE WHEN EXCLUDED.source_category <> '' THEN EXCLUDED.source_category ELSE queue_items.source_category END,ai_triage_json=CASE WHEN EXCLUDED.ai_triage_json <> '' THEN EXCLUDED.ai_triage_json ELSE queue_items.ai_triage_json END,evidence_json=CASE WHEN EXCLUDED.evidence_json <> '' THEN EXCLUDED.evidence_json ELSE queue_items.evidence_json END,closeout_note=CASE WHEN EXCLUDED.closeout_note <> '' THEN EXCLUDED.closeout_note ELSE queue_items.closeout_note END,closed_at=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_at,queue_items.closed_at) END,closed_by=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_by,queue_items.closed_by) END,fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,status_label=CASE WHEN queue_items.closed_at IS NOT NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('new','open','active','acknowledged','unassigned','0','1') THEN queue_items.status_label WHEN EXCLUDED.status_label <> '' THEN EXCLUDED.status_label WHEN LOWER(TRIM(EXCLUDED.status)) = LOWER(TRIM(queue_items.status)) THEN queue_items.status_label ELSE EXCLUDED.status_label END,disposition_label=CASE WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('','undetermined') AND EXCLUDED.disposition_label <> '' THEN EXCLUDED.disposition_label ELSE queue_items.disposition_label END,notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END"
 );
 pub const PG_UPSERT_QUEUE_ITEMS_CLEAR_ASSIGNEE_UNNEST_SQL: &str = concat!(
     "INSERT INTO queue_items (id,workspace_id,source,external_id,title,severity,status,disposition,assignee,tenant_id,entities_json,summary,raw_json,occurred_at,updated_at,unread,source_label,source_category,ai_triage_json,evidence_json,closeout_note,closed_at,closed_by,fingerprint,status_label,disposition_label,notes_json,instance_id,instance_name) SELECT * FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::text[],$10::text[],$11::text[],$12::text[],$13::text[],$14::text[],$15::text[],$16::int4[],$17::text[],$18::text[],$19::text[],$20::text[],$21::text[],$22::text[],$23::text[],$24::text[],$25::text[],$26::text[],$27::text[],$28::text[],$29::text[]) ",
     "ON CONFLICT(id) DO UPDATE SET source=EXCLUDED.source,title=EXCLUDED.title,status=CASE WHEN queue_items.closed_at IS NOT NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('new','open','active','acknowledged','unassigned','0','1') THEN queue_items.status ELSE EXCLUDED.status END,disposition=CASE WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('','undetermined') THEN EXCLUDED.disposition ELSE queue_items.disposition END,assignee=EXCLUDED.assignee,",
-    "severity=EXCLUDED.severity,tenant_id=EXCLUDED.tenant_id,entities_json=EXCLUDED.entities_json,summary=EXCLUDED.summary,raw_json=EXCLUDED.raw_json,updated_at=EXCLUDED.updated_at,unread=EXCLUDED.unread,source_label=CASE WHEN EXCLUDED.source_label <> '' THEN EXCLUDED.source_label ELSE queue_items.source_label END,source_category=CASE WHEN EXCLUDED.source_category <> '' THEN EXCLUDED.source_category ELSE queue_items.source_category END,ai_triage_json=CASE WHEN EXCLUDED.ai_triage_json <> '' THEN EXCLUDED.ai_triage_json ELSE queue_items.ai_triage_json END,evidence_json=CASE WHEN EXCLUDED.evidence_json <> '' THEN EXCLUDED.evidence_json ELSE queue_items.evidence_json END,closeout_note=CASE WHEN EXCLUDED.closeout_note <> '' THEN EXCLUDED.closeout_note ELSE queue_items.closeout_note END,closed_at=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_at,queue_items.closed_at) END,closed_by=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_by,queue_items.closed_by) END,fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,status_label=CASE WHEN queue_items.closed_at IS NOT NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('new','open','active','acknowledged','unassigned','0','1') THEN queue_items.status_label WHEN EXCLUDED.status_label <> '' THEN EXCLUDED.status_label WHEN LOWER(TRIM(EXCLUDED.status)) = LOWER(TRIM(queue_items.status)) THEN queue_items.status_label ELSE EXCLUDED.status_label END,disposition_label=CASE WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('','undetermined') AND EXCLUDED.disposition_label <> '' THEN EXCLUDED.disposition_label ELSE queue_items.disposition_label END,notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END"
+    "severity=EXCLUDED.severity,entities_json=EXCLUDED.entities_json,summary=EXCLUDED.summary,raw_json=EXCLUDED.raw_json,updated_at=EXCLUDED.updated_at,unread=EXCLUDED.unread,source_label=CASE WHEN EXCLUDED.source_label <> '' THEN EXCLUDED.source_label ELSE queue_items.source_label END,source_category=CASE WHEN EXCLUDED.source_category <> '' THEN EXCLUDED.source_category ELSE queue_items.source_category END,ai_triage_json=CASE WHEN EXCLUDED.ai_triage_json <> '' THEN EXCLUDED.ai_triage_json ELSE queue_items.ai_triage_json END,evidence_json=CASE WHEN EXCLUDED.evidence_json <> '' THEN EXCLUDED.evidence_json ELSE queue_items.evidence_json END,closeout_note=CASE WHEN EXCLUDED.closeout_note <> '' THEN EXCLUDED.closeout_note ELSE queue_items.closeout_note END,closed_at=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_at,queue_items.closed_at) END,closed_by=CASE WHEN EXCLUDED.closed_at IS NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('in_progress','in-progress','in progress','2','reopened') THEN NULL ELSE COALESCE(EXCLUDED.closed_by,queue_items.closed_by) END,fingerprint=CASE WHEN EXCLUDED.fingerprint <> '' THEN EXCLUDED.fingerprint ELSE queue_items.fingerprint END,status_label=CASE WHEN queue_items.closed_at IS NOT NULL AND LOWER(TRIM(EXCLUDED.status)) IN ('new','open','active','acknowledged','unassigned','0','1') THEN queue_items.status_label WHEN EXCLUDED.status_label <> '' THEN EXCLUDED.status_label WHEN LOWER(TRIM(EXCLUDED.status)) = LOWER(TRIM(queue_items.status)) THEN queue_items.status_label ELSE EXCLUDED.status_label END,disposition_label=CASE WHEN LOWER(TRIM(EXCLUDED.disposition)) NOT IN ('','undetermined') AND EXCLUDED.disposition_label <> '' THEN EXCLUDED.disposition_label ELSE queue_items.disposition_label END,notes_json=CASE WHEN EXCLUDED.notes_json <> '' AND EXCLUDED.notes_json <> '[]' THEN EXCLUDED.notes_json ELSE queue_items.notes_json END,instance_id=CASE WHEN EXCLUDED.instance_id <> '' THEN EXCLUDED.instance_id ELSE queue_items.instance_id END,instance_name=CASE WHEN EXCLUDED.instance_name <> '' THEN EXCLUDED.instance_name ELSE queue_items.instance_name END"
 );
 pub const PG_UPSERT_ENTITIES_UNNEST_SQL: &str = "INSERT INTO soc_entities (entity_id,entity_type,canonical_name,display_name,tenant_id,aliases_json,attributes_json,source,confidence,sighting_count,risk_level,priority,category_tags_json,bunit,owner,mapping_status,source_platforms_json,first_seen_at,last_seen_at) SELECT * FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::float8[],$10::bigint[],$11::text[],$12::text[],$13::text[],$14::text[],$15::text[],$16::text[],$17::text[],$18::text[],$19::text[]) ON CONFLICT(entity_id) DO UPDATE SET aliases_json=EXCLUDED.aliases_json,sighting_count=EXCLUDED.sighting_count,risk_level=EXCLUDED.risk_level,priority=EXCLUDED.priority,category_tags_json=EXCLUDED.category_tags_json,bunit=EXCLUDED.bunit,owner=EXCLUDED.owner,mapping_status=EXCLUDED.mapping_status,source_platforms_json=EXCLUDED.source_platforms_json,first_seen_at=EXCLUDED.first_seen_at,last_seen_at=EXCLUDED.last_seen_at,confidence=GREATEST(soc_entities.confidence,EXCLUDED.confidence)";
 pub const PG_UPSERT_EDGES_UNNEST_SQL: &str = "INSERT INTO soc_entity_edges (edge_id,src_entity_id,rel_type,dst_entity_id,tenant_id,source,evidence_summary,confidence,observation_count,first_seen_at,last_seen_at) SELECT * FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::float8[],$9::bigint[],$10::text[],$11::text[]) ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+EXCLUDED.observation_count,first_seen_at=CASE WHEN EXCLUDED.first_seen_at < soc_entity_edges.first_seen_at THEN EXCLUDED.first_seen_at ELSE soc_entity_edges.first_seen_at END,last_seen_at=CASE WHEN EXCLUDED.last_seen_at > soc_entity_edges.last_seen_at THEN EXCLUDED.last_seen_at ELSE soc_entity_edges.last_seen_at END,confidence=GREATEST(soc_entity_edges.confidence,EXCLUDED.confidence),evidence_summary=CASE WHEN EXCLUDED.evidence_summary <> '' THEN EXCLUDED.evidence_summary ELSE soc_entity_edges.evidence_summary END";
 pub const PG_UPSERT_ALERT_ENTITIES_UNNEST_SQL: &str = "INSERT INTO alert_entities (alert_id,tenant_id,entity_value,entity_lower) SELECT * FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[]) ON CONFLICT (alert_id,entity_lower) DO NOTHING";
 pub const PG_UPSERT_SUGGESTIONS_UNNEST_SQL: &str = "INSERT INTO soc_entity_suggestions (suggestion_id,tenant_id,entity_id,entity_type,entity_name,kind,severity,title,reason,observed_value,expected_value,recommended_static_kind,recommended_action,status,created_at,updated_at) SELECT * FROM UNNEST($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::text[],$10::text[],$11::text[],$12::text[],$13::text[],$14::text[],$15::text[],$16::text[]) ON CONFLICT(suggestion_id) DO UPDATE SET title=EXCLUDED.title,reason=EXCLUDED.reason,severity=EXCLUDED.severity,expected_value=EXCLUDED.expected_value,updated_at=EXCLUDED.updated_at";
 pub const PG_SELECT_QUEUE_NOTES_BATCH_SQL: &str =
-    "SELECT id, notes_json FROM queue_items WHERE id = ANY($1::text[]) FOR UPDATE";
+    "SELECT id, tenant_id, notes_json FROM queue_items WHERE id = ANY($1::text[]) FOR UPDATE";
 pub const PG_SELECT_ENTITY_TENANTS_SQL: &str = "SELECT entity_id,entity_type,canonical_name,display_name,tenant_id,aliases_json,attributes_json,source,confidence,sighting_count,risk_level,priority,category_tags_json,bunit,owner,mapping_status,source_platforms_json,first_seen_at,last_seen_at FROM soc_entities WHERE entity_id = ANY($1::text[]) FOR UPDATE";
 pub const PG_SELECT_EDGE_TENANTS_SQL: &str =
     "SELECT edge_id, tenant_id FROM soc_entity_edges WHERE edge_id = ANY($1::text[]) FOR UPDATE";
@@ -42,7 +42,7 @@ pub const PG_DELETE_SUGGESTIONS_BY_IDS_SQL: &str =
     "DELETE FROM soc_entity_suggestions WHERE suggestion_id = ANY($1::text[])";
 
 const SQLITE_UPSERT_ENTITY_SQL: &str = "INSERT INTO soc_entities (entity_id,entity_type,canonical_name,display_name,tenant_id,aliases_json,attributes_json,source,confidence,sighting_count,risk_level,priority,category_tags_json,bunit,owner,mapping_status,source_platforms_json,first_seen_at,last_seen_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) ON CONFLICT(entity_id) DO UPDATE SET aliases_json=excluded.aliases_json,sighting_count=excluded.sighting_count,risk_level=excluded.risk_level,priority=excluded.priority,category_tags_json=excluded.category_tags_json,bunit=excluded.bunit,owner=excluded.owner,mapping_status=excluded.mapping_status,source_platforms_json=excluded.source_platforms_json,first_seen_at=excluded.first_seen_at,last_seen_at=excluded.last_seen_at,confidence=MAX(soc_entities.confidence,excluded.confidence)";
-const SQLITE_UPSERT_EDGE_SQL: &str = "INSERT INTO soc_entity_edges (edge_id,src_entity_id,rel_type,dst_entity_id,tenant_id,source,evidence_summary,confidence,observation_count,first_seen_at,last_seen_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+excluded.observation_count,first_seen_at=CASE WHEN excluded.first_seen_at < soc_entity_edges.first_seen_at THEN excluded.first_seen_at ELSE soc_entity_edges.first_seen_at END,last_seen_at=CASE WHEN excluded.last_seen_at > soc_entity_edges.last_seen_at THEN excluded.last_seen_at ELSE soc_entity_edges.last_seen_at END,confidence=MAX(soc_entity_edges.confidence,excluded.confidence),evidence_summary=CASE WHEN excluded.evidence_summary <> '' THEN excluded.evidence_summary ELSE soc_entity_edges.evidence_summary END";
+pub(crate) const SQLITE_UPSERT_EDGE_SQL: &str = "INSERT INTO soc_entity_edges (edge_id,src_entity_id,rel_type,dst_entity_id,tenant_id,source,evidence_summary,confidence,observation_count,first_seen_at,last_seen_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(edge_id) DO UPDATE SET observation_count=soc_entity_edges.observation_count+excluded.observation_count,first_seen_at=CASE WHEN excluded.first_seen_at < soc_entity_edges.first_seen_at THEN excluded.first_seen_at ELSE soc_entity_edges.first_seen_at END,last_seen_at=CASE WHEN excluded.last_seen_at > soc_entity_edges.last_seen_at THEN excluded.last_seen_at ELSE soc_entity_edges.last_seen_at END,confidence=MAX(soc_entity_edges.confidence,excluded.confidence),evidence_summary=CASE WHEN excluded.evidence_summary <> '' THEN excluded.evidence_summary ELSE soc_entity_edges.evidence_summary END";
 const SQLITE_UPSERT_SUGGESTION_SQL: &str = "INSERT INTO soc_entity_suggestions (suggestion_id,tenant_id,entity_id,entity_type,entity_name,kind,severity,title,reason,observed_value,expected_value,recommended_static_kind,recommended_action,status,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(suggestion_id) DO UPDATE SET title=excluded.title,reason=excluded.reason,severity=excluded.severity,expected_value=excluded.expected_value,updated_at=excluded.updated_at";
 const SQLITE_SELECT_ENTITIES_PREFIX: &str = "SELECT entity_id,entity_type,canonical_name,display_name,tenant_id,aliases_json,attributes_json,source,confidence,sighting_count,risk_level,priority,category_tags_json,bunit,owner,mapping_status,source_platforms_json,first_seen_at,last_seen_at FROM soc_entities WHERE entity_id IN (";
 
@@ -60,21 +60,32 @@ pub fn build_pg_upsert_queue_items_sql(clear_empty_assignee: bool) -> &'static s
     }
 }
 
-fn norm_tid(raw: &str) -> String {
+pub(crate) fn norm_tenant(raw: &str) -> String {
     let t = raw.trim();
-    if t.is_empty() {
+    if t.is_empty() || t.eq_ignore_ascii_case("global") {
         "global".into()
     } else {
         t.to_lowercase()
     }
 }
 fn check_tid(prev: &str, inc: &str, kind: &str, id: &str) -> Result<(), StorageError> {
-    if !prev.trim().eq_ignore_ascii_case(inc.trim()) {
+    if norm_tenant(prev) != norm_tenant(inc) {
         return Err(StorageError::Validation(format!(
             "Cross-tenant {kind} collision rejected for `{id}`"
         )));
     }
     Ok(())
+}
+pub(crate) fn check_batch_item_tenants(
+    items: &[AlertQueueItem],
+) -> Result<HashMap<&str, &str>, StorageError> {
+    let mut expected: HashMap<&str, &str> = HashMap::with_capacity(items.len());
+    for item in items {
+        if let Some(prev) = expected.insert(item.id.as_str(), item.tenant_id.as_str()) {
+            check_tid(prev, &item.tenant_id, "queue_items.id", &item.id)?;
+        }
+    }
+    Ok(expected)
 }
 fn risk_rank(r: &str) -> u8 {
     match r.trim().to_ascii_lowercase().as_str() {
@@ -250,7 +261,7 @@ fn prepare_items(
             nm.insert(it.id.clone(), merged);
             json
         };
-        let ntid = norm_tid(&it.tenant_id);
+        let ntid = norm_tenant(&it.tenant_id);
         let mut seen = HashSet::with_capacity(it.entities.len());
         let links = it
             .entities
@@ -657,27 +668,35 @@ pub async fn upsert_queue_items_and_entities_batch(
         return Ok(BatchIngestReport::default());
     }
     let (m_ent, m_edge) = pre_merge_entities_and_edges(entities, edges)?;
-    let note_ids: Vec<String> = items
+    let exp_items = check_batch_item_tenants(items)?;
+    let all_ids: Vec<&str> = exp_items.keys().copied().collect();
+    let note_ids: HashSet<&str> = items
         .iter()
         .filter(|i| !i.notes.is_empty())
-        .map(|i| i.id.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
+        .map(|i| i.id.as_str())
         .collect();
     match pool {
         DbPool::Sqlite(sq) => {
             let mut tx = begin_immediate_sqlite(sq).await?;
             let mut nm = HashMap::new();
-            for ch in note_ids.chunks(SQLITE_CHUNK_SIZE) {
+            for ch in all_ids.chunks(SQLITE_CHUNK_SIZE) {
                 let mut qb = sqlite_in_qb(
-                    "SELECT id, notes_json FROM queue_items WHERE id IN (",
-                    ch.iter().map(String::as_str),
+                    "SELECT id, tenant_id, notes_json FROM queue_items WHERE id IN (",
+                    ch.iter().copied(),
                 );
                 for r in qb.build().fetch_all(&mut *tx).await? {
-                    nm.insert(
-                        r.try_get::<String, _>("id")?,
-                        parse_notes_json(r.try_get::<Option<String>, _>("notes_json")?.as_deref()),
-                    );
+                    let (id, tid): (String, String) = (r.try_get("id")?, r.try_get("tenant_id")?);
+                    if let Some(inc) = exp_items.get(id.as_str()) {
+                        check_tid(&tid, inc, "queue_items.id", &id)?;
+                    }
+                    if note_ids.contains(id.as_str()) {
+                        nm.insert(
+                            id,
+                            parse_notes_json(
+                                r.try_get::<Option<String>, _>("notes_json")?.as_deref(),
+                            ),
+                        );
+                    }
                 }
             }
             let prep = prepare_items(items, &mut nm)?;
@@ -714,16 +733,25 @@ pub async fn upsert_queue_items_and_entities_batch(
         DbPool::Postgres(pg) => {
             let mut tx = pg.begin().await?;
             let mut nm = HashMap::new();
-            for ch in note_ids.chunks(PG_CHUNK_SIZE) {
+            for ch in all_ids.chunks(PG_CHUNK_SIZE) {
+                let ids: Vec<String> = ch.iter().map(|s| (*s).to_string()).collect();
                 for r in sqlx::query(PG_SELECT_QUEUE_NOTES_BATCH_SQL)
-                    .bind(ch)
+                    .bind(&ids)
                     .fetch_all(&mut *tx)
                     .await?
                 {
-                    nm.insert(
-                        r.try_get::<String, _>("id")?,
-                        parse_notes_json(r.try_get::<Option<String>, _>("notes_json")?.as_deref()),
-                    );
+                    let (id, tid): (String, String) = (r.try_get("id")?, r.try_get("tenant_id")?);
+                    if let Some(inc) = exp_items.get(id.as_str()) {
+                        check_tid(&tid, inc, "queue_items.id", &id)?;
+                    }
+                    if note_ids.contains(id.as_str()) {
+                        nm.insert(
+                            id,
+                            parse_notes_json(
+                                r.try_get::<Option<String>, _>("notes_json")?.as_deref(),
+                            ),
+                        );
+                    }
                 }
             }
             let prep = prepare_items(items, &mut nm)?;
@@ -782,12 +810,12 @@ fn dedupe_suggestions(
     list: &[EntityMappingSuggestion],
     scope: Option<&str>,
 ) -> Result<Vec<EntityMappingSuggestion>, StorageError> {
-    let sc_norm = scope.map(norm_tid);
+    let sc_norm = scope.map(norm_tenant);
     let mut seen: HashMap<String, String> = HashMap::with_capacity(list.len());
     let mut out = Vec::with_capacity(list.len());
     for s in list {
         if let Some(ref sc) = sc_norm {
-            let st = norm_tid(&s.tenant_id);
+            let st = norm_tenant(&s.tenant_id);
             if st != *sc && (sc == "global" || st != "global") {
                 return Err(StorageError::Validation(format!(
                     "Cross-tenant suggestion rejected for `{}`",
@@ -821,7 +849,7 @@ where
             r.try_get("tenant_id")?,
             r.try_get("status")?,
         );
-        if scope.is_none_or(|sc| norm_tid(&tid) == sc)
+        if scope.is_none_or(|sc| norm_tenant(&tid) == sc)
             && matches!(st.trim().to_ascii_lowercase().as_str(), "open" | "pending")
             && !keep.contains(id.as_str())
         {
@@ -840,7 +868,7 @@ pub(crate) async fn upsert_entity_suggestions_tx(
 ) -> Result<(usize, usize), StorageError> {
     let deduped = dedupe_suggestions(suggestions, tenant_scope)?;
     let keep: HashSet<&str> = deduped.iter().map(|s| s.suggestion_id.as_str()).collect();
-    let sc_norm = tenant_scope.map(norm_tid);
+    let sc_norm = tenant_scope.map(norm_tenant);
     let sel_all = "SELECT suggestion_id, tenant_id, status FROM soc_entity_suggestions";
     match tx {
         StorageTx::Sqlite(tx) => {

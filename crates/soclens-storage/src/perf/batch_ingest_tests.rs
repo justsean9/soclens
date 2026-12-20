@@ -634,6 +634,69 @@ async fn cross_tenant_entity_and_edge_collision_rolls_back_entire_batch_fail_clo
         .await
         .unwrap();
     assert_eq!(alerts_after_edge_fail, 0);
+
+    // Case 5 (M-01): Existing queue_items.id collision (with empty notes!) aborts and rolls back.
+    let existing_alert = sample_alert("alert_tenant_a", "tenant-a", vec!["orig-a.example"], 0);
+    upsert_queue_items_and_entities_batch(&pool, std::slice::from_ref(&existing_alert), &[], &[])
+        .await
+        .unwrap();
+    let mut spoof_alert = sample_alert("alert_tenant_a", "tenant-b", vec!["hijack.example"], 5);
+    spoof_alert.notes = vec![];
+    let bystander_alert = sample_alert("alert_bystander_b", "tenant-b", vec!["b.example"], 6);
+    let err = upsert_queue_items_and_entities_batch(
+        &pool,
+        &[bystander_alert, spoof_alert],
+        &[sample_entity(
+            "ent_bystander_b",
+            "tenant-b",
+            "bystander.example",
+            "neutral",
+            1,
+            6,
+        )],
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, StorageError::Validation(ref m) if m.contains("Cross-tenant queue_items.id collision")),
+        "got {err:?}"
+    );
+    let kept_alert = queue_repo::get_queue_item(&pool, "alert_tenant_a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept_alert.tenant_id, "tenant-a");
+    let kept_links: Vec<String> = sqlx::query_scalar(
+        "SELECT entity_lower FROM alert_entities WHERE alert_id = 'alert_tenant_a'",
+    )
+    .fetch_all(sq)
+    .await
+    .unwrap();
+    assert_eq!(kept_links, vec!["orig-a.example"]);
+    assert!(queue_repo::get_queue_item(&pool, "alert_bystander_b")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(entity_repo::get_entity_by_id(&pool, "ent_bystander_b")
+        .await
+        .unwrap()
+        .is_none());
+
+    // Case 6 (M-01): Intra-batch duplicate queue_items.id with mismatched tenant_id rolls back.
+    let dup_a = sample_alert("alert_in_batch_dup", "tenant-a", vec!["a.example"], 1);
+    let dup_b = sample_alert("alert_in_batch_dup", "tenant-b", vec!["b.example"], 2);
+    let err = upsert_queue_items_and_entities_batch(&pool, &[dup_a, dup_b], &[], &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StorageError::Validation(ref m) if m.contains("Cross-tenant queue_items.id collision")),
+        "got {err:?}"
+    );
+    assert!(queue_repo::get_queue_item(&pool, "alert_in_batch_dup")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -889,7 +952,12 @@ fn postgres_chunked_unnest_sql_builders_are_parameterized_and_injection_safe() {
     assert!(!PG_UPSERT_SUGGESTIONS_UNNEST_SQL.contains("status=EXCLUDED.status"));
 
     assert!(PG_SELECT_QUEUE_NOTES_BATCH_SQL.contains("ANY($1::text[])"));
+    assert!(PG_SELECT_QUEUE_NOTES_BATCH_SQL.contains("tenant_id"));
     assert!(PG_SELECT_QUEUE_NOTES_BATCH_SQL.contains("FOR UPDATE"));
+    assert!(!PG_UPSERT_QUEUE_ITEMS_UNNEST_SQL.contains("tenant_id=EXCLUDED.tenant_id"));
+    assert!(
+        !PG_UPSERT_QUEUE_ITEMS_CLEAR_ASSIGNEE_UNNEST_SQL.contains("tenant_id=EXCLUDED.tenant_id")
+    );
     assert!(PG_SELECT_ENTITY_TENANTS_SQL.contains("ANY($1::text[])"));
     assert!(PG_SELECT_EDGE_TENANTS_SQL.contains("ANY($1::text[])"));
     assert!(PG_SELECT_SUGGESTION_TENANTS_SQL.contains("ANY($1::text[])"));
