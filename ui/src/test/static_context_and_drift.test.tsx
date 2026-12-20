@@ -172,7 +172,7 @@ describe("Static Context, Manual Learning & Entity Drift UI", () => {
 
     expect(screen.queryByRole("button", { name: /Scan Platforms/i })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Static Reference/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Entity Map & Exposure/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Entity Map & IOCs/i })).toBeInTheDocument();
 
     render(
       <LearningPolicyDrawer

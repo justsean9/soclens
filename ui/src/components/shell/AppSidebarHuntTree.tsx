@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown, ChevronRight, Copy, Download, Eraser, FolderInput, FolderPlus,
-  GripVertical, LayoutGrid, MoreHorizontal, Pencil, Pin, PinOff, Plus,
+  LayoutGrid, MoreHorizontal, Pencil, Pin, PinOff, Plus,
   Search, Share2, Sparkles, Trash2, Users, UsersRound, Wrench,
 } from "lucide-react";
 import { useChatPointerDrag } from "../../hooks/useChatPointerDrag";
@@ -48,6 +48,19 @@ export interface AppSidebarHuntTreeProps {
   savedCommands?: SavedCommandItem[];
   onSelectSavedCommand?: (command: SavedCommandItem) => void;
   onManageSavedCommands?: () => void;
+  onOpenSavedCommands?: () => void;
+}
+
+function formatRelativeAge(raw?: string): string {
+  if (!raw) return "";
+  const ts = Date.parse(raw);
+  if (!Number.isFinite(ts)) return "";
+  const mins = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (mins < 1) return "now";
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  return `${Math.floor(hrs / 24)}d`;
 }
 
 type ContextTarget =
@@ -76,7 +89,7 @@ export function AppSidebarHuntTree({
   activeRuns, availableTools, onSelectChannel, onOpenChannelInNewTile, onNewHunt,
   onDeleteThread, onClearThread, onDuplicateThread,
   onPinThread, onBootstrapRefresh, onToolConfigChanged, onAfterSelect,
-  savedCommands, onSelectSavedCommand, onManageSavedCommands,
+  savedCommands, onSelectSavedCommand, onManageSavedCommands, onOpenSavedCommands,
 }: AppSidebarHuntTreeProps) {
   const [scope, setScope] = useState<"all" | "mine" | "shared">(() => loadWorkspaceUiState().chat.scope);
   const [search, setSearch] = useState(() => getEphemeralUiState().chatSearch);
@@ -252,11 +265,10 @@ export function AppSidebarHuntTree({
         }}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setContextTarget({ kind: "channel", channel: ch, x: e.clientX, y: e.clientY }); }}
         className={cn(
-          "group relative flex select-none items-center gap-1 rounded-md border px-1.5 py-1 transition-colors",
-          active ? "border-accent-brand/70 bg-accent-active text-bright" : "border-transparent bg-transparent text-foreground hover:border-border/60 hover:bg-hover/70",
+          "group relative flex select-none items-start gap-1 rounded-lg px-2.5 py-1.5 transition-colors",
+          active ? "bg-accent-active text-bright" : "bg-transparent text-foreground hover:bg-hover",
         )}
       >
-        <GripVertical className="h-3 w-3 shrink-0 cursor-grab text-dim opacity-0 transition-opacity group-hover:opacity-70" aria-hidden="true" />
         {isRenaming ? (
           <Input
             value={channelDraft} autoFocus aria-label={`Rename ${ch.name}`} className="h-6 flex-1 px-1.5 text-xs"
@@ -272,24 +284,40 @@ export function AppSidebarHuntTree({
             role="button" tabIndex={0}
             onClick={() => { onSelectChannel(ch.id); onAfterSelect?.(); }}
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectChannel(ch.id); onAfterSelect?.(); } }}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            {isRunning && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-bright" title="AI run in progress" />}
-            <span className={cn("truncate text-xs", hasUnread ? "font-semibold text-bright" : "font-medium")}>{ch.name}</span>
-            {hasUnread && (
-              <span data-testid={`unread-badge-${ch.id}`} className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-cyan-bright/20 px-1 text-[0.59375rem] font-bold text-cyan-bright" title={`${unreadCount} unread response${unreadCount === 1 ? "" : "s"}`}>
-                {unreadCount}
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isRunning && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-bright" title="AI run in progress" />}
+                <span className={cn("truncate text-[0.75rem]", hasUnread || active ? "font-semibold text-bright" : "font-medium")}>
+                  {ch.name}
+                </span>
               </span>
-            )}
-            {ch.is_pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-dim" aria-hidden="true" />}
-            {effScope === "team" && <UsersRound className="h-2.5 w-2.5 shrink-0 text-cyan-bright/80" aria-hidden="true" />}
-            {effScope === "users" && <Users className="h-2.5 w-2.5 shrink-0 text-accent-bright/80" aria-hidden="true" />}
+              <span className="flex shrink-0 items-center gap-1">
+                {hasUnread && (
+                  <span data-testid={`unread-badge-${ch.id}`} className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-purple-bg px-1 text-[0.5625rem] font-bold text-cyan-bright" title={`${unreadCount} unread response${unreadCount === 1 ? "" : "s"}`}>
+                    {unreadCount}
+                  </span>
+                )}
+                {ch.is_pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-dim" aria-hidden="true" />}
+                <span className="font-mono text-[0.625rem] tabular-nums text-dim">
+                  {formatRelativeAge(ch.updated_at ?? ch.created_at)}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-1 text-[0.65625rem] text-dim">
+              {effScope === "team" && <UsersRound className="h-2.5 w-2.5 shrink-0 text-cyan-bright/80" aria-hidden="true" />}
+              {effScope === "users" && <Users className="h-2.5 w-2.5 shrink-0 text-accent-bright/80" aria-hidden="true" />}
+              <span className="truncate">
+                {effScope === "team" ? "Shared channel" : effScope === "users" ? `Shared (${ch.shared_with?.length ?? 0})` : "Private hunt"}
+              </span>
+            </div>
           </div>
         )}
         <button
           type="button" aria-label={`Actions for ${ch.name}`} title="Chat actions"
           onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setContextTarget({ kind: "channel", channel: ch, x: r.right, y: r.bottom }); }}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-dim opacity-0 transition-opacity hover:bg-bar hover:text-bright focus-visible:opacity-100 group-hover:opacity-100"
+          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-dim opacity-0 transition-opacity hover:bg-surface hover:text-bright focus-visible:opacity-100 group-hover:opacity-100"
         >
           <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -300,20 +328,36 @@ export function AppSidebarHuntTree({
   const totalUngrouped = recentBuckets.today.length + recentBuckets.week.length + recentBuckets.older.length;
 
   return (
-    <div data-testid="app-sidebar-hunt-tree" className="flex min-h-0 flex-1 flex-col gap-2 border-t border-border/50 pt-2">
-      <div className="space-y-1.5 px-2">
+    <div data-testid="app-sidebar-hunt-tree" className="flex min-h-0 flex-1 flex-col gap-2 pt-2">
+      <div className="space-y-1.5 px-3">
         <div className="flex items-center gap-1">
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2 top-1.5 h-3 w-3 text-dim" aria-hidden="true" />
-            <Input type="search" value={search} onChange={(e) => handleSearchChange(e.target.value)} placeholder="Filter hunts..." aria-label="Filter hunts" autoComplete="off" className="h-6 pl-6 text-[0.6875rem]" />
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-dim" aria-hidden="true" />
+            <Input
+              type="search"
+              value={search}
+              onChange={(e) => handleSearchChange(e.target.value)}
+              placeholder="Filter hunts..."
+              aria-label="Filter hunts"
+              autoComplete="off"
+              className="h-7 rounded-lg border-border-rim bg-input-bg pl-7 text-[0.71875rem] focus-visible:border-accent-brand"
+            />
           </div>
-          <Button type="button" variant="ghost" size="icon" aria-label="Manage Chat Groups" title="Manage Chat Groups" className="h-6 w-6 shrink-0" onClick={() => { setGroupModalChannel(null); setGroupModalOpen(true); }}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Manage Chat Groups"
+            title="Manage Chat Groups"
+            className="h-7 w-7 shrink-0 text-dim hover:bg-hover hover:text-bright"
+            onClick={() => { setGroupModalChannel(null); setGroupModalOpen(true); }}
+          >
             <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>
-        <div className="grid grid-cols-3 gap-0.5 rounded-md bg-deep/70 p-0.5" role="group" aria-label="Hunt scope filter">
+        <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-surface/60 p-0.5" role="group" aria-label="Hunt scope filter">
           {(["all", "mine", "shared"] as const).map((s) => (
-            <button key={s} type="button" aria-pressed={scope === s} onClick={() => handleScopeChange(s)} className={cn("rounded px-1.5 py-0.5 text-[0.625rem] font-medium capitalize transition-colors", scope === s ? "bg-accent-active text-bright" : "text-muted-foreground hover:text-bright")}>
+            <button key={s} type="button" aria-pressed={scope === s} onClick={() => handleScopeChange(s)} className={cn("rounded-md px-1.5 py-1 text-[0.65625rem] font-medium capitalize transition-colors", scope === s ? "bg-accent-active text-bright" : "text-muted-foreground hover:text-bright")}>
               {s === "all" ? "All" : s === "mine" ? "Mine" : "Shared"}
             </button>
           ))}
@@ -384,10 +428,10 @@ export function AppSidebarHuntTree({
             </button>
             {recentsOpen && (
               <div className="space-y-1.5">
-                {([["today", "Today", recentBuckets.today], ["week", "Last 7 days", recentBuckets.week], ["older", "Older", recentBuckets.older]] as const).map(([key, label, list]) =>
+                {([["today", "RECENT · TODAY", recentBuckets.today], ["week", "THIS WEEK", recentBuckets.week], ["older", "OLDER", recentBuckets.older]] as const).map(([key, label, list]) =>
                   list.length > 0 ? (
                     <div key={key} data-testid={`sidebar-recents-${key}`} className="space-y-0.5">
-                      <div className="px-1.5 text-[0.59375rem] font-semibold text-dim">{label}</div>
+                      <div className="px-1.5 pt-1 text-[0.625rem] font-semibold tracking-wider text-dim">{label}</div>
                       {list.map(renderChannelRow)}
                     </div>
                   ) : null,
@@ -413,7 +457,7 @@ export function AppSidebarHuntTree({
         commands={savedCommands}
         defaultOpen={false}
         onSelectCommand={onSelectSavedCommand}
-        onManageCommands={onManageSavedCommands}
+        onManageCommands={onManageSavedCommands ?? onOpenSavedCommands}
       />
 
       <ChatContextMenu open={Boolean(contextTarget)} x={contextTarget?.x ?? 0} y={contextTarget?.y ?? 0} sections={buildContextSections()} onClose={() => setContextTarget(null)} />

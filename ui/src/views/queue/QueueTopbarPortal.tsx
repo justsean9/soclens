@@ -1,6 +1,5 @@
-import { Building2, Columns2, Grid3X3, Layers, Loader2, RefreshCw, Table2, X } from "lucide-react";
+import { Columns2, Grid3X3, Layers, Loader2, PanelRightOpen, RefreshCw, Table2, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import type { AlertCluster } from "../../lib/queueGrouping";
 import { cn } from "../../lib/utils";
@@ -13,8 +12,9 @@ export interface QueueTopbarPortalProps {
   triagingCount: number;
   viewMode: QueueViewMode;
   syncing: boolean;
-  groupByTenant?: boolean;
-  onToggleGroupByTenant?: () => void;
+  hasSelectedAlert?: boolean;
+  canOpenInspector?: boolean;
+  onOpenInspector?: () => void;
   onOpenAttackMatrix?: () => void;
   onChangeViewMode: (mode: QueueViewMode) => void;
   onRefreshQueue: () => void;
@@ -27,8 +27,8 @@ export function QueueTopbarPortal({
   triagingCount,
   viewMode,
   syncing,
-  groupByTenant = true,
-  onToggleGroupByTenant,
+  canOpenInspector = false,
+  onOpenInspector,
   onOpenAttackMatrix,
   onChangeViewMode,
   onRefreshQueue,
@@ -42,55 +42,55 @@ export function QueueTopbarPortal({
       className="flex min-w-0 flex-1 items-center justify-between gap-2"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <span className="truncate text-xs font-semibold text-bright">Queue</span>
-        <Badge data-testid="queue-visible-count" variant="meta" className="shrink-0 font-mono text-[0.625rem] tabular-nums">
+        <span className="truncate text-[0.8125rem] font-semibold text-bright">Queue</span>
+        <span
+          data-testid="queue-visible-count"
+          className="sl-badge-meta inline-flex shrink-0 items-center justify-center rounded-full bg-surface px-1.5 py-px font-mono text-[0.625rem] font-semibold tabular-nums text-muted-foreground"
+        >
           {countLabel}
-        </Badge>
+        </span>
         {triagingCount > 0 && (
-          <Badge data-testid="queue-triaging-count" variant="cyan" className="shrink-0 animate-pulse gap-1 font-mono text-[0.625rem]">
+          <span
+            data-testid="queue-triaging-count"
+            className="inline-flex shrink-0 animate-pulse items-center gap-1 rounded-full bg-purple-bg px-2 py-px font-mono text-[0.625rem] font-semibold text-cyan-bright"
+          >
             <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
             <span>Triaging {triagingCount}</span>
-          </Badge>
+          </span>
         )}
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {onToggleGroupByTenant && (
-          <Button
+        {canOpenInspector && onOpenInspector && (
+          <button
             type="button"
-            size="xs"
-            variant={groupByTenant ? "secondary" : "ghost"}
-            data-testid="queue-group-by-tenant-toggle"
-            aria-pressed={groupByTenant}
-            title="Nest IOC-first Auto-Clusters inside each tenant"
-            onClick={onToggleGroupByTenant}
-            className="h-6 gap-1 px-2 text-[0.6875rem]"
+            data-testid="queue-open-inspector-btn"
+            onClick={onOpenInspector}
+            className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-bright"
           >
-            <Building2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="hidden @[640px]:inline">By Tenant</span>
-          </Button>
+            <PanelRightOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="hidden @[640px]:inline">Open Inspector</span>
+          </button>
         )}
 
         {onOpenAttackMatrix && (
-          <Button
+          <button
             type="button"
-            size="xs"
-            variant="ghost"
             data-testid="queue-attack-matrix-btn"
             aria-label="Open ATT&CK Matrix"
             title="Open MITRE ATT&CK Coverage Matrix"
             onClick={onOpenAttackMatrix}
-            className="h-6 gap-1 px-2 text-[0.6875rem]"
+            className="inline-flex h-7 items-center gap-1 rounded-full bg-purple-bg/65 px-2.5 text-[0.6875rem] font-medium text-cyan-bright transition-colors hover:bg-purple-bg"
           >
-            <Grid3X3 className="h-3 w-3 shrink-0 text-cyan-bright" aria-hidden="true" />
+            <Grid3X3 className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="hidden @[560px]:inline">ATT&amp;CK Matrix</span>
-          </Button>
+          </button>
         )}
 
         <div
           role="group"
           aria-label="Queue layout mode"
-          className="inline-flex items-center rounded-md border border-border/80 bg-deep p-0.5"
+          className="inline-flex h-7 items-center rounded-full bg-elev-sheet/75 p-0.5 ring-1 ring-inset ring-border-hairline"
         >
           <button
             type="button"
@@ -99,7 +99,7 @@ export function QueueTopbarPortal({
             title="Table view (v)"
             onClick={() => onChangeViewMode("table")}
             className={cn(
-              "inline-flex h-5 items-center gap-1 rounded px-2 text-[0.6875rem] font-medium transition-colors",
+              "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium transition-colors",
               viewMode === "table" ? "bg-accent-active text-bright" : "text-muted-foreground hover:text-bright",
             )}
           >
@@ -113,7 +113,7 @@ export function QueueTopbarPortal({
             title="Split card rail view (v)"
             onClick={() => onChangeViewMode("split")}
             className={cn(
-              "inline-flex h-5 items-center gap-1 rounded px-2 text-[0.6875rem] font-medium transition-colors",
+              "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium transition-colors",
               viewMode === "split" ? "bg-accent-active text-bright" : "text-muted-foreground hover:text-bright",
             )}
           >
@@ -122,20 +122,18 @@ export function QueueTopbarPortal({
           </button>
         </div>
 
-        <Button
+        <button
           type="button"
-          size="xs"
-          variant="ghost"
           data-testid="queue-refresh-btn"
           aria-label="Refresh Queue"
           disabled={syncing}
           title="Reload Queue alerts from configured connectors"
           onClick={onRefreshQueue}
-          className="h-6 gap-1 px-2 text-[0.6875rem]"
+          className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-bright disabled:opacity-50"
         >
           <RefreshCw className={cn("h-3 w-3 shrink-0", syncing && "animate-spin")} aria-hidden="true" />
           <span className="hidden @[580px]:inline">{syncing ? "Syncing..." : "Refresh"}</span>
-        </Button>
+        </button>
       </div>
     </div>
   );
@@ -147,7 +145,7 @@ export function QueueTopbarPortal({
   return (
     <div
       data-testid="queue-standalone-topbar"
-      className="flex h-10 shrink-0 items-center border-b border-border bg-bar/80 px-3"
+      className="flex h-10 shrink-0 items-center bg-elev-shell px-3"
     >
       {content}
     </div>
@@ -167,7 +165,7 @@ export function QueueClusterBanner({
   return (
     <div
       data-testid="queue-cluster-banner"
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-cyan/30 bg-cyan-bg/15 px-3 py-1 text-xs"
+      className="mx-3 mb-1 flex shrink-0 items-center justify-between gap-2 rounded-lg bg-purple-bg/60 px-3 py-1.5 text-xs ring-1 ring-inset ring-border-rim"
     >
       <div className="flex min-w-0 items-center gap-2 truncate text-foreground">
         <Layers className="h-3.5 w-3.5 shrink-0 text-cyan-bright" aria-hidden="true" />

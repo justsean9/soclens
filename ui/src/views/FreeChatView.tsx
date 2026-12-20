@@ -57,8 +57,16 @@ import { ChatTilePane } from "./chat/ChatTilePane";
 import { FreeChatModals, type ToolPickerTarget } from "./chat/FreeChatModals";
 import { downloadMarkdown, formatMessagesMarkdown } from "./chat/freeChatUtils";
 import { HuntArtifactDrawer, type HuntArtifact } from "./chat/HuntArtifactDrawer";
+import { HuntStartLanding } from "./chat/HuntStartLanding";
 import { AUTO_SENTINEL, HuntHeaderBar } from "./chat/HuntHeaderBar";
 import { HuntSidebar } from "./chat/HuntSidebar";
+
+const HUNT_STARTER_CHIPS: ReadonlyArray<{ label: string; prompt: string }> = [
+  { label: "BEC Drift Sweep", prompt: "Sweep recent sign-in and mailbox rules for BEC drift across the last 24h" },
+  { label: "LSASS Dump Hunt", prompt: "/spl Search Endpoint.Processes and Sysmon EventCode 10 for LSASS access" },
+  { label: "IOC Triage", prompt: "/lookup 198.51.100.42" },
+  { label: "Draft Sigma Rule", prompt: "/sigma Draft PowerShell encoded command detection rule" },
+];
 
 const EMPTY_CHAT_GROUPS: ChatGroup[] = [];
 const EMPTY_TENANTS: DiscoveredTenant[] = [];
@@ -164,7 +172,7 @@ export function FreeChatView({
       return "-24h";
     }
   });
-  const [composerCompact, setComposerCompact] = useState(false);
+  const [composerCompact, setComposerCompact] = useState(true);
   const [stepsExpanded, setStepsExpanded] = useState(() => savedChatRef.current.stepsExpanded);
 
   const [provider, setProvider] = useState(() => savedChatRef.current.provider || settings.llm_provider || "ollama");
@@ -553,10 +561,13 @@ export function FreeChatView({
       testId="tile-composer"
       centered
       compact={composerCompact}
+      variant={composerCompact ? "pill" : "standard"}
       placeholder={
-        channels.length === 0
-          ? "Start a new Hunt — type a question, / for SOC skills, or @ to call a persona..."
-          : "Message Hunt — type / for SOC skills, @ for personas... (Enter to send)"
+        composerCompact
+          ? "Ask SOCLens to hunt across Splunk, SentinelOne, or OSINT..."
+          : channels.length === 0
+            ? "Start a new Hunt — type a question, / for SOC skills, or @ to call a persona..."
+            : "Message Hunt — type / for SOC skills, @ for personas... (Enter to send)"
       }
       disabled={killSwitchEngaged}
       draft={draft}
@@ -576,19 +587,6 @@ export function FreeChatView({
         if (cmd === "/clear" && activeThread?.id) await handleClearChannel(activeThread.id);
       }}
       footerLeft={composerFooterLeft}
-      footerRight={
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          data-testid="hunt-composer-density-toggle"
-          aria-pressed={composerCompact}
-          onClick={() => setComposerCompact((v) => !v)}
-          className="h-6 px-2 text-[0.65625rem] text-muted-foreground hover:text-bright"
-        >
-          {composerCompact ? "Standard" : "Compact"}
-        </Button>
-      }
       scopeMode="hunt"
       lookback={lookback}
       onChangeLookback={setLookback}
@@ -670,7 +668,7 @@ export function FreeChatView({
 
       <section
         data-testid={singleChannelMode ? "chat-tile-pane" : undefined}
-        className="relative flex min-w-0 flex-1 flex-col bg-background"
+        className="relative flex min-w-0 flex-1 flex-col bg-transparent"
       >
         <HuntHeaderBar
           testId={singleChannelMode ? "tile-header" : undefined}
@@ -689,6 +687,9 @@ export function FreeChatView({
           lookback={lookback}
           stepsExpanded={stepsExpanded}
           latestRunId={latestStreamRunId}
+          isEmptyLanding={showEmptyLanding}
+          composerCompact={composerCompact}
+          onToggleComposerCompact={setComposerCompact}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onReturnToQueue={onReturnToQueue}
           onRenameThread={handleRenameChannel}
@@ -897,79 +898,73 @@ export function FreeChatView({
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <div
                 className={cn(
-                  "flex min-h-0 min-w-0 flex-1 flex-col bg-deep",
+                  "flex min-h-0 min-w-0 flex-1 flex-col bg-transparent",
                   showEmptyLanding ? "overflow-y-auto overflow-x-hidden" : "overflow-hidden",
                 )}
               >
                 {showEmptyLanding ? (
-                  <div data-testid="tile-timeline" className="mt-auto shrink-0">
-                    <div
-                      data-testid="hunt-empty-landing"
-                      className="mx-auto flex w-full max-w-3xl flex-col items-center px-5 pt-10 pb-4 text-center"
-                    >
-                      <h1
-                        data-testid="hunt-view-title"
-                        className="text-[28px] font-bold leading-tight tracking-tight text-bright"
-                      >
-                        Hunt
-                      </h1>
-                      <p className="mt-1 max-w-lg text-xs text-muted-foreground">
-                        {activePersona?.role_title
-                          ? `@${activePersona.handle} · ${activePersona.role_title}`
-                          : "Unscoped threat hunting across telemetry, OSINT, and SOC skills."}
-                      </p>
-                      {inlineError && (
-                        <div role="alert" className="mt-3 w-full rounded-xl border border-destructive/45 bg-destructive-bg p-3 text-left text-xs text-destructive-bright">
-                          {inlineError}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <ChatTimeline
-                    testId="tile-timeline"
-                    centered
-                    messages={
-                      channels.length === 0
-                        ? []
-                        : messages.map((m) =>
-                            learningOverrides[m.id]
-                              ? { ...m, learning_proposal: learningOverrides[m.id] }
-                              : m,
-                          )
-                    }
-                    liveStates={channels.length === 0 ? [] : liveStates}
-                    showThinking={showThinking}
-                    showTools={showTools}
-                    showMatchedFindings={showMatchedFindings}
-                    activeRuns={activeRuns}
-                    onStopRun={onStopRun}
-                    stepsExpanded={stepsExpanded}
+                  <HuntStartLanding
                     inlineError={inlineError}
-                    onStarterPrompt={(prompt) => {
+                    composer={singleComposer}
+                    starterChips={HUNT_STARTER_CHIPS}
+                    onSelectStarter={(prompt) => {
                       setDraft(prompt);
                       if (activeChannelKey) setChatDraft(activeChannelKey, prompt);
                     }}
-                    onLearningProposalResolved={(messageId, updated) => {
-                      setLearningOverrides((prev) => ({ ...prev, [messageId]: updated }));
-                      setKnowledgeRefreshNonce((v) => v + 1);
-                    }}
-                    onPopOutSigma={(card) => setArtifactDrawer({ kind: "sigma", card })}
-                    onPopOutMessage={(m) =>
-                      setArtifactDrawer({
-                        kind: "markdown",
-                        title: activeThread?.name
-                          ? `${activeThread.name} — Evidence Brief`
-                          : "Evidence Brief",
-                        content: m.content,
-                        author: m.author,
-                        createdAt: m.created_at,
-                      })
-                    }
+                    onOpenAllCommands={() => openSavedCommandsManager()}
+                    savedCommands={effectiveSavedCommands}
                   />
+                ) : (
+                  <>
+                    <div className="mx-auto mt-2 flex w-full max-w-[760px] shrink-0 items-center gap-2 rounded-full bg-purple-bg/60 px-3 py-1 text-[0.6875rem] text-cyan-bright ring-1 ring-inset ring-border-rim">
+                      <span className="truncate">
+                        Tip: Highlight any IOC or Base64 string, or open the Tool Dock below to decode offline without leaving Hunt.
+                      </span>
+                    </div>
+                    <ChatTimeline
+                      testId="tile-timeline"
+                      centered
+                      messages={
+                        channels.length === 0
+                          ? []
+                          : messages.map((m) =>
+                              learningOverrides[m.id]
+                                ? { ...m, learning_proposal: learningOverrides[m.id] }
+                                : m,
+                            )
+                      }
+                      liveStates={channels.length === 0 ? [] : liveStates}
+                      showThinking={showThinking}
+                      showTools={showTools}
+                      showMatchedFindings={showMatchedFindings}
+                      activeRuns={activeRuns}
+                      onStopRun={onStopRun}
+                      stepsExpanded={stepsExpanded}
+                      inlineError={inlineError}
+                      onStarterPrompt={(prompt) => {
+                        setDraft(prompt);
+                        if (activeChannelKey) setChatDraft(activeChannelKey, prompt);
+                      }}
+                      onLearningProposalResolved={(messageId, updated) => {
+                        setLearningOverrides((prev) => ({ ...prev, [messageId]: updated }));
+                        setKnowledgeRefreshNonce((v) => v + 1);
+                      }}
+                      onPopOutSigma={(card) => setArtifactDrawer({ kind: "sigma", card })}
+                      onPopOutMessage={(m) =>
+                        setArtifactDrawer({
+                          kind: "markdown",
+                          title: activeThread?.name
+                            ? `${activeThread.name} — Evidence Brief`
+                            : "Evidence Brief",
+                          content: m.content,
+                          author: m.author,
+                          createdAt: m.created_at,
+                        })
+                      }
+                    />
+                    {singleComposer}
+                  </>
                 )}
-                {singleComposer}
-                {showEmptyLanding && <div className="mb-auto shrink-0 pb-8" />}
               </div>
               {!showEmptyLanding && (
                 <HuntArtifactDrawer

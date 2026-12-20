@@ -597,6 +597,7 @@ describe("Adaline Floating Shell Wiring", () => {
       render(<App />);
       await screen.findByTestId("app-shell");
       await user.click(screen.getByTestId("nav-tab-threat"));
+      await user.click(await screen.findByTestId("rf-cap-row-detection_rules"));
       const openSigmaBtn = await screen.findByTestId("rf-open-sigma-rf-1");
       await user.click(openSigmaBtn);
       await waitFor(() => expect(screen.getByTestId("knowledge-sigma-studio")).toBeInTheDocument());

@@ -42,6 +42,8 @@ type ExtendedSettingsViewProps = SettingsViewProps & {
   settingsSyncRevision?: number;
   logsRunFilter?: string;
   onClearLogsRunFilter?: () => void;
+  onCloseOverlay?: () => void;
+  overlayOrigin?: string;
 };
 
 export function SettingsView({
@@ -69,6 +71,8 @@ export function SettingsView({
   settingsSyncRevision = 0,
   logsRunFilter,
   onClearLogsRunFilter,
+  onCloseOverlay: _onCloseOverlay,
+  overlayOrigin,
   onSelectTheme,
   onChangeUiZoom,
   onChangeTextScale,
@@ -594,7 +598,7 @@ export function SettingsView({
   const isWide = WIDE_SECTIONS.has(selectedSection) && !selectedIntegrationId;
 
   return (
-    <div className="flex h-full min-h-0 overflow-hidden bg-background" data-testid="settings-view">
+    <div className="flex h-full min-h-0 overflow-hidden bg-transparent" data-testid="settings-view">
       {!hideSidebar && (
         <SettingsSidebar
           isAdmin={isAdmin}
@@ -609,10 +613,15 @@ export function SettingsView({
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {!isFullBleedLogs && (
-          <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/55 bg-header/50 px-6 py-3">
+          <header
+            className={cn(
+              "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-hairline bg-transparent px-6 py-3.5",
+              overlayOrigin && "pr-52",
+            )}
+          >
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-bright">
+                <h2 className="text-[0.9375rem] font-semibold text-bright">
                   {searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : activeNavMeta.label}
                 </h2>
                 {isAdmin && isAdminSettingsSection(selectedSection) && !searchQuery.trim() && (
@@ -628,37 +637,39 @@ export function SettingsView({
               )}
             </div>
 
-            {showKeyToggles && (
-              <div className="flex items-center gap-1.5">
-                {selectedSection !== "personal_vault" && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setShowTechnicalKeys((p) => !p)}
-                    aria-pressed={showTechnicalKeys}
-                  >
-                    {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
-                  </Button>
-                )}
-                {hasSecretInputs && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setShowSecrets((p) => !p)}
-                    aria-pressed={showSecrets}
-                  >
-                    {showSecrets ? (
-                      <EyeOff className="h-3 w-3" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    {showSecrets ? "Hide Secrets" : "Show Input"}
-                  </Button>
-                )}
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              {showKeyToggles && (
+                <div className="flex items-center gap-1.5">
+                  {selectedSection !== "personal_vault" && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setShowTechnicalKeys((p) => !p)}
+                      aria-pressed={showTechnicalKeys}
+                    >
+                      {showTechnicalKeys ? "Hide Technical Keys" : "Show Technical Keys"}
+                    </Button>
+                  )}
+                  {hasSecretInputs && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setShowSecrets((p) => !p)}
+                      aria-pressed={showSecrets}
+                    >
+                      {showSecrets ? (
+                        <EyeOff className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {showSecrets ? "Hide Secrets" : "Show Input"}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
           </header>
         )}
 

@@ -351,12 +351,8 @@ export function QueueCardList({
               key={alert.id}
               ref={virtualizer.measureElement(vItem.index)}
               data-testid={`queue-card-${alert.id}`}
-              className={cn(
-                "group relative mb-1 flex cursor-pointer overflow-hidden rounded-md border transition-colors",
-                isSelected
-                  ? "border-accent-brand/80 bg-accent-active/70"
-                  : "border-border/70 bg-card/60 hover:border-border hover:bg-hover/50",
-              )}
+              data-selected={isSelected ? "true" : undefined}
+              className="sl-split-card group relative mb-0.5 flex cursor-pointer overflow-hidden transition-colors"
               onClick={() => onSelectAlert(alert)}
               onContextMenu={(e) => {
                 if (!onRowContextMenu) return;

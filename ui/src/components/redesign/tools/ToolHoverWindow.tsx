@@ -144,14 +144,18 @@ export function ToolHoverWindow({
       data-testid="tool-hover-window"
       data-elevation="2"
       aria-label={pill.title}
-      className="flex w-[min(420px,calc(100vw-32px))] flex-col overflow-hidden rounded-lg border border-border-hairline-strong bg-elev-drawer shadow-[var(--elev-drawer-shadow)]"
+      className="sl-hover-drawer flex w-[min(440px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl"
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border-hairline px-3 py-2">
+      <header className="flex items-center justify-between gap-2 border-b border-border-hairline px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={pill.kind === "decoder" ? "h-2 w-2 shrink-0 rounded-full bg-warn" : "h-2 w-2 shrink-0 rounded-full bg-cyan-bright"}
+            aria-hidden="true"
+          />
           <Binary className="h-3.5 w-3.5 shrink-0 text-accent-secondary" aria-hidden="true" />
           <span className="truncate text-xs font-semibold text-bright">{pill.title}</span>
-          <Badge variant="meta" className="text-[10px]">
-            {pill.kind}
+          <Badge variant="ok" className="text-[10px]">
+            Offline Local
           </Badge>
         </div>
         <div className="flex shrink-0 items-center gap-1">

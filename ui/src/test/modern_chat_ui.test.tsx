@@ -407,12 +407,12 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
-    expect(await screen.findByRole("heading", { name: "Hunt" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Start a threat hunt" })).toBeTruthy();
     expect(screen.queryByText(/TRY ASKING/i)).toBeNull();
     expect(screen.queryByText(/Template:/i)).toBeNull();
     expect(screen.queryByLabelText("Prompt Suggestions")).toBeNull();
 
-    const composer = screen.getByPlaceholderText(/Start a new Hunt/i);
+    const composer = screen.getByRole("combobox", { name: "Message composer" });
     await user.type(composer, "Investigate 203.0.113.42{Enter}");
 
     await waitFor(() => {
@@ -477,6 +477,8 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const user = userEvent.setup();
     render(<App />);
 
+    const densityToggle = await screen.findByTestId("hunt-composer-density-toggle");
+    await user.click(within(densityToggle).getByRole("button", { name: "Standard" }));
     const huntComposer = (await screen.findByPlaceholderText(/Message hunt/i)) as HTMLTextAreaElement;
 
     // @ persona menu filtering & insertion
@@ -568,19 +570,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     fireEvent.keyDown(window, { key: "0", ctrlKey: true });
     await waitFor(() => expect(document.documentElement.style.zoom).toBe("1"));
 
-    // Topbar Display & Zoom popover
-    await user.click(screen.getByTitle("Display zoom & text size"));
-    const displayPop = await screen.findByRole("dialog", { name: "Display & Zoom" });
-    await user.click(within(displayPop).getByRole("button", { name: "XL" }));
-    await waitFor(() => {
-      expect(document.documentElement.style.fontSize).toBe("19.2px");
-      expect(mockInvoke).toHaveBeenCalledWith(
-        "save_ui_prefs",
-        expect.objectContaining({ textScale: 1.2 }),
-      );
-    });
-
-    // Settings -> Appearance Zoom / Text Size
+    // Settings -> Appearance Zoom / Text Size (StatusBar zoom popover removed in Adaline layout)
     await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByRole("button", { name: /Appearance/i }));
     await user.click(await screen.findByRole("button", { name: "125%" }));
@@ -725,6 +715,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     const dialog2 = screen.getByRole("region", { name: "Alert Details" });
     await user.click(within(dialog2).getByRole("tab", { name: "AI Chat" }));
     await user.click(within(dialog2).getByRole("button", { name: "Open in Tile Workspace" }));
+    await user.click(await screen.findByTestId("hunt-actions-menu-btn"));
     await user.click(await screen.findByRole("button", { name: "Tile Layout 1" }));
     const soloQueuePane = screen.getAllByTestId("chat-tile-pane")[0];
     expect(soloQueuePane.getAttribute("data-scope-key")).toBe("queue:alert_1:_primary");

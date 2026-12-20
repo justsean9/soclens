@@ -590,6 +590,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     ];
 
     render(<App />);
+    const densityToggle = await screen.findByTestId("hunt-composer-density-toggle");
+    await user.click(within(densityToggle).getByRole("button", { name: "Standard" }));
     const modelPopoverBtn = await screen.findByRole("button", {
       name: "Model and reasoning settings",
     });
@@ -828,8 +830,9 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
-    expect(screen.getByText("Unified SOC Knowledge Base")).toBeTruthy();
-    expect(screen.getByText(/^Knowledge Inspector/)).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Splunk Telemetry/i })).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: /AI Lessons/i }));
+    expect(await screen.findByText(/^Knowledge Inspector/)).toBeTruthy();
 
     // Open compact Learning Policy drawer to verify Manual-Only Learning & Frozen Prefix
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));

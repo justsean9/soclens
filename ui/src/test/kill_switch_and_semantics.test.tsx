@@ -334,12 +334,12 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     const user = userEvent.setup();
     render(<App />);
 
-    const ksBtnOff = await screen.findByRole("button", { name: /AI Kill Switch: OFF/i });
+    const ksBtnOff = await screen.findByRole("button", { name: /^AI Kill Switch$/i });
+    expect(ksBtnOff.getAttribute("data-engaged")).toBe("false");
+    expect(ksBtnOff.className).toContain("sl-kill-btn");
     expect(ksBtnOff.className).not.toContain("sl-btn-danger");
     expect(ksBtnOff.className).not.toContain("bg-destructive-bg");
     expect(ksBtnOff.className).not.toContain("text-destructive-bright");
-    expect(ksBtnOff.className).toContain("bg-bar");
-    expect(ksBtnOff.className).toContain("text-muted-foreground");
 
     // Clicking OFF opens Engage confirmation dialog; Cancel must NOT invoke set_kill_switch
     await user.click(ksBtnOff);
@@ -350,7 +350,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     await user.click(within(engageDialog).getByRole("button", { name: "Cancel" }));
     expect(mockInvoke).not.toHaveBeenCalledWith("set_kill_switch", expect.anything());
 
-    // Confirming Engage invokes set_kill_switch(true) and switches button to crimson destructive styling
+    // Confirming Engage invokes set_kill_switch(true) and switches button to solid engaged styling
     await user.click(ksBtnOff);
     const engageDialog2 = await screen.findByRole("dialog", {
       name: /Engage Global AI Kill Switch\?/i,
@@ -361,10 +361,10 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
       expect(mockInvoke).toHaveBeenCalledWith("set_kill_switch", { engaged: true });
     });
 
-    const ksBtnOn = await screen.findByRole("button", { name: /AI Kill Switch: ON/i });
-    expect(ksBtnOn.className).toContain("sl-btn-danger");
-    expect(ksBtnOn.className).toContain("bg-destructive-bg");
-    expect(ksBtnOn.className).toContain("text-destructive-bright");
+    const ksBtnOn = await screen.findByRole("button", { name: /^AI KILLED$/i });
+    expect(ksBtnOn.getAttribute("data-engaged")).toBe("true");
+    expect(ksBtnOn.getAttribute("aria-pressed")).toBe("true");
+    expect(ksBtnOn.className).toContain("sl-kill-btn");
     expect(ksBtnOn.className).not.toContain("bg-ok-bg");
     expect(ksBtnOn.className).not.toContain("text-ok-bright");
   });
@@ -374,10 +374,10 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     killSwitch = true;
     render(<App />);
 
-    const ksBtnOn = await screen.findByRole("button", { name: /AI Kill Switch: ON/i });
-    expect(ksBtnOn.className).toContain("sl-btn-danger");
-    expect(ksBtnOn.className).toContain("bg-destructive-bg");
-    expect(ksBtnOn.className).toContain("text-destructive-bright");
+    const ksBtnOn = await screen.findByRole("button", { name: /^AI KILLED$/i });
+    expect(ksBtnOn.getAttribute("data-engaged")).toBe("true");
+    expect(ksBtnOn.getAttribute("aria-pressed")).toBe("true");
+    expect(ksBtnOn.className).toContain("sl-kill-btn");
 
     const banner = screen.getByRole("alert");
     const bannerReleaseBtn = within(banner).getByRole("button", { name: "Release Kill Switch" });
@@ -415,7 +415,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     });
 
     render(<App />);
-    const ksBtnOff = await screen.findByRole("button", { name: /AI Kill Switch: OFF/i });
+    const ksBtnOff = await screen.findByRole("button", { name: /^AI Kill Switch$/i });
 
     // Open Engage confirmation dialog while Kill Switch is OFF
     await user.click(ksBtnOff);
@@ -502,7 +502,8 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     expect(readonlyOffBadge.tagName).toBe("SPAN");
     expect(readonlyOffBadge).toHaveAttribute("role", "status");
     expect(readonlyOffBadge).toHaveAttribute("aria-disabled", "true");
-    expect(readonlyOffBadge.textContent).toContain("AI Kill Switch: OFF");
+    expect(readonlyOffBadge).toHaveAttribute("data-engaged", "false");
+    expect(readonlyOffBadge.textContent).toContain("AI Kill Switch");
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     await screen.findByRole("dialog", { name: "Command Palette" });
@@ -529,9 +530,9 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
 
     const readonlyBadge = screen.getByTitle("AI Kill Switch is engaged by an administrator");
     expect(readonlyBadge.tagName).toBe("SPAN");
-    expect(readonlyBadge.textContent).toContain("AI Kill Switch: ON");
-    expect(readonlyBadge.className).toContain("bg-destructive-bg");
-    expect(readonlyBadge.className).toContain("text-destructive-bright");
+    expect(readonlyBadge.textContent).toContain("AI KILLED");
+    expect(readonlyBadge).toHaveAttribute("data-engaged", "true");
+    expect(readonlyBadge.className).toContain("sl-kill-btn");
 
     const banner = screen.getByRole("alert");
     expect(within(banner).queryByRole("button", { name: /Release Kill Switch/i })).toBeNull();
@@ -585,9 +586,10 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
       const s1Chip = screen.getByTestId("queue-sidebar-source-sentinel_one");
       expect(splunkSourceChip.className).toContain("opacity-60");
       expect(splunkSourceChip.className).not.toContain("text-ok-bright");
-      expect(s1Chip.className).toContain("bg-accent-active");
-      expect(s1Chip.className).toContain("border-accent-brand");
       expect(s1Chip.className).not.toContain("text-ok-bright");
+      const s1Check = s1Chip.querySelector('[aria-hidden="true"]');
+      expect(s1Check?.className).toContain("bg-accent-brand");
+      expect(s1Check?.className).toContain("border-accent-brand");
     });
 
     // Re-enable all sources so all 5 alerts render in the table

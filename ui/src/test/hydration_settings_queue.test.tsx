@@ -743,7 +743,9 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    // Threat Hunt (scope_type = "channel"): wait for initial catalog load with populated ollama llm_base_url
+    // Threat Hunt (scope_type = "channel"): switch to Standard composer density and wait for initial catalog load
+    const densityToggle = await screen.findByTestId("hunt-composer-density-toggle");
+    await user.click(within(densityToggle).getByRole("button", { name: "Standard" }));
     const huntTrigger = await screen.findByRole("button", { name: "Model and reasoning settings" });
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("get_bootstrap_state", undefined);

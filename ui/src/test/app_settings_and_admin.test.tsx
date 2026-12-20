@@ -167,8 +167,9 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
     });
-    expect(screen.getByText("Unified SOC Knowledge Base")).toBeTruthy();
-    expect(screen.getByText(/^Knowledge Inspector/)).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Splunk Telemetry/i })).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: /AI Lessons/i }));
+    expect(await screen.findByText(/^Knowledge Inspector/)).toBeTruthy();
 
     // Open compact Learning Policy drawer to verify Manual-Only Learning & Frozen Prefix
     await user.click(screen.getByRole("button", { name: /Learning Policy/i }));

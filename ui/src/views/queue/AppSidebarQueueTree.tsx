@@ -151,10 +151,10 @@ export function AppSidebarQueueTree({
           onAfterSelect?.();
         }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           active
-            ? "border-accent-brand/70 bg-accent-active font-semibold text-bright"
-            : "border-transparent bg-transparent text-foreground hover:border-border/60 hover:bg-hover/70",
+            ? "bg-accent-active font-semibold text-bright"
+            : "bg-transparent text-foreground hover:bg-hover",
         )}
       >
         <span className="min-w-0 flex-1 truncate">{item.label}</span>
@@ -171,8 +171,8 @@ export function AppSidebarQueueTree({
   }
 
   return (
-    <div data-testid="app-sidebar-queue-tree" className="flex min-h-0 flex-1 flex-col border-t border-border/50 pt-2">
-      <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 pb-2">
+    <div data-testid="app-sidebar-queue-tree" className="flex min-h-0 flex-1 flex-col pt-2">
+      <div ref={scrollBind.ref} onScroll={scrollBind.onScroll} className="sl-scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 pb-2">
         {/* QUEUES */}
         <section data-testid="queue-sidebar-queues" className="space-y-0.5">
           <button
@@ -244,10 +244,10 @@ export function AppSidebarQueueTree({
                     onAfterSelect?.();
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                     isAllTenantsActive
-                      ? "border-accent-brand/70 bg-accent-active font-semibold text-bright"
-                      : "border-transparent bg-transparent text-foreground hover:border-border/60 hover:bg-hover/70",
+                      ? "bg-accent-active font-semibold text-bright"
+                      : "bg-transparent text-foreground hover:bg-hover",
                   )}
                 >
                   <span className="min-w-0 flex-1 truncate">All Tenants</span>
@@ -274,10 +274,10 @@ export function AppSidebarQueueTree({
                           onAfterSelect?.();
                         }}
                         className={cn(
-                          "flex w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                          "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                           active
-                            ? "border-accent-brand/70 bg-accent-active font-semibold text-bright"
-                            : "border-transparent bg-transparent text-foreground hover:border-border/60 hover:bg-hover/70",
+                            ? "bg-accent-active font-semibold text-bright"
+                            : "bg-transparent text-foreground hover:bg-hover",
                         )}
                       >
                         <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]">{tenant.label}</span>
@@ -370,10 +370,10 @@ export function AppSidebarQueueTree({
                       }}
                       title={`${src.label} (Click to toggle, Alt-click for only this source, right-click for menu)`}
                       className={cn(
-                        "flex w-full items-center gap-1.5 rounded-md border px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                         selected
-                          ? "border-accent-brand/50 bg-accent-active/70 font-medium text-bright"
-                          : "border-transparent bg-transparent text-dim opacity-60 hover:bg-hover/50 hover:opacity-90",
+                          ? "font-medium text-bright hover:bg-hover"
+                          : "bg-transparent text-dim opacity-60 hover:bg-hover hover:opacity-90",
                       )}
                     >
                       <span
@@ -470,8 +470,8 @@ export function AppSidebarQueueTree({
                         });
                       }}
                       className={cn(
-                        "group flex items-center gap-1 rounded-md border px-2 py-1 transition-colors",
-                        active ? "border-accent-brand/70 bg-accent-active text-bright" : "border-transparent bg-transparent text-foreground hover:border-border/60 hover:bg-hover/70",
+                        "group flex items-center gap-1 rounded-lg px-2.5 py-1.5 transition-colors",
+                        active ? "bg-accent-active text-bright" : "bg-transparent text-foreground hover:bg-hover",
                       )}
                     >
                       <button

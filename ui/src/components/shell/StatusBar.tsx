@@ -1,29 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
-  Command,
-  Minus,
-  Plus,
+  Keyboard,
+  KeyRound,
+  Lock,
+  LogOut,
   RefreshCw,
-  RotateCcw,
+  Search,
   Settings,
-  X,
-  ZoomIn,
+  Shield,
+  User,
 } from "lucide-react";
 import { isMacPlatform } from "../../lib/keyboard";
-import {
-  DEFAULT_TEXT_SCALE,
-  DEFAULT_UI_ZOOM,
-  formatZoomPercent,
-  stepUiZoom,
-  TEXT_SCALE_PRESETS,
-  UI_ZOOM_STEPS,
-} from "../../lib/uiZoom";
 import { cn } from "../../lib/utils";
-import type { ActiveRunInfo, ViewId, WorkspaceProfile } from "../../types";
+import type {
+  ActiveRunInfo,
+  AnalystIdentity,
+  AuthStatusPayload,
+  CallerRbacRoleName,
+  ViewId,
+  WorkspaceProfile,
+} from "../../types";
 import { formatKeybinding, useKeybindings } from "../redesign/keybindingsStore";
 import { clearToastHistory, markAllToastsRead, useToasts } from "../redesign/toastStore";
-import { Button } from "../ui/button";
 import { ActiveRunsPopover } from "./ActiveRunsPopover";
 
 export interface StatusBarProps {
@@ -34,6 +33,10 @@ export interface StatusBarProps {
   configuredSecretsCount?: number | null;
   keysTooltip?: string;
   roleLabel?: string;
+  identity?: AnalystIdentity;
+  isAdmin?: boolean;
+  callerRbacRole?: CallerRbacRoleName;
+  authStatus?: AuthStatusPayload | null;
   refreshing?: boolean;
   uiZoom?: number;
   textScale?: number;
@@ -43,33 +46,42 @@ export interface StatusBarProps {
   onSelectView: (v: ViewId) => void;
   onOpenSettings?: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenShortcuts?: () => void;
   onOpenAnalystDialog?: () => void;
   onOpenTimezoneDialog: () => void;
+  onOpenRoleElevation?: (targetRole: "tier2" | "admin") => void;
+  onDropElevatedRole?: () => void | Promise<void>;
+  onLockWorkspace?: () => void | Promise<void>;
   onStopRun: (runId: string) => void | Promise<void>;
   onJumpToRun?: (run: ActiveRunInfo) => void;
   onRefresh: () => void;
 }
 
+const MENU_ITEM_CLS =
+  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-hover hover:text-bright focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
 /**
- * Clean Adaline Bottom Bar:
- * Left: role dot (`● ADM`/`● T2`/`● T1`), `Settings`, `AI: Idle` (or active runs popover).
- * Right: labeled `Commands <userKey>` (always visible regardless of `showShortcutHints`),
- * display zoom, sync icon, and `Recent Notifications` bell history popover.
- * Workspace backend (`default · sqlite`) and `Keys Ready` live in `Settings -> App Status`.
+ * Clean borderless Adaline Elevation 0 Status Bar:
+ * Left: clickable role pill (`● ADM`/`● T2`/`● T1`) with full Identity/Elevation/Lock menu,
+ * `Settings`, and `● AI: Idle` (or active runs popover).
+ * Right: `Commands [Ctrl+K]`, refresh icon, and `Bell N` notification history popover.
  */
 export function StatusBar({
   activeRuns,
   roleLabel = "T1",
+  identity,
+  isAdmin = false,
+  callerRbacRole,
+  authStatus,
   refreshing = false,
-  uiZoom = DEFAULT_UI_ZOOM,
-  textScale = DEFAULT_TEXT_SCALE,
-  onChangeUiZoom,
-  onChangeTextScale,
-  onResetDisplayScale,
   onSelectView,
   onOpenSettings,
   onOpenCommandPalette,
+  onOpenShortcuts,
   onOpenAnalystDialog,
+  onOpenRoleElevation,
+  onDropElevatedRole,
+  onLockWorkspace,
   onStopRun,
   onJumpToRun,
   onRefresh,
@@ -77,13 +89,13 @@ export function StatusBar({
   const { bindings } = useKeybindings();
   const { history, unreadCount } = useToasts();
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
-  const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
 
   const aiPopoverRef = useRef<HTMLDivElement | null>(null);
   const aiTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const displayPopoverRef = useRef<HTMLDivElement | null>(null);
-  const displayTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const roleMenuRef = useRef<HTMLDivElement | null>(null);
+  const roleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const bellRef = useRef<HTMLDivElement | null>(null);
   const bellTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -92,14 +104,14 @@ export function StatusBar({
   }, [activeRuns.length]);
 
   useEffect(() => {
-    if (!aiPopoverOpen && !displayPopoverOpen && !bellOpen) return;
+    if (!aiPopoverOpen && !roleMenuOpen && !bellOpen) return;
     function onDocClick(e: MouseEvent) {
       const t = e.target as Node;
       if (aiPopoverOpen && aiPopoverRef.current && !aiPopoverRef.current.contains(t) && !aiTriggerRef.current?.contains(t)) {
         setAiPopoverOpen(false);
       }
-      if (displayPopoverOpen && displayPopoverRef.current && !displayPopoverRef.current.contains(t)) {
-        setDisplayPopoverOpen(false);
+      if (roleMenuOpen && roleMenuRef.current && !roleMenuRef.current.contains(t) && !roleTriggerRef.current?.contains(t)) {
+        setRoleMenuOpen(false);
       }
       if (bellOpen && bellRef.current && !bellRef.current.contains(t)) {
         setBellOpen(false);
@@ -108,9 +120,9 @@ export function StatusBar({
     function onDocKey(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
       e.stopPropagation();
-      const restore = bellOpen ? bellTriggerRef : displayPopoverOpen ? displayTriggerRef : aiPopoverOpen ? aiTriggerRef : null;
+      const restore = bellOpen ? bellTriggerRef : roleMenuOpen ? roleTriggerRef : aiPopoverOpen ? aiTriggerRef : null;
       setAiPopoverOpen(false);
-      setDisplayPopoverOpen(false);
+      setRoleMenuOpen(false);
       setBellOpen(false);
       restore?.current?.focus();
     }
@@ -120,46 +132,208 @@ export function StatusBar({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onDocKey);
     };
-  }, [aiPopoverOpen, bellOpen, displayPopoverOpen]);
+  }, [aiPopoverOpen, bellOpen, roleMenuOpen]);
 
-  const commandsKey = formatKeybinding(bindings["command-palette"], isMacPlatform());
-  const anyPopoverOpen = aiPopoverOpen || displayPopoverOpen || bellOpen;
-  const shortRole = roleLabel.trim().toUpperCase() || "T1";
+  const isMac = isMacPlatform();
+  const commandsKey = formatKeybinding(bindings["command-palette"], isMac);
+  const anyPopoverOpen = aiPopoverOpen || roleMenuOpen || bellOpen;
+  const effRole = authStatus?.role_elevation.effective_role ?? callerRbacRole ?? (isAdmin ? "admin" : "analyst");
+  const elevated = authStatus?.role_elevation.elevated_until_epoch_ms != null;
+  const shortRole = (roleLabel || (effRole === "admin" ? "ADM" : effRole === "tier2_analyst" || effRole === "tier2" ? "T2" : "T1"))
+    .trim()
+    .toUpperCase();
 
   return (
     <footer
       aria-label="Workspace Status Bar"
       className={cn(
-        "sl-statusbar relative flex h-[28px] shrink-0 select-none items-center justify-between gap-2 border-t border-border bg-header px-2.5 text-[0.6875rem] text-muted-foreground",
+        "sl-statusbar sl-shell-chrome relative flex h-[28px] shrink-0 select-none items-center justify-between gap-2 px-3 text-[0.6875rem] text-muted-foreground",
         anyPopoverOpen ? "z-[45]" : "z-30",
       )}
     >
-      <div className="relative flex min-w-0 items-center gap-1.5">
-        <button
-          type="button"
-          data-testid="statusbar-role-indicator"
-          onClick={onOpenAnalystDialog}
-          title={`Active role: ${shortRole}`}
-          className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded px-1.5 font-mono text-[0.65625rem] font-semibold text-bright transition-colors hover:bg-accent"
-        >
-          <span className={cn("h-1.5 w-1.5 rounded-full", shortRole.startsWith("ADM") ? "bg-ok-bright" : "bg-cyan-bright")} aria-hidden="true" />
-          <span>{shortRole}</span>
-        </button>
+      <div className="relative flex min-w-0 items-center gap-2">
+        <div className="relative flex items-center" ref={roleMenuRef}>
+          <button
+            ref={roleTriggerRef}
+            type="button"
+            data-testid="statusbar-role-indicator"
+            aria-haspopup="menu"
+            aria-expanded={roleMenuOpen}
+            aria-controls="statusbarRoleMenu"
+            onClick={() => {
+              setAiPopoverOpen(false);
+              setBellOpen(false);
+              setRoleMenuOpen((prev) => !prev);
+            }}
+            title={elevated ? `Session role temporarily elevated (${shortRole})` : `Active role: ${shortRole} — account & lock options`}
+            className="sl-status-item inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 font-mono text-[0.65625rem] font-semibold text-bright transition-colors"
+          >
+            <span
+              className={cn("h-1.5 w-1.5 rounded-full", shortRole.startsWith("ADM") ? "bg-ok" : "bg-cyan-bright")}
+              aria-hidden="true"
+            />
+            <span>{elevated ? `${shortRole} ↑` : shortRole}</span>
+          </button>
 
-        <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
+          {roleMenuOpen && (
+            <div
+              id="statusbarRoleMenu"
+              data-testid="statusbar-role-menu"
+              role="menu"
+              aria-label="Analyst menu"
+              className="absolute bottom-full left-0 z-50 mb-1.5 flex w-60 flex-col rounded-xl border border-border-drawer-rim bg-elev-drawer p-1.5 shadow-[var(--elev-drawer-shadow)]"
+            >
+              {identity && (
+                <div className="border-b border-border-hairline px-2 py-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-bright">{identity.display_name}</span>
+                    <span className="shrink-0 rounded bg-purple-bg px-1.5 py-0.5 font-mono text-[0.5625rem] font-semibold uppercase text-cyan-bright">
+                      {shortRole}
+                    </span>
+                  </div>
+                  <div className="truncate font-mono text-[0.625rem] text-dim">{identity.analyst_id}</div>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-0.5 py-1">
+                {onOpenAnalystDialog && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setRoleMenuOpen(false);
+                      onOpenAnalystDialog();
+                    }}
+                    className={MENU_ITEM_CLS}
+                  >
+                    <User className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>Analyst Identity...</span>
+                  </button>
+                )}
+                {onOpenShortcuts && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setRoleMenuOpen(false);
+                      onOpenShortcuts();
+                    }}
+                    className={cn(MENU_ITEM_CLS, "justify-between")}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Keyboard className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>Keyboard Shortcuts</span>
+                    </span>{" "}
+                    <kbd className="rounded bg-surface px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim">?</kbd>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setRoleMenuOpen(false);
+                    if (onOpenSettings) onOpenSettings();
+                    else onSelectView("settings");
+                  }}
+                  className={cn(MENU_ITEM_CLS, "justify-between")}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Settings className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>Settings</span>
+                  </span>{" "}
+                  <kbd className="rounded bg-surface px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim">
+                    {formatKeybinding(bindings["open-settings"], isMac)}
+                  </kbd>
+                </button>
+              </div>
+
+              {(onOpenRoleElevation || onDropElevatedRole || onLockWorkspace) && (
+                <div className="flex flex-col gap-0.5 border-t border-border-hairline py-1">
+                  {onOpenRoleElevation && effRole === "analyst" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="menu-unlock-tier2"
+                      onClick={() => {
+                        setRoleMenuOpen(false);
+                        onOpenRoleElevation("tier2");
+                      }}
+                      className={MENU_ITEM_CLS}
+                    >
+                      <KeyRound className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
+                      <span>Unlock Tier 2...</span>
+                    </button>
+                  )}
+                  {onOpenRoleElevation && effRole !== "admin" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="menu-unlock-admin"
+                      onClick={() => {
+                        setRoleMenuOpen(false);
+                        onOpenRoleElevation("admin");
+                      }}
+                      className={MENU_ITEM_CLS}
+                    >
+                      <Shield className="h-3.5 w-3.5 text-warn-bright" aria-hidden="true" />
+                      <span>Unlock Admin...</span>
+                    </button>
+                  )}
+                  {onDropElevatedRole && elevated && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="menu-drop-tier1"
+                      onClick={() => {
+                        setRoleMenuOpen(false);
+                        void onDropElevatedRole();
+                      }}
+                      className={MENU_ITEM_CLS}
+                    >
+                      <LogOut className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>
+                        {effRole === "admin"
+                          ? "Lock Admin (Drop to Tier 1)"
+                          : "Lock Tier 2 (Drop to Tier 1)"}
+                      </span>
+                    </button>
+                  )}
+                  {onLockWorkspace && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="menu-lock-workspace"
+                      onClick={() => {
+                        setRoleMenuOpen(false);
+                        void onLockWorkspace();
+                      }}
+                      className={cn(MENU_ITEM_CLS, "justify-between")}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                        <span>Lock Workspace</span>
+                      </span>{" "}
+                      <kbd className="rounded bg-surface px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim">
+                        {isMac ? "⌘⇧L" : "Ctrl+Shift+L"}
+                      </kbd>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
           data-testid="statusbar-settings-btn"
           onClick={() => (onOpenSettings ? onOpenSettings() : onSelectView("settings"))}
           title="Open Settings overlay"
-          className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium text-foreground transition-colors hover:bg-accent hover:text-bright"
+          className="sl-status-item inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-medium text-muted-foreground transition-colors hover:text-bright"
         >
           <Settings className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Settings</span>
         </button>
-
-        <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
 
         {activeRuns.length > 0 ? (
           <button
@@ -168,22 +342,23 @@ export function StatusBar({
             aria-expanded={aiPopoverOpen}
             aria-controls="statusbarActiveAiPopover"
             onClick={() => {
-              setDisplayPopoverOpen(false);
+              setRoleMenuOpen(false);
               setBellOpen(false);
               setAiPopoverOpen((prev) => !prev);
             }}
             title="Active AI sessions — click to open or stop"
-            className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded px-1.5 font-medium text-cyan-bright transition-colors hover:bg-accent"
+            className="sl-status-item inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 font-medium text-cyan-bright transition-colors"
           >
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-bright" aria-hidden="true" />
             <span>AI: {activeRuns.length} running</span>
           </button>
         ) : (
           <span
-            className="sl-status-pane inline-flex items-center whitespace-nowrap px-1 text-muted-foreground"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap px-1.5 text-dim"
             title="No active AI sessions"
           >
-            AI: Idle
+            <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60" aria-hidden="true" />
+            <span>AI: Idle</span>
           </span>
         )}
 
@@ -203,119 +378,20 @@ export function StatusBar({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
           data-testid="statusbar-commands-btn"
           onClick={onOpenCommandPalette}
           title={`Open Commands (${commandsKey})`}
-          className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded px-1.5 font-medium text-foreground transition-colors hover:bg-accent hover:text-bright"
+          className="sl-status-item inline-flex h-6 min-h-[24px] items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 font-medium text-muted-foreground transition-colors hover:text-bright"
         >
-          <Command className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>Commands</span>
-          <kbd className="rounded border border-border bg-deep px-1 py-px font-mono text-[0.59375rem] text-muted-foreground">
+          <kbd className="rounded bg-surface px-1 py-px font-mono text-[0.59375rem] text-dim">
             {commandsKey}
           </kbd>
         </button>
-
-        <span className="sl-status-divider h-3 w-px shrink-0 bg-border" aria-hidden="true" />
-
-        <div className="relative flex items-center" ref={displayPopoverRef}>
-          <button
-            ref={displayTriggerRef}
-            type="button"
-            aria-expanded={displayPopoverOpen}
-            aria-controls="statusbarDisplayPopover"
-            onClick={() => {
-              setAiPopoverOpen(false);
-              setBellOpen(false);
-              setDisplayPopoverOpen((prev) => !prev);
-            }}
-            title="Display zoom & text size"
-            className="sl-status-item sl-status-pane inline-flex h-6 min-h-[24px] items-center gap-1 whitespace-nowrap rounded px-1.5 font-mono tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-bright"
-          >
-            <ZoomIn className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{formatZoomPercent(uiZoom)}</span>
-          </button>
-
-          {displayPopoverOpen && (
-            <div
-              id="statusbarDisplayPopover"
-              role="dialog"
-              aria-label="Display & Zoom"
-              className="sl-popover absolute bottom-full right-0 z-50 mb-1.5 flex w-64 flex-col gap-2.5 rounded-lg border border-border-strong bg-popover p-3 shadow-2xl"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[0.6875rem] font-bold text-bright">Display &amp; Zoom</span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onResetDisplayScale) onResetDisplayScale();
-                      else {
-                        onChangeUiZoom?.(DEFAULT_UI_ZOOM);
-                        onChangeTextScale?.(DEFAULT_TEXT_SCALE);
-                      }
-                    }}
-                    className="inline-flex min-h-[24px] items-center gap-1 rounded px-1.5 text-[0.625rem] text-muted-foreground hover:bg-accent hover:text-bright"
-                  >
-                    <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
-                    Reset
-                  </button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Close display settings"
-                    className="h-6 w-6 px-0"
-                    onClick={() => {
-                      setDisplayPopoverOpen(false);
-                      displayTriggerRef.current?.focus();
-                    }}
-                  >
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[0.6875rem] text-muted-foreground">UI Zoom</span>
-                <div className="flex items-center gap-1">
-                  <Button type="button" variant="outline" size="xs" onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, -1))} disabled={uiZoom <= UI_ZOOM_STEPS[0]} aria-label="Zoom out">
-                    <Minus className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                  <Button type="button" variant="outline" size="xs" className="min-w-[48px] font-mono" aria-label="Reset UI zoom to 100%" onClick={() => onChangeUiZoom?.(DEFAULT_UI_ZOOM)}>
-                    {formatZoomPercent(uiZoom)}
-                  </Button>
-                  <Button type="button" variant="outline" size="xs" onClick={() => onChangeUiZoom?.(stepUiZoom(uiZoom, 1))} disabled={uiZoom >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.length - 1]} aria-label="Zoom in">
-                    <Plus className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                </div>
-              </div>
-              <div className="space-y-1">
-                <span className="text-[0.6875rem] text-muted-foreground">Text Size</span>
-                <div className="grid grid-cols-5 gap-1">
-                  {TEXT_SCALE_PRESETS.map((preset) => {
-                    const active = Math.abs(textScale - preset.scale) < 0.001;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onChangeTextScale?.(preset.scale)}
-                        className={cn(
-                          "rounded border py-1 text-center text-[0.625rem] font-semibold transition-colors",
-                          active ? "border-accent-brand bg-accent-active text-bright" : "border-border bg-deep text-muted-foreground hover:bg-accent hover:text-bright",
-                        )}
-                      >
-                        {preset.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
 
         <button
           type="button"
@@ -324,7 +400,7 @@ export function StatusBar({
           disabled={refreshing}
           onClick={onRefresh}
           title="Sync workspace & connectors"
-          className="sl-status-item inline-flex h-6 w-6 items-center justify-center rounded text-foreground transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-50"
+          className="sl-status-item inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-bright disabled:pointer-events-none disabled:opacity-50"
         >
           <RefreshCw className={cn("h-3 w-3 shrink-0", refreshing && "animate-spin")} aria-hidden="true" />
         </button>
@@ -339,21 +415,16 @@ export function StatusBar({
             aria-controls="notificationsHistoryPopover"
             onClick={() => {
               setAiPopoverOpen(false);
-              setDisplayPopoverOpen(false);
+              setRoleMenuOpen(false);
               setBellOpen((prev) => !prev);
             }}
             title="Recent Notifications"
-            className="sl-status-item relative inline-flex h-6 w-6 items-center justify-center rounded text-foreground transition-colors hover:bg-accent hover:text-bright"
+            className="sl-status-item inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[0.65625rem] tabular-nums text-muted-foreground transition-colors hover:text-bright"
           >
             <Bell className="h-3 w-3 shrink-0" aria-hidden="true" />
-            {unreadCount > 0 && (
-              <span
-                data-testid="statusbar-bell-badge"
-                className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-accent-brand px-1 text-[0.5rem] font-bold leading-none text-primary-foreground"
-              >
-                {unreadCount > 9 ? "9+" : unreadCount}
-              </span>
-            )}
+            <span data-testid="statusbar-bell-badge" className={cn(unreadCount > 0 ? "font-semibold text-accent-bright" : "text-dim")}>
+              {unreadCount > 9 ? "9+" : unreadCount}
+            </span>
           </button>
 
           {bellOpen && (
@@ -362,7 +433,7 @@ export function StatusBar({
               data-testid="notifications-history-popover"
               role="dialog"
               aria-label="Recent Notifications"
-              className="sl-popover absolute bottom-full right-0 z-50 mb-1.5 flex w-80 flex-col overflow-hidden rounded-lg border border-border-hairline-strong bg-elev-drawer shadow-[var(--elev-drawer-shadow)]"
+              className="absolute bottom-full right-0 z-50 mb-1.5 flex w-80 flex-col overflow-hidden rounded-xl border border-border-drawer-rim bg-elev-drawer shadow-[var(--elev-drawer-shadow)]"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border-hairline px-3 py-2">
                 <span className="text-[0.6875rem] font-bold text-bright">Recent Notifications</span>
@@ -393,15 +464,15 @@ export function StatusBar({
                     <div
                       key={entry.id}
                       className={cn(
-                        "rounded-md border px-2.5 py-1.5 text-[0.6875rem]",
+                        "rounded-lg px-2.5 py-1.5 text-[0.6875rem]",
                         entry.read
-                          ? "border-border/50 bg-surface/50 text-muted-foreground"
-                          : "border-border-hairline-strong bg-surface text-foreground",
+                          ? "bg-surface/40 text-muted-foreground"
+                          : "border border-border-rim bg-surface text-foreground",
                       )}
                     >
-                      <div className="font-semibold text-bright break-words">{entry.title}</div>
+                      <div className="break-words font-semibold text-bright">{entry.title}</div>
                       {entry.message && (
-                        <div className="mt-0.5 text-[0.625rem] text-muted-foreground break-words">
+                        <div className="mt-0.5 break-words text-[0.625rem] text-muted-foreground">
                           {entry.message}
                         </div>
                       )}

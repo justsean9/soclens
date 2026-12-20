@@ -323,36 +323,30 @@ export function QueueInspectorSheet({
       data-elevation={isDrawer ? "2" : undefined}
       style={{ containerType: "inline-size" }}
       className={cn(
-        "sl-inspector-shell flex h-full min-h-0 flex-col overflow-hidden",
-        isDrawer ? "rounded-xl border border-border-strong bg-panel shadow-2xl" : "bg-background",
+        "sl-inspector-shell flex h-full min-h-0 flex-col overflow-hidden bg-elev-drawer",
+        isDrawer && "rounded-xl",
       )}
     >
-      {/* Row 1: Provider Badge + 2-line Wrapping Hydrated Title + Calm Utility Controls */}
-      <div className="shrink-0 border-b border-border/55 bg-header px-3.5 py-2.5">
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <Badge variant="meta" className="mt-0.5 shrink-0 font-mono text-[0.625rem]">
+      {/* Row 1: Compact Utility Toolbar + Full-Width 2-Line Hydrated Title */}
+      <div className="shrink-0 space-y-1.5 border-b border-border-hairline bg-transparent px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Badge variant="meta" className="shrink-0 font-mono text-[0.625rem]">
               {provider.short_badge}
             </Badge>
             {instanceLabel && (
               <Badge
                 variant="cyan"
                 data-testid="inspector-instance-badge"
-                className="mt-0.5 shrink-0 font-mono text-[0.625rem]"
+                className="shrink-0 font-mono text-[0.625rem]"
                 title={`Originating instance: ${instanceLabel}`}
               >
                 {instanceLabel}
               </Badge>
             )}
-            <h2
-              className="line-clamp-2 min-w-0 text-[0.8125rem] font-bold leading-snug text-bright"
-              title={rawTitleTemplate ? `Raw template: ${rawTitleTemplate}` : hydratedTitle}
-            >
-              {hydratedTitle}
-            </h2>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
             {onOpenInSource && alert.source !== "demo" && (
               <Button
                 type="button" variant="outline" size="xs" disabled={openingEventLink}
@@ -458,6 +452,13 @@ export function QueueInspectorSheet({
             </Button>
           </div>
         </div>
+
+        <h2
+          className="line-clamp-2 min-w-0 text-[0.875rem] font-bold leading-snug text-bright"
+          title={rawTitleTemplate ? `Raw template: ${rawTitleTemplate}` : hydratedTitle}
+        >
+          {hydratedTitle}
+        </h2>
       </div>
 
       {/* Row 2: Metadata Strip + Clean Tabs */}

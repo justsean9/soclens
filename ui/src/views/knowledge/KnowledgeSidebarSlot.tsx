@@ -118,23 +118,26 @@ export function KnowledgeSidebarSlot({
   return (
     <div
       data-testid="knowledge-sidebar-slot"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border/50 pt-2"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden pt-2"
     >
-      <div className="shrink-0 space-y-1.5 px-2 pb-2">
+      <div className="shrink-0 space-y-1.5 px-3 pb-2">
+        <div className="flex items-center justify-between px-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-dim">
+          <span>Tenants ({counts.all})</span>
+        </div>
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-1.5 h-3 w-3 text-dim" aria-hidden="true" />
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-dim" aria-hidden="true" />
           <Input
             type="search"
             aria-label="Search tenants"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search tenants..."
+            placeholder={`Filter ${counts.all} tenants...`}
             autoComplete="off"
-            className="h-6 pl-6 text-[0.6875rem]"
+            className="h-7 rounded-lg border-border-rim bg-input-bg pl-7 text-[0.6875rem] focus-visible:border-accent-brand"
           />
         </div>
 
-        <div role="group" aria-label="Tenant filter" className="grid grid-cols-3 gap-0.5 rounded-md bg-deep/70 p-0.5">
+        <div role="group" aria-label="Tenant filter" className="grid grid-cols-3 gap-0.5 rounded-lg bg-surface/60 p-0.5">
           {([
             { id: "all", label: `All (${counts.all})` },
             { id: "issues", label: `Issues (${counts.issues})` },

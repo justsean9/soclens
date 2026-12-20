@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { FileCode2, KeyRound, Lock, RefreshCw, Search, ShieldAlert } from "lucide-react";
+import { FileCode2, Lock, RefreshCw, Search, ShieldAlert } from "lucide-react";
 import { pushToast } from "../../components/redesign/toastStore";
+import { isPrivateOrReservedTarget } from "../../components/redesign/tools/offlineDecoders";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { soclensApi } from "../../ipc/client";
 import { threatApi } from "../../ipc/threatApi";
 import { maskOptimisticPrompt } from "../../lib/promptRedaction";
 import { cn } from "../../lib/utils";
@@ -12,7 +14,6 @@ import { ThreatDetailDrawer } from "./ThreatDetailDrawer";
 import { ThreatSidebarSlot } from "./ThreatSidebarSlot";
 import {
   isRfCtiModule,
-  RF_CTI_MODULES,
   RF_MODULE_LABELS,
   RF_STATUS_META,
   type RfCapabilitiesReport,
@@ -179,9 +180,11 @@ export function ThreatView({
   className,
 }: ThreatViewProps) {
   const [report, setReport] = useState<RfCapabilitiesReport | null>(null);
-  const [selectedId, setSelectedId] = useState<string>("detection_rules");
+  const [selectedId, setSelectedId] = useState<string>("overview");
   const [probing, setProbing] = useState(false);
   const [loadingQuery, setLoadingQuery] = useState(false);
+  const [lookupInput, setLookupInput] = useState("");
+  const [lookingUpIoc, setLookingUpIoc] = useState(false);
   const [filterText, setFilterText] = useState("");
   const [queryResult, setQueryResult] = useState<RfCtiQueryResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -200,14 +203,12 @@ export function ThreatView({
     try {
       const next = await threatApi.probeCapabilities();
       setReport(next);
-      const firstActive = RF_CTI_MODULES.find((mod) =>
-        next.capabilities.some((c) => c.id === mod && c.active),
-      );
       setSelectedId((prev) => {
+        if (prev === "overview") return "overview";
         const exists =
           next.capabilities.some((c) => c.id === prev) ||
           next.separate_auth_modules.some((c) => c.id === prev);
-        return exists ? prev : (firstActive ?? RF_CTI_MODULES[0]);
+        return exists ? prev : "overview";
       });
     } catch (err) {
       const safe = redactError(err);
@@ -217,6 +218,44 @@ export function ThreatView({
       setProbing(false);
     }
   }, []);
+
+  const handleIocLookup = useCallback(async () => {
+    const clean = lookupInput.trim();
+    if (!clean) return;
+    if (isPrivateOrReservedTarget(clean)) {
+      const msg = "Blocked: private, loopback, link-local, or reserved indicators cannot be sent to external OSINT feeds.";
+      setErrorMsg(msg);
+      pushToast({ tone: "warning", title: "Lookup blocked", message: msg, source: "threat" });
+      return;
+    }
+    setLookingUpIoc(true);
+    setErrorMsg(null);
+    try {
+      const bundle = await soclensApi.lookupIocIntel(clean);
+      const feeds = Array.isArray(bundle?.feeds) ? bundle.feeds : [];
+      setDetailItem({
+        id: `ioc-${clean}`,
+        moduleLabel: "IOC Enrichment",
+        title: clean,
+        subtitle: `${feeds.length} feed response(s)`,
+        untrustedSource: "recorded_future_osint",
+        untrustedNotice: "External threat intelligence is untrusted data — verify before taking action.",
+        fields:
+          feeds.length > 0
+            ? feeds.slice(0, 12).map((f) => ({
+                label: f.display_name || f.feed,
+                value: `${f.verdict || f.status}${f.summary ? ` — ${maskOptimisticPrompt(f.summary)}` : ""}`,
+              }))
+            : [{ label: "Result", value: "No external intelligence hits returned." }],
+      });
+    } catch (err) {
+      const safe = redactError(err);
+      setErrorMsg(safe);
+      pushToast({ tone: "error", title: "IOC lookup failed", message: safe, source: "threat" });
+    } finally {
+      setLookingUpIoc(false);
+    }
+  }, [lookupInput]);
 
   useEffect(() => {
     void runProbe();
@@ -281,89 +320,193 @@ export function ThreatView({
     />
   );
 
+  const isOverview = selectedId === "overview";
+  const allProbedRows = useMemo(
+    () => (report ? [...report.capabilities, ...report.separate_auth_modules] : []),
+    [report],
+  );
+  const activeBreadcrumb = isOverview
+    ? "Overview & Capabilities"
+    : selectedEntry?.name ?? selectedId;
+
   const headerActions = (
-    <div className="flex items-center gap-2">
-      {report ? <Badge variant="ok">{report.active_count}/{report.total_probed} active</Badge> : null}
-      <Button variant="outline" size="xs" disabled={probing} onClick={() => void runProbe()}>
+    <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center gap-2 text-[0.8125rem]">
+        <span className="font-medium text-muted-foreground">Threat</span>
+        <span className="text-dim">/</span>
+        <span className="truncate font-semibold text-bright">{activeBreadcrumb}</span>
+        {report ? (
+          <span className="hidden items-center gap-1.5 text-[0.6875rem] text-muted-foreground sm:inline-flex">
+            <span className="text-dim">·</span>
+            <span className="h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />
+            <span>Recorded Future</span>
+            <span className="text-dim">·</span>
+            <span className="tabular-nums">{report.active_count}/{report.total_probed} APIs active</span>
+          </span>
+        ) : null}
+      </div>
+      <Button
+        variant="ghost"
+        size="xs"
+        data-testid="rf-reprobe-btn"
+        disabled={probing}
+        onClick={() => void runProbe()}
+        className="h-7 shrink-0 rounded-full px-2.5 text-[0.6875rem] text-muted-foreground hover:bg-hover hover:text-bright"
+      >
         <RefreshCw className={cn("h-3 w-3", probing && "animate-spin")} aria-hidden="true" />
-        Re-probe
+        {probing ? "Probing..." : "Re-Probe Key"}
       </Button>
     </div>
   );
 
   const statusMeta = selectedEntry ? RF_STATUS_META[selectedEntry.status] : null;
-  const activeCtiSelected = Boolean(selectedEntry?.active && isRfCtiModule(selectedEntry.id));
+  const activeCtiSelected = Boolean(!isOverview && selectedEntry?.active && isRfCtiModule(selectedEntry.id));
   const rows = useMemo(() => (queryResult ? normalizeRows(queryResult) : []), [queryResult]);
+
+  function statusDotClass(entry: RfCapabilityEntry): string {
+    if (entry.active) return "bg-ok";
+    if (entry.status === "missing_data_permissions" || entry.status === "rate_limited") return "bg-warn";
+    return "bg-dim";
+  }
+
+  function statusTextClass(entry: RfCapabilityEntry): string {
+    if (entry.active) return "text-ok";
+    if (entry.status === "missing_data_permissions" || entry.status === "rate_limited") return "text-warn";
+    return "text-muted-foreground";
+  }
 
   return (
     <div
       data-testid="threat-view"
-      className={cn("flex h-full min-h-0 bg-background p-3 pb-[calc(var(--dock-offset-bottom,80px)+12px)]", className)}
+      className={cn("flex h-full min-h-0 flex-1 overflow-hidden bg-transparent", className)}
     >
       {sidebarSlotEl ? createPortal(sidebarNode, sidebarSlotEl) : null}
       {topbarSlotEl ? createPortal(headerActions, topbarSlotEl) : null}
 
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {!sidebarSlotEl ? (
-          <div className="hidden w-60 shrink-0 overflow-hidden rounded-lg border border-border-hairline bg-elev-sheet shadow-[var(--elev-sheet-shadow)] sm:flex sm:flex-col">
+          <div className="hidden w-60 shrink-0 overflow-hidden bg-elev-shell sm:flex sm:flex-col">
             {sidebarNode}
           </div>
         ) : null}
 
-        <main
-          data-elevation="1"
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto rounded-lg border border-border-hairline bg-elev-sheet p-4 shadow-[var(--elev-sheet-shadow)]"
+        <div
+          className="sl-scroll-thin flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5 pb-[calc(var(--dock-offset-bottom,80px)+16px)]"
           style={{ containerType: "inline-size" }}
         >
           {!topbarSlotEl ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-hairline pb-3">
-              <div>
-                <h2 className="text-sm font-bold text-bright">Recorded Future Threat Workbench</h2>
-                <p className="text-xs text-muted-foreground">
-                  Capability-probed CTI modules, Insikt Detection Rules, and separate-auth status.
-                </p>
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
               {headerActions}
             </div>
           ) : null}
 
           {errorMsg ? (
-            <div data-testid="rf-error-banner" role="alert" className="rounded-md border border-destructive bg-destructive-bg px-3 py-2 text-xs text-destructive-bright">
+            <div data-testid="rf-error-banner" role="alert" className="rounded-lg border border-destructive/60 bg-destructive-bg px-3 py-2 text-xs text-destructive-bright">
               {errorMsg}
             </div>
           ) : null}
 
-          {report?.separate_auth_modules.length ? (
-            <section aria-label="Separate authentication modules" className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {report.separate_auth_modules.map((mod) => (
-                <button
-                  key={mod.id}
-                  type="button"
-                  data-testid={`rf-separate-auth-${mod.id}`}
-                  onClick={() => {
-                    setSelectedId(mod.id);
-                    setDetailItem(null);
-                  }}
-                  className={cn(
-                    "flex flex-col gap-1 rounded-md border bg-surface p-2.5 text-left transition-colors hover:border-border-hairline-strong",
-                    selectedId === mod.id ? "border-accent-secondary" : "border-border-hairline",
-                  )}
+          {isOverview ? (
+            <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-5">
+              <div className="space-y-1">
+                <h1 className="text-xl font-bold tracking-tight text-bright">Recorded Future Intelligence</h1>
+                <p className="text-xs text-muted-foreground">
+                  Capability-probed API entitlements, separate-auth status, and live indicator enrichment.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleIocLookup();
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-dim" aria-hidden="true" />
+                  <Input
+                    value={lookupInput}
+                    onChange={(e) => setLookupInput(e.target.value)}
+                    placeholder="Enrich IP, domain, hash, CVE, or threat actor via Recorded Future..."
+                    aria-label="Recorded Future IOC lookup"
+                    className="h-9 rounded-lg border-border-rim bg-input-bg pl-9 text-xs focus-visible:border-accent-brand"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={lookingUpIoc || !lookupInput.trim()}
+                  className="h-9 rounded-lg px-4 text-xs font-semibold"
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-bright">
-                      <KeyRound className="h-3.5 w-3.5 text-cyan-bright" aria-hidden="true" />
-                      {mod.name}
+                  {lookingUpIoc ? "Looking up..." : "Lookup"}
+                </Button>
+              </form>
+
+              <section aria-label="Probed API Capabilities" className="space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-dim">
+                    Probed API Capabilities
+                  </h2>
+                  {report ? (
+                    <span className="font-mono text-[0.65625rem] tabular-nums text-muted-foreground">
+                      {report.active_count} active / {allProbedRows.length} total
                     </span>
-                    <Badge variant="cyan" className="text-[10px]">{mod.status_label || "Separate auth required"}</Badge>
-                  </div>
-                  <p className="line-clamp-2 text-[11px] text-muted-foreground">{mod.detail}</p>
-                </button>
-              ))}
-            </section>
+                  ) : null}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-border-hairline text-[0.625rem] font-semibold uppercase tracking-wider text-dim">
+                        <th className="py-2 pr-3">Capability</th>
+                        <th className="py-2 pr-3">Probe Endpoint</th>
+                        <th className="py-2 pr-3">Required RF Module</th>
+                        <th className="py-2 text-right">Token Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {allProbedRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-muted-foreground">
+                            {probing ? "Probing Recorded Future API capabilities..." : "No capability probe data available yet."}
+                          </td>
+                        </tr>
+                      ) : (
+                        allProbedRows.map((entry) => (
+                          <tr
+                            key={entry.id}
+                            data-testid={`rf-cap-row-${entry.id}`}
+                            onClick={() => {
+                              setSelectedId(entry.id);
+                              setDetailItem(null);
+                            }}
+                            className="cursor-pointer border-b border-border-hairline transition-colors hover:bg-hover"
+                          >
+                            <td className="py-2.5 pr-3 font-medium text-bright">{entry.name}</td>
+                            <td className="py-2.5 pr-3 font-mono text-[0.6875rem] text-muted-foreground">
+                              {entry.method} {entry.path}
+                            </td>
+                            <td className="py-2.5 pr-3 text-muted-foreground">
+                              {entry.separate_auth ? "Separate OAuth / Key" : "Standard API Key"}
+                            </td>
+                            <td className="py-2.5 text-right whitespace-nowrap">
+                              <span className={cn("inline-flex items-center gap-1.5 font-mono text-[0.6875rem]", statusTextClass(entry))}>
+                                <span className={cn("h-1.5 w-1.5 rounded-full", statusDotClass(entry))} aria-hidden="true" />
+                                {entry.status_label || RF_STATUS_META[entry.status].label}
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
           ) : null}
 
-          {selectedEntry && !selectedEntry.active && statusMeta ? (
-            <section data-testid="rf-locked-notice" className="flex flex-col gap-2 rounded-md border border-border-hairline-strong bg-surface p-4">
+          {!isOverview && selectedEntry && !selectedEntry.active && statusMeta ? (
+            <section data-testid="rf-locked-notice" className="flex flex-col gap-2 rounded-xl border border-border-rim bg-surface p-4">
               <div className="flex flex-wrap items-center gap-2">
                 <Lock className="h-4 w-4 text-warn-bright" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-bright">{selectedEntry.name}</h3>
@@ -385,7 +528,7 @@ export function ThreatView({
                     onChange={(e) => setFilterText(e.target.value)}
                     placeholder={`Filter ${selectedEntry.name}...`}
                     aria-label={`Filter ${selectedEntry.name}`}
-                    className="h-8 pl-8 text-xs"
+                    className="h-8 rounded-lg border-border-rim bg-input-bg pl-8 text-xs focus-visible:border-accent-brand"
                   />
                 </div>
                 <Button size="sm" disabled={loadingQuery} onClick={() => isRfCtiModule(selectedEntry.id) && void runModuleQuery(selectedEntry.id, filterText)}>
@@ -395,11 +538,11 @@ export function ThreatView({
 
               {queryResult ? (
                 <>
-                  <div data-testid="rf-untrusted-notice" className="flex items-center gap-2 rounded-md border border-warn/40 bg-warn-bg px-3 py-1.5 text-[11px] text-warn-bright">
+                  <div data-testid="rf-untrusted-notice" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-bg px-3 py-1.5 text-[11px] text-warn-bright">
                     <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>{queryResult.data.untrusted_notice}</span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="divide-y divide-border-hairline">
                     {rows.length === 0 ? (
                       <p className="py-6 text-center text-xs text-muted-foreground">No records matched.</p>
                     ) : (
@@ -407,7 +550,7 @@ export function ThreatView({
                         <div
                           key={row.id}
                           data-testid={`rf-row-${row.id}`}
-                          className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-border-hairline bg-surface p-3 hover:border-border-hairline-strong"
+                          className="flex flex-wrap items-start justify-between gap-3 px-2 py-3 transition-colors hover:bg-hover"
                         >
                           <button
                             type="button"
@@ -438,8 +581,8 @@ export function ThreatView({
             </section>
           ) : null}
 
-          {selectedEntry && selectedEntry.active && !isRfCtiModule(selectedEntry.id) ? (
-            <section className="rounded-md border border-border-hairline bg-surface p-4 text-xs text-muted-foreground">
+          {!isOverview && selectedEntry && selectedEntry.active && !isRfCtiModule(selectedEntry.id) ? (
+            <section className="rounded-xl border border-border-rim bg-surface p-4 text-xs text-muted-foreground">
               <div className="mb-1 flex items-center gap-2 text-bright">
                 <span className="font-semibold">{selectedEntry.name}</span>
                 <Badge variant="ok">{selectedEntry.status_label}</Badge>
@@ -447,7 +590,7 @@ export function ThreatView({
               <p>Probe succeeded in {selectedEntry.latency_ms} ms ({selectedEntry.method} {selectedEntry.path}).</p>
             </section>
           ) : null}
-        </main>
+        </div>
       </div>
 
       <ThreatDetailDrawer item={detailItem} onClose={() => setDetailItem(null)} onOpenSigmaStudio={onOpenSigmaStudio} />

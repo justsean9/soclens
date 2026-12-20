@@ -298,7 +298,7 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     expect(within(sidebar).getByText("SL")).toBeInTheDocument();
     expect(within(sidebar).getByText("SOCLens")).toBeInTheDocument();
     expect(within(sidebar).getByTestId("sidebar-new-hunt")).toBeInTheDocument();
-    expect(within(sidebar).getByTestId("sidebar-search")).toBeInTheDocument();
+    expect(within(sidebar).queryByTestId("sidebar-search")).toBeNull();
     expect(within(nav).getByTitle("Hunt (Alt+1)")).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByTitle("Queue (Alt+2)")).toBeInTheDocument();
     expect(within(nav).getByTitle("Threat (Alt+3)")).toBeInTheDocument();
@@ -306,32 +306,34 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     expect(within(nav).getByTitle("Swarm (Alt+5)")).toBeInTheDocument();
     expect(within(nav).queryByTestId("nav-tab-tools")).toBeNull();
     expect(within(nav).queryByTestId("nav-tab-settings")).toBeNull();
-    expect(within(nav).getByTestId("sidebar-saved-commands")).toBeInTheDocument();
+    expect(within(sidebar).queryByTestId("sidebar-saved-commands")).toBeNull();
     expect(within(sidebar).queryByTitle(/Admin/i)).toBeNull();
     expect(within(sidebar).queryByTitle(/Expanded Logs/i)).toBeNull();
 
-    // Right utility cluster remains in Topbar (now including Live SOC Clock)
-    expect(within(header).getByTitle(/^Open Command Palette \((?:Ctrl\+K|⌘K)\)$/)).toBeInTheDocument();
-    expect(within(header).getByTitle("AI Kill Switch: OFF — click to engage")).toBeInTheDocument();
+    // Right utility cluster remains in Topbar (Kill Switch + Live SOC Clock; Analyst menu moved to StatusBar)
+    expect(within(header).queryByTitle(/^Open Command Palette/)).toBeNull();
+    expect(within(header).getByTestId("topbar-kill-switch")).toHaveAttribute("data-engaged", "false");
     expect(within(header).getByTestId("topbar-soc-clock")).toHaveAttribute(
       "title",
       "Active SOC display timezone — click to configure",
     );
-    expect(within(header).getByRole("button", { name: /alice/i })).toBeInTheDocument();
+    expect(within(header).queryByRole("button", { name: /alice/i })).toBeNull();
     expect(within(header).queryByText("v4.0")).toBeNull();
     expect(within(header).queryByText(/default · sqlite/i)).toBeNull();
     expect(within(header).queryByText(/Keys Ready/i)).toBeNull();
     expect(within(header).queryByRole("button", { name: /^Refresh$/i })).toBeNull();
     expect(within(header).queryByText(/AI Active/i)).toBeNull();
 
-    // StatusBar hosts role, Settings overlay trigger, AI idle, Commands, zoom, sync, and notifications bell
+    // StatusBar hosts role pill menu, Settings overlay trigger, AI idle, Commands, sync, and notifications bell
     expect(footer.className).toContain("h-[28px]");
     expect(within(footer).queryByText("default · sqlite")).toBeNull();
     expect(within(footer).queryByText(/Keys Ready/i)).toBeNull();
     expect(within(footer).queryByText("v4.0")).toBeNull();
+    expect(within(footer).getByTestId("statusbar-role-indicator")).toBeInTheDocument();
     expect(within(footer).getByTestId("statusbar-settings-btn")).toHaveAttribute("title", "Open Settings overlay");
     expect(within(footer).getByText("AI: Idle")).toBeInTheDocument();
-    expect(within(footer).getByTitle("Display zoom & text size")).toBeInTheDocument();
+    expect(within(footer).getByTestId("statusbar-commands-btn")).toBeInTheDocument();
+    expect(within(footer).queryByTitle("Display zoom & text size")).toBeNull();
     expect(within(footer).getByTestId("statusbar-sync-btn")).toBeInTheDocument();
   });
 
@@ -397,28 +399,23 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     expect(screen.getByTestId("app-shell")).toHaveAttribute("data-active-view", "free-chat");
   });
 
-  it("opens User dropdown, closes on Escape, and triggers Analyst Identity & Timezone dialogs", async () => {
+  it("opens Analyst menu from StatusBar role pill, closes on Escape, and triggers Analyst Identity dialog", async () => {
     const user = userEvent.setup();
     makeAppMocks();
     render(<App />);
 
-    const header = await screen.findByRole("banner");
-    const userTrigger = within(header).getByRole("button", { name: /alice/i });
+    const footer = await screen.findByRole("contentinfo", { name: "Workspace Status Bar" });
+    const roleTrigger = within(footer).getByTestId("statusbar-role-indicator");
 
-    await user.click(userTrigger);
+    await user.click(roleTrigger);
     expect(screen.getByRole("menu", { name: "Analyst menu" })).toBeInTheDocument();
-    // Focus enters first menuitem and ArrowDown moves focus to next menuitem
-    expect(screen.getByRole("menuitem", { name: /Analyst Identity/i })).toHaveFocus();
-    await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("menuitem", { name: /Keyboard Shortcuts/i })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu", { name: "Analyst menu" })).toBeNull();
-    expect(userTrigger).toHaveFocus();
+    expect(roleTrigger).toHaveFocus();
 
-    await user.click(userTrigger);
+    await user.click(roleTrigger);
     const menu = screen.getByRole("menu", { name: "Analyst menu" });
     expect(within(menu).getByText("alice.soc")).toBeInTheDocument();
-    // Deduplicated Timezone & Nav Toggle should not be in User dropdown
     expect(within(menu).queryByRole("menuitem", { name: /Display Timezone/i })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: /Switch to Vertical Nav/i })).toBeNull();
     await user.click(within(menu).getByRole("menuitem", { name: /Analyst Identity/i }));
@@ -443,23 +440,25 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
           }),
         }),
       );
-      expect(within(header).getByRole("button", { name: /Dana Scully/i })).toBeInTheDocument();
     });
+    await user.click(roleTrigger);
+    expect(within(screen.getByRole("menu", { name: "Analyst menu" })).getByText("Dana Scully")).toBeInTheDocument();
   });
 
-  it("triggers Keyboard Shortcuts, User Settings, and Nav toggle from User dropdown", async () => {
+  it("triggers Keyboard Shortcuts and Settings overlay from StatusBar role menu", async () => {
     const user = userEvent.setup();
     makeAppMocks();
     render(<App />);
 
-    const header = await screen.findByRole("banner");
+    const footer = await screen.findByRole("contentinfo", { name: "Workspace Status Bar" });
+    const roleTrigger = within(footer).getByTestId("statusbar-role-indicator");
 
-    await user.click(within(header).getByRole("button", { name: /alice/i }));
+    await user.click(roleTrigger);
     await user.click(screen.getByRole("menuitem", { name: /Keyboard Shortcuts/i }));
     expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
-    await user.click(within(header).getByRole("button", { name: /alice/i }));
+    await user.click(roleTrigger);
     await user.click(screen.getByRole("menuitem", { name: /^Settings\b/i }));
     await waitFor(() => {
       expect(screen.getByTestId("settings-overlay-dialog")).toBeInTheDocument();
@@ -467,7 +466,7 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     });
   });
 
-  it("wires Settings App Status, Topbar live clock timezone dialog, upward Display & Zoom popover, and global Refresh", async () => {
+  it("wires Settings App Status, Topbar live clock timezone dialog, and global Refresh", async () => {
     const user = userEvent.setup();
     makeAppMocks();
     render(<App />);
@@ -489,20 +488,6 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     const tzDialog = await screen.findByRole("dialog", { name: "Display Timezone" });
     expect(tzDialog).toBeInTheDocument();
     await user.keyboard("{Escape}");
-
-    // Upward Display & Zoom popover controls zoom and text size only (Horizontal/Vertical removed)
-    await user.click(within(footer).getByTitle("Display zoom & text size"));
-    const displayPop = await screen.findByRole("dialog", { name: "Display & Zoom" });
-    expect(displayPop.id).toBe("statusbarDisplayPopover");
-    expect(displayPop.className).toContain("bottom-full");
-    expect(within(displayPop).queryByRole("button", { name: "Horizontal" })).toBeNull();
-    expect(within(displayPop).queryByRole("button", { name: "Vertical" })).toBeNull();
-
-    await user.click(within(displayPop).getByRole("button", { name: "Zoom in" }));
-    await waitFor(() => expect(document.documentElement.style.zoom).toBe("1.1"));
-
-    await user.click(within(displayPop).getByRole("button", { name: "XL" }));
-    await waitFor(() => expect(document.documentElement.style.fontSize).toBe("19.2px"));
 
     // Global Sync triggers rehydrate_settings
     await user.click(within(footer).getByTestId("statusbar-sync-btn"));
@@ -620,39 +605,44 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
       onOpenTimezoneDialog: vi.fn(),
     };
 
-    // 1) OFF + toggleable -> calm non-red button
+    // 1) OFF + toggleable -> calm non-engaged button
     const { rerender } = render(
       <Topbar {...baseProps} killSwitchEngaged={false} canToggleKillSwitch={true} />,
     );
-    const offBtn = screen.getByRole("button", { name: /Kill Switch/i });
+    const offBtn = screen.getByRole("button", { name: /^AI Kill Switch$/i });
+    expect(offBtn).toHaveAttribute("data-engaged", "false");
+    expect(offBtn.className).toContain("sl-kill-btn");
     expect(offBtn.className).not.toContain("sl-btn-danger");
     expect(offBtn.className).not.toContain("destructive");
     await user.click(offBtn);
     expect(onToggleKillSwitch).toHaveBeenCalledTimes(1);
 
-    // 2) ON + toggleable -> high-visibility red destructive button
+    // 2) ON + toggleable -> engaged solid crimson button
     rerender(<Topbar {...baseProps} killSwitchEngaged={true} canToggleKillSwitch={true} />);
-    const onBtn = screen.getByRole("button", { name: /AI Kill Switch: ON/i });
-    expect(onBtn.className).toContain("sl-btn-danger");
-    expect(onBtn.className).toContain("destructive");
+    const onBtn = screen.getByRole("button", { name: /^AI KILLED$/i });
+    expect(onBtn).toHaveAttribute("data-engaged", "true");
+    expect(onBtn).toHaveAttribute("aria-pressed", "true");
+    expect(onBtn.className).toContain("sl-kill-btn");
     await user.click(onBtn);
     expect(onToggleKillSwitch).toHaveBeenCalledTimes(2);
 
     // 3) OFF + non-toggleable -> read-only status badge (NOT a clickable toggle button)
     rerender(<Topbar {...baseProps} killSwitchEngaged={false} canToggleKillSwitch={false} />);
-    expect(screen.queryByRole("button", { name: /Kill Switch/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /AI Kill/i })).toBeNull();
     const offStatusBadge = screen.getByRole("status");
-    expect(offStatusBadge).toHaveTextContent("AI Kill Switch: OFF");
+    expect(offStatusBadge).toHaveTextContent("AI Kill Switch");
+    expect(offStatusBadge).toHaveAttribute("data-engaged", "false");
     expect(offStatusBadge).toHaveAttribute("aria-disabled", "true");
     await user.click(offStatusBadge);
     expect(onToggleKillSwitch).toHaveBeenCalledTimes(2);
 
-    // 4) ON + non-toggleable -> read-only red badge (NOT a clickable toggle button)
+    // 4) ON + non-toggleable -> read-only engaged badge (NOT a clickable toggle button)
     rerender(<Topbar {...baseProps} killSwitchEngaged={true} canToggleKillSwitch={false} />);
-    expect(screen.queryByRole("button", { name: /Kill Switch/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /AI Kill/i })).toBeNull();
     const statusBadge = screen.getByRole("status");
-    expect(statusBadge).toHaveTextContent("AI Kill Switch: ON");
-    expect(statusBadge.className).toContain("sl-btn-danger");
+    expect(statusBadge).toHaveTextContent("AI KILLED");
+    expect(statusBadge).toHaveAttribute("data-engaged", "true");
+    expect(statusBadge.className).toContain("sl-kill-btn");
   });
 
   it("preserves Alt+1..5, Mod+,, Ctrl+K, Ctrl+/-/0, ? shortcuts and clarifies scoped Refresh tooltips", async () => {
@@ -776,20 +766,14 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
     expect(footer.className).toContain("z-30");
     expect(footer.className).not.toContain("z-[45]");
 
-    // User menu opens -> header elevates above z-40 floating Copilot
-    await user.click(within(header).getByRole("button", { name: /alice/i }));
-    expect(header.className).toContain("z-[45]");
-    await user.keyboard("{Escape}");
-    expect(header.className).toContain("z-30");
-
     // Active AI popover opens -> header elevates to z-[45]
     await user.click(within(header).getByRole("button", { name: /AI Active \(1\)/i }));
     expect(header.className).toContain("z-[45]");
     await user.keyboard("{Escape}");
     expect(header.className).toContain("z-30");
 
-    // StatusBar Display popover opens -> footer elevates to z-[45] (stays below z-50 modals)
-    await user.click(within(footer).getByTitle("Display zoom & text size"));
+    // StatusBar role menu opens -> footer elevates to z-[45] (stays below z-50 modals)
+    await user.click(within(footer).getByTestId("statusbar-role-indicator"));
     expect(footer.className).toContain("z-[45]");
     expect(footer.className).not.toContain("z-50");
     await user.keyboard("{Escape}");
@@ -820,5 +804,30 @@ describe("Unified Langdock Left Sidebar + Slim Topbar & StatusBar Shell Layout",
       expect(expanded.y).toBeGreaterThanOrEqual(FLOATING_TOP_MARGIN);
       expect(expanded.y + expanded.height).toBeLessThanOrEqual(vh - FLOATING_BOTTOM_MARGIN);
     }
+  });
+
+  it("wraps views in Elevation 1 WorkspaceSheetFrame, uses dualSheets on Swarm, and omits any flat shell fallback", async () => {
+    const user = userEvent.setup();
+    makeAppMocks();
+    render(<App />);
+
+    const mainSheet = await screen.findByTestId("app-main");
+    expect(mainSheet).toHaveAttribute("data-elevation", "1");
+    expect(mainSheet.className).toContain("sl-floating-workspace");
+    expect(mainSheet).not.toHaveAttribute("data-dual-sheets");
+    expect(document.querySelector('[data-sl-mode]')).toBeNull();
+
+    // Swarm uses dual rounded floating sheets
+    await user.click(screen.getByTestId("nav-tab-swarm"));
+    await waitFor(() => {
+      expect(screen.getByTestId("app-main")).toHaveAttribute("data-dual-sheets", "true");
+    });
+
+    // Settings -> Appearance has NO flat shell elevation fallback toggle
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    const settingsDialog = await screen.findByTestId("settings-overlay-dialog");
+    await user.click(within(settingsDialog).getByTestId("settings-nav-appearance"));
+    expect(within(settingsDialog).queryByText(/Floating Shell Elevation/i)).toBeNull();
+    expect(within(settingsDialog).queryByText(/flat shell/i)).toBeNull();
   });
 });

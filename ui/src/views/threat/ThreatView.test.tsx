@@ -327,28 +327,26 @@ describe("ThreatView & ThreatSidebarSlot", () => {
       expect(adapter.probeCapabilities).toHaveBeenCalledTimes(1);
     });
 
-    // Separate-auth cards must be rendered clearly.
-    for (const name of ["ASI", "Sandbox", "PFI", "RiskRecon"]) {
-      const card = screen.getByTestId(`rf-separate-auth-${name.toLowerCase()}`);
-      expect(card).toHaveTextContent(name);
-      expect(card).toHaveTextContent(/separate auth required/i);
-    }
+    // Overview & Capabilities is default landing showing probed API capabilities table.
+    expect(await screen.findByText("Recorded Future Intelligence")).toBeInTheDocument();
+    expect(screen.getByTestId("rf-cap-row-asi")).toHaveTextContent("ASI");
+    expect(screen.getByTestId("rf-cap-row-sandbox")).toHaveTextContent("Sandbox");
+    expect(screen.getByTestId("rf-cap-row-pfi")).toHaveTextContent("PFI");
+    expect(screen.getByTestId("rf-cap-row-riskrecon")).toHaveTextContent("RiskRecon");
 
-    // Sidebar portal receives the module tree.
+    // Sidebar portal receives the module tree (active modules + collapsed Unavailable on Key drawer).
     const sidebar = within(sidebarSlot);
     expect(sidebar.getByTestId("threat-sidebar-slot")).toBeInTheDocument();
-    expect(sidebar.getByTestId("rf-module-nav-detection_rules")).toHaveTextContent(/200 Active/i);
-    expect(sidebar.getByTestId("rf-module-nav-threat_maps")).toHaveTextContent(
-      /403 Missing API privileges/i,
-    );
-    expect(sidebar.getByTestId("rf-module-nav-identity_credentials")).toHaveTextContent(
-      /403 Missing Data permissions/i,
-    );
-    expect(sidebar.getByTestId("rf-module-nav-lists")).toHaveTextContent(/401 Unauthorized/i);
-    expect(sidebar.getByTestId("rf-module-nav-collective_insights")).toHaveTextContent(
-      /429 Rate Limited/i,
-    );
+    expect(sidebar.getByTestId("rf-module-nav-overview")).toHaveAttribute("aria-current", "page");
+    expect(sidebar.getByTestId("rf-module-nav-detection_rules")).toBeInTheDocument();
+    fireEvent.click(sidebar.getByTestId("rf-unavailable-toggle"));
+    expect(sidebar.getByTestId("rf-module-nav-threat_maps")).toBeInTheDocument();
+    expect(sidebar.getByTestId("rf-module-nav-identity_credentials")).toBeInTheDocument();
+    expect(sidebar.getByTestId("rf-module-nav-lists")).toBeInTheDocument();
+    expect(sidebar.getByTestId("rf-module-nav-collective_insights")).toBeInTheDocument();
 
+    // Selecting active detection_rules queries the module.
+    fireEvent.click(sidebar.getByTestId("rf-module-nav-detection_rules"));
     await waitFor(() => {
       expect(adapter.queryCtiModule).toHaveBeenCalledWith(
         expect.objectContaining({ module: "detection_rules" }),
@@ -397,7 +395,8 @@ describe("ThreatView & ThreatSidebarSlot", () => {
 
     render(<ThreatView onOpenSigmaStudio={onOpenSigmaStudio} />);
 
-    // Auto-selects first active CTI module (detection_rules) and renders untrusted notice + results.
+    // Default lands on Overview; click Detection Rules row to open active CTI module.
+    fireEvent.click(await screen.findByTestId("rf-cap-row-detection_rules"));
     const ruleTitle = await screen.findByText("Insikt Encoded PowerShell Loader");
     expect(screen.getByTestId("rf-untrusted-notice")).toHaveTextContent(/untrusted/i);
 
@@ -457,8 +456,9 @@ describe("ThreatView & ThreatSidebarSlot", () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId("rf-reprobe-btn"));
-    expect(onReprobe).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("rf-module-nav-analyst_notes"));
+    expect(onSelect).toHaveBeenCalledWith("analyst_notes");
+    fireEvent.click(screen.getByTestId("rf-unavailable-toggle"));
     fireEvent.click(screen.getByTestId("rf-module-nav-vulnerabilities_v2"));
     expect(onSelect).toHaveBeenCalledWith("vulnerabilities_v2");
   });

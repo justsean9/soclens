@@ -190,15 +190,15 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
     expect(cyberpunk.category).toBe("cyberpunk");
     expect(cyberpunk.mode).toBe("dark");
     expect(cyberpunkDef.tokens["--bg-deep"]).toBe("#050507");
-    expect(cyberpunkDef.tokens["--bg-canvas"]).toBe("#050507");
-    expect(cyberpunkDef.tokens["--bg-surface"]).toBe("#0e0e12");
+    expect(cyberpunkDef.tokens["--bg-canvas"]).toBe("#0e0e12");
+    expect(cyberpunkDef.tokens["--bg-surface"]).toBe("#16161d");
     expect(cyberpunkDef.tokens["--bg-panel"]).toBe("#15151b");
     expect(cyberpunkDef.tokens["--text-bright"]).toBe("#ffffff");
     expect(cyberpunkDef.tokens["--text"]).toBe("#eceef2");
     expect(cyberpunkDef.tokens["--text-muted"]).toBe("#a8acb8");
     expect(cyberpunkDef.tokens["--text-dim"]).toBe("#9196a6");
-    expect(cyberpunkDef.tokens["--accent"]).toBe("#c084fc");
-    expect(cyberpunkDef.tokens["--accent-secondary"]).toBe("#ff5ec4");
+    expect(cyberpunkDef.tokens["--accent"]).toBe("#ff5ec4");
+    expect(cyberpunkDef.tokens["--accent-secondary"]).toBe("#c084fc");
     expect(cyberpunkDef.tokens["--btn-primary-bg"]).toBe("#c91878");
     expect(cyberpunkDef.tokens["--btn-primary-fg"]).toBe("#ffffff");
     expect(cyberpunkDef.tokens["--bg-active"]).toBe("#1e1229");
@@ -206,18 +206,20 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
 
     const rootVars = loadRootVars();
     expect(rootVars["--bg-deep"]).toBe("#050507");
-    expect(rootVars["--bg-surface"]).toBe("#0e0e12");
+    expect(rootVars["--bg-canvas"]).toBe("#0e0e12");
+    expect(rootVars["--bg-surface"]).toBe("#16161d");
     expect(rootVars["--bg-panel"]).toBe("#15151b");
-    expect(rootVars["--accent"]).toBe("#c084fc");
-    expect(rootVars["--accent-secondary"]).toBe("#ff5ec4");
+    expect(rootVars["--accent"]).toBe("#ff5ec4");
+    expect(rootVars["--accent-secondary"]).toBe("#c084fc");
     expect(rootVars["--btn-primary-bg"]).toBe("#c91878");
     expect(rootVars["--bg-active"]).toBe("#1e1229");
 
     const navy = getThemeById("soclens-navy");
     expect(navy.id).toBe("soclens-navy");
     expect(navy.mode).toBe("dark");
-    expect(navy.vars?.["--bg-canvas"]).toBe("#090d14");
-    expect(navy.vars?.["--bg-surface"]).toBe("#151e31");
+    expect(navy.vars?.["--bg-deep"]).toBe("#090d14");
+    expect(navy.vars?.["--bg-canvas"]).toBe("#121a2a");
+    expect(navy.vars?.["--bg-surface"]).toBe("#172136");
     expect(navy.vars?.["--accent"]).toBe("#549cff");
 
     expect(isSafeCssColorValue("#c084fc")).toBe(true);
@@ -245,7 +247,8 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
   it("verifies Light Modern elevation, High Contrast AAA, and Aura Dark theme signatures", () => {
     const lightModern = getThemeById("github-light");
     expect(lightModern.mode).toBe("light");
-    expect(lightModern.vars?.["--bg-canvas"]).toBe("#f6f8fa");
+    expect(lightModern.vars?.["--bg-deep"]).toBe("#edf1f5");
+    expect(lightModern.vars?.["--bg-canvas"]).toBe("#ffffff");
     expect(lightModern.vars?.["--bg-surface"]).not.toBe(lightModern.vars?.["--bg-canvas"]);
     expect(lightModern.vars?.["--bg-hover"]).not.toBe(lightModern.vars?.["--bg-surface"]);
 
@@ -313,11 +316,11 @@ describe("Theme WCAG AA Contrast, Light Modern Elevation, Checkboxes & Security 
     );
 
     const scrollWrap = container.firstElementChild as HTMLElement;
-    expect(scrollWrap.className).toContain("bg-background");
+    expect(scrollWrap.className).toContain("bg-transparent");
     expect(scrollWrap.className).not.toContain("bg-deep");
     const surface = container.querySelector(".sl-table-surface");
     expect(surface).not.toBeNull();
-    expect(surface?.className).toContain("bg-table");
+    expect(surface?.className).toContain("bg-transparent");
 
     const selectAll = screen.getByRole("checkbox", {
       name: "Select all visible alerts",

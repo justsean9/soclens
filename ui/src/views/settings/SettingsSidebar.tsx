@@ -316,7 +316,7 @@ export function SettingsSidebar({
         <Input
           type="text"
           aria-label="Search settings"
-          className={cn("h-8 pl-8 text-xs", searchQuery ? "pr-7" : "")}
+          className={cn("h-8 rounded-lg border-border-rim bg-input-bg pl-8 text-xs focus-visible:border-accent-brand", searchQuery ? "pr-7" : "")}
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
           onKeyDown={(e) => {
@@ -325,7 +325,7 @@ export function SettingsSidebar({
               onSearchChange("");
             }
           }}
-          placeholder="Search settings..."
+          placeholder="Filter settings..."
         />
         {searchQuery && (
           <button
@@ -340,11 +340,8 @@ export function SettingsSidebar({
       </div>
 
       <nav className="sl-scroll-thin flex-1 space-y-4 overflow-y-auto pr-0.5">
-        {visibleGroups.map((group, idx) => (
-          <div
-            key={group.id}
-            className={cn("space-y-0.5", idx > 0 && "border-t border-border/45 pt-3")}
-          >
+        {visibleGroups.map((group) => (
+          <div key={group.id} className="space-y-0.5">
             <div className="flex items-center gap-1.5 px-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
               {group.adminOnly && (
                 <Shield className="h-3 w-3 text-cyan-bright/80" aria-hidden="true" />
@@ -375,8 +372,14 @@ export function SettingsSidebar({
   return (
     <aside
       aria-label="Settings Navigation"
-      className="flex w-60 shrink-0 flex-col gap-3 border-r border-border/60 bg-header/60 p-3"
+      className="sl-settings-rail flex w-[224px] shrink-0 flex-col gap-3 p-3.5"
     >
+      <div className="flex items-center justify-between gap-2 px-1">
+        <span className="text-sm font-bold text-bright">Settings</span>
+        <span className="rounded-full bg-surface px-1.5 py-px font-mono text-[0.5625rem] font-medium uppercase tracking-wider text-dim">
+          Overlay
+        </span>
+      </div>
       {content}
     </aside>
   );

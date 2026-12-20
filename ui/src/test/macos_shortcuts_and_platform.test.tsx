@@ -2,7 +2,7 @@ import { render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSidebar } from "../components/shell/AppSidebar";
-import { Topbar } from "../components/shell/Topbar";
+import { StatusBar } from "../components/shell/StatusBar";
 import { useAppKeyboardShortcuts } from "../hooks/useAppKeyboardShortcuts";
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviders";
 import {
@@ -44,6 +44,14 @@ const SAMPLE_IDENTITY: AnalystIdentity = {
   analyst_id: "alice.soc",
   display_name: "alice",
   source: "os_auto",
+};
+
+const SAMPLE_WORKSPACE = {
+  id: "ws_default",
+  name: "Default SOC",
+  slug: "default",
+  backend: "sqlite" as const,
+  description: "",
 };
 
 function makeSampleAlert(): AlertQueueItem {
@@ -500,35 +508,31 @@ describe("macOS shortcuts, platform utility deduplication, and WebKit polish", (
         onBootstrapRefresh={vi.fn(async () => {})}
       />,
     );
-    expect(within(sidebarMac.container).getByTestId("sidebar-search")).toHaveAttribute(
-      "title",
-      "Search (⌘K)",
-    );
+    expect(within(sidebarMac.container).queryByTestId("sidebar-search")).toBeNull();
     expect(within(sidebarMac.container).getByTitle("Threat (Alt+3)")).toBeInTheDocument();
     expect(within(sidebarMac.container).getByTitle("Knowledge (Alt+4)")).toBeInTheDocument();
     expect(within(sidebarMac.container).getByTitle("Swarm (Alt+5)")).toBeInTheDocument();
     sidebarMac.unmount();
 
-    const topbarMac = render(
-      <Topbar
-        activeView="free-chat"
-        branding={SAMPLE_BRANDING}
-        identity={SAMPLE_IDENTITY}
-        killSwitchEngaged={false}
+    const statusBarMac = render(
+      <StatusBar
+        workspace={SAMPLE_WORKSPACE}
+        timezone="UTC"
         activeRuns={[]}
+        keysConfigured={true}
+        identity={SAMPLE_IDENTITY}
         onSelectView={vi.fn()}
-        onToggleKillSwitch={vi.fn()}
-        onStopRun={vi.fn()}
         onOpenCommandPalette={vi.fn()}
-        onOpenShortcuts={vi.fn()}
-        onOpenAnalystDialog={vi.fn()}
+        onOpenTimezoneDialog={vi.fn()}
         onLockWorkspace={vi.fn()}
+        onStopRun={vi.fn()}
+        onRefresh={vi.fn()}
       />,
     );
-    expect(within(topbarMac.container).getByRole("button", { name: "Open Command Palette" })).toHaveTextContent("⌘K");
-    await user.click(within(topbarMac.container).getByRole("button", { name: /alice/i }));
+    expect(within(statusBarMac.container).getByTestId("statusbar-commands-btn")).toHaveTextContent("⌘K");
+    await user.click(within(statusBarMac.container).getByTestId("statusbar-role-indicator"));
     expect(screen.getByTestId("menu-lock-workspace")).toHaveTextContent("⌘⇧L");
-    topbarMac.unmount();
+    statusBarMac.unmount();
 
     const closeoutMac = render(
       <QueueCloseoutDialog
@@ -603,32 +607,28 @@ describe("macOS shortcuts, platform utility deduplication, and WebKit polish", (
         onBootstrapRefresh={vi.fn(async () => {})}
       />,
     );
-    expect(within(sidebarWin.container).getByTestId("sidebar-search")).toHaveAttribute(
-      "title",
-      "Search (Ctrl+K)",
-    );
+    expect(within(sidebarWin.container).queryByTestId("sidebar-search")).toBeNull();
     sidebarWin.unmount();
 
-    const topbarWin = render(
-      <Topbar
-        activeView="free-chat"
-        branding={SAMPLE_BRANDING}
-        identity={SAMPLE_IDENTITY}
-        killSwitchEngaged={false}
+    const statusBarWin = render(
+      <StatusBar
+        workspace={SAMPLE_WORKSPACE}
+        timezone="UTC"
         activeRuns={[]}
+        keysConfigured={true}
+        identity={SAMPLE_IDENTITY}
         onSelectView={vi.fn()}
-        onToggleKillSwitch={vi.fn()}
-        onStopRun={vi.fn()}
         onOpenCommandPalette={vi.fn()}
-        onOpenShortcuts={vi.fn()}
-        onOpenAnalystDialog={vi.fn()}
+        onOpenTimezoneDialog={vi.fn()}
         onLockWorkspace={vi.fn()}
+        onStopRun={vi.fn()}
+        onRefresh={vi.fn()}
       />,
     );
-    expect(within(topbarWin.container).getByRole("button", { name: "Open Command Palette" })).toHaveTextContent("Ctrl+K");
-    await user.click(within(topbarWin.container).getByRole("button", { name: /alice/i }));
+    expect(within(statusBarWin.container).getByTestId("statusbar-commands-btn")).toHaveTextContent("Ctrl+K");
+    await user.click(within(statusBarWin.container).getByTestId("statusbar-role-indicator"));
     expect(screen.getByTestId("menu-lock-workspace")).toHaveTextContent("Ctrl+Shift+L");
-    topbarWin.unmount();
+    statusBarWin.unmount();
 
     const closeoutWin = render(
       <QueueCloseoutDialog

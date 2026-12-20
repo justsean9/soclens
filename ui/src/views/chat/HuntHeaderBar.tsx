@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowLeft, BookOpen, Check, ChevronDown, Cloud, FileText, LayoutGrid, Lock,
+  ArrowLeft, BookOpen, Check, Cloud, FileText, LayoutGrid, Lock,
   Minimize2, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus,
   Send, Share2, Sparkles, Users, UsersRound, X,
 } from "lucide-react";
@@ -35,6 +35,9 @@ export interface HuntHeaderBarProps {
   lookback: string;
   stepsExpanded: boolean;
   latestRunId?: string;
+  isEmptyLanding?: boolean;
+  composerCompact?: boolean;
+  onToggleComposerCompact?: (compact: boolean) => void;
   onToggleSidebar: () => void;
   onReturnToQueue?: (ctx?: FocusedQueueContext | null) => void;
   onRenameThread: (channelId: string, name: string) => Promise<void>;
@@ -60,6 +63,7 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
     testId, activeThread, focusedQueueContext = null, sidebarOpen, hideSidebarToggle = false,
     tiledCount, layoutPreset, isMaximizedFromGrid = false, knowledgeOpen, pendingKnowledgeCount,
     showThinking, showTools, showMatchedFindings, lookback, stepsExpanded, latestRunId,
+    isEmptyLanding = false, composerCompact = true, onToggleComposerCompact,
     onToggleSidebar, onReturnToQueue, onRenameThread, onOpenShareModal, onToggleKnowledgePopover,
     onApplyLayoutPreset, onAddTilePane, onRestoreFromMaximize, onToggleVisibility, onLookbackChange,
     onExpandSteps, onCollapseSteps, onInspectRunInLogs, onOpenView, onEscalateToSwarm,
@@ -115,7 +119,7 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
       data-testid={testId}
       className={cn(
         "relative flex shrink-0 items-center justify-between gap-2",
-        portalHost ? "h-full min-w-0 flex-1 bg-transparent px-0" : "h-11 border-b border-border bg-bar px-3",
+        portalHost ? "h-full min-w-0 flex-1 bg-transparent px-0" : "h-10 bg-elev-shell px-3",
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -155,27 +159,29 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
             <Button type="button" size="icon" variant="ghost" className="h-6 w-6 shrink-0" aria-label="Cancel Rename" onClick={() => setRenaming(false)}><X className="h-3 w-3" /></Button>
           </div>
         ) : (
-          <div className="flex min-w-0 items-center gap-1">
-            <strong className="truncate text-xs font-semibold text-bright">{activeThread ? activeThread.name : "AI Threat Hunt"}</strong>
-            {activeThread && (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <strong className="truncate text-[0.8125rem] font-semibold text-bright">
+              {isEmptyLanding ? "New Hunt" : activeThread ? activeThread.name : "New Hunt"}
+            </strong>
+            {activeThread && !isEmptyLanding && (
               <button
                 type="button" aria-label="Rename Chat" title="Rename chat"
                 onClick={() => { setRenameDraft(activeThread.name); setRenaming(true); }}
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-dim hover:bg-accent hover:text-bright"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-dim hover:bg-hover hover:text-bright"
               >
                 <Pencil className="h-3 w-3" />
               </button>
             )}
-            {activeThread?.auto_named && !activeThread?.title_locked && (
+            {activeThread?.auto_named && !activeThread?.title_locked && !isEmptyLanding && (
               <Badge variant="purple" className="shrink-0 gap-1 px-1.5 py-0 text-[0.5625rem]"><Sparkles className="h-2.5 w-2.5" />Auto</Badge>
             )}
           </div>
         )}
 
-        {!focusedQueueContext && activeThread && (
+        {!focusedQueueContext && activeThread && !isEmptyLanding && (
           <button
             type="button" onClick={onOpenShareModal} title="Manage chat sharing"
-            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-deep/60 px-2 text-[0.65625rem] text-muted-foreground transition-colors hover:border-border-strong hover:text-bright"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-surface/65 px-2 text-[0.65625rem] text-muted-foreground transition-colors hover:bg-hover hover:text-bright"
           >
             {shareScope === "team" ? <UsersRound className="h-3 w-3 text-cyan-bright" /> : shareScope === "users" ? <Users className="h-3 w-3 text-accent-bright" /> : <Lock className="h-3 w-3 text-dim" />}
             <span>{shareScope === "team" ? "Team" : shareScope === "users" ? `${activeThread.shared_with?.length ?? 0} Users` : "Private"}</span>
@@ -185,24 +191,49 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <div role="group" aria-label="Tile Layout Presets" className="flex items-center rounded-md border border-border bg-deep p-0.5">
-          <LayoutGrid className="mx-1 h-3 w-3 text-dim" aria-hidden="true" />
-          {(["1", "2", "4", "6"] as const).map((preset) => {
-            const active = (preset === "1" && tiledCount <= 1 && layoutPreset === "1") || (layoutPreset === preset && tiledCount > 1);
-            return (
-              <button
-                key={preset} type="button" aria-label={`Tile Layout ${preset}`} aria-pressed={active}
-                onClick={() => onApplyLayoutPreset(preset)}
-                className={active ? "inline-flex h-6 min-w-[22px] items-center justify-center rounded bg-primary px-1.5 text-[0.65625rem] font-semibold text-primary-foreground" : "inline-flex h-6 min-w-[22px] items-center justify-center rounded px-1.5 text-[0.65625rem] font-semibold text-muted-foreground hover:bg-accent hover:text-bright"}
-              >
-                {preset}
-              </button>
-            );
-          })}
-          <button type="button" aria-label="Add Chat Tile" onClick={onAddTilePane} className="ml-0.5 inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[0.65625rem] font-semibold text-cyan-bright hover:bg-accent" title="Open another chat tile">
-            <Plus className="h-3 w-3" />Tile
+        {onToggleComposerCompact && (
+          <div
+            role="group"
+            aria-label="Composer density"
+            data-testid="hunt-composer-density-toggle"
+            className="inline-flex h-7 items-center rounded-full bg-elev-sheet/70 p-0.5 ring-1 ring-inset ring-border-hairline"
+          >
+            <button
+              type="button"
+              aria-pressed={composerCompact}
+              onClick={() => onToggleComposerCompact(true)}
+              className={cn(
+                "rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium transition-colors",
+                composerCompact ? "bg-accent-active text-bright" : "text-muted-foreground hover:text-bright",
+              )}
+            >
+              Compact
+            </button>
+            <button
+              type="button"
+              aria-pressed={!composerCompact}
+              onClick={() => onToggleComposerCompact(false)}
+              className={cn(
+                "rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium transition-colors",
+                !composerCompact ? "bg-accent-active text-bright" : "text-muted-foreground hover:text-bright",
+              )}
+            >
+              Standard
+            </button>
+          </div>
+        )}
+
+        {onOpenExportEvidence && !isEmptyLanding && (
+          <button
+            type="button"
+            data-testid="hunt-topbar-evidence-brief"
+            onClick={onOpenExportEvidence}
+            className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-bright"
+          >
+            <FileText className="h-3 w-3" aria-hidden="true" />
+            <span>Evidence Brief</span>
           </button>
-        </div>
+        )}
 
         {isMaximizedFromGrid && onRestoreFromMaximize && (
           <Button type="button" variant="cyan" size="xs" aria-label="Restore Tiles" className="h-7" onClick={onRestoreFromMaximize}>
@@ -211,19 +242,47 @@ export function HuntHeaderBar(props: HuntHeaderBarProps) {
         )}
 
         <div className="relative">
-          <Button
-            ref={actionsBtnRef} type="button" variant={actionsOpen || knowledgeOpen ? "default" : "outline"} size="xs"
+          <button
+            ref={actionsBtnRef} type="button"
             aria-label="Hunt Actions" aria-haspopup="dialog" aria-expanded={actionsOpen} aria-controls={actionsOpen ? actionsMenuId : undefined}
-            data-testid="hunt-actions-menu-btn" className="h-7 gap-1" onClick={() => setActionsOpen((v) => !v)}
+            data-testid="hunt-actions-menu-btn"
+            onClick={() => setActionsOpen((v) => !v)}
+            className={cn(
+              "inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-hover hover:text-bright",
+              (actionsOpen || knowledgeOpen) && "bg-accent-active text-bright",
+            )}
           >
-            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" /><span>Actions</span><ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
-          </Button>
+            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          </button>
 
           {actionsOpen && (
             <div
               ref={actionsMenuRef} id={actionsMenuId} role="dialog" aria-label="Hunt Actions & View Options" data-testid="hunt-actions-popover"
-              className="sl-popover absolute right-0 top-8 z-50 w-72 space-y-2.5 rounded-xl border border-border-strong bg-popover p-3 text-xs text-popover-foreground shadow-2xl"
+              className="absolute right-0 top-8 z-50 w-72 space-y-2.5 rounded-xl border border-border-drawer-rim bg-elev-drawer p-3 text-xs text-popover-foreground shadow-[var(--elev-drawer-shadow)]"
             >
+              <div className="space-y-1.5 border-b border-border-hairline pb-2">
+                <div className="flex items-center justify-between text-[0.65625rem] font-semibold uppercase tracking-wider text-dim">
+                  <span>Multi-Tile Layout</span>
+                  <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                </div>
+                <div role="group" aria-label="Tile Layout Presets" className="flex items-center gap-1">
+                  {(["1", "2", "4", "6"] as const).map((preset) => {
+                    const active = (preset === "1" && tiledCount <= 1 && layoutPreset === "1") || (layoutPreset === preset && tiledCount > 1);
+                    return (
+                      <button
+                        key={preset} type="button" aria-label={`Tile Layout ${preset}`} aria-pressed={active}
+                        onClick={() => onApplyLayoutPreset(preset)}
+                        className={active ? "inline-flex h-6 min-w-[28px] items-center justify-center rounded-md bg-primary px-1.5 text-[0.65625rem] font-semibold text-primary-foreground" : "inline-flex h-6 min-w-[28px] items-center justify-center rounded-md bg-surface px-1.5 text-[0.65625rem] font-semibold text-muted-foreground hover:bg-hover hover:text-bright"}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                  <button type="button" aria-label="Add Chat Tile" onClick={onAddTilePane} className="ml-auto inline-flex h-6 items-center gap-0.5 rounded-md bg-purple-bg px-2 text-[0.65625rem] font-semibold text-cyan-bright hover:bg-hover" title="Open another chat tile">
+                    <Plus className="h-3 w-3" />Tile
+                  </button>
+                </div>
+              </div>
               <div className="space-y-0.5">
                 {onOpenDispatchNotification && (
                   <button type="button" data-testid="hunt-send-notification" onClick={() => { setActionsOpen(false); onOpenDispatchNotification(); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.6875rem] font-medium hover:bg-accent hover:text-bright">

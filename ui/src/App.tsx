@@ -3,6 +3,7 @@ import { AppModals } from "./components/shell/AppModals";
 import { AppSidebar } from "./components/shell/AppSidebar";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
+import { WorkspaceSheetFrame } from "./components/shell/WorkspaceSheetFrame";
 import { SettingsOverlayDialog } from "./components/redesign/SettingsOverlayDialog";
 import { ToastStackOverlay } from "./components/redesign/ToastStackOverlay";
 import { ContextualToolDock } from "./components/redesign/tools/ContextualToolDock";
@@ -714,7 +715,7 @@ export function App() {
             data-testid="app-shell"
             data-active-view={activeView}
             data-active-theme={activeThemeId}
-            className="flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
+            className="sl-shell-chrome flex h-full w-full flex-col overflow-hidden bg-elev-shell text-foreground"
           >
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <AppSidebar
@@ -815,7 +816,7 @@ export function App() {
               </div>
             )}
 
-            <main data-testid="app-main" className="min-h-0 flex-1 overflow-hidden">
+            <WorkspaceSheetFrame dualSheets={activeView === "swarm"}>
               <Suspense key={activeView} fallback={<ViewLoadingFallback />}>
                 {activeView === "free-chat" && (
                   <FreeChatView
@@ -965,7 +966,7 @@ export function App() {
                   )
                 )}
               </Suspense>
-            </main>
+            </WorkspaceSheetFrame>
               </div>
             </div>
 
@@ -974,14 +975,16 @@ export function App() {
               activeRuns={activeRuns} keysConfigured={keyReadiness.keysReady}
               configuredSecretsCount={keyReadiness.configuredSecretCount} keysTooltip={keyReadiness.tooltip}
               roleLabel={(callerRbac?.role ?? (isAdmin ? "admin" : "analyst")) === "admin" ? "ADM" : (callerRbac?.role ?? "") === "tier2_analyst" ? "T2" : "T1"}
-              refreshing={refreshingWorkspace} uiZoom={uiZoom} textScale={textScale}
-              onChangeUiZoom={(z) => void handleChangeUiZoom(z)} onChangeTextScale={(s) => void handleChangeTextScale(s)}
-              onResetDisplayScale={() => void handleResetDisplayScale()}
+              identity={bootstrap.identity} isAdmin={isAdmin} callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
+              authStatus={authStatus} refreshing={refreshingWorkspace}
               onSelectView={(v) => handleNavigate({ view: v })}
               onOpenSettings={() => openSettingsOverlay(undefined, null, "bottom")}
               onOpenCommandPalette={() => setCommandOpen(true)}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
               onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
               onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+              onOpenRoleElevation={(role) => setRoleElevationTarget(role)}
+              onDropElevatedRole={handleDropElevatedRole} onLockWorkspace={handleLockWorkspace}
               onStopRun={handleStopRun} onJumpToRun={handleJumpToRun} onRefresh={() => void handleWorkspaceRefresh()}
             />
 
@@ -1002,6 +1005,7 @@ export function App() {
                   onSelectedSectionChange={setActiveSettingsSection} onSidebarStatsChange={setSettingsSidebarStats}
                   registerSectionNavigate={registerSettingsSectionNavigate}
                   logsRunFilter={logsRunFilter} onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
+                  onCloseOverlay={closeSettingsOverlay} overlayOrigin={settingsOverlayOrigin}
                   onSelectTheme={(id) => void handleSelectTheme(id)} onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
                   onChangeTextScale={(s) => void handleChangeTextScale(s)} onResetDisplayScale={() => void handleResetDisplayScale()}
                   onSaveDesktopPrefs={handleSaveDesktopPrefs} onSettingsUpdated={async () => { await loadBootstrap(); }}

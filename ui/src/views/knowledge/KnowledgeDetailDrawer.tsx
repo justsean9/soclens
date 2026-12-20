@@ -54,18 +54,20 @@ export function KnowledgeDetailDrawer({
     .join(" ");
 
   return (
-    <aside
-      role="dialog"
-      aria-label="Knowledge Detail Inspector"
-      data-testid="knowledge-detail-drawer"
-      data-elevation="2"
-      style={{
-        background: "var(--elev-drawer)",
-        boxShadow: "var(--elev-drawer-shadow)",
-      }}
-      className="fixed bottom-4 right-4 top-14 z-40 flex w-[360px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-[var(--border-hairline-strong)]"
-    >
-      <div className="flex items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
+    <>
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        className="sl-hover-scrim fixed inset-0 z-30"
+      />
+      <aside
+        role="dialog"
+        aria-label="Knowledge Detail Inspector"
+        data-testid="knowledge-detail-drawer"
+        data-elevation="2"
+        className="sl-hover-drawer fixed bottom-4 right-4 top-14 z-40 flex w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden"
+      >
+        <div className="flex items-start justify-between gap-2 border-b border-border-hairline px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[0.625rem] font-bold uppercase tracking-wider text-dim">
             <Database className="h-3 w-3 text-cyan-bright" aria-hidden="true" />
@@ -173,7 +175,7 @@ export function KnowledgeDetailDrawer({
         </div>
       </div>
 
-      <div className="flex items-center justify-end gap-1.5 border-t border-border/60 px-4 py-2.5">
+      <div className="flex items-center justify-end gap-1.5 border-t border-border-hairline px-4 py-2.5">
         <Button
           type="button"
           size="xs"
@@ -199,10 +201,11 @@ export function KnowledgeDetailDrawer({
             className="gap-1"
           >
             <Sparkles className="h-3 w-3" aria-hidden="true" />
-            Use in Hunt
+            Pivot in Hunt
           </Button>
         )}
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

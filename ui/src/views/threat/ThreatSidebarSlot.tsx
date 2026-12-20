@@ -1,193 +1,167 @@
-import { Clock, CheckCircle2, KeyRound, Lock, RefreshCw, ShieldAlert } from "lucide-react";
-import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
+import { useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
-import {
-  isRfCtiModule,
-  RF_CTI_MODULES,
-  RF_STATUS_META,
-  type RfCapabilitiesReport,
-  type RfCapabilityEntry,
-  type RfCapabilityStatus,
-  type RfCtiModule,
-} from "./threatTypes";
+import type { RfCapabilitiesReport, RfCapabilityEntry, RfCtiModule } from "./threatTypes";
 
 export interface ThreatSidebarSlotProps {
   report: RfCapabilitiesReport | null;
   selectedModule: RfCtiModule | string;
   probing: boolean;
   onSelectModule: (moduleId: string) => void;
-  onReprobe: () => void;
+  onReprobe?: () => void;
   className?: string;
 }
 
-function StatusIcon({ status }: { status: RfCapabilityStatus }) {
-  if (status === "active") {
-    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-ok-bright" aria-hidden="true" />;
-  }
-  if (status === "rate_limited") {
-    return <Clock className="h-3.5 w-3.5 shrink-0 text-warn-bright" aria-hidden="true" />;
-  }
-  if (status === "separate_auth_required") {
-    return <KeyRound className="h-3.5 w-3.5 shrink-0 text-cyan-bright" aria-hidden="true" />;
-  }
-  if (status === "missing_data_permissions" || status === "unauthorized" || status === "blocked") {
-    return <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-destructive-bright" aria-hidden="true" />;
-  }
-  return <Lock className="h-3.5 w-3.5 shrink-0 text-warn-bright" aria-hidden="true" />;
-}
-
-function statusBadgeVariant(status: RfCapabilityStatus) {
-  const tone = RF_STATUS_META[status].tone;
-  if (tone === "ok") return "ok";
-  if (tone === "warn") return "warn";
-  if (tone === "destructive") return "destructive";
-  if (tone === "cyan") return "cyan";
-  return "secondary";
-}
-
-function ModuleRow({
-  entry,
-  selected,
-  onSelect,
-}: {
-  entry: RfCapabilityEntry;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={`rf-module-nav-${entry.id}`}
-      aria-current={selected ? "page" : undefined}
-      onClick={onSelect}
-      className={cn(
-        "flex w-full flex-col gap-1 rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        selected
-          ? "border-border-strong bg-accent-active text-bright"
-          : "border-transparent text-foreground hover:border-border-hairline hover:bg-hover",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
-          <StatusIcon status={entry.status} />
-          <span className="truncate">{entry.name}</span>
-        </span>
-        {entry.active ? (
-          <span className="shrink-0 text-[10px] text-dim">{entry.latency_ms}ms</span>
-        ) : null}
-      </div>
-      <div className="flex items-center justify-between gap-1.5">
-        <Badge variant={statusBadgeVariant(entry.status)} className="max-w-full truncate text-[10px]">
-          {entry.status_label || RF_STATUS_META[entry.status].label}
-        </Badge>
-      </div>
-    </button>
-  );
-}
-
 /**
- * Contextual navigation tree for the Threat (Recorded Future) workbench.
- * Designed to mount inside `#sidebar-view-slot` in `AppSidebar` or render inline standalone.
+ * Clean borderless contextual navigation tree for Recorded Future Threat Workbench:
+ * - Header: `RECORDED FUTURE` + green `active/total` pill
+ * - Default active: `Overview & Capabilities`
+ * - Active modules list with subtle green dots
+ * - Collapsed footer: `Unavailable on Key N`
  */
 export function ThreatSidebarSlot({
   report,
   selectedModule,
   probing,
   onSelectModule,
-  onReprobe,
   className,
 }: ThreatSidebarSlotProps) {
+  const [unavailableOpen, setUnavailableOpen] = useState(false);
+
   const capabilities = report?.capabilities ?? [];
   const separateAuth = report?.separate_auth_modules ?? [];
-
-  const ctiEntries = RF_CTI_MODULES.map((id) => capabilities.find((c) => c.id === id)).filter(
-    (entry): entry is RfCapabilityEntry => Boolean(entry),
-  );
-  const additionalProbes = capabilities.filter((c) => !isRfCtiModule(c.id));
+  const activeEntries: RfCapabilityEntry[] = capabilities.filter((c) => c.active);
+  const unavailableEntries: RfCapabilityEntry[] = [
+    ...capabilities.filter((c) => !c.active),
+    ...separateAuth,
+  ];
+  const countText = report ? `${report.active_count}/${report.total_probed}` : "0/0";
 
   return (
     <nav
       data-testid="threat-sidebar-slot"
       aria-label="Recorded Future modules"
-      className={cn("flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-2.5", className)}
+      className={cn("flex h-full min-h-0 flex-col gap-2 px-2.5 pt-2 pb-2", className)}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border-hairline pb-2">
-        <div className="min-w-0">
-          <div className="truncate text-xs font-semibold text-bright">Threat Intel</div>
-          <div className="text-[11px] text-muted-foreground">
-            {report ? `${report.active_count} / ${report.total_probed} active` : "Not probed"}
-          </div>
+      <div className="shrink-0 space-y-1 px-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-dim">
+            Recorded Future
+          </span>
+          <span className="rounded-full bg-ok-bg px-1.5 py-px font-mono text-[0.59375rem] font-semibold tabular-nums text-ok">
+            {probing ? "..." : countText}
+          </span>
         </div>
-        <Button
-          variant="outline"
-          size="xs"
-          data-testid="rf-reprobe-btn"
-          disabled={probing}
-          onClick={onReprobe}
-        >
-          <RefreshCw className={cn("h-3 w-3", probing && "animate-spin")} aria-hidden="true" />
-          {probing ? "Probing" : "Re-probe"}
-        </Button>
+        <p className="text-[0.65625rem] text-muted-foreground">
+          {report ? "Auto-probed API key access" : "Probing API key entitlements..."}
+        </p>
       </div>
 
-      <section className="space-y-1">
-        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-dim">
-          CTI Modules
-        </div>
-        {ctiEntries.length === 0 ? (
-          <div className="px-2 py-1 text-[11px] text-muted-foreground">
-            {probing ? "Probing API entitlements..." : "No modules probed yet."}
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {ctiEntries.map((entry) => (
-              <ModuleRow
-                key={entry.id}
-                entry={entry}
-                selected={selectedModule === entry.id}
-                onSelect={() => onSelectModule(entry.id)}
-              />
-            ))}
+      <div className="sl-scroll-thin min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+        <button
+          type="button"
+          data-testid="rf-module-nav-overview"
+          aria-current={selectedModule === "overview" ? "page" : undefined}
+          onClick={() => onSelectModule("overview")}
+          className={cn(
+            "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+            selectedModule === "overview"
+              ? "bg-accent-active font-semibold text-bright"
+              : "text-foreground hover:bg-hover",
+          )}
+        >
+          <span className="truncate">Overview &amp; Capabilities</span>
+          <span className="shrink-0 font-mono text-[0.625rem] tabular-nums text-ok">
+            {countText}
+          </span>
+        </button>
+
+        {activeEntries.length > 0 && (
+          <div className="pt-2 space-y-0.5">
+            <div className="px-2 pb-0.5 text-[0.59375rem] font-semibold uppercase tracking-wider text-dim">
+              Active Modules
+            </div>
+            {activeEntries.map((entry) => {
+              const selected = selectedModule === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  data-testid={`rf-module-nav-${entry.id}`}
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => onSelectModule(entry.id)}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                    selected
+                      ? "bg-accent-active font-semibold text-bright"
+                      : "text-muted-foreground hover:bg-hover hover:text-bright",
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok" aria-hidden="true" />
+                    <span className="truncate">{entry.name}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[0.59375rem] tabular-nums text-dim">
+                    {entry.latency_ms}ms
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
-      </section>
+      </div>
 
-      {additionalProbes.length > 0 ? (
-        <section className="space-y-1 border-t border-border-hairline pt-2">
-          <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-dim">
-            Core API Probes
-          </div>
-          <div className="space-y-1">
-            {additionalProbes.map((entry) => (
-              <ModuleRow
-                key={entry.id}
-                entry={entry}
-                selected={selectedModule === entry.id}
-                onSelect={() => onSelectModule(entry.id)}
-              />
-            ))}
-          </div>
-        </section>
-      ) : null}
+      {unavailableEntries.length > 0 && (
+        <div className="shrink-0 pt-1">
+          <button
+            type="button"
+            data-testid="rf-unavailable-toggle"
+            aria-expanded={unavailableOpen}
+            onClick={() => setUnavailableOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-bright"
+          >
+            <span className="flex items-center gap-1.5">
+              {unavailableOpen ? (
+                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>Unavailable on Key</span>
+            </span>
+            <span className="rounded-full bg-surface px-1.5 py-px font-mono text-[0.59375rem] tabular-nums text-dim">
+              {unavailableEntries.length}
+            </span>
+          </button>
 
-      {separateAuth.length > 0 ? (
-        <section className="space-y-1 border-t border-border-hairline pt-2">
-          <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-dim">
-            Separate Auth
-          </div>
-          <div className="space-y-1">
-            {separateAuth.map((entry) => (
-              <ModuleRow
-                key={entry.id}
-                entry={entry}
-                selected={selectedModule === entry.id}
-                onSelect={() => onSelectModule(entry.id)}
-              />
-            ))}
-          </div>
-        </section>
-      ) : null}
+          {unavailableOpen && (
+            <div className="sl-scroll-thin mt-1 max-h-44 space-y-0.5 overflow-y-auto pl-2">
+              {unavailableEntries.map((entry) => {
+                const selected = selectedModule === entry.id;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    data-testid={`rf-module-nav-${entry.id}`}
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => onSelectModule(entry.id)}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-left text-[0.6875rem] transition-colors",
+                      selected
+                        ? "bg-accent-active font-semibold text-bright"
+                        : "text-dim hover:bg-hover hover:text-foreground",
+                    )}
+                  >
+                    <span className="truncate">{entry.name}</span>
+                    <span className="shrink-0 font-mono text-[0.5625rem] text-dim">
+                      {entry.separate_auth ? "Auth" : entry.http_status ?? "Off"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </nav>
   );
 }

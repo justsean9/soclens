@@ -186,11 +186,21 @@ export function deriveTokensFromSeed(seed: {
   const hAcc = rawAccent.h;
   const step = isDark ? 0.024 + k * 0.012 : 0.018 + k * 0.012;
 
-  const bgDeep = oklchToHex(clamp(isDark ? baseL - step * 0.9 : baseL - step * 2.2, 0.02, 0.96), baseChroma * 0.9, hBase);
-  const bgCanvas = oklchToHex(clamp(baseL, 0.03, 0.985), baseChroma, hBase);
-  const bgHeader = oklchToHex(clamp(isDark ? baseL + step * 0.6 : baseL - step * 1.1, 0.04, 0.975), baseChroma, hBase);
-  const bgBar = oklchToHex(clamp(isDark ? baseL + step * 1.1 : baseL - step * 0.7, 0.05, 0.98), baseChroma, hBase);
-  const bgSurface = oklchToHex(clamp(isDark ? baseL + step * 1.6 : Math.min(0.995, baseL + step * 0.6), 0.06, 0.995), baseChroma * 0.95, hBase);
+  const bgShell = oklchToHex(
+    clamp(isDark ? baseL - step * 1.15 : baseL - step * 2.2, 0.02, 0.96),
+    baseChroma * 0.9,
+    hBase,
+  );
+  const bgDeep = bgShell;
+  const bgHeader = bgShell;
+  const bgBar = bgShell;
+  const bgInput = oklchToHex(
+    clamp(isDark ? baseL - step * 0.55 : Math.min(1, baseL + step * 0.6), 0.03, 1),
+    baseChroma * 0.95,
+    hBase,
+  );
+  const bgCanvas = oklchToHex(clamp(isDark ? baseL + step * 0.5 : Math.min(1, baseL + step * 0.8), 0.05, 1), baseChroma, hBase);
+  const bgSurface = oklchToHex(clamp(isDark ? baseL + step * 1.6 : Math.min(0.995, baseL + step * 0.4), 0.06, 0.995), baseChroma * 0.95, hBase);
   const bgPanel = oklchToHex(clamp(isDark ? baseL + step * 2.2 : Math.min(1, baseL + step * 0.9), 0.08, 1), baseChroma * 0.95, hBase);
   const bgHover = oklchToHex(clamp(isDark ? baseL + step * 3.1 : baseL - step * 1.6, 0.1, 0.95), baseChroma * 1.1, hBase);
   const bgBtn = oklchToHex(clamp(isDark ? baseL + step * 2.8 : baseL - step * 1.2, 0.1, 0.96), baseChroma * 1.05, hBase);
@@ -204,11 +214,12 @@ export function deriveTokensFromSeed(seed: {
   const textTarget = k >= 0.9 ? 7.2 : 5.2 + k * 2.0;
   const mutedTarget = k >= 0.9 ? 5.6 : 4.7 + k * 0.8;
   const dimTarget = k >= 0.9 ? 4.8 : 4.55 + k * 0.35;
+  const contrastBg = isDark ? bgPanel : bgDeep;
 
   const textBright = isDark ? "#ffffff" : "#0b101b";
-  const text = ensureContrast({ l: isDark ? 0.93 : 0.22, c: baseChroma * 0.45, h: hBase }, bgSurface, textTarget, dir);
-  const textMuted = ensureContrast({ l: isDark ? 0.77 : 0.36, c: baseChroma * 0.65, h: hBase }, bgSurface, mutedTarget, dir);
-  const textDim = ensureContrast({ l: isDark ? 0.68 : 0.42, c: baseChroma * 0.55, h: hBase }, bgSurface, dimTarget, dir);
+  const text = ensureContrast({ l: isDark ? 0.93 : 0.22, c: baseChroma * 0.45, h: hBase }, contrastBg, textTarget, dir);
+  const textMuted = ensureContrast({ l: isDark ? 0.77 : 0.36, c: baseChroma * 0.65, h: hBase }, contrastBg, mutedTarget, dir);
+  const textDim = ensureContrast({ l: isDark ? 0.68 : 0.42, c: baseChroma * 0.55, h: hBase }, contrastBg, dimTarget, dir);
 
   const border = oklchToHex(
     clamp(isDark ? baseL + step * (4.0 + k * 2.4) : baseL - step * (3.2 + k * 2.4), 0.18, 0.86),
@@ -284,10 +295,12 @@ export function deriveTokensFromSeed(seed: {
   );
 
   const tokens: Record<string, string> = {
+    "--bg-shell": bgShell,
     "--bg-canvas": bgCanvas,
     "--bg-deep": bgDeep,
     "--bg-header": bgHeader,
     "--bg-bar": bgBar,
+    "--bg-input": bgInput,
     "--bg-surface": bgSurface,
     "--bg-panel": bgPanel,
     "--bg-hover": bgHover,

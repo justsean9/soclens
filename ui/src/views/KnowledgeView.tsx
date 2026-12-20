@@ -1,12 +1,8 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import {
-  Activity,
-  Building2,
   ChevronDown,
-  Database,
   Download,
-  Library,
   MoreHorizontal,
   Network,
   Plus,
@@ -19,7 +15,7 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { Input } from "../components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { Tabs, TabsContent } from "../components/ui/tabs";
 import { VirtualList } from "../components/ui/VirtualList";
 import { cn } from "../lib/utils";
 import { soclensApi } from "../ipc/client";
@@ -42,6 +38,7 @@ import { EntityMapTab } from "./knowledge/EntityMapTab";
 import { KnowledgeDetailDrawer, type KnowledgeDetailItem } from "./knowledge/KnowledgeDetailDrawer";
 import { KnowledgeInspector } from "./knowledge/KnowledgeInspector";
 import { KnowledgeSidebarSlot, type KnowledgeTenantSection } from "./knowledge/KnowledgeSidebarSlot";
+import { KnowledgeTenantHeader } from "./knowledge/KnowledgeTenantHeader";
 import { LearningPolicyDrawer } from "./knowledge/LearningPolicyDrawer";
 import { SplunkTelemetryTab, type SplunkTelemetryAdapter } from "./knowledge/SplunkTelemetryTab";
 import { StaticContextTab } from "./knowledge/StaticContextTab";
@@ -624,23 +621,42 @@ export function KnowledgeView({
     />
   );
 
+  const sectionLabel =
+    activeTab === "telemetry"
+      ? "Splunk Telemetry"
+      : activeTab === "entities"
+        ? "Entity Map & IOCs"
+        : activeTab === "static"
+          ? "Static Reference"
+          : activeTab === "library"
+            ? "AI Lessons"
+            : "Tenants";
+
   return (
-    <div className="flex h-full min-h-0 overflow-hidden" data-testid="knowledge-view">
+    <div className="flex h-full min-h-0 overflow-hidden bg-transparent" data-testid="knowledge-view">
       {sidebarSlotHost
         ? createPortal(sidebarContent, sidebarSlotHost)
         : (
-          <aside className="hidden w-56 shrink-0 flex-col border-r border-border/60 bg-header lg:flex">
+          <aside className="hidden w-56 shrink-0 flex-col bg-elev-shell lg:flex">
             {sidebarContent}
           </aside>
         )}
       {topbarSlotHost && createPortal(
         <div className="flex h-full min-w-0 flex-1 items-center justify-between gap-2">
-          <span className="truncate text-xs font-semibold text-bright">Unified SOC Knowledge Base</span>
+          <div className="flex min-w-0 items-center gap-1.5 text-[0.8125rem]">
+            <span className="font-medium text-muted-foreground">Knowledge</span>
+            <span className="text-dim">/</span>
+            <span className="truncate font-medium text-foreground">
+              {globalRefActive ? "Global" : activeTelemetryTenant || "All"}
+            </span>
+            <span className="text-dim">/</span>
+            <span className="truncate font-semibold text-bright">{sectionLabel}</span>
+          </div>
           {headerActions}
         </div>,
         topbarSlotHost,
       )}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-6 py-4">
       {/* Header (inline fallback when shell topbar slot is absent) */}
       {!topbarSlotHost && (
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -680,45 +696,30 @@ export function KnowledgeView({
         }}
         className="flex min-h-0 flex-1 flex-col gap-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList>
-            <TabsTrigger value="library" className="gap-1.5">
-              <Library className="h-3.5 w-3.5" />
-              AI Lessons ({entries.length})
-            </TabsTrigger>
-            <TabsTrigger value="telemetry" className="gap-1.5">
-              <Activity className="h-3.5 w-3.5" />
-              Splunk Telemetry
-            </TabsTrigger>
-            <TabsTrigger value="static" className="gap-1.5">
-              <Database className="h-3.5 w-3.5" />
-              Static Reference ({staticEntries.length})
-            </TabsTrigger>
-            <TabsTrigger value="entities" className="gap-1.5">
-              <Network className="h-3.5 w-3.5" />
-              Entity Map &amp; Exposure ({entities.length})
-              {suggestions.length > 0 && (
-                <Badge variant="destructive" className="ml-1 h-4 px-1 text-[0.625rem]">
-                  {suggestions.length}
-                </Badge>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="tenants" className="gap-1.5">
-              <Building2 className="h-3.5 w-3.5" />
-              Tenant Overview ({tenantOptions.length})
-            </TabsTrigger>
-          </TabsList>
-
-          {activeTab === "library" && (
-            <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground" data-testid="ai-lessons-stats">
-              <span>{counts.approved} approved</span>
-              <span>·</span>
-              <span>{counts.pending} pending</span>
-              <span>·</span>
-              <span className="font-mono">{prefixChars}/2,500 chars</span>
-            </div>
-          )}
-        </div>
+        <KnowledgeTenantHeader
+          tenantId={activeTelemetryTenant}
+          globalRefActive={globalRefActive}
+          silentCount={silentByTenant[activeTelemetryTenant] ?? 0}
+          isPinned={effectivePinnedTenants.includes(activeTelemetryTenant)}
+          onTogglePin={activeTelemetryTenant ? () => handleTogglePinTenant(activeTelemetryTenant) : undefined}
+          lessonCount={entries.length}
+          staticCount={staticEntries.length}
+          entityCount={entities.length}
+          suggestionCount={suggestions.length}
+          tenantCount={tenantOptions.length}
+          activeTab={activeTab}
+          statsNode={
+            activeTab === "library" ? (
+              <div className="flex items-center gap-1.5 pb-1 text-[0.6875rem] text-muted-foreground" data-testid="ai-lessons-stats">
+                <span>{counts.approved} approved</span>
+                <span>·</span>
+                <span>{counts.pending} pending</span>
+                <span>·</span>
+                <span className="font-mono">{prefixChars}/2,500 chars</span>
+              </div>
+            ) : undefined
+          }
+        />
 
         <TabsContent value="telemetry" className="mt-0 flex min-h-0 flex-1 data-[state=inactive]:hidden">
           <SplunkTelemetryTab

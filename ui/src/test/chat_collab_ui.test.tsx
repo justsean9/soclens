@@ -444,7 +444,28 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     // Select the generic "New Hunt" channel
     await user.click(within(huntTree).getByText("New Hunt"));
 
-    // Simulate backend auto-naming + sync_event broadcast
+    // Simulate backend auto-naming + sync_event broadcast (must have a message or active stream to leave empty landing)
+    const origImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_chat_messages" && args && (args as { scopeId?: string }).scopeId === "ch_new_hunt") {
+        return [
+          {
+            id: "m_auto_1",
+            scope_type: "channel",
+            scope_id: "ch_new_hunt",
+            sub_id: "default",
+            role: "user",
+            author: "bob",
+            content: "Sweep 203.0.113.88",
+            thinking_steps: [],
+            tool_calls: [],
+            matched_findings: [],
+            created_at: NOW_ISO,
+          },
+        ];
+      }
+      return origImpl(cmd, args);
+    });
     channels = channels.map((c) =>
       c.id === "ch_new_hunt"
         ? { ...c, name: "IOC Sweep: 203.0.113.88", auto_named: true, title_locked: false }
@@ -484,6 +505,8 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     const user = userEvent.setup();
     render(<App />);
 
+    const densityToggle = await screen.findByTestId("hunt-composer-density-toggle");
+    await user.click(within(densityToggle).getByRole("button", { name: "Standard" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Chat Tools" })).toBeTruthy();
     });
@@ -572,7 +595,7 @@ describe("Chat Collaboration UI (Sharing, Grouping, Auto-Naming, Per-Chat Tools)
     expect(await screen.findByText(/HTTP 400: INVALID_ARGUMENT/)).toBeTruthy();
     expect(screen.getByText("Error")).toBeTruthy();
 
-    const composer = screen.getByPlaceholderText(/Message hunt/i);
+    const composer = screen.getByRole("combobox", { name: "Message composer" });
     await user.type(composer, "research 1.1.1.1{Enter}");
 
     const alert = await screen.findByRole("alert");

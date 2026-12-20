@@ -134,6 +134,8 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     ];
 
     render(<App />);
+    const densityToggle = await screen.findByTestId("hunt-composer-density-toggle");
+    await user.click(within(densityToggle).getByRole("button", { name: "Standard" }));
     const modelPopoverBtn = await screen.findByRole("button", {
       name: "Model and reasoning settings",
     });

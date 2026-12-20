@@ -50,7 +50,7 @@ export function SavedCommandsDrawer({
   return (
     <div
       data-testid="saved-commands-drawer"
-      className="relative shrink-0 border-t border-border/60 bg-deep/75"
+      className="relative shrink-0 px-2.5 pb-2 pt-1"
     >
       {open && (
         <div
@@ -172,18 +172,19 @@ export function SavedCommandsDrawer({
         aria-expanded={open}
         aria-controls="saved-commands-drawer-panel"
         onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[0.6875rem] font-semibold text-muted-foreground transition-colors hover:bg-hover/70 hover:text-bright"
+        className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-hairline bg-surface/60 px-2.5 py-1.5 text-left text-[0.71875rem] font-medium text-muted-foreground transition-colors hover:border-border-rim hover:bg-hover hover:text-bright"
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <Bookmark className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />
+          ) : (
+            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />
+          )}
           <span className="truncate">Saved Commands</span>
-          <span className="font-mono text-[0.59375rem] text-dim">({commands.length})</span>
         </span>
-        {open ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />
-        ) : (
-          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-dim" aria-hidden="true" />
-        )}
+        <span className="rounded-full bg-purple-bg px-1.5 py-px font-mono text-[0.59375rem] font-semibold tabular-nums text-cyan-bright">
+          {commands.length}
+        </span>
       </button>
     </div>
   );

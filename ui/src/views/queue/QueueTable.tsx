@@ -212,15 +212,15 @@ export function QueueTable({
       ref={scrollBind.ref} onScroll={scrollBind.onScroll} data-testid="queue-table"
       role="region" aria-labelledby={captionId} tabIndex={0}
       className={cn(
-        "sl-scroll-thin sl-contain-pane relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-background p-2.5 [outline-offset:-2px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        "sl-scroll-thin sl-contain-pane relative min-h-0 min-w-[320px] flex-1 overflow-auto bg-transparent px-3 pb-3 [outline-offset:-2px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         checkedAlerts.length >= 2 && "pb-16",
       )}
     >
       <div role="status" aria-live="polite" style={{ clipPath: "inset(50%)" }} className="sr-only">{sortAnnouncement}</div>
-      <div className="sl-table-surface overflow-hidden rounded-lg border border-border/80 bg-table shadow-sm">
+      <div className="sl-table-surface overflow-hidden bg-transparent">
         <Table style={{ borderCollapse: "separate", borderSpacing: 0 }} className={cn("w-full", compactSplit ? "table-fixed" : "table-auto")}>
           <caption id={captionId} className="sr-only">Security Alert Queue ({items.length} of {totalItemCount} alerts)</caption>
-          <TableHeader className="sticky top-0 z-10 bg-table-head">
+          <TableHeader className="sticky top-0 z-10 bg-elev-sheet">
             <TableRow>
               <TableHead scope="col" className="w-8 px-2">
                 <Checkbox aria-label="Select all visible alerts" checked={allVisibleChecked} indeterminate={checkedAlerts.length > 0 && !allVisibleChecked} onChange={onToggleAllVisible} />
@@ -317,7 +317,7 @@ export function QueueTable({
                   return (
                     <TableRow
                       key={item.id} ref={measureElement(vi.index)} tabIndex={0} data-testid={`queue-row-${item.id}`} data-state={active ? "selected" : undefined}
-                      className={cn("group cursor-pointer [outline-offset:-2px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring", active && "bg-accent-active hover:bg-accent-active")}
+                      className={cn("group cursor-pointer border-b border-border-hairline transition-colors [outline-offset:-2px] hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring", active && "bg-accent-active hover:bg-accent-active")}
                       onClick={() => onSelectAlert(item)}
                       onContextMenu={(e) => {
                         if (!onRowContextMenu) return;

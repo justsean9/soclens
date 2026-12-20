@@ -351,8 +351,6 @@ describe("Plan 2 Task 5 — Queue Redesign", () => {
         triagingCount={0}
         viewMode="table"
         syncing={false}
-        groupByTenant
-        onToggleGroupByTenant={vi.fn()}
         onOpenAttackMatrix={vi.fn()}
         onChangeViewMode={vi.fn()}
         onRefreshQueue={vi.fn()}

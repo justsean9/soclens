@@ -185,15 +185,15 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     expect(timeEl.getAttribute("title")).toBe("2026-12-06T22:10:26.946Z");
     expect(timeEl.textContent).not.toContain("2026-12-06T22:10:26.946Z");
 
-    // Switch to Tenant Overview tab
-    await user.click(screen.getByRole("tab", { name: /Tenant Overview/i }));
+    // Switch to Tenants tab
+    await user.click(screen.getByRole("tab", { name: /^Tenants\s*\(/i }));
     const overviewTab = await screen.findByTestId("tenant-overview-tab");
     expect(overviewTab).toBeTruthy();
     expect(within(overviewTab).getByText("contoso-prod")).toBeTruthy();
     expect(within(overviewTab).getByText("fabrikam-fin")).toBeTruthy();
 
-    // Switch to Entity Map & Exposure tab
-    await user.click(screen.getByRole("tab", { name: /Entity Map & Exposure/i }));
+    // Switch to Entity Map & IOCs tab
+    await user.click(screen.getByRole("tab", { name: /Entity Map & IOCs/i }));
     expect(await screen.findByTestId("entity-map-tab")).toBeTruthy();
     expect(await screen.findByTestId("entity-row-srv-backup-14.corp.example")).toBeTruthy();
 
@@ -378,9 +378,10 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
 
     await screen.findAllByText(/Authorized Vulnerability Scanner Baseline/i);
 
-    // 1st tab is AI Lessons and stats are visible
+    // 1st tab is Splunk Telemetry; click AI Lessons tab to verify stats visibility
     const tabs = screen.getAllByRole("tab");
-    expect(tabs[0].textContent).toMatch(/AI Lessons/i);
+    expect(tabs[0].textContent).toMatch(/Splunk Telemetry/i);
+    await user.click(screen.getByRole("tab", { name: /AI Lessons/i }));
     expect(screen.getByTestId("ai-lessons-stats")).toBeInTheDocument();
 
     // Inspector tabs have no numbered prefixes and button has no trailing arrow
@@ -390,8 +391,8 @@ describe("KnowledgeView streamlined chrome, inline editor & micro-copy", () => {
     const huntBtn = screen.getByRole("button", { name: /Use in AI Threat Hunt/i });
     expect(huntBtn.textContent).not.toContain("→");
 
-    // Switching to Tenant Overview hides AI Lessons stats and shows unified CTA + meta badge for 0 static refs
-    await user.click(screen.getByRole("tab", { name: /Tenant Overview/i }));
+    // Switching to Tenants hides AI Lessons stats and shows unified CTA + meta badge for 0 static refs
+    await user.click(screen.getByRole("tab", { name: /^Tenants\s*\(/i }));
     expect(screen.queryByTestId("ai-lessons-stats")).toBeNull();
     const tenantTab = await screen.findByTestId("tenant-overview-tab");
     expect(tenantTab.className).toContain("items-start");

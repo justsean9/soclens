@@ -3,7 +3,7 @@ import { SAVED_COMMAND_LOOKBACKS } from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import type { DiscoveredTenant, Persona } from "../../types";
 
-const SHORT_LOOKBACK_LABELS: Record<string, string> = {
+export const SHORT_LOOKBACK_LABELS: Record<string, string> = {
   "-1h": "Last 1h",
   "-4h": "Last 4h",
   "-24h": "Last 24h",

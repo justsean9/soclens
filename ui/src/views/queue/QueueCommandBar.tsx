@@ -40,6 +40,8 @@ export interface QueueCommandBarProps {
   onSaveView: (label: string) => void;
   groupBy: QueueGroupByValue;
   onGroupByChange: (next: QueueGroupByValue) => void;
+  groupByTenant?: boolean;
+  onToggleGroupByTenant?: () => void;
   onExpandAllGroups?: () => void;
   onCollapseAllGroups?: () => void;
   selectedSeverities: string[];
@@ -89,7 +91,7 @@ function replaceTrailingToken(query: string, token: string): string {
 
 export function QueueCommandBar({
   query, onQueryChange, searchInputRef: externalInputRef, suggestions = [],
-  onApplySuggestion, onSaveView, groupBy, onGroupByChange, onExpandAllGroups, onCollapseAllGroups,
+  onApplySuggestion, onSaveView, groupBy, onGroupByChange, groupByTenant = true, onToggleGroupByTenant, onExpandAllGroups, onCollapseAllGroups,
   selectedSeverities, onToggleSeverity, selectedVerdicts, onToggleVerdict,
   availableSites, selectedSites, onToggleSite, tenants, tenantFilter = "__all__",
   onTenantFilterChange, selectedTenants = [], timeframe, customFrom = "", customTo = "",
@@ -217,10 +219,10 @@ export function QueueCommandBar({
       ref={barRef}
       data-testid="queue-command-bar"
       style={{ containerType: "inline-size" }}
-      className="relative z-20 flex h-10 shrink-0 items-center gap-1.5 border-b border-border bg-bar/70 px-3"
+      className="relative z-20 flex min-h-[48px] shrink-0 flex-wrap items-center gap-2 bg-transparent px-4 py-2"
     >
       {/* Flex-1 Freeform Query Input + Autocomplete + Save View */}
-      <div className="relative flex min-w-0 flex-1 items-center gap-1">
+      <div className="relative flex min-w-[180px] flex-1 items-center gap-1">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim" aria-hidden="true" />
           <Input
@@ -243,13 +245,13 @@ export function QueueCommandBar({
               }
               if (e.key === "Escape" && acOpen) { e.preventDefault(); e.stopPropagation(); setAcOpen(false); }
             }}
-            placeholder="Filter queue: tenant:fi_*, site:mdr-*, sev:crit,high status:open -verdict:fp ... (/)"
+            placeholder="Filter queue..."
             aria-label="Filter queue alerts"
             aria-autocomplete="list"
             aria-expanded={acOpen && suggestions.length > 0}
             maxLength={512}
             autoComplete="off"
-            className="h-7 w-full border-border/80 bg-deep pl-8 pr-7 text-xs placeholder:text-dim"
+            className="h-8 w-full rounded-lg border-border-rim bg-input-bg pl-8 pr-7 text-xs placeholder:text-dim focus-visible:border-accent-brand"
           />
           {query.length > 0 && (
             <button
@@ -324,8 +326,40 @@ export function QueueCommandBar({
         ))}
       </div>
 
-      {/* Right Controls — single-line, never wrap */}
-      <div className="flex shrink-0 items-center gap-1">
+      {/* Right Controls — compact pills matching Adaline mockup, wrapping cleanly in narrow Split mode */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {onToggleGroupByTenant && (
+          <button
+            type="button"
+            data-testid="queue-group-by-tenant-toggle"
+            aria-pressed={groupByTenant}
+            onClick={onToggleGroupByTenant}
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[0.6875rem] font-medium transition-colors",
+              groupByTenant ? "bg-purple-bg text-cyan-bright ring-1 ring-inset ring-border-rim" : "bg-surface/60 text-muted-foreground hover:text-bright",
+            )}
+          >
+            <span>By Tenant</span>
+            <span className={cn("font-mono text-[0.59375rem] font-bold uppercase", groupByTenant ? "text-ok" : "text-dim")}>
+              {groupByTenant ? "ON" : "OFF"}
+            </span>
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="queue-ioc-clusters-toggle"
+          aria-pressed={groupBy === "clusters"}
+          onClick={() => onGroupByChange(groupBy === "clusters" ? "none" : "clusters")}
+          className={cn(
+            "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[0.6875rem] font-medium transition-colors",
+            groupBy === "clusters" ? "bg-purple-bg text-cyan-bright ring-1 ring-inset ring-border-rim" : "bg-surface/60 text-muted-foreground hover:text-bright",
+          )}
+        >
+          <span>IOC Clusters</span>
+          <span className={cn("font-mono text-[0.59375rem] font-bold uppercase", groupBy === "clusters" ? "text-ok" : "text-dim")}>
+            {groupBy === "clusters" ? "ON" : "OFF"}
+          </span>
+        </button>
         {/* Group By Selector */}
         <div className="relative">
           <Button

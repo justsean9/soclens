@@ -1,8 +1,6 @@
 import { useMemo, useState } from "react";
 import { Plus, Search, Sparkles } from "lucide-react";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Card } from "../ui/card";
 import { Input } from "../ui/input";
 import type { SwarmMission } from "../../types";
 
@@ -48,28 +46,28 @@ export function SwarmMissionRail({
   }, [missions, query]);
 
   return (
-    <Card
+    <div
       data-testid="swarm-mission-rail"
-      className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden border-border/70 bg-card p-2.5"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-hidden bg-transparent px-1 pt-1"
     >
-      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/50 pb-2">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 px-1.5 pb-1">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-bold text-bright">Swarms</span>
-          <Badge variant="secondary" className="text-[10px]">
+          <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-dim">Missions</span>
+          <span className="font-mono text-[0.625rem] tabular-nums text-muted-foreground">
             {missions.length}
-          </Badge>
+          </span>
         </div>
         {canLaunchSwarm && (
           <Button
             type="button"
-            variant="cyan"
+            variant="ghost"
             size="xs"
             onClick={onNewSwarm}
             data-testid="swarm-rail-new-btn"
-            className="gap-1"
+            className="h-6 gap-1 px-1.5 text-[0.65625rem] text-accent-bright hover:bg-hover"
           >
             <Plus className="h-3 w-3" aria-hidden="true" />
-            New Swarm
+            New
           </Button>
         )}
       </div>
@@ -131,10 +129,10 @@ export function SwarmMissionRail({
                 onClick={() => onSelectMission(m.id)}
                 aria-current={isActive ? "true" : undefined}
                 data-testid={`swarm-mission-item-${m.id}`}
-                className={`flex w-full items-start gap-2 rounded-md border px-2.5 py-2 text-left transition-colors ${
+                className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
                   isActive
-                    ? "border-cyan/50 bg-cyan/10 text-bright"
-                    : "border-transparent bg-surface/60 text-foreground hover:border-border/60 hover:bg-hover/40"
+                    ? "bg-accent-active text-bright"
+                    : "bg-transparent text-foreground hover:bg-hover"
                 }`}
               >
                 <span
@@ -162,6 +160,6 @@ export function SwarmMissionRail({
           })
         )}
       </div>
-    </Card>
+    </div>
   );
 }

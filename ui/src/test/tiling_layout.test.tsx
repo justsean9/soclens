@@ -274,10 +274,14 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     await waitFor(
       () => {
         expect(screen.getByTestId("app-sidebar-hunt-tree")).toBeTruthy();
-        expect(screen.getByRole("button", { name: "Model and reasoning settings" })).toBeTruthy();
+        expect(screen.getByTestId("hunt-composer-density-toggle")).toBeTruthy();
       },
       { timeout: 5000 },
     );
+    await user.click(within(screen.getByTestId("hunt-composer-density-toggle")).getByRole("button", { name: "Standard" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Model and reasoning settings" })).toBeTruthy();
+    });
 
     // Static Knowledge & Tenants card must NOT be present in sidebar
     const sidebar = screen.getByTestId("app-sidebar-hunt-tree");
@@ -326,7 +330,8 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     expect(screen.getByTestId("tile-composer")).toBeTruthy();
 
     // Switch to 4-pane preset
-    await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
+    await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4);
     });
@@ -337,9 +342,9 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
       expect(within(pane).getByTestId("tile-composer")).toBeTruthy();
     }
 
-    // Switch to 6-pane preset at 1600px -> 3-column grid
+    // Switch to 6-pane preset at 1600px -> 3-column grid (Hunt Actions popover stays open)
     setViewportWidth(1600);
-    await user.click(screen.getByRole("button", { name: "Tile Layout 6" }));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 6" }));
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(6);
     });
@@ -405,7 +410,8 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1);
     });
 
-    await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
+    await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4);
     });
@@ -493,8 +499,9 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
       await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
       // Create 3 tiles -> 2x2 grid with 1 empty slot at index 3
-      await user.click(screen.getByRole("button", { name: "Tile Layout 2" }));
-      await user.click(screen.getByRole("button", { name: "Add Chat Tile" }));
+      await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+      await user.click(await screen.findByRole("button", { name: "Tile Layout 2" }));
+      await user.click(await screen.findByRole("button", { name: "Add Chat Tile" }));
       await waitFor(() => {
         expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(3);
         expect(screen.getByTestId("tile-empty-slot")).toHaveAttribute("data-grid-slot", "3");

@@ -1,7 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Settings, X } from "lucide-react";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
+import { X } from "lucide-react";
 import { cn } from "../../lib/utils";
 
 export type SettingsOverlayOrigin = "bottom" | "top" | "center";
@@ -22,13 +20,12 @@ const ORIGIN_CLASS: Record<SettingsOverlayOrigin, string> = {
 };
 
 /**
- * Directional floating `<dialog>` hosting Settings above the 5-view workspace.
- * Falls back cleanly to the `open` attribute when `showModal` is unavailable (e.g. jsdom).
+ * Single-container Elevation 2 floating `<dialog>` hosting Settings above the workspace.
+ * Eliminates duplicate outer headers — `SettingsSidebar` and `SettingsView` render directly inside.
  */
 export function SettingsOverlayDialog({
   open,
   origin = "center",
-  activeSectionLabel,
   onClose,
   children,
   className,
@@ -90,31 +87,24 @@ export function SettingsOverlayDialog({
         if (e.target === dialogRef.current) onClose();
       }}
       className={cn(
-        "fixed inset-0 z-50 m-auto flex h-[min(86vh,820px)] w-[min(92vw,1160px)] max-w-none flex-col overflow-hidden rounded-xl border border-border-hairline-strong bg-elev-drawer p-0 text-foreground shadow-[var(--elev-drawer-shadow)] backdrop:bg-black/60 backdrop:backdrop-blur-xs",
+        "sl-hover-drawer fixed inset-0 z-50 m-auto flex h-[min(86vh,680px)] w-[min(92vw,960px)] max-w-none flex-col overflow-hidden rounded-2xl p-0 text-foreground backdrop:bg-black/60 backdrop:backdrop-blur-[3px]",
         ORIGIN_CLASS[origin],
         className,
       )}
     >
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-hairline bg-header/90 px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <Settings className="h-3.5 w-3.5 shrink-0 text-accent-bright" aria-hidden="true" />
-          <span className="text-xs font-semibold text-bright">Settings</span>
-          {activeSectionLabel && (
-            <Badge variant="secondary" className="truncate text-[0.625rem]">
-              {activeSectionLabel}
-            </Badge>
-          )}
-        </div>
-        <Button
+      <div className="pointer-events-none absolute right-4 top-3 z-20 flex items-center gap-2">
+        <span className="hidden rounded-full bg-accent-brand/15 px-2 py-0.5 font-mono text-[0.625rem] font-medium text-accent-bright sm:inline-flex">
+          Origin: {origin === "bottom" ? "Status Bar" : origin === "top" ? "Topbar" : "Command"}
+        </span>
+        <button
           type="button"
-          variant="ghost"
-          size="xs"
           aria-label="Close Settings"
           onClick={onClose}
-          className="h-7 w-7 p-0"
+          className="pointer-events-auto inline-flex h-7 items-center gap-1 rounded-full bg-surface/85 px-2.5 text-[0.6875rem] font-medium text-muted-foreground ring-1 ring-inset ring-border-hairline transition-colors hover:bg-hover hover:text-bright"
         >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </Button>
+          <span className="font-mono text-[0.625rem] text-dim">Esc</span>
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
     </dialog>

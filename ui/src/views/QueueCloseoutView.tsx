@@ -1,7 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
-import { createPortal } from "react-dom";
+import { pushToast } from "../components/redesign/toastStore";
 import { ChatContextMenu } from "../components/chat/ChatContextMenu";
+import { createPortal } from "react-dom";
 import { setQueryToken } from "../lib/queueQueryParser";
 import { useQueueFilteringAndSort } from "../hooks/useQueueFilteringAndSort";
 import { useQueueKeyboardShortcuts } from "../hooks/useQueueKeyboardShortcuts";
@@ -87,7 +87,6 @@ export function QueueCloseoutView(
   } = useQueueViewState();
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [modalTargetsOverride, setModalTargetsOverride] = useState<AlertQueueItem[] | null>(null);
-  const [toastMsg, setToastMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [shiftHandoffOpen, setShiftHandoffOpen] = useState(false);
   const [attackMatrixOpen, setAttackMatrixOpen] = useState(false);
   const [groupByTenant, setGroupByTenant] = useState<boolean>(DEFAULT_GROUP_BY_TENANT);
@@ -119,9 +118,12 @@ export function QueueCloseoutView(
 
   const scheduleTimeout = useSafeTimeout();
   const showToast = useCallback((text: string, isError = false) => {
-    const entry = { text, isError }; setToastMsg(entry);
-    scheduleTimeout(() => setToastMsg((curr) => (curr === entry ? null : curr)), 4500);
-  }, [scheduleTimeout]);
+    pushToast({
+      tone: isError ? "error" : "success",
+      title: text,
+      source: "queue",
+    });
+  }, []);
 
   const triage = useQueueTriageActions({
     items, filtered: displayAlerts, selectedAlert, selectedProvider, prefs, propTriagingAlertIds, mountedRef,
@@ -394,17 +396,15 @@ export function QueueCloseoutView(
   ) : null;
 
   return (
-    <div data-testid="queue-view" className="sl-queue-shell relative flex h-full min-h-0 flex-col bg-background">
+    <div data-testid="queue-view" className="sl-queue-shell relative flex h-full min-h-0 flex-col bg-transparent">
       <QueueTopbarPortal
         topbarSlot={topbarSlot} visibleCount={displayAlerts.length} totalCount={items.length}
         triagingCount={triage.activeTriagingIds.size} viewMode={viewMode}
-        syncing={triage.syncing} groupByTenant={groupByTenant}
-        onToggleGroupByTenant={() => {
-          setGroupByTenant((prev) => {
-            const next = !prev;
-            if (next && groupBy === "none") setGroupBy("clusters");
-            return next;
-          });
+        syncing={triage.syncing}
+        hasSelectedAlert={Boolean(selectedAlert)}
+        canOpenInspector={viewMode === "table" && !selectedAlert && displayAlerts.length > 0}
+        onOpenInspector={() => {
+          if (displayAlerts.length > 0) onSelectAlert(selectedAlert ?? displayAlerts[0]);
         }}
         onOpenAttackMatrix={() => setAttackMatrixOpen(true)}
         onChangeViewMode={handleChangeViewMode}
@@ -413,7 +413,7 @@ export function QueueCloseoutView(
       {sidebarSlot ? createPortal(sidebarTree, sidebarSlot) : null}
 
       <div ref={workbenchRef} className="relative flex min-h-0 flex-1 overflow-hidden">
-        {!sidebarSlot && <aside data-testid="queue-standalone-sidebar" className="flex w-[220px] shrink-0 flex-col border-r border-border bg-deep/40">{sidebarTree}</aside>}
+        {!sidebarSlot && <aside data-testid="queue-standalone-sidebar" className="flex w-[220px] shrink-0 flex-col bg-elev-shell">{sidebarTree}</aside>}
 
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {!inspectorExpanded && (
@@ -425,6 +425,14 @@ export function QueueCloseoutView(
                   updatePrefs({ customPresets: [...(prefs.customPresets ?? []), custom] }); setActivePresetId(custom.id);
                 }}
                 groupBy={groupBy} onGroupByChange={setGroupBy}
+                groupByTenant={groupByTenant}
+                onToggleGroupByTenant={() => {
+                  setGroupByTenant((prev) => {
+                    const next = !prev;
+                    if (next && groupBy === "none") setGroupBy("clusters");
+                    return next;
+                  });
+                }}
                 onExpandAllGroups={expandAllGroups}
                 onCollapseAllGroups={() => collapseAllGroups(effectiveDisplayGroups.flatMap((g) => [g.key, ...(g.subgroups?.map((s) => s.key) ?? [])]))}
                 selectedSeverities={selectedSeverities} onToggleSeverity={(v) => toggleQueryFacet("sev", selectedSeverities, v)}
@@ -522,12 +530,12 @@ export function QueueCloseoutView(
                 if (e.key === "ArrowLeft") { e.preventDefault(); updatePrefs({ inspectorWidthPct: Math.min(68, inspectorPct + 2) }); }
                 else if (e.key === "ArrowRight") { e.preventDefault(); updatePrefs({ inspectorWidthPct: Math.max(36, inspectorPct - 2) }); }
               }}
-              className="sl-resize-gutter"
+              className="sl-split-gutter"
             />
           )}
 
           {viewMode === "table" && inspectorElement && !inspectorExpanded && (
-            <div data-testid="queue-drawer-backdrop" onClick={() => { if (!triage.noteDirty && !triage.closeoutDialogOpen && !triage.submittingCloseout) { setInspectorExpanded(false); onCloseDrawer(); } }} className="absolute inset-0 z-20 bg-background/50 backdrop-blur-[2px]" />
+            <div data-testid="queue-drawer-backdrop" onClick={() => { if (!triage.noteDirty && !triage.closeoutDialogOpen && !triage.submittingCloseout) { setInspectorExpanded(false); onCloseDrawer(); } }} className="sl-hover-scrim absolute inset-0 z-20" />
           )}
 
           {inspectorElement && (
@@ -535,12 +543,12 @@ export function QueueCloseoutView(
               data-testid="queue-inspector-drawer" role="region" aria-label="Alert Details"
               data-floating={viewMode === "table" ? "true" : undefined}
               data-elevation={viewMode === "table" ? "2" : undefined}
-              style={viewMode === "table" ? { width: inspectorExpanded ? "calc(100% - 16px)" : "clamp(520px, 56%, 1020px)" } : { width: inspectorStyleWidth }}
+              style={viewMode === "table" ? { width: inspectorExpanded ? "calc(100% - 24px)" : "clamp(520px, 56%, 1020px)" } : { width: inspectorStyleWidth }}
               className={cn(
                 "min-w-[440px] shrink-0 overflow-hidden",
                 viewMode === "table"
-                  ? "absolute inset-y-3 right-3 z-30 rounded-xl bg-transparent"
-                  : inspectorExpanded ? "flex-1 bg-background" : "max-w-[1800px] bg-background",
+                  ? "sl-hover-drawer absolute inset-y-3 right-3 z-30"
+                  : inspectorExpanded ? "sl-split-inspector flex-1" : "sl-split-inspector max-w-[1800px]",
               )}
             >
               {inspectorElement}
@@ -548,13 +556,6 @@ export function QueueCloseoutView(
           )}
         </div>
       </div>
-
-      {toastMsg && (
-        <div role={toastMsg.isError ? "alert" : "status"} className={cn("fixed bottom-9 left-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border bg-popover px-3.5 py-2 text-xs font-medium shadow-2xl", toastMsg.isError ? "border-destructive/60 text-destructive-bright" : "border-ok/60 text-bright")}>
-          {toastMsg.isError ? <AlertTriangle className="h-4 w-4 shrink-0 text-destructive-bright" /> : <CheckCircle2 className="h-4 w-4 shrink-0 text-ok-bright" />}
-          <span>{toastMsg.text}</span>
-        </div>
-      )}
 
       <QueueCloseoutModals
         closeModalOpen={closeModalOpen} onCloseModalOpenChange={(open) => { setCloseModalOpen(open); if (!open) setModalTargetsOverride(null); }}

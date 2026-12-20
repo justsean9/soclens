@@ -105,13 +105,22 @@ export function SwarmTopbarPortal({
         )}
         <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-bright" aria-hidden="true" />
         {portalHost ? (
-          <span className="truncate text-xs font-semibold text-bright">Investigation Swarm</span>
+          <div className="flex min-w-0 items-center gap-1.5 text-[0.8125rem]">
+            <span className="font-medium text-muted-foreground">Swarm</span>
+            <span className="text-dim">/</span>
+            <span className="truncate font-semibold text-bright">
+              {activeMission?.title ?? "Investigation Swarm"}
+            </span>
+          </div>
         ) : (
           <h1 className="text-base font-bold text-bright">Investigation Swarm</h1>
         )}
-        <Badge variant={callerRbac.canLaunchSwarm ? "cyan" : "warn"} className="shrink-0">
-          Role: {callerRbac.role}
-        </Badge>
+        {isRunning && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ok-bg px-2 py-px font-mono text-[0.625rem] font-semibold text-ok">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ok" aria-hidden="true" />
+            Live
+          </span>
+        )}
         {showPhase && (
           <Badge variant="secondary" className="shrink-0 font-mono text-[10px]" data-testid="swarm-topbar-phase">
             Phase {phaseIndex}/{maxPhases}

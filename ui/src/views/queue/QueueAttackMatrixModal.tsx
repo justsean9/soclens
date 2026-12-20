@@ -128,7 +128,7 @@ export function QueueAttackMatrixModal({
         aria-hidden="true"
         onClick={onClose}
         style={{ zIndex: 20 }}
-        className="fixed inset-0 z-20 bg-background/70 backdrop-blur-[2px]"
+        className="sl-hover-scrim fixed inset-0 z-20"
       />
       <div
         role="dialog"
@@ -138,10 +138,10 @@ export function QueueAttackMatrixModal({
         data-elevation="2"
         style={{ zIndex: 30, containerType: "inline-size" }}
         onClick={(e) => e.stopPropagation()}
-        className="fixed inset-4 z-30 mx-auto my-auto flex max-h-[88vh] max-w-[1380px] flex-col overflow-hidden rounded-xl border border-border-strong bg-panel shadow-2xl"
+        className="sl-hover-drawer fixed inset-4 z-30 mx-auto my-auto flex max-h-[88vh] max-w-[1380px] flex-col overflow-hidden rounded-2xl"
       >
         {/* Header */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border/70 bg-header px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border-hairline bg-transparent px-4 py-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Grid3X3 className="h-4 w-4 shrink-0 text-cyan-bright" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-bright">MITRE ATT&amp;CK Matrix</h2>
@@ -227,7 +227,7 @@ export function QueueAttackMatrixModal({
 
         {/* Matrix Grid */}
         <div
-          className="sl-scroll-thin min-h-0 flex-1 overflow-auto bg-surface p-3"
+          className="sl-scroll-thin min-h-0 flex-1 overflow-auto bg-transparent p-3.5"
           style={{ scrollSnapType: "x proximity" }}
         >
           {visibleColumns.length === 0 ? (
@@ -301,7 +301,7 @@ export function QueueAttackMatrixModal({
         {selectedCell && (
           <div
             data-testid="attack-matrix-inspector"
-            className="shrink-0 space-y-2 border-t border-border/70 bg-card px-4 py-3"
+            className="shrink-0 space-y-2 border-t border-border-hairline bg-elev-drawer px-4 py-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">

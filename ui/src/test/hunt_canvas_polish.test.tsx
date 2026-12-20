@@ -188,8 +188,8 @@ describe("AI Threat Hunt canvas polish, markdown table chips & suite-grouped too
     expect(screen.getByTestId("timeline-bottom-fade")).toBeTruthy();
 
     const composer = screen.getByTestId("single-composer");
-    expect(composer.className).toContain("border-t");
-    expect(composer.firstElementChild?.className).toContain("max-w-4xl");
+    expect(composer.className).toContain("bg-transparent");
+    expect(composer.firstElementChild?.className).toContain("max-w-[760px]");
     expect(container.querySelectorAll("[data-testid='single-composer']")).toHaveLength(1);
   });
 

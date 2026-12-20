@@ -299,7 +299,8 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
     const user = userEvent.setup();
     render(<App />);
 
-    const composer = await screen.findByPlaceholderText(/Message hunt/i);
+    await screen.findByText(/Check SCCM PowerShell/i);
+    const composer = await screen.findByRole("combobox", { name: "Message composer" });
     await user.type(composer, "/learn{Enter}{Enter}");
 
     const card = await screen.findByTestId("learning-proposal-card");
@@ -351,7 +352,8 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
     const user = userEvent.setup();
     render(<App />);
 
-    const composer = await screen.findByPlaceholderText(/Message hunt/i);
+    await screen.findByText(/Check SCCM PowerShell/i);
+    const composer = await screen.findByRole("combobox", { name: "Message composer" });
     await user.type(composer, "/learn{Enter}{Enter}");
 
     const card = await screen.findByTestId("learning-proposal-card");
@@ -371,7 +373,8 @@ describe("Hermes / AGY-style AI /learn Workflow (Hunt & Queue Dual-Chat Parity)"
     const user = userEvent.setup();
     render(<App />);
 
-    const composer = await screen.findByPlaceholderText(/Message hunt/i);
+    await screen.findByText(/Check SCCM PowerShell/i);
+    const composer = await screen.findByRole("combobox", { name: "Message composer" });
     await user.type(composer, "/learn{Enter}{Enter}");
 
     const card = await screen.findByTestId("learning-proposal-card");

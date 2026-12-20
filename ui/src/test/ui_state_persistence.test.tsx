@@ -263,7 +263,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
 
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
+    await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4));
 
     // Type an unsent draft in the first tile pane & collapse sidebar
@@ -303,8 +304,9 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
       render(<App />);
       await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-      await user.click(screen.getByRole("button", { name: "Tile Layout 2" }));
-      await user.click(screen.getByRole("button", { name: "Add Chat Tile" }));
+      await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+      await user.click(await screen.findByRole("button", { name: "Tile Layout 2" }));
+      await user.click(await screen.findByRole("button", { name: "Add Chat Tile" }));
       await waitFor(() => expect(screen.getByTestId("tile-empty-slot")).toHaveAttribute("data-grid-slot", "3"));
 
       const panesBefore = screen.getAllByTestId("chat-tile-pane");
@@ -338,7 +340,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     render(<App />);
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
+    await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4));
 
     // Maximize first pane
@@ -375,7 +378,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     render(<App />);
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
+    await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4));
 
     await user.click(within(screen.getAllByTestId("chat-tile-pane")[0]).getByRole("button", { name: /Maximize/i }));
@@ -395,7 +399,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    await user.click(screen.getByRole("button", { name: "Tile Layout 4" }));
+    await user.click(screen.getByTestId("hunt-actions-menu-btn"));
+    await user.click(await screen.findByRole("button", { name: "Tile Layout 4" }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4));
 
     // Select an alert in Queue (in Split mode so selectedAlert restores on remount) and switch inspector tab to Evidence

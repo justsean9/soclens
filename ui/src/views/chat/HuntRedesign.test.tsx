@@ -188,9 +188,9 @@ describe("Simplified Unscoped Hunt Redesign", () => {
     expect(onSelectThread).toHaveBeenCalledWith("ch_latest");
     expect(onNewThread).not.toHaveBeenCalled();
 
-    // Prominent 28px Hunt title
+    // Prominent 28px Hunt landing title
     const title = screen.getByTestId("hunt-view-title");
-    expect(title).toHaveTextContent(/^Hunt$/);
+    expect(title).toHaveTextContent(/^Start a threat hunt$/);
     expect(title.className).toContain("text-[28px]");
 
     // Zero tenant selector in Hunt landing or composer
@@ -198,13 +198,15 @@ describe("Simplified Unscoped Hunt Redesign", () => {
     expect(screen.queryByLabelText("Composer Target Tenant")).toBeNull();
     expect(screen.getByTestId("composer-lookback-chip")).toHaveTextContent(/Last 24h/i);
 
-    // Compact / Standard composer toggle
+    // Compact / Standard composer toggle (defaults to Compact pill mode)
     const densityToggle = screen.getByTestId("hunt-composer-density-toggle");
-    expect(densityToggle).toHaveAttribute("aria-pressed", "false");
-    expect(densityToggle).toHaveTextContent(/Compact/i);
-    await user.click(densityToggle);
-    expect(densityToggle).toHaveAttribute("aria-pressed", "true");
-    expect(densityToggle).toHaveTextContent(/Standard/i);
+    const compactBtn = within(densityToggle).getByRole("button", { name: "Compact" });
+    const standardBtn = within(densityToggle).getByRole("button", { name: "Standard" });
+    expect(compactBtn).toHaveAttribute("aria-pressed", "true");
+    expect(standardBtn).toHaveAttribute("aria-pressed", "false");
+    await user.click(standardBtn);
+    expect(compactBtn).toHaveAttribute("aria-pressed", "false");
+    expect(standardBtn).toHaveAttribute("aria-pressed", "true");
 
     // Hunt sidebar renamed to Hunt
     expect(screen.getByTestId("hunt-sidebar")).toHaveTextContent("New Hunt");

@@ -150,7 +150,7 @@ export function SwarmView({
 
   return (
     <div
-      className="swarm-container flex h-full flex-col gap-2.5 overflow-y-auto bg-[var(--elev-shell)] p-2.5 lg:overflow-hidden"
+      className="swarm-container flex h-full flex-col overflow-y-auto bg-transparent lg:overflow-hidden"
       data-testid="swarm-view"
     >
       {/* Pre-mounted live status region */}
@@ -218,11 +218,7 @@ export function SwarmView({
         <div
           data-testid="swarm-sheet-left"
           data-elevation="1"
-          style={{
-            background: "var(--elev-sheet)",
-            boxShadow: "var(--elev-sheet-shadow)",
-          }}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] lg:flex-none lg:w-[calc(var(--swarm-split-pct)-5px)]"
+          className="sl-swarm-window flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:flex-none lg:w-[calc(var(--swarm-split-pct)-5px)]"
         >
           {!callerRbac.canLaunchSwarm ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3.5">
@@ -306,11 +302,7 @@ export function SwarmView({
         <div
           data-testid="swarm-sheet-right"
           data-elevation="1"
-          style={{
-            background: "var(--elev-sheet)",
-            boxShadow: "var(--elev-sheet-shadow)",
-          }}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] p-3.5"
+          className="sl-swarm-window flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4"
         >
           <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">

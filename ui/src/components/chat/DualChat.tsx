@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, ArrowDown, AtSign, Check, Copy, FileCheck2, FilePlus2,
+  AlertTriangle, ArrowDown, ArrowUp, AtSign, Check, Copy, FileCheck2, FilePlus2,
   PanelRightOpen, Send, Shield, Slash, Square,
 } from "lucide-react";
 import { DEFAULT_CHAT_SKILLS, detectActiveTrigger } from "../../lib/chatSkills";
 import { copyTextSafely } from "../../lib/clipboard";
 import { isImeComposing } from "../../lib/keyboard";
-import type { SavedCommandItem } from "../../lib/savedCommandVars";
+import { SAVED_COMMAND_LOOKBACKS, type SavedCommandItem } from "../../lib/savedCommandVars";
 import { cn } from "../../lib/utils";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useVirtualList } from "../ui/VirtualList";
@@ -19,7 +19,7 @@ import { Button } from "../ui/button";
 import { Card } from "../ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { ChatComposerPlusMenu } from "./ChatComposerPlusMenu";
-import { ChatComposerScopeBar, type ComposerAlertScope } from "./ChatComposerScopeBar";
+import { ChatComposerScopeBar, SHORT_LOOKBACK_LABELS, type ComposerAlertScope } from "./ChatComposerScopeBar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ComposerCommandMenu, useComposerMenuItems } from "./ComposerCommandMenu";
 import { InvestigationTraceCard } from "./InvestigationTraceCard";
@@ -386,7 +386,7 @@ export function ChatTimeline({
   }, [messages.length, streams.map((s) => s.content.length).join(","), nearBottom]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-deep">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -574,6 +574,7 @@ export interface ComposerProps {
   onDraftChange?: (val: string) => void;
   centered?: boolean;
   compact?: boolean;
+  variant?: "pill" | "standard";
   testId?: string;
   skills?: ChatSkillDefinition[];
   personas?: Persona[];
@@ -607,7 +608,7 @@ export interface ComposerProps {
 export function ChatComposer(props: ComposerProps) {
   const {
     placeholder, disabled, onSend, onTyping, activeRunId, onStopRun, draft, onDraftChange,
-    centered = false, compact = false, testId, skills = DEFAULT_CHAT_SKILLS, personas = [],
+    centered = false, compact = false, variant = "standard", testId, skills = DEFAULT_CHAT_SKILLS, personas = [],
     activePersona = null, onSelectPersona, onClientSlashAction, footerLeft, footerRight,
     scopeMode = "hunt", tenantId, tenants, onChangeTenant, alertContext = null, lookback,
     onChangeLookback, toolConfig, toolCatalog, onToggleSuite, onOpenAllTools, savedCommands,
@@ -732,15 +733,55 @@ export function ChatComposer(props: ComposerProps) {
     onTyping?.(false);
   };
 
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(e)) return;
+    if (menuOpen && menuItems.count > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMenuIndex((i) => (i + 1) % menuItems.count);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMenuIndex((i) => (i - 1 + menuItems.count) % menuItems.count);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        if (trigger?.kind === "/") {
+          const skill = menuItems.flatSkills[menuIndex];
+          if (skill) applySkill(skill);
+        } else {
+          const persona = menuItems.personas[menuIndex];
+          if (persona) applyPersona(persona);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  const lookbackOptions = lookback && !SAVED_COMMAND_LOOKBACKS.some((o) => o.value === lookback)
+    ? [{ value: lookback, label: lookback }, ...SAVED_COMMAND_LOOKBACKS]
+    : SAVED_COMMAND_LOOKBACKS;
+
   return (
     <div
       data-testid={testId}
       className={cn(
-        "shrink-0 border-t border-border/50 bg-deep",
-        compact ? "px-2.5 pb-2.5 pt-1.5" : "px-6 pb-4 pt-2.5",
+        "shrink-0 bg-transparent",
+        compact ? "px-4 pb-3 pt-1.5" : "px-6 pb-4 pt-2.5",
       )}
     >
-      <div className={cn("relative", centered && "mx-auto w-full max-w-4xl")}>
+      <div className={cn("relative", centered && "mx-auto w-full max-w-[760px]")}>
         <ComposerCommandMenu
           open={menuOpen}
           kind={trigger?.kind ?? "/"}
@@ -754,83 +795,16 @@ export function ChatComposer(props: ComposerProps) {
           onClose={() => setMenuDismissed(true)}
         />
 
-        <div className="rounded-2xl border border-border-strong/70 bg-card/95 shadow-sm transition-colors focus-within:border-accent-brand/80 focus-within:ring-2 focus-within:ring-ring/40">
-          <ChatComposerScopeBar
-            mode={scopeMode}
-            tenantId={tenantId}
-            tenants={tenants}
-            onChangeTenant={onChangeTenant}
-            alertContext={alertContext}
-            lookback={lookback}
-            onChangeLookback={onChangeLookback}
-            activePersona={activePersona}
-            onSelectPersona={onSelectPersona}
-            disabled={disabled}
-            compact={compact}
-          />
-
-          <textarea
-            ref={textareaRef}
-            aria-label="Message composer"
-            role="combobox"
-            aria-expanded={menuOpen}
-            aria-autocomplete="list"
-            rows={1}
-            value={text}
-            disabled={disabled}
-            placeholder={placeholder}
-            onChange={(e) => updateText(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-            onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (menuOpen && menuItems.count > 0) {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setMenuIndex((i) => (i + 1) % menuItems.count);
-                  return;
-                }
-                if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setMenuIndex((i) => (i - 1 + menuItems.count) % menuItems.count);
-                  return;
-                }
-                if (e.key === "Enter" || e.key === "Tab") {
-                  e.preventDefault();
-                  if (trigger?.kind === "/") {
-                    const skill = menuItems.flatSkills[menuIndex];
-                    if (skill) applySkill(skill);
-                  } else {
-                    const persona = menuItems.personas[menuIndex];
-                    if (persona) applyPersona(persona);
-                  }
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setMenuDismissed(true);
-                  return;
-                }
-              }
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-            className={cn(
-              "w-full resize-none bg-transparent text-foreground placeholder:text-dim focus:outline-none",
-              compact ? "min-h-[38px] px-3 pt-2 text-xs" : "min-h-[44px] px-3.5 pt-2.5 text-[0.8125rem]",
-            )}
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              {(showPlusMenu ||
-                Boolean(
-                  onToggleSuite ||
-                    onOpenAllTools ||
-                    onSelectSavedCommand ||
-                    onOpenSavedCommandsModal,
-                )) && (
+        {variant === "pill" ? (
+          <div className="sl-chat-composer flex items-center gap-2 rounded-full px-2.5 py-1.5">
+            {(showPlusMenu ||
+              Boolean(
+                onToggleSuite ||
+                  onOpenAllTools ||
+                  onSelectSavedCommand ||
+                  onOpenSavedCommandsModal,
+              )) && (
+              <div className="shrink-0">
                 <ChatComposerPlusMenu
                   disabled={disabled}
                   toolConfig={toolConfig}
@@ -844,56 +818,170 @@ export function ChatComposer(props: ComposerProps) {
                   onMentionPersona={() => insertTriggerPrefix("@")}
                   showConnectorPill={showConnectorPill}
                 />
-              )}
-              <button
-                type="button"
-                disabled={disabled}
-                aria-label="Insert slash skill"
-                onClick={() => insertTriggerPrefix("/")}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-40"
-              >
-                <Slash className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-label="Mention persona"
-                onClick={() => insertTriggerPrefix("@")}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-accent hover:text-bright disabled:pointer-events-none disabled:opacity-40"
-              >
-                <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              {footerLeft}
-            </div>
+              </div>
+            )}
 
-            <div className="flex items-center gap-1.5">
-              {footerRight}
+            <textarea
+              ref={textareaRef}
+              aria-label="Message composer"
+              role="combobox"
+              aria-expanded={menuOpen}
+              aria-autocomplete="list"
+              rows={1}
+              value={text}
+              disabled={disabled}
+              placeholder={placeholder}
+              onChange={(e) => updateText(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+              onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+              onKeyDown={handleComposerKeyDown}
+              className="max-h-[120px] min-h-[24px] flex-1 resize-none bg-transparent py-1 text-[0.8125rem] text-foreground placeholder:text-dim focus:outline-none"
+            />
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {onChangeLookback && lookback && (
+                <select
+                  data-testid="composer-lookback-chip"
+                  aria-label="Search lookback window"
+                  value={lookback}
+                  disabled={disabled}
+                  onChange={(e) => onChangeLookback(e.target.value)}
+                  className="h-7 cursor-pointer rounded-full border border-transparent bg-elev-shell/55 px-2.5 text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:border-border-rim hover:text-bright focus:border-accent-brand focus:outline-none"
+                >
+                  {lookbackOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {SHORT_LOOKBACK_LABELS[opt.value] ?? opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
               {activeRunId && onStopRun && (
                 <Button
                   type="button"
                   variant="destructive"
-                  size="xs"
-                  className="sl-btn-danger min-h-[26px] shrink-0"
+                  size="icon"
+                  aria-label="Stop active run"
+                  className="h-8 w-8 shrink-0 rounded-full"
                   onClick={() => void Promise.resolve(onStopRun(activeRunId)).catch(() => {})}
                 >
-                  <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                  Stop
+                  <Square className="h-3 w-3 fill-current" aria-hidden="true" />
                 </Button>
               )}
-              <Button
+              <button
                 type="button"
-                size="xs"
                 aria-label="Send"
-                className="sl-btn-primary min-h-[26px] shrink-0 rounded-lg px-2.5"
                 disabled={disabled || !text.trim()}
                 onClick={submit}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-all hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <Send className="h-3 w-3" aria-hidden="true" />
-                {!compact && <span>Send</span>}
-              </Button>
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
+              </button>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="sl-chat-composer rounded-2xl">
+            <ChatComposerScopeBar
+              mode={scopeMode}
+              tenantId={tenantId}
+              tenants={tenants}
+              onChangeTenant={onChangeTenant}
+              alertContext={alertContext}
+              lookback={lookback}
+              onChangeLookback={onChangeLookback}
+              activePersona={activePersona}
+              onSelectPersona={onSelectPersona}
+              disabled={disabled}
+              compact={compact}
+            />
+
+            <textarea
+              ref={textareaRef}
+              aria-label="Message composer"
+              role="combobox"
+              aria-expanded={menuOpen}
+              aria-autocomplete="list"
+              rows={1}
+              value={text}
+              disabled={disabled}
+              placeholder={placeholder}
+              onChange={(e) => updateText(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+              onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+              onKeyDown={handleComposerKeyDown}
+              className="min-h-[44px] w-full resize-none bg-transparent px-3.5 pt-2.5 text-[0.8125rem] text-foreground placeholder:text-dim focus:outline-none"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                {(showPlusMenu ||
+                  Boolean(
+                    onToggleSuite ||
+                      onOpenAllTools ||
+                      onSelectSavedCommand ||
+                      onOpenSavedCommandsModal,
+                  )) && (
+                  <ChatComposerPlusMenu
+                    disabled={disabled}
+                    toolConfig={toolConfig}
+                    toolCatalog={toolCatalog}
+                    onToggleSuite={onToggleSuite}
+                    onOpenAllTools={onOpenAllTools}
+                    savedCommands={savedCommands}
+                    onSelectSavedCommand={onSelectSavedCommand}
+                    onOpenSavedCommandsModal={onOpenSavedCommandsModal}
+                    onInsertSkill={() => insertTriggerPrefix("/")}
+                    onMentionPersona={() => insertTriggerPrefix("@")}
+                    showConnectorPill={showConnectorPill}
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label="Insert slash skill"
+                  onClick={() => insertTriggerPrefix("/")}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-bright disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <Slash className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label="Mention persona"
+                  onClick={() => insertTriggerPrefix("@")}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-bright disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {footerLeft}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {footerRight}
+                {activeRunId && onStopRun && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    className="min-h-[26px] shrink-0"
+                    onClick={() => void Promise.resolve(onStopRun(activeRunId)).catch(() => {})}
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                    Stop
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  aria-label="Send"
+                  className="min-h-[26px] shrink-0 rounded-full px-3"
+                  disabled={disabled || !text.trim()}
+                  onClick={submit}
+                >
+                  <Send className="h-3 w-3" aria-hidden="true" />
+                  <span>Send</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
