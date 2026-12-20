@@ -650,11 +650,86 @@ export interface BootstrapState {
   db_controlled_count?: number;
   discovered_tenants?: DiscoveredTenant[];
   enabled_integrations?: string[];
+  read_only_tool_count?: number;
+  redactor_active?: boolean;
   is_admin?: boolean;
   caller_role?: CallerRole;
 }
 
-export type ViewId = "free-chat" | "queue-chat" | "swarm" | "tools" | "settings" | "logs" | "knowledge";
+export interface SplunkCatalogRecord {
+  tenant_id: string;
+  instance_id: string;
+  index_name: string;
+  sourcetype: string;
+  source: string;
+  event_count: number;
+  host_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  cim_data_models: string[];
+  updated_at: string;
+}
+
+export interface SplunkSourceRecord {
+  source: string;
+  sourcetype: string;
+  index: string;
+  event_count: number;
+  host_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  silent: boolean;
+  cim_data_models: string[];
+}
+
+export interface SplunkSourcetypeRecord {
+  sourcetype: string;
+  index: string;
+  event_count: number;
+  host_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  silent: boolean;
+  cim_data_models: string[];
+  sources: SplunkSourceRecord[];
+}
+
+export interface SplunkIndexRecord {
+  index: string;
+  event_count: number;
+  host_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  silent_sources: number;
+  cim_data_models: string[];
+  sourcetypes: SplunkSourcetypeRecord[];
+}
+
+export interface SplunkTelemetryCatalogResponse {
+  tenant_id: string;
+  indexes: SplunkIndexRecord[];
+  total_indexes: number;
+  total_sourcetypes: number;
+  total_sources: number;
+  silent_sources: number;
+  cim_data_models: string[];
+  discovery_spl: string;
+  refreshed_at: string | null;
+}
+
+export interface TenantKnowledgeSummary {
+  tenant_id: string;
+  entity_count: number;
+  learning_count: number;
+  static_context_count: number;
+  open_suggestion_count: number;
+  index_count: number;
+  sourcetype_count: number;
+  silent_sources: number;
+  last_seen_at: string | null;
+}
+
+export type ViewId = "free-chat" | "queue-chat" | "threat" | "swarm" | "tools" | "settings" | "logs" | "knowledge";
 
 export interface SettingCategoryInfo {
   id: string;

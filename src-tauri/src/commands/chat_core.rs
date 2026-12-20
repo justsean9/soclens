@@ -144,6 +144,8 @@ pub async fn get_bootstrap_state_inner(state: &AppState) -> Result<BootstrapStat
         enabled_integrations,
         is_admin,
         caller_role,
+        read_only_tool_count: soclens_core::tools::list_readonly_tools().len(),
+        redactor_active: true,
     })
 }
 
@@ -491,12 +493,15 @@ pub async fn send_chat_message_with_stream_inner(
             }
         }
         let t = alert.tenant_id.trim();
-        if t.is_empty() {
-            "global".to_string()
-        } else {
-            t.to_string()
+        match soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant("queue", t)? {
+            soclens_ai::tool_exec::ToolTenantScope::Scoped(tid) => tid,
+            soclens_ai::tool_exec::ToolTenantScope::UnscopedHunt => {
+                return Err("Queue scope must resolve to an explicit tenant.".into());
+            }
         }
     } else {
+        let _ =
+            soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant(&scope_type, &tenant_id)?;
         tenant_id
     };
     if pre_cancel_tok.is_cancelled() {

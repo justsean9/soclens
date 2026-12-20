@@ -19,14 +19,17 @@ describe("Settings, RBAC & Analyst Tools — Non-Admin", () => {
   beforeEach(() => setupMockInvoke(true));
 
   describe("1. Non-Admin Analyst Mode", () => {
-    it.each([false, undefined])("hides Admin tab, shows Tools (Alt+4), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
+    it.each([false, undefined])("hides Admin tab, shows Threat (Alt+3) and Knowledge (Alt+4), opens Settings via Mod+,, and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
       setupMockInvoke(roleFlag);
       render(<App />);
       const sidebar = await screen.findByTestId("app-sidebar");
       expect(within(sidebar).queryByTitle(/Admin/i)).not.toBeInTheDocument();
-      expect(within(sidebar).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
+      expect(within(sidebar).getByTitle("Threat (Alt+3)")).toBeInTheDocument();
+      expect(within(sidebar).getByTitle("Knowledge (Alt+4)")).toBeInTheDocument();
+      expect(within(sidebar).queryByTitle("Tools (Alt+4)")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("nav-tab-settings")).not.toBeInTheDocument();
 
-      fireEvent.keyDown(window, { key: "5", altKey: true });
+      fireEvent.keyDown(window, { key: ",", ctrlKey: true });
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toBeInTheDocument());
       expect(screen.queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
 

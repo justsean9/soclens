@@ -392,4 +392,8 @@ pub struct BootstrapState {
     pub is_admin: bool,
     #[serde(default = "default_caller_role")]
     pub caller_role: String,
+    #[serde(default)]
+    pub read_only_tool_count: usize,
+    #[serde(default)]
+    pub redactor_active: bool,
 }

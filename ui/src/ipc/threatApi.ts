@@ -3,33 +3,52 @@ import type {
   RfCtiQueryRequest,
   RfCtiQueryResult,
 } from "../views/threat/threatTypes";
+import { isLiveTauriRuntime, soclensApi } from "./client";
 import { devPreviewThreat } from "./devPreviewThreat";
+
+export type ThreatQueryRequest = RfCtiQueryRequest & { tenantId?: string };
 
 /**
  * Injectable backend adapter for the Threat (Recorded Future) workbench.
- * Defaults to deterministic offline preview fixtures; Wave B3 wires live Tauri IPC
- * via `configureThreatAdapter(...)` without modifying `ThreatView`.
+ * Defaults to live Tauri IPC inside the desktop app and deterministic offline
+ * preview fixtures outside Tauri (dev preview & unit tests).
  */
 export interface ThreatBackendAdapter {
   probeCapabilities(): Promise<RfCapabilitiesReport>;
-  queryCtiModule(request: RfCtiQueryRequest): Promise<RfCtiQueryResult>;
+  queryCtiModule(request: ThreatQueryRequest): Promise<RfCtiQueryResult>;
 }
 
-let activeAdapter: ThreatBackendAdapter = devPreviewThreat;
+export const tauriThreatAdapter: ThreatBackendAdapter = {
+  probeCapabilities: () => soclensApi.probeRfCapabilities(),
+  queryCtiModule: (request) =>
+    soclensApi.queryRfCti({
+      module: request.module,
+      query: request.query,
+      limit: request.limit,
+      tenantId: request.tenantId,
+    }),
+};
+
+let customAdapter: ThreatBackendAdapter | null = null;
+
+function resolveActiveAdapter(): ThreatBackendAdapter {
+  if (customAdapter) return customAdapter;
+  return isLiveTauriRuntime() ? tauriThreatAdapter : devPreviewThreat;
+}
 
 export function configureThreatAdapter(adapter: ThreatBackendAdapter): void {
-  activeAdapter = adapter;
+  customAdapter = adapter;
 }
 
 export function resetThreatAdapter(): void {
-  activeAdapter = devPreviewThreat;
+  customAdapter = null;
 }
 
 export function getThreatAdapter(): ThreatBackendAdapter {
-  return activeAdapter;
+  return resolveActiveAdapter();
 }
 
 export const threatApi: ThreatBackendAdapter = {
-  probeCapabilities: () => activeAdapter.probeCapabilities(),
-  queryCtiModule: (request) => activeAdapter.queryCtiModule(request),
+  probeCapabilities: () => resolveActiveAdapter().probeCapabilities(),
+  queryCtiModule: (request) => resolveActiveAdapter().queryCtiModule(request),
 };

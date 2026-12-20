@@ -3,6 +3,10 @@ import { AppModals } from "./components/shell/AppModals";
 import { AppSidebar } from "./components/shell/AppSidebar";
 import { StatusBar } from "./components/shell/StatusBar";
 import { Topbar } from "./components/shell/Topbar";
+import { SettingsOverlayDialog } from "./components/redesign/SettingsOverlayDialog";
+import { ToastStackOverlay } from "./components/redesign/ToastStackOverlay";
+import { ContextualToolDock } from "./components/redesign/tools/ContextualToolDock";
+import { isErrorBannerMessage, useAdalineShellState } from "./components/redesign/useAdalineShellState";
 import { Button } from "./components/ui/button";
 import { ChatSyncProvider } from "./contexts/ChatSyncContext";
 import { QueueProvider } from "./contexts/QueueContext";
@@ -42,7 +46,6 @@ import {
   VIEW_TITLES,
   type NavigationTarget,
   type SettingsSectionId,
-  type ToolsTabId,
 } from "./lib/navigation";
 import { computeKeyReadiness, formatSyncReportSummary } from "./lib/settingsUtils";
 import { DEFAULT_UI_ZOOM, stepUiZoom } from "./lib/uiZoom";
@@ -64,22 +67,15 @@ import type {
 
 const FreeChatView = lazy(() => import("./views/FreeChatView").then((m) => ({ default: m.FreeChatView })));
 const QueueCloseoutView = lazy(() => import("./views/QueueCloseoutView").then((m) => ({ default: m.QueueCloseoutView })));
+const ThreatView = lazy(() => import("./views/threat/ThreatView").then((m) => ({ default: m.ThreatView })));
 const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
-const ToolsView = lazy(() => import("./views/ToolsView").then((m) => ({ default: m.ToolsView })));
 const KnowledgeView = lazy(() => import("./views/KnowledgeView").then((m) => ({ default: m.KnowledgeView })));
+const SigmaStudioWorkbench = lazy(() => import("./views/tools/SigmaStudioWorkbench").then((m) => ({ default: m.SigmaStudioWorkbench })));
 const SwarmView = lazy(() => import("./views/SwarmView").then((m) => ({ default: m.SwarmView })));
 const OnboardingWizard = lazy(() => import("./views/onboarding/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })));
 
-function isErrorBannerMessage(msg: string): boolean {
-  return /^(failed|error|could not|invalid|cannot)\b/i.test(msg.trim()) || /\b(failed|error):/i.test(msg);
-}
-
 function ViewLoadingFallback() {
-  return (
-    <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
-      Loading view...
-    </div>
-  );
+  return <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">Loading view...</div>;
 }
 
 export function App() {
@@ -106,11 +102,8 @@ export function App() {
   const [settingsSidebarStats, setSettingsSidebarStats] = useState({ connectedOrgCount: 0, dbManagedCount: 0 });
   const settingsSectionNavRef = useRef<((sec: SettingsSectionId) => void) | null>(null);
   const [settingsIntegrationId, setSettingsIntegrationId] = useState<string | null>(null);
-  const [toolsTab, setToolsTab] = useState<ToolsTabId | undefined>(undefined);
-  const [osintIndicator, setOsintIndicator] = useState<string | undefined>(undefined);
   const [navRevision, setNavRevision] = useState(0);
   const [externalPersona, setExternalPersona] = useState<Persona | null>(null);
-  const [huntTenantId, setHuntTenantId] = useState<string>(() => loadWorkspaceUiState().chat.tenantId);
   const {
     activeThemeId, themeControls, uiZoom, uiZoomRef, textScale, initialQueuePrefs,
     handleSelectTheme, handleChangeUiZoom, handleChangeTextScale, handleResetDisplayScale,
@@ -131,17 +124,13 @@ export function App() {
     setSidebarWidthState(nextWidth);
     saveWorkspaceUiStatePatch("shell", { sidebarWidth: nextWidth });
   }, []);
-  const handleTenantIdChange = useCallback((nextTenantId: string) => {
-    setHuntTenantId(nextTenantId);
-    saveWorkspaceUiStatePatch("chat", { tenantId: nextTenantId });
-  }, []);
 
   useE2eCaptureDataset();
   const [commandOpen, setCommandOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [analystDialogOpen, setAnalystDialogOpen] = useState(false);
   const [timezoneDialogOpen, setTimezoneDialogOpen] = useState(false);
-  const [statusBanner, setStatusBanner] = useState("");
+  const [statusBanner, setStatusBannerRaw] = useState("");
   const [bootstrapError, setBootstrapError] = useState("");
   const [refreshingWorkspace, setRefreshingWorkspace] = useState(false);
   const [pendingKnowledgeCount, setPendingKnowledgeCount] = useState(0);
@@ -180,43 +169,33 @@ export function App() {
   const alertThreadsSeqRef = useRef(0);
   const isAdminRef = useRef(false);
   const startupSyncTriggeredRef = useRef(false);
+  const {
+    settingsOverlayOpen, settingsOverlayOrigin, openSettingsOverlay, closeSettingsOverlay,
+    sigmaStudioSheetOpen, sigmaStudioSourceLabel, openSigmaStudio, closeSigmaStudio,
+    huntTenantId, setHuntTenantId, setStatusBanner, handlePivotToOsint, handleToolDockOsintLookup,
+  } = useAdalineShellState({
+    isAdminRef, setActiveView, setPreviousNonSettingsView, setSettingsSection,
+    setActiveSettingsSection, setSettingsIntegrationId, setNavRevision, setStatusBannerRaw,
+  });
 
   useLayoutEffect(() => {
-    activeViewRef.current = activeView;
-    activeChannelRef.current = activeChannelId;
-    focusedQueueContextRef.current = focusedQueueContext;
-    selectedAlertIdRef.current = selectedAlert?.id ?? "";
-    activeQueueThreadRef.current = activeQueueThreadId;
-    isAdminRef.current = bootstrap?.is_admin === true;
+    activeViewRef.current = activeView; activeChannelRef.current = activeChannelId;
+    focusedQueueContextRef.current = focusedQueueContext; selectedAlertIdRef.current = selectedAlert?.id ?? "";
+    activeQueueThreadRef.current = activeQueueThreadId; isAdminRef.current = bootstrap?.is_admin === true;
     document.title = `${VIEW_TITLES[activeView]} — SOCLens`;
   }, [activeView, activeChannelId, focusedQueueContext, selectedAlert?.id, activeQueueThreadId, bootstrap?.is_admin]);
 
   const loadPendingKnowledge = useCallback(async () => {
-    try {
-      const pending = await soclensApi.listKnowledge(undefined, "pending");
-      setPendingKnowledgeCount(Array.isArray(pending) ? pending.length : 0);
-    } catch { /* ignore */ }
+    try { const p = await soclensApi.listKnowledge(undefined, "pending"); setPendingKnowledgeCount(Array.isArray(p) ? p.length : 0); } catch { /* ignore */ }
   }, []);
-
   const refreshPersonas = useCallback(async () => {
-    try {
-      const list = await soclensApi.listPersonas();
-      if (Array.isArray(list)) setPersonas(list);
-    } catch { /* ignore */ }
+    try { const list = await soclensApi.listPersonas(); if (Array.isArray(list)) setPersonas(list); } catch { /* ignore */ }
   }, []);
-
   const refreshSavedCommands = useCallback(async () => {
-    try {
-      const list = await listSavedCommands();
-      if (mountedRef.current && Array.isArray(list)) setSavedCommands(list);
-    } catch { /* ignore */ }
+    try { const list = await listSavedCommands(); if (mountedRef.current && Array.isArray(list)) setSavedCommands(list); } catch { /* ignore */ }
   }, []);
-
   const refreshActiveRuns = useCallback(async () => {
-    try {
-      const runs = await soclensApi.listActiveRuns();
-      if (Array.isArray(runs)) setActiveRuns(runs);
-    } catch { /* ignore */ }
+    try { const runs = await soclensApi.listActiveRuns(); if (Array.isArray(runs)) setActiveRuns(runs); } catch { /* ignore */ }
   }, []);
 
   const applyBootstrap = useCallback((state: BootstrapState) => {
@@ -471,26 +450,16 @@ export function App() {
     userNavigatedRef.current = true;
     const resolved = resolveNavigationForRole(target, isAdminRef.current);
     if (resolved.view === "settings") {
-      if (resolved.settingsSection !== undefined || resolved.integrationId !== undefined) {
-        setSettingsSection(resolved.settingsSection);
-        if (resolved.settingsSection) setActiveSettingsSection(resolved.settingsSection);
-        setSettingsIntegrationId(resolved.integrationId ?? null);
-        setNavRevision((v) => v + 1);
-      } else {
-        setSettingsSection(undefined);
-        setSettingsIntegrationId(null);
-      }
-    } else {
-      setPreviousNonSettingsView(resolved.view);
+      openSettingsOverlay(resolved.settingsSection, resolved.integrationId ?? null, "center");
+      return;
     }
-    if (resolved.view === "tools") {
-      if (resolved.toolsTab !== undefined || resolved.osintIndicator !== undefined) {
-        setToolsTab(resolved.toolsTab);
-        if (resolved.osintIndicator !== undefined) setOsintIndicator(resolved.osintIndicator);
-        setNavRevision((v) => v + 1);
-      } else {
-        setToolsTab(undefined);
-      }
+    setPreviousNonSettingsView(resolved.view);
+    if (resolved.view === "knowledge" && resolved.toolsTab === "sigma") {
+      openSigmaStudio();
+      return;
+    }
+    if (resolved.view === "threat" && resolved.osintIndicator) {
+      handlePivotToOsint(resolved.osintIndicator);
     }
     if (resolved.view === "queue-chat") {
       if (!deepLinkAlertRef.current && loadWorkspaceUiState().queue.viewMode === "table") {
@@ -499,7 +468,7 @@ export function App() {
       deepLinkAlertRef.current = false;
     }
     setActiveView(resolved.view);
-  }, []);
+  }, [handlePivotToOsint, openSettingsOverlay, openSigmaStudio]);
 
   useAppKeyboardShortcuts({
     isAdminRef,
@@ -508,7 +477,7 @@ export function App() {
     onSelectView: (v) => handleNavigate({ view: v }),
     onToggleCommandPalette: () => setCommandOpen((prev) => !prev),
     onToggleShortcuts: () => setShortcutsOpen((prev) => !prev),
-    onCloseModals: () => { setCommandOpen(false); setShortcutsOpen(false); },
+    onCloseModals: () => { setCommandOpen(false); setShortcutsOpen(false); closeSettingsOverlay(); },
     onChangeUiZoom: (z) => void handleChangeUiZoom(z),
     onResetUiZoom: () => void handleChangeUiZoom(DEFAULT_UI_ZOOM),
     onLockWorkspace: () => void handleLockWorkspace(),
@@ -650,27 +619,17 @@ export function App() {
   }, [freeMessages.length, handleNewThread]);
 
   const handleOpenSavedCommands = useCallback(() => {
-    setPreviousNonSettingsView("free-chat");
-    setActiveView("free-chat");
-    setPendingOpenSavedCommands(true);
+    setPreviousNonSettingsView("free-chat"); setActiveView("free-chat"); setPendingOpenSavedCommands(true);
   }, []);
-
   const handleSaveSavedCommand = useCallback(async (input: SaveSavedCommandInput) => {
-    const saved = await saveSavedCommand(input);
-    await refreshSavedCommands();
-    return saved;
+    const saved = await saveSavedCommand(input); await refreshSavedCommands(); return saved;
   }, [refreshSavedCommands]);
-
   const handleDeleteSavedCommand = useCallback(async (commandId: string) => {
-    await deleteSavedCommand(commandId);
-    await refreshSavedCommands();
+    await deleteSavedCommand(commandId); await refreshSavedCommands();
   }, [refreshSavedCommands]);
-
   const handleRecordSavedCommandUse = useCallback(async (commandId: string) => {
-    await recordSavedCommandUse(commandId);
-    await refreshSavedCommands();
+    await recordSavedCommandUse(commandId); await refreshSavedCommands();
   }, [refreshSavedCommands]);
-
   const registerSettingsSectionNavigate = useCallback((fn: ((sec: SettingsSectionId) => void) | null) => {
     settingsSectionNavRef.current = fn;
   }, []);
@@ -796,9 +755,10 @@ export function App() {
                 <Topbar
                   activeView={activeView} branding={bootstrap.branding} identity={bootstrap.identity}
                   isAdmin={isAdmin} callerRbacRole={callerRbac?.role ?? (isAdmin ? "admin" : "analyst")}
-                  killSwitchEngaged={bootstrap.policy.kill_switch_engaged} activeRuns={activeRuns}
+                  killSwitchEngaged={bootstrap.policy.kill_switch_engaged} timezone={bootstrap.preferences.timezone} activeRuns={activeRuns}
                   focusedQueueContext={focusedQueueContext} onReturnToQueue={() => handleReturnToQueue()}
                   onSelectView={(v) => handleNavigate({ view: v })}
+                  onOpenSettings={() => openSettingsOverlay(undefined, null, "top")}
                   onToggleKillSwitch={() => killSwitchDialog.requestKillSwitch(!bootstrap.policy.kill_switch_engaged)}
                   onStopRun={handleStopRun} onJumpToRun={handleJumpToRun}
                   onOpenCommandPalette={() => setCommandOpen(true)} onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -887,7 +847,7 @@ export function App() {
                     onInspectRunInLogs={(runId?: string) => { setLogsRunFilter(runId); handleNavigate({ view: "settings", settingsSection: "forensic_logs" }); }}
                     hideSidebar isAdmin={isAdmin} externalPersona={externalPersona}
                     externalPersonaId={externalPersona?.id ?? null}
-                    tenantId={huntTenantId} onTenantIdChange={handleTenantIdChange}
+                    tenantId={huntTenantId} onTenantIdChange={setHuntTenantId}
                     savedCommands={savedCommands}
                     onSaveSavedCommand={handleSaveSavedCommand}
                     onDeleteSavedCommand={handleDeleteSavedCommand}
@@ -932,7 +892,8 @@ export function App() {
                       setActiveView("free-chat");
                     }}
                     onOpenView={(v) => handleNavigate({ view: v })} onEscalateToSwarm={handleEscalateToSwarm}
-                    onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
+                    onOpenSigmaStudio={(techniqueId) => openSigmaStudio(undefined, techniqueId ? `MITRE ${techniqueId}` : undefined)}
+                    onPivotToOsint={handlePivotToOsint}
                     uiZoom={uiZoom} currentAnalystId={bootstrap.identity?.analyst_id ?? ""}
                     discoveredTenants={bootstrap.discovered_tenants} timezone={bootstrap.preferences.timezone}
                     providers={queueActions.providers} queueUiPrefs={queueActions.queueUiPrefs}
@@ -948,43 +909,16 @@ export function App() {
                   />
                 )}
 
-                {activeView === "settings" && (
-                  <SettingsView
-                    bootstrap={bootstrap} activeThemeId={activeThemeId}
-                    themeControls={themeControls}
-                    preferences={bootstrap.preferences} policy={bootstrap.policy} branding={bootstrap.branding} settings={bootstrap.settings}
-                    isAdmin={isAdmin} personas={personas} providers={queueActions.providers} uiZoom={uiZoom} textScale={textScale}
-                    initialSection={settingsSection} initialIntegrationId={settingsIntegrationId} navigationRevision={navRevision}
-                    settingsSyncRevision={settingsSyncRevision}
-                    hideSidebar
-                    externalSearchQuery={settingsSearchQuery} onExternalSearchQueryChange={setSettingsSearchQuery}
-                    onSelectedSectionChange={setActiveSettingsSection}
-                    onSidebarStatsChange={setSettingsSidebarStats}
-                    registerSectionNavigate={registerSettingsSectionNavigate}
-                    logsRunFilter={logsRunFilter} onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
-                    onSelectTheme={(id) => void handleSelectTheme(id)}
-                    onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
-                    onChangeTextScale={(s) => void handleChangeTextScale(s)}
-                    onResetDisplayScale={() => void handleResetDisplayScale()}
-                    onSaveDesktopPrefs={handleSaveDesktopPrefs}
-                    onSettingsUpdated={async () => { await loadBootstrap(); }}
-                    onBootstrapUpdated={applyBootstrap} onRefreshPersonas={refreshPersonas}
-                    onSaveCustomProvider={queueActions.saveCustomProvider} onDeleteCustomProvider={queueActions.deleteCustomProvider}
-                    onStatus={setStatusBanner}
-                  />
+                {(activeView === "threat" || activeView === "tools") && (
+                  <ThreatView onOpenSigmaStudio={openSigmaStudio} />
                 )}
 
-                {activeView === "tools" && (
-                  <ToolsView
-                    initialTab={toolsTab}
-                    initialIndicator={osintIndicator}
-                    navigationRevision={navRevision}
-                    queueItems={bootstrap.queue_items}
-                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) { deepLinkAlertRef.current = true; setSelectedAlert(found); } handleNavigate({ view: "queue-chat" }); }}
-                    onPivotToHunt={(prompt) => void handleUseInThreatHunt(prompt)}
-                    onOpenOsintSettings={() => handleNavigate({ view: "settings", settingsSection: "integrations", integrationId: "osint" })}
-                    onStatus={setStatusBanner}
-                  />
+                {activeView === "settings" && (
+                  <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
+                    <Button type="button" variant="outline" size="sm" onClick={() => openSettingsOverlay(settingsSection, settingsIntegrationId, "center")}>
+                      Open Settings
+                    </Button>
+                  </div>
                 )}
 
                 {activeView === "swarm" && (
@@ -998,25 +932,37 @@ export function App() {
                     kickoffContext={swarmKickoffContext}
                     {...swarmHandoffProps}
                     onRbacUpdated={setCallerRbac}
-                    onOpenSettings={() => setActiveView("settings")}
+                    onOpenSettings={() => openSettingsOverlay(undefined, null, "center")}
                     onStatus={setStatusBanner}
                   />
                 )}
 
                 {activeView === "knowledge" && (
-                  <KnowledgeView
-                    policy={bootstrap.policy}
-                    discoveredTenants={bootstrap.discovered_tenants}
-                    isAdmin={isAdmin}
-                    timezone={bootstrap.preferences.timezone}
-                    onUpdatePolicy={handleUpdatePolicy}
-                    onRefreshBootstrap={async () => { await loadBootstrap(); }}
-                    onStatus={setStatusBanner}
-                    onOpenView={(v) => handleNavigate({ view: v })}
-                    onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) { deepLinkAlertRef.current = true; setSelectedAlert(found); } handleNavigate({ view: "queue-chat" }); }}
-                    onPivotToOsint={(ind) => handleNavigate({ view: "tools", toolsTab: "osint", osintIndicator: ind })}
-                    onUseInThreatHunt={handleUseInThreatHunt}
-                  />
+                  sigmaStudioSheetOpen ? (
+                    <div className="flex h-full min-h-0 flex-col gap-3 p-4" data-testid="knowledge-sigma-studio">
+                      <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                        <span className="text-xs font-semibold text-bright">Knowledge → Sigma Studio · {sigmaStudioSourceLabel}</span>
+                        <Button type="button" variant="outline" size="xs" onClick={closeSigmaStudio}>Back to Knowledge</Button>
+                      </div>
+                      <div className="min-h-0 flex-1 overflow-y-auto">
+                        <SigmaStudioWorkbench onStatus={setStatusBanner} />
+                      </div>
+                    </div>
+                  ) : (
+                    <KnowledgeView
+                      policy={bootstrap.policy}
+                      discoveredTenants={bootstrap.discovered_tenants}
+                      isAdmin={isAdmin}
+                      timezone={bootstrap.preferences.timezone}
+                      onUpdatePolicy={handleUpdatePolicy}
+                      onRefreshBootstrap={async () => { await loadBootstrap(); }}
+                      onStatus={setStatusBanner}
+                      onOpenView={(v) => handleNavigate(v === "tools" ? { view: "knowledge", toolsTab: "sigma" } : { view: v })}
+                      onOpenAlert={(alertId) => { const found = bootstrap.queue_items.find((q) => q.id === alertId); if (found) { deepLinkAlertRef.current = true; setSelectedAlert(found); } handleNavigate({ view: "queue-chat" }); }}
+                      onPivotToOsint={handlePivotToOsint}
+                      onUseInThreatHunt={handleUseInThreatHunt}
+                    />
+                  )
                 )}
               </Suspense>
             </main>
@@ -1027,12 +973,46 @@ export function App() {
               workspace={bootstrap.active_workspace} timezone={bootstrap.preferences.timezone}
               activeRuns={activeRuns} keysConfigured={keyReadiness.keysReady}
               configuredSecretsCount={keyReadiness.configuredSecretCount} keysTooltip={keyReadiness.tooltip}
+              roleLabel={(callerRbac?.role ?? (isAdmin ? "admin" : "analyst")) === "admin" ? "ADM" : (callerRbac?.role ?? "") === "tier2_analyst" ? "T2" : "T1"}
               refreshing={refreshingWorkspace} uiZoom={uiZoom} textScale={textScale}
               onChangeUiZoom={(z) => void handleChangeUiZoom(z)} onChangeTextScale={(s) => void handleChangeTextScale(s)}
               onResetDisplayScale={() => void handleResetDisplayScale()}
-              onSelectView={(v) => handleNavigate({ view: v })} onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
+              onSelectView={(v) => handleNavigate({ view: v })}
+              onOpenSettings={() => openSettingsOverlay(undefined, null, "bottom")}
+              onOpenCommandPalette={() => setCommandOpen(true)}
+              onOpenAnalystDialog={() => setAnalystDialogOpen(true)}
+              onOpenTimezoneDialog={() => setTimezoneDialogOpen(true)}
               onStopRun={handleStopRun} onJumpToRun={handleJumpToRun} onRefresh={() => void handleWorkspaceRefresh()}
             />
+
+            <SettingsOverlayDialog
+              open={settingsOverlayOpen}
+              origin={settingsOverlayOrigin}
+              activeSectionLabel={activeSettingsSection.replace(/_/g, " ")}
+              onClose={closeSettingsOverlay}
+            >
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <SettingsView
+                  bootstrap={bootstrap} activeThemeId={activeThemeId} themeControls={themeControls}
+                  preferences={bootstrap.preferences} policy={bootstrap.policy} branding={bootstrap.branding} settings={bootstrap.settings}
+                  isAdmin={isAdmin} personas={personas} providers={queueActions.providers} uiZoom={uiZoom} textScale={textScale}
+                  initialSection={settingsSection} initialIntegrationId={settingsIntegrationId} navigationRevision={navRevision}
+                  settingsSyncRevision={settingsSyncRevision}
+                  externalSearchQuery={settingsSearchQuery} onExternalSearchQueryChange={setSettingsSearchQuery}
+                  onSelectedSectionChange={setActiveSettingsSection} onSidebarStatsChange={setSettingsSidebarStats}
+                  registerSectionNavigate={registerSettingsSectionNavigate}
+                  logsRunFilter={logsRunFilter} onClearLogsRunFilter={() => setLogsRunFilter(undefined)}
+                  onSelectTheme={(id) => void handleSelectTheme(id)} onChangeUiZoom={(z) => void handleChangeUiZoom(z)}
+                  onChangeTextScale={(s) => void handleChangeTextScale(s)} onResetDisplayScale={() => void handleResetDisplayScale()}
+                  onSaveDesktopPrefs={handleSaveDesktopPrefs} onSettingsUpdated={async () => { await loadBootstrap(); }}
+                  onBootstrapUpdated={applyBootstrap} onRefreshPersonas={refreshPersonas}
+                  onSaveCustomProvider={queueActions.saveCustomProvider} onDeleteCustomProvider={queueActions.deleteCustomProvider}
+                  onStatus={setStatusBanner}
+                />
+              </Suspense>
+            </SettingsOverlayDialog>
+            <ToastStackOverlay bottomOffsetPx={80} />
+            <ContextualToolDock onOsintLookup={handleToolDockOsintLookup} />
 
             <AppModals
               commandOpen={commandOpen} onCommandOpenChange={setCommandOpen}

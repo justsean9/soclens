@@ -4,7 +4,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { soclensApi } from "../../ipc/client";
-import { resolveGlobalAllowInsecureCerts } from "../../lib/settingsUtils";
+import { resolveGlobalAllowInsecureCerts, computeKeyReadiness } from "../../lib/settingsUtils";
 import type { SettingsSectionId } from "../../lib/navigation";
 import type {
   AIPolicyConfig,
@@ -32,9 +32,11 @@ import { RoleElevationModal } from "../auth/RoleElevationModal";
 import { ForensicLogsView } from "../ForensicLogsView";
 import { AiSettingsSection } from "./AiSettingsSection";
 import { AppearanceSection } from "./AppearanceSection";
+import { AppStatusSection } from "./AppStatusSection";
 import { DatabaseSettingsSection } from "./DatabaseSettingsSection";
 import { resolveEnabledIntegrations } from "./integrationCatalog";
 import { IntegrationsHub } from "./IntegrationsHub";
+import { KeybindingsSettingsSection } from "./KeybindingsSettingsSection";
 import { PamSecretManagerSection } from "./PamSecretManagerSection";
 import {
   PersonalVaultPanel,
@@ -337,6 +339,34 @@ export function SettingsSectionRouter({
           onSaveDesktopPrefs={onSaveDesktopPrefs}
         />
       );
+    case "keybindings":
+      return <KeybindingsSettingsSection />;
+    case "app_status": {
+      const readiness = bootstrap
+        ? computeKeyReadiness(bootstrap)
+        : { keysReady: false, configuredSecretCount: 0, tooltip: "Settings status unavailable." };
+      return (
+        <AppStatusSection
+          workspace={
+            bootstrap?.active_workspace ?? {
+              id: data.active_profile,
+              name: data.active_profile,
+              slug: data.active_profile,
+              backend: data.db_backend === "postgres" ? "postgres" : "sqlite",
+              description: "",
+            }
+          }
+          keysConfigured={readiness.keysReady}
+          configuredSecretsCount={readiness.configuredSecretCount}
+          keysTooltip={readiness.tooltip}
+          readOnlyToolCount={bootstrap?.read_only_tool_count}
+          redactorActive={bootstrap?.redactor_active}
+          encryptionSummary={data.encryption_summary}
+          activeRunsCount={bootstrap?.active_runs?.length ?? 0}
+          onNavigateVault={() => onRequestNavigate("personal_vault", null)}
+        />
+      );
+    }
     case "workflow":
       return (
         <div className="space-y-4">

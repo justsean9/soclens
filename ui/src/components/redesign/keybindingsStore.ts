@@ -7,9 +7,8 @@ export type KeybindingActionId =
   | "command-palette"
   | "view-free-chat"
   | "view-queue-chat"
+  | "view-threat"
   | "view-knowledge"
-  | "view-tools"
-  | "view-settings"
   | "view-swarm"
   | "open-tool"
   | "open-settings"
@@ -30,14 +29,13 @@ export interface KeybindingActionMeta {
 
 export const KEYBINDING_ACTIONS: readonly KeybindingActionMeta[] = [
   { id: "command-palette", label: "Commands", description: "Open the command palette", category: "actions", defaultChord: "Mod+K", scope: "global", alwaysShowHint: true },
-  { id: "view-free-chat", label: "AI Threat Hunt", description: "Switch to the AI Threat Hunt workspace", category: "navigation", defaultChord: "Alt+1", scope: "non-input" },
-  { id: "view-queue-chat", label: "Queue & Closeout", description: "Switch to the Queue & Closeout workspace", category: "navigation", defaultChord: "Alt+2", scope: "non-input" },
-  { id: "view-knowledge", label: "Knowledge", description: "Switch to SOC Knowledge base", category: "navigation", defaultChord: "Alt+3", scope: "non-input" },
-  { id: "view-tools", label: "Tools", description: "Switch to Sigma, OSINT, Cases, and ATT&CK tools", category: "navigation", defaultChord: "Alt+4", scope: "non-input" },
-  { id: "view-settings", label: "Settings", description: "Switch to Settings", category: "navigation", defaultChord: "Alt+5", scope: "non-input" },
-  { id: "view-swarm", label: "Investigation Swarm", description: "Switch to Investigation Swarm", category: "navigation", defaultChord: "Alt+6", scope: "non-input" },
+  { id: "view-free-chat", label: "Hunt", description: "Switch to the Hunt workspace", category: "navigation", defaultChord: "Alt+1", scope: "non-input" },
+  { id: "view-queue-chat", label: "Queue", description: "Switch to the Queue workspace", category: "navigation", defaultChord: "Alt+2", scope: "non-input" },
+  { id: "view-threat", label: "Threat", description: "Switch to the Threat intelligence workbench", category: "navigation", defaultChord: "Alt+3", scope: "non-input" },
+  { id: "view-knowledge", label: "Knowledge", description: "Switch to SOC Knowledge base", category: "navigation", defaultChord: "Alt+4", scope: "non-input" },
+  { id: "view-swarm", label: "Swarm", description: "Switch to Investigation Swarm", category: "navigation", defaultChord: "Alt+5", scope: "non-input" },
   { id: "open-tool", label: "+ Tool", description: "Open quick tool launcher", category: "actions", defaultChord: "Mod+Shift+T", scope: "global" },
-  { id: "open-settings", label: "Settings Dialog", description: "Open Settings overlay quickly", category: "system", defaultChord: "Mod+,", scope: "global" },
+  { id: "open-settings", label: "Settings Overlay", description: "Open Settings overlay quickly", category: "system", defaultChord: "Mod+,", scope: "global" },
   { id: "lock-workspace", label: "Lock Workspace", description: "Lock the local encrypted workspace immediately", category: "system", defaultChord: "Mod+Shift+L", scope: "global" },
   { id: "toggle-shortcuts", label: "Keyboard Shortcuts", description: "Toggle keyboard shortcut hints", category: "system", defaultChord: "?", scope: "non-input" },
 ];

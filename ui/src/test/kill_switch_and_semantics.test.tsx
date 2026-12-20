@@ -310,6 +310,18 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
         ];
       }
       if (cmd === "find_similar_alerts") return [];
+      if (cmd === "get_structured_settings") {
+        return {
+          categories: [],
+          settings: [],
+          active_profile: "default",
+          target_profile: "default",
+          profiles: ["default"],
+          settings_path: "settings.json",
+          encryption_summary: "AES-256-GCM-SIV | local_keyfile",
+          is_admin: Boolean(isAdminFlag),
+        };
+      }
       return null;
     });
   });
@@ -484,9 +496,13 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     killSwitch = false;
     const { unmount } = render(<App />);
 
-    await screen.findByText("AI Threat Hunt");
+    await screen.findByTestId("nav-tab-free-chat");
     expect(screen.queryByRole("button", { name: /AI Kill Switch/i })).toBeNull();
-    expect(screen.queryByText(/AI Kill Switch/i)).toBeNull();
+    const readonlyOffBadge = screen.getByTestId("topbar-kill-switch");
+    expect(readonlyOffBadge.tagName).toBe("SPAN");
+    expect(readonlyOffBadge).toHaveAttribute("role", "status");
+    expect(readonlyOffBadge).toHaveAttribute("aria-disabled", "true");
+    expect(readonlyOffBadge.textContent).toContain("AI Kill Switch: OFF");
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     await screen.findByRole("dialog", { name: "Command Palette" });
@@ -496,8 +512,11 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     // Omitted is_admin must also fail closed when OFF
     isAdminFlag = undefined;
     render(<App />);
-    await screen.findByText("AI Threat Hunt");
+    await screen.findByTestId("nav-tab-free-chat");
     expect(screen.queryByRole("button", { name: /AI Kill Switch/i })).toBeNull();
+    const readonlyOffOmitted = screen.getByTestId("topbar-kill-switch");
+    expect(readonlyOffOmitted.tagName).toBe("SPAN");
+    expect(readonlyOffOmitted).toHaveAttribute("aria-disabled", "true");
   });
 
   it("renders read-only non-clickable kill switch badge and banner note for non-admin analysts (and omitted is_admin) when ON", async () => {
@@ -505,7 +524,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     killSwitch = true;
     const { unmount } = render(<App />);
 
-    await screen.findByText("AI Threat Hunt");
+    await screen.findByTestId("nav-tab-free-chat");
     expect(screen.queryByRole("button", { name: /AI Kill Switch/i })).toBeNull();
 
     const readonlyBadge = screen.getByTitle("AI Kill Switch is engaged by an administrator");
@@ -527,7 +546,7 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     isAdminFlag = undefined;
     killSwitch = true;
     render(<App />);
-    await screen.findByText("AI Threat Hunt");
+    await screen.findByTestId("nav-tab-free-chat");
     expect(screen.queryByRole("button", { name: /AI Kill Switch/i })).toBeNull();
     expect(screen.getByTitle("AI Kill Switch is engaged by an administrator").tagName).toBe("SPAN");
     expect(within(screen.getByRole("alert")).queryByRole("button", { name: /Release Kill Switch/i })).toBeNull();
@@ -537,16 +556,18 @@ describe("AI Kill Switch UX, RBAC gating, passive meta badges, and semantic colo
     const user = userEvent.setup();
     render(<App />);
 
-    const versionPane = await screen.findByText("v4.0");
-    expect(versionPane.className).toContain("sl-status-pane");
-    expect(versionPane.className).not.toContain("sl-pill");
+    await user.click(await screen.findByTestId("statusbar-settings-btn"));
+    expect(screen.queryByText("v4.0")).toBeNull();
+    await user.click(await screen.findByTestId("settings-nav-app_status"));
+    const appStatus = await screen.findByTestId("settings-app-status");
+    const workspaceBadge = within(appStatus).getByText("default · sqlite").closest("span.font-mono")!;
+    expect(workspaceBadge.className).toContain("bg-bar");
+    expect(workspaceBadge.className).toContain("text-muted-foreground");
+    expect(workspaceBadge.className).not.toContain("sl-pill");
+    await user.click(screen.getByRole("button", { name: "Close Settings" }));
 
-    const workspacePane = screen.getByText("default · sqlite").closest("span.sl-status-pane")!;
-    expect(workspacePane.className).toContain("sl-status-pane");
-    expect(workspacePane.className).not.toContain("sl-pill");
-
-    // Navigate to Queue & Closeout
-    await user.click(screen.getByText("Queue & Closeout"));
+    // Navigate to Queue
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     const visibleBadge = await screen.findByTestId("queue-visible-count");
     expect(visibleBadge).toHaveTextContent("5");
     expect(visibleBadge.className).toContain("sl-badge-meta");

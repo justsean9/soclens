@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ChevronDown, Keyboard, KeyRound, Lock, LogOut,
+  ChevronDown, Clock, Keyboard, KeyRound, Lock, LogOut,
   Search, Settings, Shield, ShieldAlert, User,
 } from "lucide-react";
 import { isMacPlatform } from "../../lib/keyboard";
@@ -9,6 +9,7 @@ import type {
   ActiveRunInfo, AnalystIdentity, AuthStatusPayload,
   CallerRbacRoleName, FocusedQueueContext, UiBranding, ViewId,
 } from "../../types";
+import { formatKeybinding, useKeybindings } from "../redesign/keybindingsStore";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { ActiveRunsPopover } from "./ActiveRunsPopover";
@@ -22,10 +23,12 @@ export interface TopbarProps {
   callerRbacRole?: CallerRbacRoleName;
   killSwitchEngaged: boolean;
   canToggleKillSwitch?: boolean;
+  timezone?: string;
   activeRuns: ActiveRunInfo[];
   focusedQueueContext?: FocusedQueueContext | null;
   onReturnToQueue?: () => void;
   onSelectView: (v: ViewId) => void;
+  onOpenSettings?: () => void;
   onToggleKillSwitch: () => void;
   onStopRun: (runId: string) => void | Promise<void>;
   onJumpToRun?: (run: ActiveRunInfo) => void;
@@ -40,25 +43,66 @@ export interface TopbarProps {
 }
 
 const VIEW_LABELS: Record<ViewId, string> = {
-  "free-chat": "AI Threat Hunt",
-  "queue-chat": "Queue & Closeout",
-  swarm: "Swarm",
+  "free-chat": "Hunt",
+  "queue-chat": "Queue",
+  threat: "Threat",
   knowledge: "Knowledge",
-  tools: "Tools",
+  swarm: "Swarm",
+  tools: "Threat",
   settings: "Settings",
   logs: "Forensic Logs",
 };
+
+function TopbarSocClock({ timezone = "UTC", onOpenTimezoneDialog }: { timezone?: string; onOpenTimezoneDialog?: () => void }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  let formattedTime = "";
+  let tzAbbr = timezone;
+  try {
+    formattedTime = now.toLocaleTimeString("en-US", {
+      timeZone: timezone === "local" ? undefined : timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone === "local" ? undefined : timezone,
+      timeZoneName: "short",
+    }).formatToParts(now);
+    tzAbbr = parts.find((p) => p.type === "timeZoneName")?.value ?? timezone;
+  } catch {
+    formattedTime = now.toLocaleTimeString("en-US", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    tzAbbr = "UTC";
+  }
+  return (
+    <button
+      type="button"
+      data-testid="topbar-soc-clock"
+      onClick={onOpenTimezoneDialog}
+      title="Active SOC display timezone — click to configure"
+      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border/70 bg-deep/65 px-2 font-mono text-[0.65625rem] tabular-nums text-foreground transition-colors hover:border-border-strong hover:bg-hover hover:text-bright"
+    >
+      <Clock className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span>{formattedTime}</span>
+      <span className="text-muted-foreground">{tzAbbr}</span>
+    </button>
+  );
+}
 
 const MENU_ITEM_CLS =
   "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-bright focus:bg-accent focus:text-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring";
 
 export function Topbar({
   activeView, branding, identity, roleLabel, isAdmin = false, callerRbacRole,
-  killSwitchEngaged, canToggleKillSwitch = true, activeRuns, focusedQueueContext = null,
-  onReturnToQueue, onSelectView, onToggleKillSwitch, onStopRun, onJumpToRun,
-  onOpenCommandPalette, onOpenShortcuts, onOpenAnalystDialog, authStatus,
+  killSwitchEngaged, canToggleKillSwitch = true, timezone = "UTC", activeRuns, focusedQueueContext = null,
+  onReturnToQueue, onSelectView, onOpenSettings, onToggleKillSwitch, onStopRun, onJumpToRun,
+  onOpenCommandPalette, onOpenShortcuts, onOpenAnalystDialog, onOpenTimezoneDialog, authStatus,
   onOpenRoleElevation, onDropElevatedRole, onLockWorkspace,
 }: TopbarProps) {
+  const { bindings } = useKeybindings();
   const [aiPopoverOpen, setAiPopoverOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [portalHasContent, setPortalHasContent] = useState(false);
@@ -166,10 +210,10 @@ export function Topbar({
         <Button
           type="button" variant="outline" size="xs" aria-label="Open Command Palette"
           className="sl-win98-btn sl-cmd-trigger h-7 shrink-0 gap-1.5 border-border-strong/80 bg-deep/75 px-2 text-foreground hover:border-border-strong hover:text-bright"
-          onClick={onOpenCommandPalette} title="Open Command Palette (Ctrl/Cmd+K)"
+          onClick={onOpenCommandPalette} title={`Open Command Palette (${formatKeybinding(bindings["command-palette"], isMac)})`}
         >
           <Search className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <kbd className="font-mono text-[0.65625rem] font-semibold leading-none">{isMac ? "⌘K" : "Ctrl+K"}</kbd>
+          <kbd className="font-mono text-[0.65625rem] font-semibold leading-none">{formatKeybinding(bindings["command-palette"], isMac)}</kbd>
         </Button>
 
         {activeRuns.length > 0 && (
@@ -210,7 +254,14 @@ export function Topbar({
             <Shield className="h-3 w-3 shrink-0 text-warn-bright" aria-hidden="true" />
             <span>AI Kill Switch: OFF</span>
           </Button>
-        ) : null}
+        ) : (
+          <Badge variant="secondary" role="status" aria-disabled="true" data-testid="topbar-kill-switch" className="sl-pill h-7 shrink-0 gap-1 whitespace-nowrap rounded-md border border-border bg-bar px-2 text-[0.6875rem] font-medium text-muted-foreground" title="AI Kill Switch: OFF (administrator role required to toggle)">
+            <Shield className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>AI Kill Switch: OFF</span>
+          </Badge>
+        )}
+
+        <TopbarSocClock timezone={timezone} onOpenTimezoneDialog={onOpenTimezoneDialog} />
 
         {onDropElevatedRole && authStatus?.role_elevation.elevated_until_epoch_ms != null && (
           <Button
@@ -267,7 +318,7 @@ export function Topbar({
                 {[
                   { label: "Analyst Identity...", icon: User, onClick: onOpenAnalystDialog },
                   { label: "Keyboard Shortcuts", icon: Keyboard, kbd: "?", onClick: onOpenShortcuts },
-                  { label: "Settings", icon: Settings, kbd: "Alt+5", onClick: () => onSelectView("settings") },
+                  { label: "Settings", icon: Settings, kbd: formatKeybinding(bindings["open-settings"], isMac), onClick: () => (onOpenSettings ? onOpenSettings() : onSelectView("settings")) },
                 ].map(({ label, icon: Icon, kbd, onClick }) => (
                   <button key={label} type="button" role="menuitem" onClick={() => { setUserMenuOpen(false); onClick(); }} className={cn(MENU_ITEM_CLS, "justify-between")}>
                     <span className="inline-flex items-center gap-2">

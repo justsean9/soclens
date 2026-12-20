@@ -22,8 +22,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies User Settings Health Strip, AI dropdowns, Database DSN controls, and no stale saveSettings clobber", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     // Integrations Hub: connectors render
     await user.click(await screen.findByTestId("settings-nav-integrations"));
@@ -86,8 +86,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies Admin sections inside Settings, AI Policy { payload } save, and Personas Studio", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     for (const secId of [
       "integrations",
@@ -132,8 +132,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies Expanded Logs stream pills, dropdowns, export buttons, and Forensic Inspector", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await waitFor(() => expect(screen.getByRole("button", { name: /Forensic Logs/i })).toBeTruthy());
     await user.click(screen.getByRole("button", { name: /Forensic Logs/i }));
 
@@ -161,8 +161,8 @@ describe("SOCLens App — Settings, Admin, Logs & Knowledge", () => {
   it("verifies Knowledge governance bar, Per-Tenant overview, + Teach modal, and Inspector", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Knowledge (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Knowledge (Alt+4)")).toBeTruthy());
+    await user.click(screen.getByTitle("Knowledge (Alt+4)"));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();

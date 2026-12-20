@@ -175,7 +175,7 @@ async fn postgres_v7_perf_admin_refresh_cte_echo_suppression_and_batch_sync() {
     };
 
     // 1. v7 migration schema artifacts (alert_entities + GIN tsvector index).
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
     assert!(migrations_perf::is_applied(&engine1.pool).await.unwrap());
     let has_alert_entities: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'alert_entities')",

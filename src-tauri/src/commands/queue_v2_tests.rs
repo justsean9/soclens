@@ -470,6 +470,7 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
         &state,
         serde_json::json!({
             "chat": { "sidebarOpen": true },
+            "swarm": { "chatSplitPct": 42 },
             "tools": { "activeTab": "osint" }
         }),
     )
@@ -481,7 +482,12 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
         ws_2["workspace_ui_state"]["shell"]["activeChannelId"],
         "ch_1"
     );
-    assert_eq!(ws_2["workspace_ui_state"]["tools"]["activeTab"], "osint");
+    assert_eq!(
+        ws_2["workspace_ui_state"]["swarm"]["chatSplitPct"].as_f64(),
+        Some(42.0)
+    );
+    // Obsolete tools.activeTab is stripped on persist per Adaline redesign contract.
+    assert!(ws_2["workspace_ui_state"]["tools"]["activeTab"].is_null());
 
     // Preserved across save_ui_prefs_inner
     save_ui_prefs_inner(&state, "midnight".into(), Some(1.0), Some(1.0))
@@ -491,9 +497,10 @@ async fn negative_security_guards_slug_secret_scope_headers_ssrf_and_db_lock() {
     assert_eq!(after_ws["analyst_theme"], "midnight");
     assert_eq!(after_ws["workspace_ui_state"]["chat"]["layoutPreset"], "4");
     assert_eq!(
-        after_ws["workspace_ui_state"]["tools"]["activeTab"],
-        "osint"
+        after_ws["workspace_ui_state"]["swarm"]["chatSplitPct"].as_f64(),
+        Some(42.0)
     );
+    assert!(after_ws["workspace_ui_state"]["tools"]["activeTab"].is_null());
 }
 
 #[tokio::test]

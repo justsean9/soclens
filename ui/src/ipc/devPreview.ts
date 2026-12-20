@@ -3,6 +3,9 @@ import { resolveProviderDescriptor } from "../lib/alertProviders";
 import { DEFAULT_CHAT_SKILLS } from "../lib/chatSkills";
 import { FALLBACK_TOOL_CATALOG, filterToolsByEnabledIntegrations } from "../lib/toolCatalog";
 import { buildDevPreviewOsintCatalog, buildDevPreviewOsintLookup } from "./devPreviewOsint";
+import { devPreviewProbeCapabilities, devPreviewQueryCtiModule } from "./devPreviewThreat";
+import { decodeOffline } from "../components/redesign/tools/offlineDecoders";
+import type { OfflineDecodeMode, RfCtiModule } from "../views/threat/threatTypes";
 import { isSafeExternalHttpsUrl } from "../views/tools/osint/osintTypes";
 import { buildSigmaStudioDevPreviewHandlers } from "./devPreviewSigma";
 import { buildAuthDevPreviewHandlers } from "./devPreviewAuth";
@@ -803,6 +806,108 @@ function installDevPreviewIpc(): void {
       emitSyncEvent("field_mappings_updated", { scope_type: "provider", scope_id: String(removed.provider_id ?? "*"), sub_id: id });
       return true;
     },
+    probe_rf_capabilities: () => devPreviewProbeCapabilities(),
+    query_rf_cti: (a) =>
+      devPreviewQueryCtiModule({
+        module: (String(a.module ?? "detection_rules") as RfCtiModule),
+        query: typeof a.query === "string" ? a.query : undefined,
+        limit: typeof a.limit === "number" ? a.limit : undefined,
+      }),
+    list_splunk_telemetry_catalog: (a) => {
+      const tenantId = String(a.tenantId ?? "acme-corp");
+      const search = typeof a.search === "string" ? a.search.trim().toLowerCase() : "";
+      const silentOnly = Boolean(a.silentOnly);
+      const indexes = [
+        {
+          index: "wineventlog",
+          event_count: 18420,
+          host_count: 24,
+          first_seen_at: now,
+          last_seen_at: now,
+          silent_sources: 1,
+          cim_data_models: ["Authentication", "Endpoint.Processes"],
+          sourcetypes: [
+            {
+              sourcetype: "XmlWinEventLog:Sysmon",
+              index: "wineventlog",
+              event_count: 3220,
+              host_count: 6,
+              first_seen_at: now,
+              last_seen_at: now,
+              silent: true,
+              cim_data_models: ["Endpoint.Processes"],
+              sources: [
+                {
+                  source: "WinEventLog:Microsoft-Windows-Sysmon/Operational",
+                  sourcetype: "XmlWinEventLog:Sysmon",
+                  index: "wineventlog",
+                  event_count: 3220,
+                  host_count: 6,
+                  first_seen_at: now,
+                  last_seen_at: now,
+                  silent: true,
+                  cim_data_models: ["Endpoint.Processes"],
+                },
+              ],
+            },
+          ],
+        },
+      ].filter((idx) => {
+        if (silentOnly && idx.silent_sources === 0) return false;
+        if (!search) return true;
+        return idx.index.toLowerCase().includes(search) || idx.cim_data_models.some((m) => m.toLowerCase().includes(search));
+      });
+      return {
+        tenant_id: tenantId,
+        indexes,
+        total_indexes: indexes.length,
+        total_sourcetypes: indexes.reduce((n, i) => n + i.sourcetypes.length, 0),
+        total_sources: indexes.reduce((n, i) => n + i.silent_sources, 0),
+        silent_sources: indexes.reduce((n, i) => n + i.silent_sources, 0),
+        cim_data_models: ["Authentication", "Endpoint.Processes"],
+        discovery_spl: `| tstats count where index=wineventlog customer_code="${tenantId}" by sourcetype, source`,
+        refreshed_at: now,
+      };
+    },
+    sync_splunk_telemetry_catalog: (a) => {
+      const tenantId = String(a.tenantId ?? "acme-corp");
+      return {
+        tenant_id: tenantId,
+        indexes: [],
+        total_indexes: 0,
+        total_sourcetypes: 0,
+        total_sources: 0,
+        silent_sources: 0,
+        cim_data_models: [],
+        discovery_spl: `| tstats count where index=* customer_code="${tenantId}" by sourcetype`,
+        refreshed_at: new Date().toISOString(),
+      };
+    },
+    list_tenant_knowledge_summaries: (a) => {
+      const search = typeof a.search === "string" ? a.search.trim().toLowerCase() : "";
+      const issuesOnly = Boolean(a.issuesOnly);
+      const offset = typeof a.offset === "number" && a.offset > 0 ? Math.floor(a.offset) : 0;
+      const limit = typeof a.limit === "number" && a.limit > 0 ? Math.floor(a.limit) : 50;
+      const rows = discoveredTenants
+        .map((dt) => ({
+          tenant_id: dt.tenant_id,
+          entity_count: previewEntities.filter((e) => e.tenant_id === dt.tenant_id).length,
+          learning_count: knowledge.filter((k) => k.tenant_id === dt.tenant_id).length,
+          static_context_count: staticEntries.filter((s) => s.tenant_id === dt.tenant_id).length,
+          open_suggestion_count: suggestions.filter((sg) => sg.tenant_id === dt.tenant_id && sg.status === "open").length,
+          index_count: 1,
+          sourcetype_count: 2,
+          silent_sources: dt.tenant_id === "acme-corp" ? 1 : 0,
+          last_seen_at: dt.last_seen_at,
+        }))
+        .filter((r) => (!search || r.tenant_id.toLowerCase().includes(search)) && (!issuesOnly || r.open_suggestion_count > 0 || r.silent_sources > 0));
+      return rows.slice(offset, offset + limit);
+    },
+    decode_offline_payload: (a) =>
+      decodeOffline(
+        String(a.mode ?? "base64") as OfflineDecodeMode,
+        String(a.input ?? ""),
+      ),
     ...swarmState.handlers,
     ...buildAuthDevPreviewHandlers({
       bootstrap,

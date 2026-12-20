@@ -3,13 +3,20 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { App } from "../App";
-import { makeAlert, openQueueView, setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
+import { makeAlert, setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
 
 const mockInvoke = vi.mocked(invoke);
+
+async function openQueueView(user: ReturnType<typeof userEvent.setup>, renderFn: () => void) {
+  renderFn();
+  await user.click(await screen.findByTestId("nav-tab-queue-chat"));
+  await screen.findByTestId("queue-command-bar");
+  await screen.findByTestId("queue-table");
+}
 
 describe("Queue Triage Workbench UI & Safety", () => {
   let fx: ReturnType<typeof setupQueueOverhaulMock>;

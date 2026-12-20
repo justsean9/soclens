@@ -6,7 +6,9 @@ import {
   Database,
   FolderCog,
   GlobeLock,
+  Info,
   KeyRound,
+  Keyboard,
   Lock,
   Palette,
   ScrollText,
@@ -70,6 +72,13 @@ export const ACCOUNT_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "System tray behavior, OS alerts, and AI chat trace defaults.",
     keywords: "tray alert thinking tools findings notifications chat defaults",
     icon: Bell,
+  },
+  {
+    id: "keybindings",
+    label: "Keybindings",
+    description: "Customize keyboard shortcuts and shortcut hint visibility.",
+    keywords: "shortcuts hotkeys keyboard keybindings chords commands",
+    icon: Keyboard,
   },
   {
     id: "workflow",
@@ -172,6 +181,13 @@ export const GOVERNANCE_NAV_ITEMS: readonly SettingsNavItem[] = [
 ];
 
 export const OBSERVABILITY_NAV_ITEMS: readonly SettingsNavItem[] = [
+  {
+    id: "app_status",
+    label: "App Status",
+    description: "Profile backend, vault key readiness, read-only tool count, and secret redactor status.",
+    keywords: "status health backend sqlite postgres keys ready tools redactor",
+    icon: Info,
+  },
   {
     id: "forensic_logs",
     label: "Forensic Logs",

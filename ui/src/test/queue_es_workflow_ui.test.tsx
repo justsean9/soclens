@@ -401,7 +401,7 @@ describe("Splunk ES Dynamic Workflow, Quick Actions, Notes, Hydration & Tenant G
 
   async function openQueue(user: ReturnType<typeof userEvent.setup>) {
     render(<App />);
-    await user.click(await screen.findByText("Queue & Closeout"));
+    await user.click(await screen.findByTestId("nav-tab-queue-chat"));
     await screen.findByTestId("queue-command-bar");
     await screen.findByTestId("queue-table");
   }

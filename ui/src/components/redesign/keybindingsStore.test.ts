@@ -45,16 +45,19 @@ describe("keybindingsStore", () => {
     resetAllKeybindings();
   });
 
-  it("defaults Command Palette to Mod+K and exposes sensible view/tool bindings", () => {
+  it("defaults Command Palette to Mod+K and aligns view shortcuts to the 5 views", () => {
     const snap = getKeybindingsSnapshot();
     expect(snap.bindings["command-palette"]).toBe("Mod+K");
     expect(snap.bindings["view-free-chat"]).toBe("Alt+1");
     expect(snap.bindings["view-queue-chat"]).toBe("Alt+2");
-    expect(snap.bindings["view-knowledge"]).toBe("Alt+3");
-    expect(snap.bindings["view-tools"]).toBe("Alt+4");
-    expect(snap.bindings["view-settings"]).toBe("Alt+5");
+    expect(snap.bindings["view-threat"]).toBe("Alt+3");
+    expect(snap.bindings["view-knowledge"]).toBe("Alt+4");
+    expect(snap.bindings["view-swarm"]).toBe("Alt+5");
+    expect(snap.bindings["open-settings"]).toBe("Mod+,");
     expect(snap.bindings["open-tool"]).toBe("Mod+Shift+T");
-    expect(KEYBINDING_ACTIONS.length).toBeGreaterThanOrEqual(7);
+    expect(Object.keys(snap.bindings)).not.toContain("view-tools");
+    expect(Object.keys(snap.bindings)).not.toContain("view-settings");
+    expect(KEYBINDING_ACTIONS.length).toBeGreaterThanOrEqual(8);
   });
 
   it("defaults showShortcutHints to false while always showing the bottom-bar Commands key", () => {
@@ -148,7 +151,9 @@ describe("keybindingsStore", () => {
   it("honors physical e.code for macOS Option+digit dead/accented glyphs", () => {
     const opt1 = fakeKeyEvent({ key: "¡", code: "Digit1", altKey: true });
     const opt2 = fakeKeyEvent({ key: "™", code: "Digit2", altKey: true });
+    const opt3 = fakeKeyEvent({ key: "£", code: "Digit3", altKey: true });
     const opt5 = fakeKeyEvent({ key: "∞", code: "Digit5", altKey: true });
+    const cmdComma = fakeKeyEvent({ key: ",", code: "Comma", metaKey: true });
     const cmdK = fakeKeyEvent({ key: "k", code: "KeyK", metaKey: true });
     const cmdShiftT = fakeKeyEvent({ key: "T", code: "KeyT", metaKey: true, shiftKey: true });
 
@@ -156,7 +161,9 @@ describe("keybindingsStore", () => {
     expect(matchesKeybinding(opt1, "Alt+1", true)).toBe(true);
     expect(matchActionFromEvent(opt1, undefined, true)).toBe("view-free-chat");
     expect(matchActionFromEvent(opt2, undefined, true)).toBe("view-queue-chat");
-    expect(matchActionFromEvent(opt5, undefined, true)).toBe("view-settings");
+    expect(matchActionFromEvent(opt3, undefined, true)).toBe("view-threat");
+    expect(matchActionFromEvent(opt5, undefined, true)).toBe("view-swarm");
+    expect(matchActionFromEvent(cmdComma, undefined, true)).toBe("open-settings");
     expect(matchActionFromEvent(cmdK, undefined, true)).toBe("command-palette");
     expect(matchActionFromEvent(cmdShiftT, undefined, true)).toBe("open-tool");
 
@@ -177,7 +184,7 @@ describe("keybindingsStore", () => {
         bindings: {
           "command-palette": "Mod+P",
           "open-tool": "Mod+P",
-          "view-tools": "Process",
+          "view-threat": "Process",
         },
       }),
     );
@@ -187,6 +194,6 @@ describe("keybindingsStore", () => {
     expect(snap.bindings["command-palette"]).toBe("Mod+P");
     // Conflicting duplicate falls back to default instead of sharing a chord
     expect(snap.bindings["open-tool"]).toBe("Mod+Shift+T");
-    expect(snap.bindings["view-tools"]).toBe("Alt+4");
+    expect(snap.bindings["view-threat"]).toBe("Alt+3");
   });
 });

@@ -7,6 +7,87 @@ use soclens_storage::{audit_repo, DbPool};
 use tauri::State;
 
 const MAX_UI_PREFS_BYTES: usize = 64 * 1024;
+const MAX_KEYBINDINGS_ENTRIES: usize = 64;
+const MAX_KEYBINDING_STR_LEN: usize = 64;
+const SWARM_SPLIT_MIN_PCT: f64 = 28.0;
+const SWARM_SPLIT_MAX_PCT: f64 = 56.0;
+
+fn sanitize_workspace_ui_state(
+    ws_obj: &mut serde_json::Map<String, serde_json::Value>,
+    strict: bool,
+) -> Result<(), String> {
+    if let Some(chat) = ws_obj.get_mut("chat").and_then(|v| v.as_object_mut()) {
+        chat.remove("tenantId");
+    }
+    if let Some(queue) = ws_obj.get_mut("queue").and_then(|v| v.as_object_mut()) {
+        queue.remove("slaConfig");
+    }
+    if let Some(tools) = ws_obj.get_mut("tools").and_then(|v| v.as_object_mut()) {
+        tools.remove("activeTab");
+    }
+    if let Some(swarm) = ws_obj.get_mut("swarm").and_then(|v| v.as_object_mut()) {
+        if let Some(raw_pct) = swarm.get("chatSplitPct").cloned() {
+            match raw_pct.as_f64().filter(|v| v.is_finite()) {
+                Some(pct) => {
+                    swarm.insert(
+                        "chatSplitPct".into(),
+                        serde_json::json!(pct.clamp(SWARM_SPLIT_MIN_PCT, SWARM_SPLIT_MAX_PCT)),
+                    );
+                }
+                None if strict => {
+                    return Err(
+                        "Validation error: swarm.chatSplitPct must be a finite number.".into(),
+                    );
+                }
+                None => {
+                    swarm.remove("chatSplitPct");
+                }
+            }
+        }
+    }
+    if let Some(raw_kb) = ws_obj.get("keybindings").cloned() {
+        let Some(kb_map) = raw_kb.as_object() else {
+            if strict {
+                return Err("Validation error: keybindings must be a JSON object.".into());
+            }
+            ws_obj.remove("keybindings");
+            return Ok(());
+        };
+        if kb_map.len() > MAX_KEYBINDINGS_ENTRIES {
+            if strict {
+                return Err(format!(
+                    "Validation error: keybindings exceeds {MAX_KEYBINDINGS_ENTRIES} entries."
+                ));
+            }
+            ws_obj.remove("keybindings");
+            return Ok(());
+        }
+        let mut clean_kb = serde_json::Map::new();
+        for (k, v) in kb_map {
+            let key_ok = !k.is_empty()
+                && k.len() <= MAX_KEYBINDING_STR_LEN
+                && !k.chars().any(|c| {
+                    c.is_control() || soclens_core::redaction::is_forbidden_invisible_char(c)
+                });
+            let val_ok = v.as_str().is_some_and(|s| {
+                s.len() <= MAX_KEYBINDING_STR_LEN
+                    && !s.chars().any(|c| {
+                        c.is_control() || soclens_core::redaction::is_forbidden_invisible_char(c)
+                    })
+            });
+            if key_ok && val_ok {
+                clean_kb.insert(k.clone(), v.clone());
+            } else if strict {
+                return Err(
+                    "Validation error: keybindings entries must be bounded strings without control or invisible characters."
+                        .into(),
+                );
+            }
+        }
+        ws_obj.insert("keybindings".into(), serde_json::Value::Object(clean_kb));
+    }
+    Ok(())
+}
 
 /// Strictly validated 3-seed custom OKLCH theme persisted inside per-user `ui_prefs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +228,12 @@ pub async fn save_ui_prefs_with_theme_sync_inner(
 
     let mut obj = existing.as_object().cloned().unwrap_or_default();
     obj.remove("nav_layout");
+    if let Some(ws_obj) = obj
+        .get_mut("workspace_ui_state")
+        .and_then(|v| v.as_object_mut())
+    {
+        let _ = sanitize_workspace_ui_state(ws_obj, false);
+    }
     obj.insert("analyst_theme".into(), serde_json::Value::String(theme_id));
     obj.insert("ui_zoom".into(), serde_json::json!(zoom));
     obj.insert("text_scale".into(), serde_json::json!(scale));
@@ -296,6 +383,7 @@ pub async fn save_workspace_ui_state_inner(
         }
     }
 
+    sanitize_workspace_ui_state(&mut merged_ws, true)?;
     root.insert(
         "workspace_ui_state".into(),
         serde_json::Value::Object(merged_ws),
@@ -338,6 +426,12 @@ pub async fn get_ui_prefs_inner(state: &AppState) -> Result<serde_json::Value, S
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     obj.remove("nav_layout");
+    if let Some(ws_obj) = obj
+        .get_mut("workspace_ui_state")
+        .and_then(|v| v.as_object_mut())
+    {
+        let _ = sanitize_workspace_ui_state(ws_obj, false);
+    }
     obj.entry("analyst_theme")
         .or_insert_with(|| serde_json::Value::String("default".into()));
     obj.entry("ui_zoom")

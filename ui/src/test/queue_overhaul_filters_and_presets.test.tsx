@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { openQueueView as openQueue, setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
+import { setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
 
 const mockInvoke = vi.fn();
 
@@ -20,7 +20,10 @@ describe("Queue Overhaul — Sources, Presets, Closeout & Notes", () => {
   });
 
   async function openQueueView(user: ReturnType<typeof userEvent.setup>) {
-    await openQueue(user, () => render(<App />));
+    render(<App />);
+    await user.click(await screen.findByTestId("nav-tab-queue-chat"));
+    await screen.findByTestId("queue-command-bar");
+    await screen.findByTestId("queue-table");
   }
 
   it("hides unconfigured 0-count providers from SOURCES bar, removes Quick Ingest from Queue, and supports presets", async () => {

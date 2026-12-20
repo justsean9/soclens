@@ -262,7 +262,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
 
   async function openQueueView(user: ReturnType<typeof userEvent.setup>) {
     render(<App />);
-    await user.click(await screen.findByText("Queue & Closeout"));
+    await user.click(await screen.findByTestId("nav-tab-queue-chat"));
     await screen.findByTestId("queue-command-bar");
     await screen.findByTestId("queue-table");
   }
@@ -536,7 +536,7 @@ describe("Queue & Closeout Overhaul UI Suite", () => {
     expect(s1.actions.some((a) => /isolate/i.test(a.id) || /isolate/i.test(a.label))).toBe(false);
 
     render(<App />);
-    await user.click(await screen.findByTestId("nav-tab-settings"));
+    await user.click(await screen.findByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();

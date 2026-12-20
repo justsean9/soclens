@@ -273,17 +273,19 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.click(screen.getByTestId("sidebar-toggle-btn"));
     expect(screen.getByTestId("app-sidebar")).toHaveAttribute("data-collapsed", "true");
 
-    // Swap through Queue, Knowledge, Tools, Settings and back to AI Threat Hunt
+    // Swap through Queue, Threat, Knowledge, Swarm, Settings overlay and back to Hunt
     for (const title of [
-      "Queue & Closeout (Alt+2)",
-      "Knowledge (Alt+3)",
-      "Tools (Alt+4)",
-      "Settings (Alt+5)",
+      "Queue (Alt+2)",
+      "Threat (Alt+3)",
+      "Knowledge (Alt+4)",
+      "Swarm (Alt+5)",
     ]) {
       await user.click(screen.getByTitle(title));
     }
-    await user.click(await screen.findByTestId("sidebar-back-to-app"));
-    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    const settingsDialog = await screen.findByTestId("settings-overlay-dialog");
+    await user.click(within(settingsDialog).getByRole("button", { name: "Close Settings" }));
+    await user.click(screen.getByTitle("Hunt (Alt+1)"));
 
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4);
@@ -316,8 +318,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
 
       await waitFor(() => expect(screen.getByTestId("tile-empty-slot")).toHaveAttribute("data-grid-slot", "0"));
 
-      await user.click(screen.getByTitle("Tools (Alt+4)"));
-      await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
+      await user.click(screen.getByTitle("Threat (Alt+3)"));
+      await user.click(screen.getByTitle("Hunt (Alt+1)"));
 
       await waitFor(() => {
         expect(screen.getByTestId("tile-empty-slot")).toHaveAttribute("data-grid-slot", "0");
@@ -344,7 +346,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
     // Swap to Queue and pin alert into Tile Workspace -> appends to current panes and persists
-    await user.click(screen.getByTitle("Queue & Closeout (Alt+2)"));
+    await user.click(screen.getByTitle("Queue (Alt+2)"));
     await waitFor(() => expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy());
     await user.click(screen.getByText("Encoded PowerShell Staging"));
 
@@ -359,8 +361,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     });
 
     // Swap away and back -> still has both tiles
-    await user.click(screen.getByTitle("Tools (Alt+4)"));
-    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
+    await user.click(screen.getByTitle("Threat (Alt+3)"));
+    await user.click(screen.getByTitle("Hunt (Alt+1)"));
     await waitFor(() => {
       const panes = screen.getAllByTestId("chat-tile-pane");
       expect(panes).toHaveLength(2);
@@ -379,8 +381,9 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await user.click(within(screen.getAllByTestId("chat-tile-pane")[0]).getByRole("button", { name: /Maximize/i }));
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
-    await user.click(await screen.findByTestId("sidebar-back-to-app"));
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    const settingsDialog = await screen.findByTestId("settings-overlay-dialog");
+    await user.click(within(settingsDialog).getByRole("button", { name: "Close Settings" }));
 
     const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
     await user.click(restoreBtn);
@@ -396,7 +399,7 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(4));
 
     // Select an alert in Queue (in Split mode so selectedAlert restores on remount) and switch inspector tab to Evidence
-    await user.click(screen.getByTitle("Queue & Closeout (Alt+2)"));
+    await user.click(screen.getByTitle("Queue (Alt+2)"));
     await waitFor(() => expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy());
     await user.click(screen.getByTestId("queue-view-mode-split"));
     const sheet = await screen.findByRole("region", { name: "Alert Details" });
@@ -413,8 +416,8 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     await waitFor(() => {
       expect(screen.getByRole("region", { name: "Alert Details" })).toBeTruthy();
     });
-    // Switch to AI Threat Hunt -> ch_4 was pruned so 3 surviving tiles remain
-    await user.click(screen.getByTitle("AI Threat Hunt (Alt+1)"));
+    // Switch to Hunt -> ch_4 was pruned so 3 surviving tiles remain
+    await user.click(screen.getByTitle("Hunt (Alt+1)"));
     await waitFor(() => {
       expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(3);
     });
@@ -432,67 +435,70 @@ describe("Workspace UI State & Multi-Tile Persistence", () => {
     };
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("osint-lookup-panel")).toBeTruthy();
+      expect(screen.getByTestId("threat-view")).toBeTruthy();
     });
   });
 
-  it("persists Settings section across plain tab swaps, enforces non-admin RBAC, and persists Tools/Logs/Knowledge state", async () => {
+  it("persists Settings section across overlay reopen/tab swaps, enforces non-admin RBAC, and persists Threat/Logs/Knowledge state", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<App />);
     await waitFor(() => expect(screen.getAllByTestId("chat-tile-pane")).toHaveLength(1));
 
-    // Settings: pick AI Policy (admin), swap away and back via Back to app + nav click
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
-    await waitFor(() => expect(screen.getByTestId("settings-nav-ai_policy")).toBeTruthy());
-    await user.click(screen.getByTestId("settings-nav-ai_policy"));
-    await user.click(screen.getByTestId("sidebar-back-to-app"));
-    await user.click(screen.getByTitle("Tools (Alt+4)"));
-
-    // Tools: switch to IOC & OSINT Lookup and type indicator
-    await user.click(screen.getByTestId("tools-tab-osint"));
-    const iocInput = screen.getByLabelText("IOC indicator") as HTMLInputElement;
-    await user.type(iocInput, "203.0.113.88");
+    // Settings: pick AI Policy (admin), close overlay and swap to Threat
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    let settingsDialog = await screen.findByTestId("settings-overlay-dialog");
+    await waitFor(() => expect(within(settingsDialog).getByTestId("settings-nav-ai_policy")).toBeTruthy());
+    await user.click(within(settingsDialog).getByTestId("settings-nav-ai_policy"));
+    await user.click(within(settingsDialog).getByRole("button", { name: "Close Settings" }));
+    await user.click(screen.getByTitle("Threat (Alt+3)"));
+    expect(await screen.findByTestId("threat-view")).toBeTruthy();
 
     // Knowledge: switch to Entity Map tab
-    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
+    await user.click(screen.getByTitle("Knowledge (Alt+4)"));
     await user.click(await screen.findByRole("tab", { name: /Entity Map/i }));
 
     // Return to Settings -> still on AI Policy
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    settingsDialog = await screen.findByTestId("settings-overlay-dialog");
     await waitFor(() => {
-      expect(screen.getByTestId("settings-nav-ai_policy")).toHaveAttribute("aria-current", "page");
+      expect(within(settingsDialog).getByTestId("settings-nav-ai_policy")).toHaveAttribute("aria-current", "page");
     });
 
     // Logs (inside Settings -> Forensic Logs): type search
-    await user.click(screen.getByTestId("settings-nav-forensic_logs"));
-    const logSearch = await screen.findByLabelText("Search forensic logs") as HTMLInputElement;
+    await user.click(within(settingsDialog).getByTestId("settings-nav-forensic_logs"));
+    const logSearch = await within(settingsDialog).findByLabelText("Search forensic logs") as HTMLInputElement;
     await user.type(logSearch, "splunk_search");
 
-    // Return to Tools -> still on OSINT with indicator
-    await user.click(screen.getByTestId("sidebar-back-to-app"));
-    await user.click(screen.getByTitle("Tools (Alt+4)"));
-    expect((screen.getByLabelText("IOC indicator") as HTMLInputElement).value).toBe("203.0.113.88");
+    // Return to Threat view
+    await user.click(within(settingsDialog).getByRole("button", { name: "Close Settings" }));
+    await user.click(screen.getByTitle("Threat (Alt+3)"));
+    expect(await screen.findByTestId("threat-view")).toBeTruthy();
 
     // Return to Settings -> Forensic Logs -> search preserved
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
-    expect((await screen.findByLabelText("Search forensic logs") as HTMLInputElement).value).toBe("splunk_search");
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    settingsDialog = await screen.findByTestId("settings-overlay-dialog");
+    expect((await within(settingsDialog).findByLabelText("Search forensic logs") as HTMLInputElement).value).toBe("splunk_search");
 
     // Return to Knowledge -> Entity Map tab preserved
-    await user.click(screen.getByTestId("sidebar-back-to-app"));
-    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
+    await user.click(within(settingsDialog).getByRole("button", { name: "Close Settings" }));
+    await user.click(screen.getByTitle("Knowledge (Alt+4)"));
     expect(await screen.findByRole("tab", { name: /Entity Map/i })).toHaveAttribute("aria-selected", "true");
 
     // Reset settings section to ai_policy before testing non-admin RBAC fallback
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
-    await user.click(screen.getByTestId("settings-nav-ai_policy"));
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    settingsDialog = await screen.findByTestId("settings-overlay-dialog");
+    await user.click(within(settingsDialog).getByTestId("settings-nav-ai_policy"));
 
     // Non-admin RBAC fail-closed: persisted admin section ("ai_policy") falls back to "profile" when is_admin=false
     unmount();
     resetWorkspaceUiStateStore({ keepDurable: true });
     isAdmin = false;
     render(<App />);
+    await user.click(await screen.findByTestId("statusbar-settings-btn"));
+    settingsDialog = await screen.findByTestId("settings-overlay-dialog");
     await waitFor(() => {
-      expect(screen.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page");
+      expect(within(settingsDialog).getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page");
+      expect(within(settingsDialog).queryByTestId("settings-nav-ai_policy")).toBeNull();
     });
   });
 

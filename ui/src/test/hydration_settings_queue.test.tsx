@@ -466,11 +466,16 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("Keys Ready (4)")).toBeTruthy();
       expect(syncCalls).toBe(1);
     });
+    await user.click(await screen.findByTestId("statusbar-settings-btn"));
+    await user.click(await screen.findByTestId("settings-nav-app_status"));
+    expect(
+      within(await screen.findByTestId("settings-app-status")).getByText("Keys Ready (4)"),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Close Settings" }));
 
-    await user.click(screen.getByRole("button", { name: /^Refresh$/i }));
+    await user.click(screen.getByTestId("statusbar-sync-btn"));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("rehydrate_settings", { profile: undefined });
       expect(syncCalls).toBe(2);
@@ -480,11 +485,16 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
   });
 
   it("shows Keys Setup (0) when configured_secrets is empty even if connector URLs exist", async () => {
+    const user = userEvent.setup();
     configuredSecrets = [];
     render(<App />);
 
+    await user.click(await screen.findByTestId("statusbar-settings-btn"));
+    await user.click(await screen.findByTestId("settings-nav-app_status"));
     await waitFor(() => {
-      expect(screen.getByText("Keys Setup (0)")).toBeTruthy();
+      expect(
+        within(screen.getByTestId("settings-app-status")).getByText("Keys Setup (0)"),
+      ).toBeTruthy();
     });
     expect(syncCalls).toBe(0);
   });
@@ -493,8 +503,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     await user.click(await screen.findByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
@@ -534,8 +544,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     await waitFor(() => {
@@ -578,8 +588,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
-    await user.click(screen.getByText("Queue & Closeout"));
+    await waitFor(() => expect(screen.getByTestId("nav-tab-queue-chat")).toBeTruthy());
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
 
     await user.click(await screen.findByRole("button", { name: /Refresh Queue/i }, { timeout: 5000 }));
     await waitFor(() => {
@@ -616,8 +626,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     // 1. Settings lands on Profile & Identity: hydrates dropdown from list_integration_users(splunk, false)
     const ownerCombobox = await screen.findByRole("combobox", {
@@ -680,8 +690,8 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     const user = userEvent.setup();
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     const mappingsSection = await screen.findByTestId("integration-identity-mappings-section");
     expect(mappingsSection).toBeInTheDocument();
@@ -789,7 +799,7 @@ describe("Hydrated API Keys, DB-Controlled Settings, Non-Clobbering Save, Live S
     await user.click(huntTrigger);
 
     // Queue Copilot (scope_type = "queue"): switch to Queue, open AI Chat, and refresh gemini + openai
-    await user.click(screen.getByText("Queue & Closeout"));
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     await user.click(await screen.findByText("Suspicious Kerberoasting Burst"));
     const alertDetails = await screen.findByRole("region", { name: "Alert Details" });
 

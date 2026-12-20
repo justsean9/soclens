@@ -277,12 +277,17 @@ async fn bind_swarm_scope_and_tenant(
             );
         }
         let at = alert.tenant_id.trim();
-        if at.is_empty() {
-            "global".to_string()
-        } else {
-            at.to_string()
+        match soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant("queue", at)? {
+            soclens_ai::tool_exec::ToolTenantScope::Scoped(tid) => tid,
+            soclens_ai::tool_exec::ToolTenantScope::UnscopedHunt => {
+                return Err("Queue-alert Swarm scope must resolve to an explicit tenant.".into());
+            }
         }
     } else {
+        let _ = soclens_ai::tool_exec::ToolTenantScope::from_scope_and_tenant(
+            &norm_scope,
+            caller_tenant_id,
+        )?;
         if let Some(ch) = channels_repo::get_channel(&state.pool(), clean_scope_id)
             .await
             .map_err(|e| redact_secrets(&e.to_string()))?

@@ -131,7 +131,7 @@ export function CommandPaletteModal({
       }
     >
       <CommandInput
-        placeholder="Jump to views, Sigma Studio, OSINT, settings, integrations, or themes..."
+        placeholder="Jump to views, Sigma Studio, Threat CTI, settings, integrations, or themes..."
         autoFocus
       />
       <CommandList>

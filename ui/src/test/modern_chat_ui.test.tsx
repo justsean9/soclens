@@ -517,7 +517,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     });
 
     // Queue Alert Triage Chat parity for @ and /
-    await user.click(screen.getByText("Queue & Closeout"));
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));
@@ -569,7 +569,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     await waitFor(() => expect(document.documentElement.style.zoom).toBe("1"));
 
     // Topbar Display & Zoom popover
-    await user.click(screen.getByTitle(/Display zoom, text size/i));
+    await user.click(screen.getByTitle("Display zoom & text size"));
     const displayPop = await screen.findByRole("dialog", { name: "Display & Zoom" });
     await user.click(within(displayPop).getByRole("button", { name: "XL" }));
     await waitFor(() => {
@@ -581,7 +581,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     });
 
     // Settings -> Appearance Zoom / Text Size
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByRole("button", { name: /Appearance/i }));
     await user.click(await screen.findByRole("button", { name: "125%" }));
     await waitFor(() => {
@@ -704,7 +704,7 @@ describe("Modern Chat UX, Skills/Personas, Context Menu, Zoom & Drag-to-Tile", (
     render(<App />);
 
     await screen.findByTestId("app-sidebar-hunt-tree");
-    await user.click(screen.getByText("Queue & Closeout"));
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     await user.click(await screen.findByText("Encoded PowerShell Staging"));
     const dialog = await screen.findByRole("region", { name: "Alert Details" });
     await user.click(within(dialog).getByRole("tab", { name: "AI Chat" }));

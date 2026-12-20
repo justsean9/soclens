@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { DEFAULT_BUILT_IN_PROVIDERS } from "../lib/alertProviders";
-import { openQueueView as openQueue, setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
+import { setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
 
 const mockInvoke = vi.fn();
 
@@ -21,7 +21,10 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
   });
 
   async function openQueueView(user: ReturnType<typeof userEvent.setup>) {
-    await openQueue(user, () => render(<App />));
+    render(<App />);
+    await user.click(await screen.findByTestId("nav-tab-queue-chat"));
+    await screen.findByTestId("queue-command-bar");
+    await screen.findByTestId("queue-table");
   }
 
   it("rewires Escalate to open embedded Queue AI Chat for selected alert without switching to AI Threat Hunt", async () => {
@@ -95,7 +98,7 @@ describe("Queue Overhaul — Copilot Escalate, Columns & Safety", () => {
     expect(s1.actions.some((a) => /isolate/i.test(a.id) || /isolate/i.test(a.label))).toBe(false);
 
     render(<App />);
-    await user.click(await screen.findByTitle("Settings (Alt+5)"));
+    await user.click(await screen.findByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-admin_locks"));
 
     expect(await screen.findByText("Pluggable Alert Sources")).toBeInTheDocument();

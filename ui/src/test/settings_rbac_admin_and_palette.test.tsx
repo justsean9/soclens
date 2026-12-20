@@ -123,15 +123,19 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
   beforeEach(() => setupMockInvoke(true));
 
   describe("1. Non-Admin Analyst Mode", () => {
-    it.each([false, undefined])("hides Admin tab, shows Tools (Alt+4), and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
+    it.each([false, undefined])("hides Admin tab, shows Threat (Alt+3) without Tools nav, and fails closed on admin sections (is_admin=%s)", async (roleFlag) => {
       setupMockInvoke(roleFlag);
       render(<App />);
       const sidebar = await screen.findByTestId("app-sidebar");
       expect(within(sidebar).queryByTitle(/Admin/i)).not.toBeInTheDocument();
-      expect(within(sidebar).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
+      expect(within(sidebar).getByTitle("Threat (Alt+3)")).toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("nav-tab-tools")).not.toBeInTheDocument();
 
-      fireEvent.keyDown(window, { key: "5", altKey: true });
+      fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+      await waitFor(() => expect(screen.getByTestId("settings-overlay-dialog")).toBeInTheDocument());
       await waitFor(() => expect(screen.getByTestId("settings-nav-profile")).toBeInTheDocument());
+      expect(screen.getByTestId("settings-nav-keybindings")).toBeInTheDocument();
+      expect(screen.getByTestId("settings-nav-app_status")).toBeInTheDocument();
       expect(screen.queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
 
       const boot = makeBootstrap(roleFlag);
@@ -569,14 +573,18 @@ describe("Settings, RBAC & Analyst Tools Overhaul", () => {
       expect(nonAdminItems.some((i) => i.hint === "Admin" || i.id.startsWith("admin-") || i.id.startsWith("integration-"))).toBe(false);
       expect(nonAdminItems.some((i) => i.id === "tools-sigma")).toBe(true);
       expect(nonAdminItems.some((i) => i.id === "tools-osint")).toBe(true);
+      expect(nonAdminItems.some((i) => /cases & tickets/i.test(i.label))).toBe(false);
+      expect(nonAdminItems.some((i) => i.hint === "Tools")).toBe(false);
     });
 
     it.each([
       ["splunk", /Splunk & Splunk ES/i, { view: "settings", settingsSection: "integrations", integrationId: "splunk" }],
-      ["sigma", /Sigma Studio/i, { view: "tools", toolsTab: "sigma" }],
-      ["osint", /IOC & OSINT 16-Feed Lookup/i, { view: "tools", toolsTab: "osint" }],
+      ["sigma", /Sigma Studio/i, { view: "knowledge", toolsTab: "sigma" }],
+      ["osint", /Threat & OSINT Lookup/i, { view: "threat" }],
       ["vault", /Secret Manager \(PAM \/ Vault\)/i, { view: "settings", settingsSection: "secret_manager" }],
       ["pam", /Secret Manager \(PAM \/ Vault\)/i, { view: "settings", settingsSection: "secret_manager" }],
+      ["keybindings", /Settings: Keybindings/i, { view: "settings", settingsSection: "keybindings" }],
+      ["app status", /Settings: App Status/i, { view: "settings", settingsSection: "app_status" }],
     ] as const)("fuzzy searches %s and navigates to exact target", async (query, itemPattern, expectedTarget) => {
       const user = userEvent.setup();
       const onNavigate = vi.fn();

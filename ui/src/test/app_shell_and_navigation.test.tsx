@@ -26,17 +26,23 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("AI Threat Hunt")).toBeTruthy();
+      expect(screen.getByTitle("Hunt (Alt+1)")).toBeTruthy();
     });
 
-    expect(screen.getByText("Queue & Closeout")).toBeTruthy();
-    expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy();
+    expect(screen.getByTitle("Queue (Alt+2)")).toBeTruthy();
+    expect(screen.getByTitle("Threat (Alt+3)")).toBeTruthy();
+    expect(screen.getByTitle("Knowledge (Alt+4)")).toBeTruthy();
+    expect(screen.getByTitle("Swarm (Alt+5)")).toBeTruthy();
+    expect(screen.queryByTestId("nav-tab-tools")).toBeNull();
+    expect(screen.queryByTestId("nav-tab-settings")).toBeNull();
+    expect(screen.getByTestId("statusbar-settings-btn")).toHaveAttribute(
+      "title",
+      "Open Settings overlay",
+    );
     expect(screen.queryByTitle(/Admin/i)).toBeNull();
-    expect(screen.getByTitle("Knowledge (Alt+3)")).toBeTruthy();
-    expect(screen.getByTitle("Tools (Alt+4)")).toBeTruthy();
 
-    // Open Queue & Closeout and click alert row to open inspector
-    await user.click(screen.getByText("Queue & Closeout"));
+    // Open Queue and click alert row to open inspector
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     await waitFor(() => {
       expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
     });
@@ -51,8 +57,9 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
 
     await user.keyboard("{Escape}");
 
-    // Switch to Tools and transpile Sigma
-    await user.click(screen.getByTitle("Tools (Alt+4)"));
+    // Switch to Knowledge -> Sigma Studio and transpile Sigma
+    await user.click(screen.getByTestId("nav-tab-knowledge"));
+    await user.click(await screen.findByRole("button", { name: /Sigma Studio/i }));
     await waitFor(() => {
       expect(screen.getByText("Transpile Rule")).toBeTruthy();
     });
@@ -65,8 +72,9 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
       expect(screen.getByText(/index=main Image=/i)).toBeTruthy();
     });
 
-    // Switch to Settings -> Integrations Hub -> Recorded Future
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    // Open Settings overlay -> Integrations Hub -> Recorded Future
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    expect(await screen.findByTestId("settings-overlay-dialog")).toBeTruthy();
     await user.click(await screen.findByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
     await waitFor(() => {
@@ -78,7 +86,7 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("AI Threat Hunt")).toBeTruthy();
+      expect(screen.getByTestId("nav-tab-free-chat")).toBeTruthy();
     });
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -180,8 +188,8 @@ describe("SOCLens App — Shell, Palette, Hunt & Queue", () => {
     ];
 
     render(<App />);
-    await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
-    await user.click(screen.getByText("Queue & Closeout"));
+    await waitFor(() => expect(screen.getByTestId("nav-tab-queue-chat")).toBeTruthy());
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
 
     // Open compact Filters popover & verify faceted checkboxes
     await user.click(await screen.findByRole("button", { name: /^Filters/i }));

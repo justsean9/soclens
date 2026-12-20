@@ -29,7 +29,7 @@ import { SettingsSectionRouter } from "./settings/SettingsSectionRouter";
 import { ADMIN_NAV_ITEMS, LOGS_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "./settings/SettingsSidebar";
 import { StickySaveBar, UnsavedChangesDialog } from "./settings/StickySaveBar";
 
-const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "admin_locks", "diagnostics", "personas"]);
+const WIDE_SECTIONS = new Set<SettingsSectionId>(["integrations", "ai_policy", "admin_locks", "diagnostics", "personas", "keybindings"]);
 const HEALTH_SECTIONS = new Set<SettingsSectionId>(["diagnostics", "integrations", "connected_services"]);
 
 type ExtendedSettingsViewProps = SettingsViewProps & {

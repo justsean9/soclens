@@ -60,12 +60,16 @@ fn storage_perf_v7_and_runtime_wiring_invariants_hold() {
 
     let migrations = read_prod("crates/soclens-storage/src/migrations.rs");
     assert!(
-        migrations.contains("CURRENT_SCHEMA_VERSION: i32 = 7"),
-        "migrations.rs must set CURRENT_SCHEMA_VERSION = 7"
+        migrations.contains("CURRENT_SCHEMA_VERSION: i32 = 8"),
+        "migrations.rs must set CURRENT_SCHEMA_VERSION = 8"
     );
     assert!(
         migrations.contains("migrations_perf::run_migrations"),
         "migrations.rs must delegate v7 migration to migrations_perf::run_migrations"
+    );
+    assert!(
+        migrations.contains("splunk_catalog::run_migrations"),
+        "migrations.rs must delegate v8 migration to splunk_catalog::run_migrations"
     );
 
     let storage_lib = read_prod("crates/soclens-storage/src/lib.rs");

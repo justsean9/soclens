@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { AlertQueueItem } from "../types";
-import { makeAlert, openQueueView as openQueue, setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
+import { makeAlert, setupQueueOverhaulMock } from "./helpers/queueOverhaulFixture";
 
 const mockInvoke = vi.fn();
 
@@ -22,7 +22,10 @@ describe("Queue Overhaul — Deep Links, Triage Concurrency & Filters", () => {
   });
 
   async function openQueueView(user: ReturnType<typeof userEvent.setup>) {
-    await openQueue(user, () => render(<App />));
+    render(<App />);
+    await user.click(await screen.findByTestId("nav-tab-queue-chat"));
+    await screen.findByTestId("queue-command-bar");
+    await screen.findByTestId("queue-table");
   }
 
   it("opens verified end-system deep-link via Link to Event button and Finding Overview action", async () => {

@@ -4,12 +4,19 @@
 use crate::commands::rbac::{redacted_audit_log, require_admin};
 use crate::state::AppState;
 use soclens_core::entity_map::{
-    EntityMapRebuildReport, EntityNeighborhood, KnowledgeConsolidationReport, SocEntity,
-    SocEntityEdge,
+    require_explicit_entity_tenant, EntityMapRebuildReport, EntityNeighborhood,
+    KnowledgeConsolidationReport, SocEntity, SocEntityEdge,
 };
 use soclens_core::redaction::redact_secrets;
 use soclens_storage::{audit_repo, entity_repo, knowledge_repo};
 use tauri::State;
+
+fn validate_optional_entity_tenant(tenant_id: Option<String>) -> Result<Option<String>, String> {
+    match tenant_id {
+        Some(raw) => Ok(Some(require_explicit_entity_tenant(&raw)?)),
+        None => Ok(None),
+    }
+}
 
 pub async fn list_knowledge_entities_inner(
     state: &AppState,
@@ -18,9 +25,10 @@ pub async fn list_knowledge_entities_inner(
     query: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<SocEntity>, String> {
+    let clean_tenant = validate_optional_entity_tenant(tenant_id)?;
     entity_repo::list_entities(
         &state.pool(),
-        tenant_id.as_deref(),
+        clean_tenant.as_deref(),
         kind.as_deref(),
         query.as_deref(),
         limit.unwrap_or(150).clamp(1, 500) as usize,
@@ -49,9 +57,10 @@ pub async fn list_knowledge_edges_inner(
     limit: Option<i64>,
 ) -> Result<Vec<SocEntityEdge>, String> {
     crate::commands::auth::require_unlocked(state)?;
+    let clean_tenant = validate_optional_entity_tenant(tenant_id)?;
     entity_repo::list_edges_for_tenant(
         &state.pool(),
-        tenant_id.as_deref(),
+        clean_tenant.as_deref(),
         limit.unwrap_or(250).clamp(1, 1000) as usize,
     )
     .await
@@ -79,7 +88,8 @@ pub async fn get_entity_neighborhood_inner(
     if clean_id.is_empty() {
         return Err("Validation error: entity_id cannot be empty.".into());
     }
-    entity_repo::get_entity_neighborhood(&state.pool(), clean_id, tenant_id.as_deref())
+    let clean_tenant = validate_optional_entity_tenant(tenant_id)?;
+    entity_repo::get_entity_neighborhood(&state.pool(), clean_id, clean_tenant.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -370,14 +380,15 @@ mod tests {
         .await
         .unwrap();
 
-        // Empty-string tenant_id on list_knowledge_edges_inner MUST return global-only (never acme/other tenants).
-        let empty_edges = list_knowledge_edges_inner(&state, Some("".into()), None)
-            .await
-            .unwrap();
-        assert!(empty_edges
-            .iter()
-            .all(|e| e.tenant_id.eq_ignore_ascii_case("global")));
-        assert!(!empty_edges.iter().any(|e| e.tenant_id == "acme"));
+        // Empty, whitespace, and "global" tenant_id values MUST fail closed on entity graph reads.
+        for bad in ["", "   ", "global", "GLOBAL"] {
+            assert!(
+                list_knowledge_edges_inner(&state, Some(bad.into()), None)
+                    .await
+                    .is_err(),
+                "expected rejection for edge tenant `{bad}`"
+            );
+        }
 
         // Non-admin colliding-fingerprint entry or prompt-injection tag MUST fail closed.
         state.rbac.lock().unwrap().role_override = Some(CallerRole::Analyst);

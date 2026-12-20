@@ -201,7 +201,7 @@ async fn chat_groups_auto_naming_and_per_chat_tools_ipc_lifecycle() {
     let state = AppState::new_for_test(dir.path_buf().clone()).await;
     let mut rx = state.events_tx.subscribe();
 
-    assert_eq!(list_available_tools_inner(&state, false).unwrap().len(), 7);
+    assert_eq!(list_available_tools_inner(&state, false).unwrap().len(), 8);
 
     set_analyst(&state, "alice");
     let shared_group = create_chat_group_inner(
@@ -769,7 +769,7 @@ async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
         .contains(&"splunk".to_string()));
 
     let tools_on = list_available_tools_inner(&state, false).unwrap();
-    assert_eq!(tools_on.len(), 18);
+    assert_eq!(tools_on.len(), 19);
     assert!(tools_on.iter().any(|t| t.name == "splunk_search"));
     assert!(!tools_on.iter().any(|t| t.name == "grafana_loki_query"));
 
@@ -781,11 +781,11 @@ async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
         })
         .unwrap();
     let tools_filtered = list_available_tools_inner(&state, false).unwrap();
-    assert_eq!(tools_filtered.len(), 17);
+    assert_eq!(tools_filtered.len(), 18);
     assert!(!tools_filtered.iter().any(|t| t.name == "splunk_search"));
 
     let tools_for_policy_ui = list_available_tools_inner(&state, true).unwrap();
-    assert_eq!(tools_for_policy_ui.len(), 18);
+    assert_eq!(tools_for_policy_ui.len(), 19);
     assert!(tools_for_policy_ui
         .iter()
         .any(|t| t.name == "splunk_search"));
@@ -793,7 +793,7 @@ async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
         .iter()
         .any(|t| t.name == "grafana_loki_query"));
 
-    // 4. Admin disables splunk_enabled -> immediately reverts to 7 core tools.
+    // 4. Admin disables splunk_enabled -> immediately reverts to 8 core tools.
     let boot_off = save_structured_settings_inner(
         &state,
         "default".into(),
@@ -807,7 +807,7 @@ async fn integration_enablement_rbac_and_filtered_tool_catalog_roundtrip() {
         .enabled_integrations
         .contains(&"splunk".to_string()));
     let tools_off = list_available_tools_inner(&state, true).unwrap();
-    assert_eq!(tools_off.len(), 7);
+    assert_eq!(tools_off.len(), 8);
     assert!(!tools_off.iter().any(|t| t.name == "splunk_search"));
 }
 

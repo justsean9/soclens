@@ -398,6 +398,7 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
         CommandPolicy::AnalystVerified,
     ),
     ("delete_saved_command", CommandPolicy::AnalystVerified),
+    ("decode_offline_payload", CommandPolicy::AnalystVerified),
     ("dismiss_learning_proposal", CommandPolicy::AnalystVerified),
     ("drop_elevated_role", CommandPolicy::AnalystVerified),
     ("dry_run_splunk_query", CommandPolicy::AnalystVerified),
@@ -502,6 +503,10 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("list_sigma_library", CommandPolicy::AnalystVerified),
     ("list_slack_channels", CommandPolicy::AnalystVerified),
     ("list_splunk_es_users", CommandPolicy::AnalystVerified),
+    (
+        "list_splunk_telemetry_catalog",
+        CommandPolicy::AnalystVerified,
+    ),
     ("list_static_context", CommandPolicy::AnalystVerified),
     (
         "list_swarm_accessible_models",
@@ -510,6 +515,10 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("list_swarm_escalations", CommandPolicy::AnalystVerified),
     ("list_swarm_missions", CommandPolicy::AnalystVerified),
     ("list_swarm_schedules", CommandPolicy::AnalystVerified),
+    (
+        "list_tenant_knowledge_summaries",
+        CommandPolicy::AnalystVerified,
+    ),
     ("list_webhook_targets", CommandPolicy::AnalystVerified),
     ("list_xmatters_recipients", CommandPolicy::AnalystVerified),
     ("lookup_ioc_intel", CommandPolicy::AnalystVerified),
@@ -517,8 +526,10 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("open_alert_event_url", CommandPolicy::AnalystVerified),
     ("open_osint_external_url", CommandPolicy::AnalystVerified),
     ("page_on_call_xmatters", CommandPolicy::AnalystVerified),
+    ("probe_rf_capabilities", CommandPolicy::AnalystVerified),
     ("query_grafana_loki", CommandPolicy::AnalystVerified),
     ("query_grafana_promql", CommandPolicy::AnalystVerified),
+    ("query_rf_cti", CommandPolicy::AnalystVerified),
     ("record_saved_command_use", CommandPolicy::AnalystVerified),
     ("refine_closeout_note", CommandPolicy::AnalystVerified),
     (
@@ -562,6 +573,10 @@ const COMMAND_POLICY_ENTRIES: &[(&str, CommandPolicy)] = &[
     ("stop_ai_run", CommandPolicy::AnalystVerified),
     ("sync_connectors_detailed", CommandPolicy::AnalystVerified),
     ("sync_connectors_now", CommandPolicy::AnalystVerified),
+    (
+        "sync_splunk_telemetry_catalog",
+        CommandPolicy::AnalystVerified,
+    ),
     ("test_connector_health", CommandPolicy::AnalystVerified),
     ("test_database_connection", CommandPolicy::AnalystVerified),
     ("test_grafana_connection", CommandPolicy::AnalystVerified),

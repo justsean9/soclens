@@ -481,18 +481,24 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("AI Threat Hunt")).toBeTruthy();
+      expect(screen.getByTitle("Hunt (Alt+1)")).toBeTruthy();
     });
 
-    expect(screen.getByText("Queue & Closeout")).toBeTruthy();
-    expect(screen.getByTitle("Knowledge (Alt+3)")).toBeTruthy();
-    expect(screen.getByTitle("Tools (Alt+4)")).toBeTruthy();
-    expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy();
+    expect(screen.getByTitle("Queue (Alt+2)")).toBeTruthy();
+    expect(screen.getByTitle("Threat (Alt+3)")).toBeTruthy();
+    expect(screen.getByTitle("Knowledge (Alt+4)")).toBeTruthy();
+    expect(screen.getByTitle("Swarm (Alt+5)")).toBeTruthy();
+    expect(screen.queryByTestId("nav-tab-tools")).toBeNull();
+    expect(screen.queryByTestId("nav-tab-settings")).toBeNull();
+    expect(screen.getByTestId("statusbar-settings-btn")).toHaveAttribute(
+      "title",
+      "Open Settings overlay",
+    );
     expect(screen.queryByTitle(/Admin/i)).toBeNull();
     expect(screen.queryByTitle(/Expanded Logs/i)).toBeNull();
 
-    // Open Queue & Closeout and click alert row to open inspector
-    await user.click(screen.getByText("Queue & Closeout"));
+    // Open Queue and click alert row to open inspector
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     await waitFor(() => {
       expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
     });
@@ -507,8 +513,9 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
 
     await user.keyboard("{Escape}");
 
-    // Switch to Tools and transpile Sigma
-    await user.click(screen.getByTitle("Tools (Alt+4)"));
+    // Switch to Knowledge -> Sigma Studio and transpile Sigma
+    await user.click(screen.getByTestId("nav-tab-knowledge"));
+    await user.click(await screen.findByRole("button", { name: /Sigma Studio/i }));
     await waitFor(() => {
       expect(screen.getByText("Transpile Rule")).toBeTruthy();
     });
@@ -521,8 +528,9 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       expect(screen.getByText(/index=main Image=/i)).toBeTruthy();
     });
 
-    // Switch to Settings -> Integrations Hub -> Recorded Future
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    // Open Settings overlay -> Integrations Hub -> Recorded Future
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
+    expect(await screen.findByTestId("settings-overlay-dialog")).toBeTruthy();
     await user.click(await screen.findByTestId("settings-nav-integrations"));
     await user.click(within(await screen.findByTestId("integration-card-recorded_future")).getByRole("button"));
     await waitFor(() => {
@@ -534,7 +542,7 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("AI Threat Hunt")).toBeTruthy();
+      expect(screen.getByTestId("nav-tab-free-chat")).toBeTruthy();
     });
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -636,8 +644,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     ];
 
     render(<App />);
-    await waitFor(() => expect(screen.getByText("Queue & Closeout")).toBeTruthy());
-    await user.click(screen.getByText("Queue & Closeout"));
+    await waitFor(() => expect(screen.getByTestId("nav-tab-queue-chat")).toBeTruthy());
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
 
     // Open compact Filters popover & verify faceted checkboxes
     await user.click(await screen.findByRole("button", { name: /^Filters/i }));
@@ -676,8 +684,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
   it("verifies User Settings Health Strip, AI dropdowns, Database DSN controls, and no stale saveSettings clobber", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     // Integrations Hub: connectors render
     await user.click(await screen.findByTestId("settings-nav-integrations"));
@@ -740,8 +748,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
   it("verifies Admin sections inside Settings, AI Policy { payload } save, and Personas Studio", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     for (const secId of [
       "integrations",
@@ -786,8 +794,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
   it("verifies Expanded Logs stream pills, dropdowns, export buttons, and Forensic Inspector", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-forensic_logs"));
 
     await waitFor(() => {
@@ -814,8 +822,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
   it("verifies Knowledge governance bar, Per-Tenant overview, + Teach modal, and Inspector", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Knowledge (Alt+3)")).toBeTruthy());
-    await user.click(screen.getByTitle("Knowledge (Alt+3)"));
+    await waitFor(() => expect(screen.getByTitle("Knowledge (Alt+4)")).toBeTruthy());
+    await user.click(screen.getByTitle("Knowledge (Alt+4)"));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Learning Policy/i })).toBeTruthy();
@@ -865,8 +873,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
       return baseImpl(cmd, args);
     });
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
 
     await user.click(await screen.findByTestId("settings-nav-profiles"));
     await waitFor(() => {
@@ -904,8 +912,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-ai_policy"));
 
     const customInput = await screen.findByPlaceholderText(/Enter custom model identifier/i);
@@ -941,8 +949,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {
@@ -982,8 +990,8 @@ describe("SOCLens Restored Original UI (Tailwind + shadcn/ui)", () => {
     });
 
     render(<App />);
-    await waitFor(() => expect(screen.getByTitle("Settings (Alt+5)")).toBeTruthy());
-    await user.click(screen.getByTitle("Settings (Alt+5)"));
+    await waitFor(() => expect(screen.getByTestId("statusbar-settings-btn")).toBeTruthy());
+    await user.click(screen.getByTestId("statusbar-settings-btn"));
     await user.click(await screen.findByTestId("settings-nav-database"));
 
     await waitFor(() => {

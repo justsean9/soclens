@@ -172,7 +172,7 @@ async fn file_backed_sqlite_activates_split_pools_fast_engine_and_clean_shutdown
 
 #[tokio::test]
 async fn migration_v7_is_applied_and_supports_query_only_fast_path() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("mig_v7.db");
     let engine = StorageEngine::connect_sqlite_with_options(&db_path, false)

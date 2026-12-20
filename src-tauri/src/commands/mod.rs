@@ -50,6 +50,7 @@ pub(crate) mod settings_store_guard;
 pub(crate) mod settings_validation;
 pub mod sigma_studio;
 mod sigma_studio_config;
+pub mod splunk_catalog;
 pub mod splunk_owner;
 pub(crate) mod splunk_sync;
 pub mod studios;
@@ -61,6 +62,7 @@ pub mod swarm;
 pub mod swarm_handoff;
 pub(crate) mod swarm_ops;
 pub mod swarm_v2;
+pub mod threat;
 pub mod trio_actions;
 pub(crate) mod trio_actions_slack;
 pub mod trio_actions_snow;
@@ -147,6 +149,8 @@ mod servicenow_tests;
 mod sigma_studio_tests;
 #[cfg(test)]
 mod snow_workflow_tests;
+#[cfg(test)]
+mod splunk_catalog_tests;
 #[cfg(test)]
 mod studios_osint_tests;
 #[cfg(test)]

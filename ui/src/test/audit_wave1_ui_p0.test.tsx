@@ -19,7 +19,7 @@ import {
 import { applyThemeDefinition, type ThemeDefinition } from "../themes/themeRegistry";
 import { ChatMarkdown } from "../components/chat/ChatMarkdown";
 import { ChatComposer } from "../components/chat/DualChat";
-import { StatusBar } from "../components/shell/StatusBar";
+import { Topbar } from "../components/shell/Topbar";
 import { KnowledgeView } from "../views/KnowledgeView";
 import { CasesTicketsPanel } from "../views/tools/CasesTicketsPanel";
 import { HuntSidebar } from "../views/chat/HuntSidebar";
@@ -304,28 +304,43 @@ describe("Wave 1 ui-p0 TDD suite", () => {
     expect(onTyping).toHaveBeenLastCalledWith(false);
   });
 
-  it("Task 8: StatusBar updates LiveClock on 1s ticks", () => {
+  it("Task 8: Topbar updates live SOC clock on 1s ticks", () => {
     vi.useFakeTimers();
     render(
-      <StatusBar
-        workspace={{ id: "ws1", name: "SOC", slug: "soc", description: "Test", backend: "sqlite" }}
+      <Topbar
+        activeView="free-chat"
+        branding={{
+          app_title: "SOCLens",
+          subtitle: "Native",
+          logo_text: "SL",
+          accent_color: "#549cff",
+          banner_text: "",
+          banner_tone: "info",
+        }}
+        identity={{ analyst_id: "alice.soc", display_name: "alice", source: "os_auto" }}
+        killSwitchEngaged={false}
         timezone="UTC"
         activeRuns={[]}
-        keysConfigured={true}
-        configuredSecretsCount={1}
         onSelectView={vi.fn()}
-        onOpenTimezoneDialog={vi.fn()}
+        onToggleKillSwitch={vi.fn()}
         onStopRun={vi.fn()}
-        onJumpToRun={vi.fn()}
-        onRefresh={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        onOpenAnalystDialog={vi.fn()}
+        onOpenTimezoneDialog={vi.fn()}
       />,
     );
 
-    const initialText = screen.getByTitle(/active display timezone/i).textContent;
+    const clockBtn = screen.getByTestId("topbar-soc-clock");
+    expect(clockBtn).toHaveAttribute(
+      "title",
+      "Active SOC display timezone — click to configure",
+    );
+    const initialText = clockBtn.textContent;
     act(() => {
       vi.advanceTimersByTime(2000);
     });
-    const updatedText = screen.getByTitle(/active display timezone/i).textContent;
+    const updatedText = screen.getByTestId("topbar-soc-clock").textContent;
     expect(updatedText).not.toBe(initialText);
   });
 });

@@ -168,6 +168,8 @@ mod tests {
             enabled_integrations: Vec::new(),
             is_admin: false,
             caller_role: "analyst".into(),
+            read_only_tool_count: 0,
+            redactor_active: true,
         }
     }
 

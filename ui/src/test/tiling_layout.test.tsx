@@ -372,10 +372,10 @@ describe("Responsive Multi-Chat Tiling, Dynamic Layout & Queue Dual-Chat Parity"
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("Queue & Closeout")).toBeTruthy();
+      expect(screen.getByTestId("nav-tab-queue-chat")).toBeTruthy();
     });
 
-    await user.click(screen.getByText("Queue & Closeout"));
+    await user.click(screen.getByTestId("nav-tab-queue-chat"));
     await waitFor(() => {
       expect(screen.getByText("Encoded PowerShell Staging")).toBeTruthy();
     });

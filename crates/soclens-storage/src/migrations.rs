@@ -2,7 +2,7 @@ use crate::{DbPool, StorageEngine, StorageError};
 use chrono::Utc;
 use soclens_core::{AlertQueueItem, AlertSource};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+pub const CURRENT_SCHEMA_VERSION: i32 = 8;
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS workspaces (
@@ -631,6 +631,8 @@ async fn ensure_v7_prereq_tables(pool: &DbPool) -> Result<(), StorageError> {
             "CREATE TABLE IF NOT EXISTS chat_live_states ",
             "CREATE TABLE IF NOT EXISTS soc_learnings ",
             "CREATE TABLE IF NOT EXISTS soc_entities ",
+            "CREATE TABLE IF NOT EXISTS soc_static_context ",
+            "CREATE TABLE IF NOT EXISTS soc_entity_suggestions ",
         ]
         .iter()
         .any(|p| stmt.starts_with(p))
@@ -915,6 +917,10 @@ async fn run_migrations_ddl(pool: &DbPool) -> Result<(), StorageError> {
         ensure_v7_prereq_tables(pool).await?;
         crate::perf::migrations_perf::run_migrations(pool).await?;
     }
+    if !crate::splunk_catalog::is_applied(pool).await? {
+        ensure_v7_prereq_tables(pool).await?;
+        crate::splunk_catalog::run_migrations(pool).await?;
+    }
 
     Ok(())
 }
@@ -1062,6 +1068,7 @@ mod tests {
         assert!(has_migration(&pool, 2).await.unwrap());
         assert!(has_migration(&pool, 3).await.unwrap());
         assert!(has_migration(&pool, 7).await.unwrap());
+        assert!(has_migration(&pool, 8).await.unwrap());
         assert!(!has_migration(&pool, 999).await.unwrap());
 
         // Second run must be a no-op and succeed.
@@ -1070,6 +1077,7 @@ mod tests {
         assert!(has_migration(&pool, 2).await.unwrap());
         assert!(has_migration(&pool, 3).await.unwrap());
         assert!(has_migration(&pool, 7).await.unwrap());
+        assert!(has_migration(&pool, 8).await.unwrap());
 
         // Recording an already-recorded migration must be idempotent.
         record_migration(&pool, 1, "initial_schema_and_backfills")

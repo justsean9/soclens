@@ -278,68 +278,8 @@ pub async fn sync_connectors_detailed_inner(
         .await;
     }
 
-    for inst in soclens_core::multi_instance::resolve_integration_instances(
-        "recorded_future",
-        &settings,
-        &secrets,
-    )
-    .into_iter()
-    .filter(|i| i.enabled)
-    {
-        let rf = build_rf_connector(&inst.settings, &inst.secrets);
-        if rf.api_token.trim().is_empty() {
-            continue;
-        }
-        let (inst_ca, inst_px) = resolve_connector_http_options(&inst.settings);
-        let (rf_res, rf_pb_res) = tokio::join!(
-            rf.fetch_alerts_with_http_options(
-                "ws_default",
-                50,
-                inst_ca.as_deref(),
-                inst_px.as_deref(),
-            ),
-            rf.fetch_playbook_alerts_with_http_options(
-                "ws_default",
-                50,
-                inst_ca.as_deref(),
-                inst_px.as_deref(),
-            ),
-        );
-        let src_alerts = instance_source("recorded_future", &inst.instance_id);
-        let src_pb = instance_source("recorded_future_playbooks", &inst.instance_id);
-        record_sync_batch(
-            pool,
-            &src_alerts,
-            None,
-            None,
-            stamp_batch(
-                rf_res,
-                "recorded_future",
-                &inst.instance_id,
-                &inst.instance_name,
-            ),
-            &mut total_synced,
-            &mut discovered_set,
-            &mut sources,
-        )
-        .await;
-        record_sync_batch(
-            pool,
-            &src_pb,
-            None,
-            None,
-            stamp_batch(
-                rf_pb_res,
-                "recorded_future",
-                &inst.instance_id,
-                &inst.instance_name,
-            ),
-            &mut total_synced,
-            &mut discovered_set,
-            &mut sources,
-        )
-        .await;
-    }
+    // Recorded Future alerts and playbook alerts are decoupled from main Queue ingestion
+    // (queried on-demand via the Threat workbench; Settings health checks remain intact).
 
     for inst in soclens_core::multi_instance::resolve_integration_instances(
         "checkpoint_email",

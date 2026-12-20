@@ -75,6 +75,11 @@ async fn migration_v8_is_idempotent_and_quarantines_prior_global_entities_nondes
         .execute(sq)
         .await
         .unwrap();
+        // Simulate a prior v7 database before exercising the v7 -> v8 quarantine migration.
+        sqlx::query("DELETE FROM schema_migrations WHERE version = 8")
+            .execute(sq)
+            .await
+            .unwrap();
     }
 
     assert!(!is_applied(pool).await.unwrap());

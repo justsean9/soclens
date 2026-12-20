@@ -284,6 +284,12 @@ macro_rules! soclens_invoke_handler {
             $crate::commands::onboarding::complete_onboarding,
             $crate::commands::onboarding::test_onboarding_integration_connection,
             $crate::commands::onboarding::test_onboarding_ai_connection,
+            $crate::commands::threat::probe_rf_capabilities,
+            $crate::commands::threat::query_rf_cti,
+            $crate::commands::threat::decode_offline_payload,
+            $crate::commands::splunk_catalog::list_splunk_telemetry_catalog,
+            $crate::commands::splunk_catalog::sync_splunk_telemetry_catalog,
+            $crate::commands::splunk_catalog::list_tenant_knowledge_summaries,
         ]
     };
 }

@@ -8,10 +8,12 @@ export type PersonalSettingsSectionId =
   | "database"
   | "appearance"
   | "notifications"
+  | "keybindings"
   | "workflow"
   | "connected_services"
   | "profiles"
-  | "forensic_logs";
+  | "forensic_logs"
+  | "app_status";
 
 export type AdminSettingsSectionId =
   | "integrations"
@@ -40,10 +42,12 @@ export const PERSONAL_SECTION_IDS = new Set<string>([
   "database",
   "appearance",
   "notifications",
+  "keybindings",
   "workflow",
   "connected_services",
   "profiles",
   "forensic_logs",
+  "app_status",
 ]);
 
 export const ADMIN_SECTION_IDS = new Set<string>([
@@ -77,7 +81,11 @@ export function resolveNavigationForRole(
   const normalizedTarget: NavigationTarget =
     target.view === "logs"
       ? { ...target, view: "settings", settingsSection: "forensic_logs" }
-      : target;
+      : target.view === "tools"
+        ? target.toolsTab === "sigma"
+          ? { view: "knowledge", toolsTab: "sigma" }
+          : { view: "threat", osintIndicator: target.osintIndicator }
+        : target;
   if (isAdmin) {
     return normalizedTarget;
   }
@@ -101,29 +109,28 @@ export interface ViewMetaItem {
 }
 
 export const VIEW_META: readonly ViewMetaItem[] = [
-  { id: "free-chat", label: "AI Threat Hunt", shortcut: "Alt+1", shortcutKey: "1" },
-  { id: "queue-chat", label: "Queue & Closeout", shortcut: "Alt+2", shortcutKey: "2" },
-  { id: "swarm", label: "Swarm", shortcut: "Alt+6", shortcutKey: "6" },
-  { id: "knowledge", label: "Knowledge", shortcut: "Alt+3", shortcutKey: "3" },
-  { id: "tools", label: "Tools", shortcut: "Alt+4", shortcutKey: "4" },
-  { id: "settings", label: "Settings", shortcut: "Alt+5", shortcutKey: "5" },
+  { id: "free-chat", label: "Hunt", shortcut: "Alt+1", shortcutKey: "1" },
+  { id: "queue-chat", label: "Queue", shortcut: "Alt+2", shortcutKey: "2" },
+  { id: "threat", label: "Threat", shortcut: "Alt+3", shortcutKey: "3" },
+  { id: "knowledge", label: "Knowledge", shortcut: "Alt+4", shortcutKey: "4" },
+  { id: "swarm", label: "Swarm", shortcut: "Alt+5", shortcutKey: "5" },
 ];
 
 export const VIEW_SHORTCUT_KEYS: Record<string, ViewId> = {
   "1": "free-chat",
   "2": "queue-chat",
-  "3": "knowledge",
-  "4": "tools",
-  "5": "settings",
-  "6": "swarm",
+  "3": "threat",
+  "4": "knowledge",
+  "5": "swarm",
 };
 
 export const VIEW_TITLES: Record<ViewId, string> = {
-  "free-chat": "AI Threat Hunt",
-  "queue-chat": "Queue & Closeout",
-  swarm: "Investigation Swarm",
+  "free-chat": "Hunt",
+  "queue-chat": "Queue",
+  threat: "Threat",
+  knowledge: "Knowledge",
+  swarm: "Swarm",
   settings: "Settings",
   logs: "Expanded Logs",
-  knowledge: "Knowledge",
-  tools: "Tools",
+  tools: "Threat",
 };

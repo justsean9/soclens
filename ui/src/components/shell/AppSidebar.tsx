@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, Bookmark, BookOpen, Crosshair, Inbox, Lock, Network,
-  PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen, Wrench,
+  PanelLeftClose, PanelLeftOpen, Radar, Search, SquarePen,
 } from "lucide-react";
 import { isMacPlatform } from "../../lib/keyboard";
 import type { SettingsSectionId } from "../../lib/navigation";
@@ -11,6 +11,7 @@ import type {
   Persona, ToolDefinition, UiBranding, ViewId,
 } from "../../types";
 import { ADMIN_NAV_ITEMS, LOGS_NAV_ITEMS, PERSONAL_NAV_ITEMS, SettingsSidebar } from "../../views/settings/SettingsSidebar";
+import { formatKeybinding, useKeybindings } from "../redesign/keybindingsStore";
 import { Badge } from "../ui/badge";
 import { AppSidebarHuntTree } from "./AppSidebarHuntTree";
 
@@ -120,8 +121,9 @@ export function AppSidebar(props: AppSidebarProps) {
     window.addEventListener("pointercancel", cleanup);
   }
 
+  const { bindings } = useKeybindings();
   const effRole = callerRbacRole ?? (isAdmin ? "admin" : "analyst");
-  const kbdSearch = isMacPlatform() ? "⌘K" : "Ctrl+K";
+  const kbdSearch = formatKeybinding(bindings["command-palette"], isMacPlatform());
   const closeNarrow = () => { if (isNarrow) setNarrowOverlayOpen(false); };
   const backTarget: ViewId = previousNonSettingsView === "settings" ? "free-chat" : previousNonSettingsView;
   const clampedWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));
@@ -130,12 +132,11 @@ export function AppSidebar(props: AppSidebarProps) {
     id: ViewId; label: string; shortcut: string; icon: typeof Crosshair;
     badge?: string; badgeVariant?: "default" | "secondary" | "cyan" | "warn"; locked?: boolean;
   }[] = [
-    { id: "queue-chat", label: "Queue & Closeout", shortcut: "Alt+2", icon: Inbox, badge: queueCount > 0 ? String(queueCount) : undefined, badgeVariant: "default" },
-    { id: "free-chat", label: "AI Threat Hunt", shortcut: "Alt+1", icon: Crosshair },
-    { id: "knowledge", label: "Knowledge", shortcut: "Alt+3", icon: BookOpen, badge: pendingKnowledgeCount > 0 ? String(pendingKnowledgeCount) : undefined, badgeVariant: "warn" },
-    { id: "swarm", label: "Swarm", shortcut: "Alt+6", icon: Network, badge: effRole === "admin" ? "ADM" : effRole === "tier2_analyst" ? "T2" : "T1", badgeVariant: effRole === "analyst" ? "warn" : "cyan", locked: effRole === "analyst" },
-    { id: "tools", label: "Tools", shortcut: "Alt+4", icon: Wrench },
-    { id: "settings", label: "Settings", shortcut: "Alt+5", icon: Settings },
+    { id: "free-chat", label: "Hunt", shortcut: bindings["view-free-chat"] || "Alt+1", icon: Crosshair },
+    { id: "queue-chat", label: "Queue", shortcut: bindings["view-queue-chat"] || "Alt+2", icon: Inbox, badge: queueCount > 0 ? String(queueCount) : undefined, badgeVariant: "default" },
+    { id: "threat", label: "Threat", shortcut: bindings["view-threat"] || "Alt+3", icon: Radar },
+    { id: "knowledge", label: "Knowledge", shortcut: bindings["view-knowledge"] || "Alt+4", icon: BookOpen, badge: pendingKnowledgeCount > 0 ? String(pendingKnowledgeCount) : undefined, badgeVariant: "warn" },
+    { id: "swarm", label: "Swarm", shortcut: bindings["view-swarm"] || "Alt+5", icon: Network, badge: effRole === "admin" ? "ADM" : effRole === "tier2_analyst" ? "T2" : "T1", badgeVariant: effRole === "analyst" ? "warn" : "cyan", locked: effRole === "analyst" },
   ];
 
   const compactNavBtn = (item: (typeof navItems)[number]) => {
@@ -270,11 +271,10 @@ export function AppSidebar(props: AppSidebarProps) {
             </button>
             <div className="my-0.5 h-px w-6 bg-border/60" />
             <nav data-testid="primary-nav" aria-label="Primary Views" className="flex flex-col items-center gap-1">
-              {navItems.slice(0, 5).map(compactNavBtn)}
+              {navItems.map(compactNavBtn)}
               <button type="button" data-testid="sidebar-saved-commands" aria-label="Saved Commands" title="Saved Commands" onClick={() => { onOpenSavedCommands?.(); closeNarrow(); }} className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-bright">
                 <Bookmark className="h-4 w-4" aria-hidden="true" />
               </button>
-              {compactNavBtn(navItems[5])}
             </nav>
           </div>
         ) : (
@@ -294,12 +294,11 @@ export function AppSidebar(props: AppSidebarProps) {
             </div>
 
             <nav data-testid="primary-nav" aria-label="Primary Views" className="space-y-0.5 px-2 py-2">
-              {navItems.slice(0, 5).map(expandedNavBtn)}
+              {navItems.map(expandedNavBtn)}
               <button type="button" data-testid="sidebar-saved-commands" onClick={() => { onOpenSavedCommands?.(); closeNarrow(); }} className="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-hover/75 hover:text-bright">
                 <Bookmark className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
                 <span className="truncate">Saved Commands</span>
               </button>
-              {expandedNavBtn(navItems[5])}
             </nav>
 
             {activeView === "free-chat" ? (

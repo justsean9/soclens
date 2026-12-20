@@ -204,10 +204,9 @@ describe("macOS shortcuts, platform utility deduplication, and WebKit polish", (
     const cases: Array<[string, string, ViewId]> = [
       ["Digit1", "¡", "free-chat"],
       ["Digit2", "™", "queue-chat"],
-      ["Digit3", "£", "knowledge"],
-      ["Digit4", "¢", "tools"],
-      ["Digit5", "∞", "settings"],
-      ["Digit6", "§", "swarm"],
+      ["Digit3", "£", "threat"],
+      ["Digit4", "¢", "knowledge"],
+      ["Digit5", "∞", "swarm"],
     ];
 
     for (const [code, key, expectedView] of cases) {
@@ -223,6 +222,18 @@ describe("macOS shortcuts, platform utility deduplication, and WebKit polish", (
       expect(evt.defaultPrevented).toBe(true);
       expect(onSelectView).toHaveBeenCalledWith(expectedView);
     }
+
+    onSelectView.mockClear();
+    const unboundEvt = new KeyboardEvent("keydown", {
+      key: "§",
+      code: "Digit6",
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(unboundEvt);
+    expect(unboundEvt.defaultPrevented).toBe(false);
+    expect(onSelectView).not.toHaveBeenCalled();
   });
 
   it("opens Settings on Cmd+, (even inside text inputs) and ignores non-Settings modifier combos in inputs and IME composition", () => {
@@ -493,9 +504,9 @@ describe("macOS shortcuts, platform utility deduplication, and WebKit polish", (
       "title",
       "Search (⌘K)",
     );
-    expect(within(sidebarMac.container).getByTitle("Tools (Alt+4)")).toBeInTheDocument();
-    expect(within(sidebarMac.container).getByTitle("Settings (Alt+5)")).toBeInTheDocument();
-    expect(within(sidebarMac.container).getByTitle("Swarm (Alt+6)")).toBeInTheDocument();
+    expect(within(sidebarMac.container).getByTitle("Threat (Alt+3)")).toBeInTheDocument();
+    expect(within(sidebarMac.container).getByTitle("Knowledge (Alt+4)")).toBeInTheDocument();
+    expect(within(sidebarMac.container).getByTitle("Swarm (Alt+5)")).toBeInTheDocument();
     sidebarMac.unmount();
 
     const topbarMac = render(

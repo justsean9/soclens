@@ -20,6 +20,7 @@ export type WorkspaceUiSectionKey =
   | "shell"
   | "chat"
   | "queue"
+  | "swarm"
   | "settings"
   | "tools"
   | "logs"
@@ -43,7 +44,6 @@ export interface ChatUiState {
   sidebarWidth: number;
   scope: "all" | "mine" | "shared";
   lookback: string;
-  tenantId: string;
   stepsExpanded: boolean;
   provider: string;
   model: string;
@@ -79,7 +79,12 @@ export interface SettingsUiState {
   showTechnicalKeys: boolean;
 }
 
+export interface SwarmUiState {
+  chatSplitPct: number;
+}
+
 export interface ToolsUiState {
+  /** Non-persisted compatibility field for untouched ToolsView.tsx. */
   activeTab: ToolsTabId;
   sigmaTemplateId: string;
   sigmaPipeline: string;
@@ -123,6 +128,7 @@ export interface WorkspaceUiState {
   shell: ShellUiState;
   chat: ChatUiState;
   queue: QueueUiState;
+  swarm: SwarmUiState;
   settings: SettingsUiState;
   tools: ToolsUiState;
   logs: LogsUiState;
@@ -151,7 +157,7 @@ export interface EphemeralUiState {
   scrollPositions: Record<string, number>;
 }
 
-const VALID_VIEWS = new Set<ViewId>(["free-chat", "queue-chat", "swarm", "settings", "logs", "knowledge", "tools"]);
+const VALID_VIEWS = new Set<ViewId>(["free-chat", "queue-chat", "threat", "swarm", "settings", "logs", "knowledge", "tools"]);
 const VALID_PRESETS = new Set<TileLayoutPreset>(["auto", "1", "2", "4", "6"]);
 const VALID_SCOPES = new Set<"all" | "mine" | "shared">(["all", "mine", "shared"]);
 const VALID_SORT_KEYS = new Set<QueueSortBy>([
@@ -180,7 +186,6 @@ const VALID_QUEUE_GROUP_BY = new Set<QueueGroupBy>([
   "owner",
 ]);
 const VALID_DOCK_TABS = new Set<InspectorTab>(["details", "evidence", "graph", "chat", "raw"]);
-const VALID_TOOLS_TABS = new Set<ToolsTabId>(["sigma", "osint", "cases", "attack"]);
 const VALID_LOG_STREAMS = new Set<LogStreamKind>(["ALL", "AI_AUDIT", "UI_AUDIT", "APP_RUNTIME", "API_ERROR", "HTTP_WIRE"]);
 const VALID_KB_TABS = new Set(["static", "library", "entities", "tenants"]);
 const VALID_KB_STATUS = new Set(["all", "pending", "approved", "rejected"]);
@@ -278,7 +283,6 @@ export function createDefaultWorkspaceUiState(): WorkspaceUiState {
       sidebarWidth: 264,
       scope: "all",
       lookback: "-7d",
-      tenantId: "",
       stepsExpanded: false,
       provider: "",
       model: "__auto__",
@@ -306,6 +310,7 @@ export function createDefaultWorkspaceUiState(): WorkspaceUiState {
       pinnedAlertId: null,
       pinnedThreadId: "default",
     },
+    swarm: { chatSplitPct: 40 },
     settings: { selectedSection: "profile", selectedIntegrationId: null, showTechnicalKeys: false },
     tools: {
       activeTab: "sigma",
@@ -410,7 +415,6 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
       sidebarWidth: clampNum(own(ch, "sidebarWidth"), 180, 480, def.chat.sidebarWidth),
       scope: enumOr(own(ch, "scope"), VALID_SCOPES, def.chat.scope),
       lookback: strOr(own(ch, "lookback"), def.chat.lookback, 32),
-      tenantId: strOr(own(ch, "tenantId"), def.chat.tenantId, 128),
       stepsExpanded: boolOr(own(ch, "stepsExpanded"), def.chat.stepsExpanded),
       provider: strOr(own(ch, "provider"), def.chat.provider, 64),
       model: strOr(own(ch, "model"), def.chat.model, 160),
@@ -448,6 +452,13 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
     };
   }
 
+  const sw = own(raw, "swarm");
+  if (isPlainRecord(sw)) {
+    def.swarm = {
+      chatSplitPct: Math.round(clampNum(own(sw, "chatSplitPct"), 28, 56, def.swarm.chatSplitPct)),
+    };
+  }
+
   const st = own(raw, "settings");
   if (isPlainRecord(st)) {
     const sec = own(st, "selectedSection");
@@ -461,6 +472,8 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
     def.shell.activeView = "settings";
     def.settings.selectedSection = "forensic_logs";
     def.settings.selectedIntegrationId = null;
+  } else if (def.shell.activeView === "tools") {
+    def.shell.activeView = "threat";
   }
 
   const tl = own(raw, "tools");
@@ -468,7 +481,7 @@ export function sanitizeWorkspaceUiState(raw: unknown): WorkspaceUiState {
     const cp = own(tl, "casesProvider");
     const am = own(tl, "attackMode");
     def.tools = {
-      activeTab: enumOr(own(tl, "activeTab"), VALID_TOOLS_TABS, def.tools.activeTab),
+      activeTab: def.tools.activeTab,
       sigmaTemplateId: strOr(own(tl, "sigmaTemplateId"), def.tools.sigmaTemplateId, 128),
       sigmaPipeline: strOr(own(tl, "sigmaPipeline"), def.tools.sigmaPipeline, 128),
       sigmaDialect: strOr(own(tl, "sigmaDialect"), def.tools.sigmaDialect, 32),
@@ -535,10 +548,16 @@ function readFromLocalStorage(): WorkspaceUiState {
   }
 }
 
+function stripNonPersistedFields(state: WorkspaceUiState): Record<string, unknown> {
+  const { activeTab: _ignoredToolsTab, ...persistedTools } = state.tools;
+  void _ignoredToolsTab;
+  return { ...state, tools: persistedTools };
+}
+
 function writeToLocalStorage(state: WorkspaceUiState): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(WORKSPACE_UI_STATE_STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(WORKSPACE_UI_STATE_STORAGE_KEY, JSON.stringify(stripNonPersistedFields(state)));
   } catch {
     /* ignore storage quota errors */
   }
@@ -588,9 +607,17 @@ export function saveWorkspaceUiStatePatch<K extends WorkspaceUiSectionKey>(
   writeToLocalStorage(next);
 
   const existingSectionPatch = pendingBackendPatches[section];
+  const sectionPayload =
+    section === "tools"
+      ? (() => {
+          const { activeTab: _ignoredToolsTab, ...rest } = next.tools;
+          void _ignoredToolsTab;
+          return rest;
+        })()
+      : next[section];
   (pendingBackendPatches as Record<string, unknown>)[section] = {
     ...(isPlainRecord(existingSectionPatch) ? existingSectionPatch : {}),
-    ...next[section],
+    ...sectionPayload,
   };
 
   if (backendSyncTimer) clearTimeout(backendSyncTimer);
@@ -615,7 +642,7 @@ export function hydrateWorkspaceUiStateFromBackend(remote: unknown): boolean {
   const next: WorkspaceUiState = { ...current };
   let changed = false;
 
-  for (const section of ["shell", "chat", "queue", "settings", "tools", "logs", "knowledge"] as const) {
+  for (const section of ["shell", "chat", "queue", "swarm", "settings", "tools", "logs", "knowledge"] as const) {
     if (!Object.prototype.hasOwnProperty.call(remote, section)) {
       continue;
     }

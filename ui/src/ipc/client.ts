@@ -73,10 +73,12 @@ import type {
   SocEntityEdge,
   SocLearningEntry,
   SplunkEsUser,
+  SplunkTelemetryCatalogResponse,
   StaticContextEntry,
   StaticContextImportReport,
   StructuredSettingsPayload,
   SyncConnectorsReport,
+  TenantKnowledgeSummary,
   TestOnboardingAiPayload,
   TestOnboardingIntegrationPayload,
   ToolDefinition,
@@ -87,6 +89,13 @@ import type {
   XMattersPageRequest,
   XMattersPageResult,
 } from "../types";
+import type {
+  OfflineDecodeMode,
+  OfflineDecodeResult,
+  RfCapabilitiesReport,
+  RfCtiModule,
+  RfCtiQueryResult,
+} from "../views/threat/threatTypes";
 
 const VALID_IPC_ERROR_CODES = new Set<IpcErrorCode>([
   "validation",
@@ -843,5 +852,56 @@ export const soclensApi = {
     ipcInvoke<OnboardingConnectionTestResult>("test_onboarding_ai_connection", { payload }),
   completeOnboarding: (payload: CompleteOnboardingPayload) =>
     ipcInvoke<BootstrapState>("complete_onboarding", { payload }),
+  probeRfCapabilities: () => ipcInvoke<RfCapabilitiesReport>("probe_rf_capabilities"),
+  queryRfCti: (args: {
+    module: RfCtiModule;
+    query?: string;
+    limit?: number;
+    tenantId?: string;
+  }) =>
+    ipcInvoke<RfCtiQueryResult>("query_rf_cti", {
+      module: args.module,
+      query: args.query,
+      limit: args.limit,
+      tenantId: args.tenantId,
+    }),
+  listSplunkTelemetryCatalog: (args: {
+    tenantId: string;
+    search?: string;
+    silentOnly?: boolean;
+  }) =>
+    ipcInvoke<SplunkTelemetryCatalogResponse>("list_splunk_telemetry_catalog", {
+      tenantId: args.tenantId,
+      search: args.search,
+      silentOnly: args.silentOnly,
+    }),
+  syncSplunkTelemetryCatalog: (args: {
+    tenantId: string;
+    instanceId?: string;
+  }) =>
+    ipcInvoke<SplunkTelemetryCatalogResponse>("sync_splunk_telemetry_catalog", {
+      tenantId: args.tenantId,
+      instanceId: args.instanceId,
+    }),
+  listTenantKnowledgeSummaries: (args?: {
+    search?: string;
+    issuesOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  }) =>
+    ipcInvoke<TenantKnowledgeSummary[]>("list_tenant_knowledge_summaries", {
+      search: args?.search,
+      issuesOnly: args?.issuesOnly,
+      limit: args?.limit,
+      offset: args?.offset,
+    }),
+  decodeOfflinePayload: (args: {
+    input: string;
+    mode: OfflineDecodeMode;
+  }) =>
+    ipcInvoke<OfflineDecodeResult>("decode_offline_payload", {
+      input: args.input,
+      mode: args.mode,
+    }),
   ...createSwarmApi(ipcInvoke, isLiveTauriRuntime),
 };
