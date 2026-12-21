@@ -29,7 +29,7 @@ uuid = { version = "1.12", features = ["v4", "serde"] }
 regex = "1.11"
 tracing = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "rustls-tls-native-roots", "stream"] }
-croner = { version = "=5.0.1", default-features = false, features = ["std", "chrono", "serde"] }
+croner = { version = "=5.0.2", default-features = false, features = ["std", "chrono", "serde"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "chrono", "uuid"] }
 futures = "0.3"
 tokio-util = "0.7"
