@@ -20,5 +20,5 @@ soclens-sigma = { path = "../soclens-sigma" }
 syn = { version = "3", features = ["full", "visit"] }
 tempfile = { workspace = true }
 toml = "1"
-walkdir = "2.5"
+walkdir = "3.1"
 yaml-rust2 = { workspace = true }

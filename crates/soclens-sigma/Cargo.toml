@@ -14,7 +14,7 @@ soclens-core = { path = "../soclens-core" }
 tempfile = { workspace = true }
 yaml-rust2 = { workspace = true }
 thiserror = { workspace = true }
-walkdir = "2.5"
+walkdir = "3.1"
 
 [lints]
 workspace = true
